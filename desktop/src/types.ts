@@ -734,6 +734,20 @@ export interface FleetDispatcher {
    * Absent (an older daemon): the press is posted to its inbox, as before.
    */
   typedPresses?: boolean;
+  /**
+   * PRD #2737 — what the dispatcher answered to the user's Fleet messages and
+   * presses, posted through `dot-agent-deck fleet`: the most recent few the
+   * deck keeps with its view, oldest first and newest last. Absent from a
+   * daemon that keeps none.
+   */
+  replies?: FleetReply[];
+}
+
+/** PRD #2737 — one reply a dispatcher posted: its text, when, and the id of the message or press it answers when it named one. */
+export interface FleetReply {
+  text: string;
+  at: string;
+  answers?: string;
 }
 
 /** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */

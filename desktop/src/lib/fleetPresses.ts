@@ -113,8 +113,8 @@ export interface FleetPressStore {
   refused: (press: FleetPress) => void;
   /** Its answer was not read: it may have been sent. `typed` when the send went the typed way (issue #2620); `forgotten` when Check again could not tell (review D1). */
   unanswered: (press: FleetPress, typed?: boolean, forgotten?: FleetForgotten) => void;
-  /** The user checked and clears the control's uncertain presses; answers whether there were any. Sends nothing. */
-  dismiss: (control: FleetControlIdentity) => boolean;
+  /** The user checked and clears the control's uncertain presses, or (PRD #2737, a page's independent buttons) only the one with `requestId`; answers whether there were any. Sends nothing. */
+  dismiss: (control: FleetControlIdentity, requestId?: string) => boolean;
   /**
    * Settle what a listing shows delivered, and forget presses and lines of
    * views no longer shown. With `decks`, the decks the user still has, the
@@ -169,7 +169,21 @@ export interface FleetPressStore {
   receiptDismissed: (deckId: string, requestId: string) => boolean;
   /** The user dismissed a page press's kept outcome. Sends nothing. */
   dismissReceipt: (deckId: string, requestId: string) => void;
+  /**
+   * PRD #2737 — each button of a dispatcher's page and its latest press, by
+   * page (`page` names its deck, pane, agent, daemon process and component),
+   * held here beside the presses so leaving the overview and coming back
+   * keeps a press that may still reach the dispatcher on its button, and
+   * that button from sending it twice (issue #2876). What a value holds is
+   * the Fleet view's; the store only keeps it, for the most recent
+   * {@link PAGE_BUTTONS_KEPT} pages.
+   */
+  pageButtons: <T>(page: string) => T | undefined;
+  keepPageButtons: <T>(page: string, value: T) => void;
 }
+
+/** PRD #2737 — how many pages' buttons the store keeps, the most recently drawn. */
+const PAGE_BUTTONS_KEPT = 32;
 
 /** Issue #2620 — past this many presses last seen waiting before a restart, the oldest go first. */
 const LOST_KEPT = 32;
@@ -198,6 +212,8 @@ export function createFleetPressStore(): FleetPressStore {
   let lostPresses: readonly FleetLostPress[] = [];
   /* PRD #2737 (PR #2759 review) — the page receipts the user dismissed, by deck. */
   const dismissedReceipts = new Map<string, Set<string>>();
+  /* PRD #2737 — each page's buttons and their latest presses. */
+  const pageButtons = new Map<string, unknown>();
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -276,12 +292,13 @@ export function createFleetPressStore(): FleetPressStore {
       presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}), ...(typed ? { typed: true } : {}), ...(forgotten !== undefined ? { forgotten } : {}) });
       changed();
     },
-    dismiss: (control) => {
-      const uncertain = ofControl(control).filter((press) => press.state === "uncertain");
+    dismiss: (control, requestId) => {
+      const all = ofControl(control).filter((press) => press.state === "uncertain");
+      const uncertain = requestId === undefined ? all : all.filter((press) => press.requestId === requestId);
       for (const press of uncertain) presses.delete(press.requestId);
-      /* The user checked: the control's line about an earlier send goes with its warning (round 16). */
+      /* The user checked: the control's line about an earlier send goes with its last warning (round 16). */
       if (uncertain.length > 0) {
-        clearLine(fleetControlKey(control));
+        if (uncertain.length === all.length) clearLine(fleetControlKey(control));
         changed();
       }
       return uncertain.length > 0;
@@ -418,6 +435,15 @@ export function createFleetPressStore(): FleetPressStore {
       changed();
     },
     receiptDismissed: (deckId, requestId) => dismissedReceipts.get(deckId)?.has(requestId) === true,
+    pageButtons: <T>(page: string) => pageButtons.get(page) as T | undefined,
+    keepPageButtons: <T>(page: string, value: T) => {
+      if (pageButtons.get(page) === value) return;
+      pageButtons.delete(page);
+      pageButtons.set(page, value);
+      if (pageButtons.size > PAGE_BUTTONS_KEPT) pageButtons.delete(pageButtons.keys().next().value as string);
+      /* A frame drawn now reads its buttons from here: an answer kept after its frame went shows at once. */
+      changed();
+    },
     dismissReceipt: (deckId, requestId) => {
       const ids = dismissedReceipts.get(deckId) ?? new Set<string>();
       if (ids.has(requestId)) return;

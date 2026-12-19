@@ -5,8 +5,7 @@ use crate::{common, inbox, route};
 use inbox::{Endpoint, Pane, WAIT};
 use serde_json::{Value, json};
 
-pub const UPDATE: &str =
-    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+pub const UPDATE: &str = "Answer in your fleet view: acknowledge this at once in the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), then report progress there; answer a message with dot-agent-deck fleet send --reply <text> as well.";
 
 pub fn fleet(endpoint: &impl Endpoint, pane: &Pane) -> Value {
     let reply = inbox::attach(endpoint, json!({"op":"list-fleet-views"}));

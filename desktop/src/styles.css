@@ -2248,4 +2248,16 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-progress > .fleet-delivery:not(.is-sending) { padding: 4px 8px; border-radius: var(--radius); background: var(--paper-sunken); }
 .fleet-page-hover { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 4px 8px; border: 1px dashed var(--teal-edge); border-radius: var(--radius); font-size: var(--text-sm); color: var(--muted); }
 .fleet-page-hover-label { color: var(--teal); font-weight: 600; }
+/* PRD #2737 — the deck's confirm step for a page button marked for review, the replies beside the message box, and the view's age in the deck's line. */
+.fleet-page-review { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 8px 10px; border: 1px solid var(--amber); border-radius: var(--radius); background: var(--amber-soft); font-size: var(--text-sm); color: var(--ink); }
+.fleet-page-review-label { flex-basis: 100%; color: var(--amber); font-weight: 600; }
+.fleet-page-review .fleet-delivery-text { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-page-review-actions { display: flex; gap: 8px; margin-left: auto; }
+.fleet-replies { display: flex; flex-direction: column; gap: 4px; max-height: 18vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
+.fleet-reply { display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-left: 3px solid var(--teal); border-radius: var(--radius); background: var(--paper-sunken); font-size: var(--text-sm); }
+.fleet-reply-who { color: var(--muted); font-size: var(--text-xs); }
+.fleet-reply-text { margin: 0; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-deck-line-age { color: var(--muted); }
+.fleet-page-forgotten { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fleet-page-forgotten > li { padding: 4px 8px; border-radius: var(--radius); background: var(--paper-sunken); }
 .fleet-message-keys { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--faint); }

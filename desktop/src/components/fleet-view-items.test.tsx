@@ -158,8 +158,14 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(field).toHaveValue("A half-written instruction");
     expect(updated).toBe(article);
     expect(updated.querySelector(".fleet-dock")).toBe(dock);
-    expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
-    expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    // PRD #2737: a later page is merged into the same frame by its bridge (desktop/fleet-view/048), not loaded, so the frame and its document stay.
+    if (kind === "revision") {
+      expect(updated.querySelector(".fleet-surface")).toBe(surface);
+      expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).not.toContain("Release train updated");
+    } else {
+      expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
+      expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    }
     // The frame prepares exact hover text even though jsdom does not execute srcdoc scripts.
     const page = new DOMParser().parseFromString(updated.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
     expect(page.querySelector("#hold")!.getAttribute("title")).toBe(HTML_PROMPT);

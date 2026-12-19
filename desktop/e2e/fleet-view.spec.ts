@@ -546,3 +546,122 @@ for (const width of [375, 1440]) {
 }
 
 test.use({ timezoneId: "UTC" });
+
+/// Scenario: a dispatcher's page has sections a and b; the user opens the `<details>` in section a, then the dispatcher sends a new page that changes only section b. In Chromium and WebKit the frame keeps the same document (it is not reloaded), the `<details>` in a stays open, and b shows the new content.
+test("desktop/fleet-view/048 — a new page that changes only section b leaves section a's open details open", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const publish = (b: string) => page.evaluate((section) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<h1>Merge page</h1><section id="a"><details id="more"><summary>More about the train</summary><p>Hidden detail</p></details></section><section id="b"><p>${section}</p></section>` },
+      ] } },
+    ];
+    hook.push(next);
+  }, b);
+  await publish("Build 41 is running");
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByText("Build 41 is running")).toBeVisible();
+  await frame.getByText("More about the train").click();
+  await expect.poll(() => frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.evaluate(() => { (window as Window & { __fleetKept?: string }).__fleetKept = "the same document"; });
+  await publish("Build 41 passed");
+  await expect(frame.locator("#b")).toHaveText("Build 41 passed");
+  expect(await frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open), "the open <details> in the unchanged section stays open").toBe(true);
+  const kept = await (await (await iframe.elementHandle())!.contentFrame())!.evaluate(() => (window as Window & { __fleetKept?: string }).__fleetKept);
+  expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
+});
+
+/// Scenario: a dispatcher's page styles every span, and the deck's own stage label, to be hidden, in its head and in its body. The user presses a page button: in Chromium and WebKit the deck's word on the button (Sending, Waiting or Delivered) is still shown, under the frame's own policy, which allows no inline styles in markup.
+test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's word on a pressed button", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await page.evaluate(() => {
+    const hide = "span, [data-deck=stage] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>` },
+      ] } },
+    ];
+    hook.push(next);
+  });
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await frame.locator("#ship").click();
+  const label = frame.locator("#ship > [data-deck=stage]");
+  await expect(label, "the deck's word on the pressed button is shown").toBeVisible();
+  await expect(label).toHaveText(/Sending|Waiting|Delivered/);
+});
+
+/// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a; the dispatcher then sends a page that changes only the heading. The heading shows the new text, the details stay open, and the frame keeps its document.
+test("desktop/fleet-view/048 — a changed heading inside a <main> wrapper leaves the sections' open details open", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const publish = (heading: string) => page.evaluate((title) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<main><h1>${title}</h1><section id="a"><details id="more"><summary>More about the train</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 is running</p></section></main>` },
+      ] } },
+    ];
+    hook.push(next);
+  }, heading);
+  await publish("Train 7");
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Train 7" })).toBeVisible();
+  await frame.getByText("More about the train").click();
+  await expect.poll(() => frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.evaluate(() => { (window as Window & { __fleetKept?: string }).__fleetKept = "the same document"; });
+  await publish("Train 8");
+  await expect(frame.getByRole("heading", { name: "Train 8" })).toBeVisible();
+  expect(await frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open), "the open <details> under the wrapper stays open").toBe(true);
+  const kept = await (await (await iframe.elementHandle())!.contentFrame())!.evaluate(() => (window as Window & { __fleetKept?: string }).__fleetKept);
+  expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
+});
+
+/// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt and press Page Down until its Sends to preview has scrolled; then the deck lists an earlier press of the page as not sent, which adds a receipt to the dock. In Chromium and WebKit the preview stays where the user scrolled it instead of jumping back to its first line (Qodo on PR #2759, deferred to PRD #2737).
+test("desktop/fleet-view/047 — a new receipt in the dock does not reset a scrolled preview", async ({ page }) => {
+  const { dispatcher, button, box, preview } = await longPromptPage(page);
+  await button.focus();
+  await expect(dispatcher.getByTestId("fleet-view-page-hover-more-page")).toBeVisible();
+  await expect.poll(async () => {
+    const top = await preview.evaluate((el) => el.scrollTop);
+    if (top > 0) return true;
+    await page.keyboard.press("PageDown");
+    return false;
+  }, { message: "Page Down scrolls the preview", intervals: [150], timeout: 10_000 }).toBe(true);
+  const scrolled = await preview.evaluate((el) => el.scrollTop);
+  expect((await lastLineShown(preview, box)).covers).toBe(false);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [...row.deliveries, { requestId: "earlier-press", sourceComponentId: "page", text: "An earlier press\nthat was left in the input box", sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: "t-earlier", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input" }] as never;
+    hook.push(next);
+  });
+  await expect(dispatcher.locator(".fleet-dock")).toContainText("An earlier press");
+  await expect(preview).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await preview.evaluate((el) => el.scrollTop), "the preview stays where the user scrolled it").toBeCloseTo(scrolled, -1);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+});

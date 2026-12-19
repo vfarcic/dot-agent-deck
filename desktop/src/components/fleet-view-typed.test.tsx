@@ -8,7 +8,7 @@ import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
 import { domIdentity } from "../lib/displayText";
-import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, messagesWith, type FleetViews } from "../test/fleetView";
+import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
 
 /*
  * Issue #2620 — the Fleet view once the deck types a press into the
@@ -168,44 +168,81 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     if (stage === "sending") await act(async () => { finish({ messageId: "t-page-b" }); });
   });
 
-  /// Scenario: press page button A and then B before A's send answers, or after its answer was lost. B sends nothing, and the frame's dock explains the early refusal instead of swallowing it.
-  it.each(["sending", "uncertain"])("desktop/fleet-view/041: an early page press refusal is visible (%s)", async (stage) => {
+  /// Scenario: click page button A in the frame's real page, and while A is still sending or after its answer was lost, click B and then A again. B sends its own text at once, because page buttons are independent, while A's second click sends nothing and the frame's dock says why.
+  it.each(["sending", "uncertain"] as const)("desktop/fleet-view/041: while A is %s, B sends and A's own re-press is refused visibly", async (stage) => {
     const { runtime } = draw(twoButtonPage("Button A", "Button B"));
+    const page = livePage(dispatcher().querySelector("iframe")!);
     let finish!: (value: { messageId: string }) => void;
     if (stage === "sending") runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer was lost", true));
-    const press = async (text: string) => {
-      const iframe = dispatcher().querySelector("iframe")!;
-      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: text === "Button A" ? "a" : "b", kind: "prompt", text } })); });
-    };
-    await press("Button A");
-    await press("Button B");
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
-    const refusal = within(dock).queryByRole("alert");
-    expect(refusal, "the early press refusal must appear in the dock").not.toBeNull();
-    expect(refusal).toBeVisible();
-    expect(refusal).toHaveTextContent(stage === "sending" ? /nothing was sent.*still waiting/i : /nothing was sent|not confirmed|check/i);
-    if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
+    try {
+      await act(async () => { page.click("#a"); });
+      await act(async () => { page.click("#b"); });
+      expect(runtime.sendFleetControl, `B is not held by A while A is ${stage}`).toHaveBeenCalledTimes(2);
+      expect(runtime.sendFleetControl.mock.calls[1][0].text).toBe("Button B");
+      await act(async () => { page.click("#a"); });
+      expect(runtime.sendFleetControl, `A's own re-press sends nothing while A is ${stage}`).toHaveBeenCalledTimes(2);
+      const dock = dispatcher().querySelector(".fleet-dock")! as HTMLElement;
+      const refusal = within(dock).queryByRole("alert");
+      expect(refusal, "A's refused re-press must appear in the dock").not.toBeNull();
+      expect(refusal).toBeVisible();
+      expect(refusal).toHaveTextContent("Button A");
+      expect(refusal).toHaveTextContent(stage === "sending" ? /nothing was sent.*still waiting for the deck's answer/i : /nothing was sent.*was not confirmed/i);
+    } finally {
+      if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
+    }
   });
 
-  /// Scenario: press page button A, then B while A is still sending or after A's answer was lost, so the dock shows B's early refusal. Once A's send answers, or the user clears A's unconfirmed press, the refusal leaves the dock instead of lingering over A's receipt.
-  it.each(["sending", "uncertain"])("desktop/fleet-view/041: an early page press refusal goes once the earlier press is no longer %s", async (stage) => {
-    const { runtime } = draw(twoButtonPage("Button A", "Button B"));
+  /// Scenario: click page button A, then B, then A again while A is still sending or after its answer was lost, so the dock shows A's refused re-press. Once the deck lists A as delivered, or the user clears A's unconfirmed press, the refusal leaves the dock and A's button works again.
+  it.each(["sending", "uncertain"] as const)("desktop/fleet-view/041: A's re-press refusal goes once A is no longer %s", async (stage) => {
+    const views = twoButtonPage("Button A", "Button B");
+    const { runtime, update } = draw(views);
+    const page = livePage(dispatcher().querySelector("iframe")!);
     let finish!: (value: { messageId: string }) => void;
     if (stage === "sending") runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer was lost", false));
-    const press = async (text: string) => {
-      const iframe = dispatcher().querySelector("iframe")!;
-      await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", actionId: text === "Button A" ? "a" : "b", kind: "prompt", text } })); });
-    };
-    await press("Button A");
-    await press("Button B");
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("fleet-view-page-refused-page"), "B's early refusal is shown first").not.toBeNull();
-    if (stage === "sending") await act(async () => { finish({ messageId: "t-a" }); });
-    else await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: /I checked, clear this/i })); });
+    await act(async () => { page.click("#a"); });
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    await act(async () => { page.click("#b"); });
+    await act(async () => { page.click("#a"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("fleet-view-page-refused-page"), "A's refused re-press is shown first").not.toBeNull();
+    if (stage === "sending") {
+      await act(async () => { finish({ messageId: "t-a" }); });
+      const listed = structuredClone(views);
+      listed.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "page", text: "Button A", sentAt: SENT_AT, state: "delivered", route: "typed", typedState: "delivered", messageId: "t-a", revision: 7 } as Delivery];
+      update(listed);
+    } else {
+      await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: /I checked, clear this/i })); });
+    }
     await waitFor(() => expect(screen.queryByTestId("fleet-view-page-refused-page"), "the refusal described A's earlier state and goes with it").toBeNull());
+    await act(async () => { page.click("#a"); });
+    expect(runtime.sendFleetControl, "once A is settled, its button sends again").toHaveBeenCalledTimes(3);
+    expect(runtime.sendFleetControl.mock.calls[2][0].text).toBe("Button A");
+  });
+
+  /// Scenario: a page's two buttons carry ids too long for the frame to post as their keys, so the frame keys each by a digest of its id. Click A, and while A is still sending click A again and then B: A sends nothing twice, and the dock says A's first press is still waiting for the deck's answer, while B, a button of its own, sends.
+  it("desktop/fleet-view/041: a button whose id is too long to be its key is guarded on its own", async () => {
+    const long = (name: string) => name.repeat(201);
+    const views = htmlPageViews();
+    views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: `<button id="${long("a")}" data-fleet-prompt="Button A">A</button><button id="${long("b")}" data-fleet-prompt="Button B">B</button>` }]);
+    const { runtime } = draw(views);
+    const page = livePage(dispatcher().querySelector("iframe")!);
+    let finish!: (value: { messageId: string }) => void;
+    runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    try {
+      await act(async () => { page.click(`#${long("a")}`); });
+      await act(async () => { page.click(`#${long("a")}`); });
+      expect(runtime.sendFleetControl, "A's own press holds A").toHaveBeenCalledTimes(1);
+      const refusal = within(dispatcher().querySelector(".fleet-dock")! as HTMLElement).queryByRole("alert");
+      expect(refusal, "the refusal must appear in the dock").not.toBeNull();
+      expect(refusal).toHaveTextContent(/nothing was sent.*still waiting/i);
+      await act(async () => { page.click(`#${long("b")}`); });
+      expect(runtime.sendFleetControl, "B is a button of its own").toHaveBeenCalledTimes(2);
+      expect(runtime.sendFleetControl.mock.calls[1][0].text).toBe("Button B");
+    } finally {
+      await act(async () => { finish({ messageId: "t-a" }); });
+    }
   });
 
   /// Scenario: press the page's declared prompt through the injected iframe bridge while the deck's answer is pending. The frame immediately shows Sending and the exact text, then the real waiting reason or delivered receipt; a lost answer offers Check again, and an unknown press offers an explicit new press or dismissal without automatically sending twice.

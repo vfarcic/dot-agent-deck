@@ -45,7 +45,7 @@ export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
  * it types (`UPDATED_VIEW_LINE` in `src/fleet_view_store.rs`, which a test
  * reads), shown to the user under the view so nothing typed is hidden.
  */
-export const FLEET_UPDATED_VIEW_LINE = "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+export const FLEET_UPDATED_VIEW_LINE = "Answer in your fleet view: acknowledge this at once in the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), then report progress there; answer a message with dot-agent-deck fleet send --reply <text> as well.";
 
 /**
  * How the press reached its agent, as a phrase; `undefined` for a press made

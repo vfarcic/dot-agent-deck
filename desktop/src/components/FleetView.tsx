@@ -4,11 +4,12 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 
 import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
-import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
+import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTheme, fleetPageTooLarge, type FleetPageButtonAt } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
+import { newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
+import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus, typedWaitWords } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -55,7 +56,19 @@ export interface FleetDeckControls {
    * fills the button's text with them and sends only when that is `text`.
    * Answers why not, or `undefined`.
    */
-  press: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues) => Promise<string | undefined>;
+  /** `ownButton`: a page press the page keeps by its button and guards itself, so no press of another button of the page holds it (PRD #2737). */
+  press: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, requestId?: string, ownButton?: boolean) => Promise<string | undefined>;
+  /**
+   * PRD #2737 — where a press is in the deck's answer by its own request id:
+   * awaiting it (`sending`), or its answer was lost (`uncertain`). `undefined`
+   * once neither: answered, refused, or its warning cleared.
+   */
+  pressPhaseFor?: (dispatcher: FleetDispatcher, requestId: string) => "sending" | "uncertain" | undefined;
+  /** PRD #2737 — open a deck target a dispatcher's page names (`agent:<agent id>`, `pr:<number>`, `issue:<number>`), from the deck's own checked fact for it: the agent's pane, or the issue or pull request in the app's browser. Answers why not, or `undefined`. */
+  openTarget?: (dispatcher: FleetDispatcher, target: string) => string | undefined;
+  /** PRD #2737 — each button of a dispatcher's page and its latest press, as the frame last kept them: they outlive the overview, so a press that may still reach the dispatcher keeps its mark and its button sends nothing twice. */
+  pageButtonsFor?: (dispatcher: FleetDispatcher, componentId: string) => ReadonlyMap<string, FleetPageButtonPress> | undefined;
+  keepPageButtons?: (dispatcher: FleetDispatcher, componentId: string, buttons: ReadonlyMap<string, FleetPageButtonPress>) => void;
   /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. */
   noticeFor?: (dispatcherPaneId: string) => string | undefined;
   dismissNotice?: (dispatcherPaneId: string) => void;
@@ -65,7 +78,7 @@ export interface FleetDeckControls {
    * whatever it answers (issue #2620, review D1). Answers why not, or
    * `undefined`.
    */
-  sendAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => Promise<string | undefined>;
+  sendAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string, requestId?: string) => Promise<string | undefined>;
   /**
    * Issue #2620 (review D1) — Press again, after the deck could not account
    * for the control's unconfirmed press: exactly the text and values that
@@ -73,7 +86,7 @@ export interface FleetDeckControls {
    * may get twice. The user's deliberate choice. Answers why not, or
    * `undefined`.
    */
-  pressAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => Promise<string | undefined>;
+  pressAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string, requestId?: string) => Promise<string | undefined>;
   /** Issue #2620 — the presses and messages last seen waiting before this deck's daemon restarted, which the new daemon does not list: unconfirmed, since each may or may not have been typed (review D6). */
   restartLost?: () => readonly FleetLostPress[];
   /** Issue #2620 — the user checked one of {@link restartLost}: it goes. Sends nothing. */
@@ -100,8 +113,11 @@ export interface FleetDeckControls {
    * clear this"): nothing is sent and the warning goes. The button can be
    * pressed afresh unless a press of it was confirmed sent, which keeps it
    * pressed until the dispatcher's next view. Answers why not, or `undefined`.
+   * PRD #2737 — with `requestId`, only that press: a page's buttons are
+   * independent, so each of its unconfirmed presses is cleared on its own.
+   * So do Check again and Press again with `requestId`.
    */
-  dismissUncertain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
+  dismissUncertain?: (dispatcher: FleetDispatcher, sourceComponentId: string, requestId?: string) => string | undefined;
   /**
    * Issue #2620 — Cancel a press the deck has not typed yet (its delivery's
    * typed state is `waiting`): nothing of it is sent. Answers why not, or
@@ -256,6 +272,16 @@ export interface FleetPressState {
   /** Issue #2620 — that press went the typed way: Check again settles it, and it offers no "I checked, clear this" while the deck can answer for it. */
   typed?: boolean;
   /** Issue #2620 (review D1) — Check again asked the deck, and it could not say whether that press was sent. */
+  forgotten?: FleetForgotten;
+  /** PRD #2737 — every unconfirmed press of the control, oldest first: a page answers for each on its own. */
+  uncertainPresses?: readonly FleetUncertainPress[];
+}
+
+/** PRD #2737 — one unconfirmed press: its request id, exactly its text, and what the deck could say of it. */
+export interface FleetUncertainPress {
+  requestId: string;
+  text: string;
+  typed?: boolean;
   forgotten?: FleetForgotten;
 }
 
@@ -972,16 +998,24 @@ interface DrawContext {
   setPageRefused?: (componentId: string, why: string | undefined) => void;
   /** PRD #2737 — each page's frame and the preview drawn for it, by the page's component id, so the preview is placed beside the button it describes and the page's keys can scroll it. */
   pageElements?: FleetPageElements;
+  /** PRD #2737 — a page button marked for review the user pressed, by the page's component id: the deck's confirm step, drawn in the dock. */
+  pageReview?: ReadonlyMap<string, FleetPageReview>;
+  setPageReview?: (componentId: string, review: FleetPageReview | undefined) => void;
 }
 
 /** A dispatcher's page frames and their previews, by the page's component id. */
 interface FleetPageElements {
   frames: Map<string, HTMLIFrameElement>;
   previews: Map<string, HTMLElement>;
+  /** PRD #2737 — Press again on one of a page's unconfirmed presses, by its request id, through the page, so the new press is kept on its button: `false` when the page holds no such press. */
+  pressAgain?: Map<string, (requestId: string) => boolean>;
+  /** PRD #2737 (PR #2918 review) — the dock cleared one of a page's unconfirmed presses (`cleared`), or Check again asked the deck about it (`checked`, with its answer): the page lets go of it, or keeps what the deck answered on its button. */
+  pressSettled?: Map<string, (requestId: string, how: "cleared" | "checked", why?: string) => void>;
 }
 
 /** PRD #2737 — a page button under the pointer or focus: the exact prompt it sends, or the address it opens. */
-type FleetPageHovered = ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt };
+/* `preview` names the preview the page asked for (PR #2759 review, deferred to PRD #2737): the frame's word about whether it scrolls names it back. */
+type FleetPageHovered = ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number };
 
 /** The latest delivery of the text a control sent. */
 function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId: string): FleetDelivery | undefined {
@@ -1146,13 +1180,22 @@ function PromptReceipts({ node, ctx }: { node: Component; ctx: DrawContext }) {
  * checked, clear this" as the press's state allows. None of them sends the
  * text again except Press again, the user's deliberate new press.
  */
-function UncertainPress({ id, state, again, ctx }: { id: string; state: FleetPressState; again: string | undefined; ctx: DrawContext }) {
-  const sendAgain = ctx.controls.sendAgain;
-  const pressAgain = ctx.controls.pressAgain;
-  const dismiss = ctx.controls.dismissUncertain;
+function UncertainPress({ id, state, again, ctx, requestId }: { id: string; state: FleetPressState; again: string | undefined; ctx: DrawContext; requestId?: string }) {
+  const settled = requestId === undefined ? undefined : ctx.pageElements?.pressSettled?.get(id);
+  const sendAgain = ctx.controls.sendAgain === undefined ? undefined : (dispatcher: FleetDispatcher, control: string) => ctx.controls.sendAgain!(dispatcher, control, requestId).then((why) => {
+    settled?.(requestId!, "checked", why);
+    return why;
+  });
+  const viaPage = requestId === undefined ? undefined : ctx.pageElements?.pressAgain?.get(id);
+  const pressAgain = ctx.controls.pressAgain === undefined ? undefined : (dispatcher: FleetDispatcher, control: string) => (viaPage?.(requestId!) === true ? Promise.resolve(undefined) : ctx.controls.pressAgain!(dispatcher, control, requestId));
+  const dismiss = ctx.controls.dismissUncertain === undefined ? undefined : (dispatcher: FleetDispatcher, control: string) => {
+    const why = ctx.controls.dismissUncertain!(dispatcher, control, requestId);
+    if (why === undefined) settled?.(requestId!, "cleared");
+    return why;
+  };
   const forgotten = state.forgotten;
   return (
-    <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(id)}`} data-forgotten={forgotten}>
+    <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(id)}`} data-request-id={requestId} data-forgotten={forgotten}>
       <span>{forgotten !== undefined ? fleetForgottenWords(forgotten, "press") : state.typed === true ? FLEET_CONTROL_UNCERTAIN_TYPED : FLEET_CONTROL_UNCERTAIN}</span>
       {forgotten === undefined && sendAgain !== undefined && again !== undefined && (
         <button
@@ -1208,28 +1251,353 @@ function useFleetPageTheme() {
   return useMemo(() => fleetPageTheme(), [dark]);
 }
 
+/** PRD #2737 — a press of one button of a dispatcher's page: the button (its key in the page), the request, exactly its text, its decision, the view it was pressed in, and what the deck has answered so far. */
+export interface FleetPageButtonPress {
+  key: string;
+  requestId: string;
+  text: string;
+  decision?: string;
+  /** The view (`viewId` and revision) the press was made in: a decision holds only within it. */
+  view: string;
+  answer: "sending" | "sent" | "uncertain" | "refused";
+  /** When the deck answered that it took the press (`answer` `sent`), in milliseconds since the epoch. */
+  sentAt?: number;
+  /** Whether a listing of the deck has shown the press. */
+  listed?: true;
+  /** The settled stage (delivered or not sent) a listing last showed, kept once the deck's ledger drops the press. */
+  settled?: PageStage;
+}
+type PagePress = FleetPageButtonPress;
+
+/** PRD #2737 — where a page press is, as the frame writes it on the button pressed. */
+export type FleetPageStage = "sending" | "waiting" | "delivered" | "not-sent" | "not-confirmed";
+
+interface PageStage {
+  stage: FleetPageStage;
+  words: string;
+  /** A press the deck took but no longer lists, so nothing can say where it is: the user clears it under the page. */
+  forgotten?: true;
+}
+
+/**
+ * How much later than a press the deck said it took a listing must arrive, still without it, before the frame stops
+ * reading the press as on its way: the deck lists a press as it takes it, so a listing that much later and still missing
+ * it means the deck's ledger dropped it (it keeps the latest only), or a daemon that has since restarted took it. A
+ * listing asked for before the deck took the press may arrive after its answer, so any later listing is not enough. No
+ * listing, or only an older one, says nothing, however long ago the press was.
+ */
+export const FLEET_PAGE_UNLISTED_MS = 60_000;
+
+/** The settled stages: a listing that showed one is remembered once the deck's ledger drops the press. */
+const SETTLED_STAGES = new Set<FleetPageStage>(["delivered", "not-sent"]);
+/** The stages in which a press may still reach the dispatcher: pressing its button again sends nothing. */
+const UNSETTLED_STAGES = new Set<FleetPageStage>(["sending", "waiting", "not-confirmed"]);
+/** The stages in which a press holds the other buttons of its decision: on its way, or taken. */
+const HOLDING_STAGES = new Set<FleetPageStage>(["sending", "waiting", "delivered", "not-confirmed"]);
+
+/** The first sentence of a stage's words, without its full stop: what fits on a button. */
+function firstSentence(words: string): string {
+  const end = words.indexOf(". ");
+  return (end < 0 ? words : words.slice(0, end)).replace(/\.$/, "");
+}
+
+/**
+ * PRD #2737 — the stage of a page press, `listingAt` being when the listing
+ * shown arrived (`undefined` when not known): Sending until the deck lists
+ * it, then its typed state as the deck lists it (waiting and why, delivered,
+ * not sent, not confirmed), Not sent when the deck refused it, and Not
+ * confirmed while its answer is lost. Once the deck no longer lists it, a
+ * settled stage it last showed (delivered, not sent) stays; a press that was
+ * on its way, or that the deck took and a listing arriving
+ * {@link FLEET_PAGE_UNLISTED_MS} after still lacks, reads Not confirmed and
+ * forgotten, which the user clears under the page. `undefined` once nothing
+ * says anything about it (its Not confirmed warning was cleared).
+ */
+function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase: "sending" | "uncertain" | undefined, listingAt: number | undefined): PageStage | undefined {
+  if (press.answer === "refused") return { stage: "not-sent", words: "Not sent" };
+  if (listed !== undefined) {
+    switch (listed.typedState) {
+      case "waiting": return { stage: "waiting", words: firstSentence(typedWaitWords(listed.waitReason, "the dispatcher")) };
+      case "typing": return { stage: "sending", words: "Sending…" };
+      case "delivered": return { stage: "delivered", words: "Delivered" };
+      case "failed": return { stage: "not-sent", words: "Not sent" };
+      case "cancelled": return { stage: "not-sent", words: "Not sent: cancelled" };
+      case "unconfirmed": return { stage: "not-confirmed", words: "Not confirmed" };
+      default: break;
+    }
+    if (listed.state === "delivered") return { stage: "delivered", words: "Delivered" };
+    if (listed.state === "not_delivered") return { stage: "not-sent", words: "Not sent" };
+    if (listed.state === "uncertain") return { stage: "not-confirmed", words: "Not confirmed" };
+    if (listed.state === "queued") return { stage: "waiting", words: "Waiting in the dispatcher's inbox" };
+    /* A state this build does not know, from a newer deck: the press is listed, so it is neither dropped nor settled. It reads as on its way, in the deck's own words where it has some, and its button sends nothing twice. */
+    return { stage: "sending", words: firstSentence(typedStatus(listed, "the dispatcher")?.text ?? "") || "Sending…" };
+  }
+  if (phase === "uncertain") return { stage: "not-confirmed", words: "Not confirmed" };
+  if (phase === "sending" || press.answer === "sending") return { stage: "sending", words: "Sending…" };
+  if (press.settled !== undefined) return press.settled;
+  /* Its answer was lost and nothing has settled it since: the deck no longer counts it in the view shown (a new revision), so the user clears it under the page. */
+  if (press.answer === "uncertain") return { stage: "not-confirmed", words: "Not confirmed", forgotten: true };
+  if (press.answer !== "sent") return undefined;
+  /* Listed once and missing now: the listing shown is later than the one that listed it. */
+  if (press.listed === true) return { stage: "not-confirmed", words: "Not confirmed", forgotten: true };
+  if (press.sentAt === undefined || listingAt === undefined || listingAt - press.sentAt < FLEET_PAGE_UNLISTED_MS) return { stage: "sending", words: "Sending…" };
+  return { stage: "not-confirmed", words: "Not confirmed", forgotten: true };
+}
+
+/** PRD #2737 — the key a button with no id shares with every id-less button sending the same text: its digest, without its place. */
+function pageTextKey(key: string): string | undefined {
+  return key.startsWith("~") ? key.slice(0, key.lastIndexOf(".") + 1) : undefined;
+}
+
+/** What a press of a page button says when the deck no longer lists that button's earlier press: nothing can say whether it reached the dispatcher. */
+function fleetPageForgotten(text: string): string {
+  const shown = displayText(text, DISPLAY_LIMITS.name);
+  return `Nothing was sent: the deck no longer lists your first press of “${shown}”, so it cannot say whether it reached the dispatcher. Once you have checked, “I checked, clear this” under the page lets you press it again.`;
+}
+
+/** What a press of a page button says when the deck's answer to that button's earlier press was lost and no longer has a Check again: it may have reached the dispatcher. */
+function fleetPageLost(text: string): string {
+  const shown = displayText(text, DISPLAY_LIMITS.name);
+  return `Nothing was sent: the deck's answer to your first press of “${shown}” was lost, so it may have reached the dispatcher. Once you have checked, “I checked, clear this” under the page lets you press it again.`;
+}
+
+/** What a press of a page button says when an earlier press of that same button may still reach the dispatcher: nothing is sent twice (issue #2876). */
+function fleetPageStillWaiting(text: string, stage: FleetPageStage): string {
+  const shown = displayText(text, DISPLAY_LIMITS.name);
+  if (stage === "not-confirmed") return fleetPressUncertain(text);
+  if (stage === "sending") return `Nothing was sent: your first press of “${shown}” is still waiting for the deck's answer.`;
+  return `Nothing was sent: your first press of “${shown}” is still waiting to reach the dispatcher. Cancel it under the page if you no longer want it.`;
+}
+
+/** What Send in a page's confirm step says when the page shown now no longer has a button that sends that text. */
+function fleetPageNoLongerDeclared(text: string): string {
+  const shown = displayText(text, DISPLAY_LIMITS.name);
+  return `Nothing was sent: the page changed, and no button on it sends “${shown}” any more.`;
+}
+
+/** What a press of a page button says while another button of its decision holds it. */
+function fleetPageDecisionHeld(text: string, stage: FleetPageStage): string {
+  const shown = displayText(text, DISPLAY_LIMITS.name);
+  return stage === "delivered"
+    ? fleetDecisionTaken(text)
+    : `Nothing was sent: another choice of this decision (“${shown}”) is still on its way to the dispatcher. Its buttons work again if that press turns out not sent or is cancelled.`;
+}
+
+/** A deck target of a page, resolved from the deck's own checked fact: what it opens and what its badge says. */
+export type FleetPageTargetFact =
+  | { kind: "agent"; agentId: string; label: string; status: string }
+  | { kind: "pull_request" | "issue"; url: string; number: number; label: string; result: Record<string, unknown>; stale: boolean };
+
+/**
+ * PRD #2737 — what a page's `data-fleet-open` or `data-fleet-ref` target
+ * (`agent:<agent id>`, `pr:<number>`, `issue:<number>`) names, from the fact
+ * the deck checked for exactly that target (`checkedRefs`, keyed by the
+ * target as the page wrote it), or why it names nothing: never anything the
+ * page itself says. `undefined` when `target` is not a deck target.
+ */
+export function fleetPageTargetOf(dispatcher: FleetDispatcher, target: string): FleetPageTargetFact | string | undefined {
+  const parsed = fleetPageTarget(target);
+  if (parsed === undefined) return undefined;
+  /* As the deck keys its facts (PR #2918 review): the target without ASCII whitespace at either end. */
+  const key = fleetPageTargetKey(target);
+  const fact = own(dispatcher.checkedRefs as Readonly<Record<string, Record<string, unknown> | undefined>>, key);
+  const named = displayText(key, DISPLAY_LIMITS.name);
+  /* The deck checks a target only when its whole key passes its id rule, so no other is opened: a space inside it, or a key over 64 characters, is refused here as there. */
+  if (!fleetPageTargetKeyValid(key)) return `Nothing was opened: “${named}” is not a target the deck reads (at most 64 letters, digits, “-”, “_”, “.” and “:”, with no space).`;
+  if (parsed.kind === "agent") {
+    if (parsed.value === "") return "Nothing was opened: the page names an agent with no id.";
+    const agentId = fact && typeof fact === "object" ? factField(fact, "agentId", "agent_id") : "";
+    if (agentId === "" || str(fact?.status) === "not_found") return `Nothing was opened: the deck has not found the agent “${named}” names.`;
+    /* The fact answers for this target only when its agent is the one the target names, matched as the deck matches it: by agent id, by name, by pane id, then by name in any case. */
+    const agentName = str(fact?.agent);
+    const wanted = parsed.value.trim();
+    /* The fact's `agent` is the target's own value or the agent's display name: either matches here. */
+    const ascii = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    const matches = wanted === agentId || wanted === agentName || wanted === factField(fact!, "paneId", "pane_id") || (agentName !== "" && ascii(wanted) === ascii(agentName));
+    if (!matches) return `Nothing was opened: the deck has not found the agent “${named}” names.`;
+    return { kind: "agent", agentId, label: str(fact?.agent) || agentId, status: str(fact?.status) };
+  }
+  const word = parsed.kind === "pr" ? "pull request" : "issue";
+  if (!/^[1-9]\d{0,9}$/.test(parsed.value)) return `Nothing was opened: “${named}” does not name a ${word} number.`;
+  const number = Number(parsed.value);
+  const kind = parsed.kind === "pr" ? "pull_request" : "issue";
+  if (!fact || typeof fact !== "object" || str(fact.kind) !== kind || fact.number !== number) return `Nothing was opened: the deck has not checked ${word} #${number}.`;
+  const ref = asCardRef(key, fact);
+  const result = ref.result as Record<string, unknown>;
+  if (!openableReference(ref) || ref.url === undefined) return `Nothing was opened: the deck could not check ${word} #${number}.`;
+  return { kind, url: ref.url, number, label: str(result.title) || `${word} #${number}`, result, stale: str(result.status) === "stale" || result.stale === true };
+}
+
+/** The tone of an agent's status, for its badge. */
+function agentTone(status: string): string {
+  const word = cardStatusClass(status);
+  return word.includes("working") ? "info" : word.includes("needs") || word.includes("waiting") ? "attention" : word.includes("error") || word.includes("failed") ? "danger" : "muted";
+}
+
+/** PRD #2737 — the deck's badge for each deck target its checked facts name: the text the frame fills a `data-fleet-ref` with, its tone and its hover title. */
+function fleetPageBadges(dispatcher: FleetDispatcher): Record<string, { text: string; tone: string; title: string }> {
+  const badges: Record<string, { text: string; tone: string; title: string }> = {};
+  for (const target of Object.keys(dispatcher.checkedRefs ?? {})) {
+    const fact = fleetPageTargetOf(dispatcher, target);
+    if (fact === undefined || typeof fact === "string") continue;
+    if (fact.kind === "agent") {
+      const status = cardStatusLabel(fact.status);
+      const name = displayText(fact.label, DISPLAY_LIMITS.name);
+      badges[target] = { text: `${name} · ${status}`, tone: agentTone(fact.status), title: `Agent ${name}: ${status}, as the deck reports it` };
+      continue;
+    }
+    const state = str(fact.result.state);
+    const verdict = fact.kind === "pull_request" ? own(VERDICT_WORDS, str(fact.result.verdict)) : undefined;
+    const parts = [`#${fact.number}`, ...(state !== "" ? [state] : []), ...(verdict !== undefined && verdict.text !== state ? [verdict.text] : []), ...(fact.stale ? ["may be out of date"] : [])];
+    const tone = verdict?.tone ?? (state === "open" ? "info" : "muted");
+    badges[target] = { text: parts.join(" · "), tone, title: `${fact.kind === "issue" ? "Issue" : "Pull request"} #${fact.number}: ${displayText(fact.label, DISPLAY_LIMITS.message)}, as the deck checked it` };
+  }
+  return badges;
+}
+
+/** PRD #2737 — the deck's own confirm step for a page button marked `data-fleet-review`: the exact text, and Send or Cancel. */
+interface FleetPageReview {
+  text: string;
+  send: () => void;
+}
+
 /**
  * PRD #2737 — a page the dispatcher designed (`HtmlPage`), drawn in a
  * sandboxed frame whose own content security policy lets the deck's bridge
  * run and no script of the agent's, and loads nothing from the network or
  * the app (`lib/fleetPage.ts`). The frame is as tall as its page says it is.
- * A press of a page's prompt button sends exactly its declared text to this
- * dispatcher, through the same press as a PromptButton's; a link button opens
- * its web page in the user's browser. The progress of a press, and a press
- * refused before anything was sent, are the frame's, in the dock under the
- * view ({@link PageProgress}); a link that did not open says why here. A page
- * over the catalog's size is not parsed at all: the frame says so instead.
+ *
+ * The frame stays for the dispatcher's later pages: each is posted to the
+ * page's bridge, which merges it in by section id, so what the user opened,
+ * typed, selected or focused in a part that did not change stays. A press of
+ * a page's prompt button sends exactly its declared text to this dispatcher,
+ * through the same press as a PromptButton's, and the frame writes where the
+ * press is on that button itself; pressing a button whose press may still
+ * reach the dispatcher sends nothing, a button of a decision (`data-fleet-
+ * decision`) holds the others while its press is on its way or taken, and a
+ * button marked `data-fleet-review` sends only once the user confirms its
+ * text in the deck's own step under the page. A link button opens its web
+ * page in the user's browser, or a deck target (`agent:`, `pr:`, `issue:`)
+ * in the app; `data-fleet-ref` elements are filled with the deck's badge for
+ * their target. The full record of each press is the frame's, in the dock
+ * under the view ({@link PageProgress}); a link that did not open says why
+ * here. A page over the catalog's size is not parsed at all: the frame says
+ * so instead.
  */
 function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const theme = useFleetPageTheme();
   const html = typeof node.html === "string" ? node.html : "";
   const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
-  const srcdoc = useMemo(() => (tooLarge ? "" : fleetPageSrcdoc(html, node.id, theme)), [html, node.id, theme, tooLarge]);
+  /* The page the frame's document was loaded with: it is loaded again only for a new theme, or once a page over the size limit is followed by one within it. Every other page is merged into it. */
+  const [base, setBase] = useState(() => ({ html, theme }));
+  if (base.theme !== theme || (base.html !== html && fleetPageTooLarge(base.html))) setBase({ html, theme });
+  const srcdoc = useMemo(() => (tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme)), [base, node.id, tooLarge]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const latest = useRef(ctx);
   latest.current = ctx;
+  const view = ctx.dispatcher.view;
+  const viewKey = view ? `${view.viewId}\u0000${view.revision}` : "";
+  /*
+   * Each button's latest press, by its key in the page. They are kept beside the deck's presses, which outlive this
+   * frame, and read from there: an answer that arrives after the user left Fleet is written there too (PR #2918 review),
+   * so a frame drawn again shows it rather than a press still sending.
+   */
+  const keptPresses = (now: DrawContext) => now.controls.pageButtonsFor?.(now.dispatcher, node.id);
+  const [localPresses, setLocalPresses] = useState<ReadonlyMap<string, PagePress>>(() => keptPresses(ctx) ?? new Map());
+  const presses = keptPresses(ctx) ?? localPresses;
+  const pressesNow = useRef(presses);
+  pressesNow.current = presses;
+  /* Each change is read at once by the next press, before React draws it: a second click that arrives first still finds the first press on its button. */
+  const replacePresses = (next: ReadonlyMap<string, PagePress>) => {
+    if (next === pressesNow.current) return;
+    pressesNow.current = next;
+    latest.current.controls.keepPageButtons?.(latest.current.dispatcher, node.id, next);
+    setLocalPresses(next);
+  };
+  const changePress = (key: string, change: (press: PagePress | undefined) => PagePress | undefined) => {
+    const base = keptPresses(latest.current) ?? pressesNow.current;
+    pressesNow.current = base;
+    replacePresses(keyedSet(base, key, change(base.get(key))));
+  };
+  /* When the listing shown arrived, as this frame saw it come: each listing brings its own deliveries. One already shown when the frame was drawn arrived at a time it cannot know. */
+  const listing = useRef<{ deliveries: readonly FleetDelivery[]; at: number | undefined }>({ deliveries: ctx.dispatcher.deliveries, at: undefined });
+  if (listing.current.deliveries !== ctx.dispatcher.deliveries) listing.current = { deliveries: ctx.dispatcher.deliveries, at: Date.now() };
+  const stageOf = (press: PagePress, now: DrawContext): PageStage | undefined => {
+    const listed = now.dispatcher.deliveries.find((delivery) => delivery.requestId === press.requestId);
+    return pageStageOf(press, listed, now.controls.pressPhaseFor?.(now.dispatcher, press.requestId), listing.current.deliveries === now.dispatcher.deliveries ? listing.current.at : undefined);
+  };
+  const stages = new Map<string, PageStage>();
+  for (const [key, press] of presses) {
+    const stage = stageOf(press, ctx);
+    if (stage !== undefined) stages.set(key, stage);
+  }
+  /* What a listing shows of each press is kept on the press: that the deck listed it, and a settled stage, which stays once the deck's ledger drops it. An unsettled stage is not kept: a press the deck stops listing while on its way reads Not confirmed. */
+  useEffect(() => {
+    const current = pressesNow.current;
+    let next: Map<string, PagePress> | undefined;
+    for (const [key, press] of current) {
+      const listed = ctx.dispatcher.deliveries.find((delivery) => delivery.requestId === press.requestId);
+      if (listed === undefined) continue;
+      const stage = pageStageOf({ ...press, settled: undefined }, listed, undefined, undefined);
+      const settled = stage !== undefined && SETTLED_STAGES.has(stage.stage) ? { stage: stage.stage, words: stage.words } : undefined;
+      if (press.listed === true && press.settled?.stage === settled?.stage && press.settled?.words === settled?.words) continue;
+      next ??= new Map(current);
+      const { settled: _old, ...rest } = press;
+      next.set(key, { ...rest, listed: true, ...(settled !== undefined ? { settled } : {}) });
+    }
+    if (next !== undefined) replacePresses(next);
+  }, [ctx.dispatcher.deliveries]);
+  /* A new view lets go of what its presses held: a settled press's mark goes, and only a press that may still reach the dispatcher keeps its own. */
+  const shownView = useRef(viewKey);
+  useEffect(() => {
+    if (shownView.current === viewKey) return;
+    shownView.current = viewKey;
+    replacePresses(new Map([...pressesNow.current].filter(([, press]) => {
+      const stage = stageOf(press, latest.current);
+      return stage !== undefined && UNSETTLED_STAGES.has(stage.stage);
+    })));
+    /* As a page replaced by a new one did: the dock never describes a button, a refusal or a confirm step of the page before. */
+    latest.current.setPageHover?.(node.id, undefined);
+    latest.current.setPageRefused?.(node.id, undefined);
+    latest.current.setPageReview?.(node.id, undefined);
+  }, [viewKey, node.id]);
+  /* The deck's marks on the page: each pressed button's stage, the decisions its presses hold, and the badges. */
+  const holds = [...presses.values()].flatMap((press) => {
+    const stage = stages.get(press.key);
+    return press.decision !== undefined && press.view === viewKey && stage !== undefined && HOLDING_STAGES.has(stage.stage) ? [{ decision: press.decision, except: press.key }] : [];
+  });
+  const marks = JSON.stringify({
+    stages: [...stages].map(([key, stage]) => ({ key, stage: stage.stage, words: stage.words })),
+    holds,
+    refs: fleetPageBadges(ctx.dispatcher),
+  });
+  const marksNow = useRef(marks);
+  marksNow.current = marks;
+  /* What the frame's document holds now: the page it was loaded with until its bridge says it runs, then each page posted to it. */
+  const pageHolds = useRef<string | undefined>(undefined);
+  const htmlNow = useRef(html);
+  htmlNow.current = html;
+  const themeNow = useRef(theme);
+  themeNow.current = theme;
+  const postPage = () => {
+    const target = frame.current?.contentWindow;
+    if (!target || pageHolds.current === undefined || pageHolds.current === htmlNow.current || fleetPageTooLarge(htmlNow.current)) return;
+    pageHolds.current = htmlNow.current;
+    target.postMessage(fleetPageUpdate(htmlNow.current, node.id, themeNow.current), "*");
+  };
+  const postMarks = () => {
+    const target = frame.current?.contentWindow;
+    if (!target || pageHolds.current === undefined) return;
+    target.postMessage({ type: FLEET_PAGE_MARKS, componentId: node.id, ...JSON.parse(marksNow.current) as Record<string, unknown> }, "*");
+  };
+  /* A new document starts from the page it was loaded with, and is told nothing until its bridge says it runs. */
+  useLayoutEffect(() => { pageHolds.current = undefined; }, [srcdoc]);
+  useEffect(() => {
+    postPage();
+    postMarks();
+  }, [html, marks]);
   /* A refusal of an early press ("still waiting for the deck's answer", "was not confirmed") describes the earlier press's state: once that press stops sending or stops being uncertain, the refusal is stale and goes. */
   const pressState = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   const sending = pressState?.sending === true;
@@ -1239,6 +1607,95 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     if ((was.current.sending && !sending) || (was.current.uncertain && !uncertain)) latest.current.setPageRefused?.(node.id, undefined);
     was.current = { sending, uncertain };
   }, [sending, uncertain, node.id]);
+  /*
+   * A press of one of the page's buttons, `key` in the page: nothing goes
+   * while that button's earlier press may still reach the dispatcher (issue
+   * #2876), while another button of its decision holds it, or, for a button
+   * marked for review, until the user confirms its text.
+   */
+  const pagePress = (key: string | undefined, text: string, decision: string | undefined, review: boolean) => {
+    const now = latest.current;
+    now.setPageRefused?.(node.id, undefined);
+    const refuse = (why: string) => now.setPageRefused?.(node.id, why);
+    if (!text) { refuse(FLEET_PAGE_PRESS_EMPTY); return; }
+    /* The daemon refuses a press longer than a control may send: the frame refuses it first and says why, so the preview and the receipts always show the whole of what went out. */
+    if (codePointPrefix(text, FLEET_LIMITS.sentText).cut) { refuse(FLEET_PAGE_TOO_LONG); return; }
+    const mine = key !== undefined ? pressesNow.current.get(key) : undefined;
+    const mineStage = mine !== undefined ? stageOf(mine, now) : undefined;
+    if (mine !== undefined && mineStage?.forgotten === true) { refuse((mine.answer === "uncertain" ? fleetPageLost : fleetPageForgotten)(mine.text)); return; }
+    if (mine !== undefined && mineStage !== undefined && UNSETTLED_STAGES.has(mineStage.stage)) { refuse(fleetPageStillWaiting(mine.text, mineStage.stage)); return; }
+    /* A button with no id is found by its text and its place among those sending the same, and a new page can move that place: while a press of that text may still reach the dispatcher, no such button sends it again. */
+    const sameText = key !== undefined ? pageTextKey(key) : undefined;
+    if (sameText !== undefined) {
+      for (const other of pressesNow.current.values()) {
+        if (other.key === key || pageTextKey(other.key) !== sameText) continue;
+        const stage = stageOf(other, now);
+        if (stage?.forgotten === true) { refuse((other.answer === "uncertain" ? fleetPageLost : fleetPageForgotten)(other.text)); return; }
+        if (stage !== undefined && UNSETTLED_STAGES.has(stage.stage)) { refuse(fleetPageStillWaiting(other.text, stage.stage)); return; }
+      }
+    }
+    const currentView = now.dispatcher.view ? `${now.dispatcher.view.viewId}\u0000${now.dispatcher.view.revision}` : "";
+    /* A decision taken holds until the next view: its own button does not repeat it either, as an Item's does not. */
+    if (decision !== undefined && mine !== undefined && mine.decision === decision && mine.view === currentView && mineStage !== undefined && HOLDING_STAGES.has(mineStage.stage)) { refuse(fleetPageDecisionHeld(mine.text, mineStage.stage)); return; }
+    if (decision !== undefined) {
+      for (const other of pressesNow.current.values()) {
+        if (other.key === key || other.decision !== decision || other.view !== currentView) continue;
+        const stage = stageOf(other, now);
+        if (stage !== undefined && HOLDING_STAGES.has(stage.stage)) { refuse(fleetPageDecisionHeld(other.text, stage.stage)); return; }
+      }
+    }
+    if (review) {
+      now.setPageReview?.(node.id, {
+        text,
+        send: () => {
+          latest.current.setPageReview?.(node.id, undefined);
+          /* The page may have changed while the step was open: only a text the page shown now still declares is sent. */
+          if (!fleetPagePrompts(htmlNow.current).includes(text)) { latest.current.setPageRefused?.(node.id, fleetPageNoLongerDeclared(text)); return; }
+          pressNow.current(key, text, decision, false);
+        },
+      });
+      return;
+    }
+    now.setPageReview?.(node.id, undefined);
+    const requestId = newFleetRequestId();
+    if (key !== undefined) changePress(key, () => ({ key, requestId, text, ...(decision !== undefined ? { decision } : {}), view: currentView, answer: "sending" }));
+    const answered = now.controls.press(now.dispatcher, node.id, text, {}, requestId, key !== undefined).then((why) => {
+      const answer: PagePress["answer"] = why === undefined ? "sent" : why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED ? "uncertain" : "refused";
+      if (key !== undefined) changePress(key, (press) => (press?.requestId === requestId ? { ...press, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}) } : press));
+      return why;
+    });
+    reportRefusal(answered, (why) => {
+      /* A send's own answer is already drawn in the dock, as its line or its Not confirmed block; a press refused before it was sent says why here. */
+      const after = latest.current;
+      if (why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED || why === after.controls.lineFor?.(after.dispatcher, node.id)) return;
+      after.setPageRefused?.(node.id, why);
+    });
+  };
+  const pressNow = useRef(pagePress);
+  pressNow.current = pagePress;
+  /* Press again on one of this page's unconfirmed presses: its warning goes, then its button is pressed afresh, so the new press is kept, and guarded, on that button. */
+  const pressAgainNow = useRef<(requestId: string) => boolean>(() => false);
+  /* The dock's word about one of this page's unconfirmed presses: cleared, the press goes; checked, what the deck answered is kept on it, or nothing changes while the deck still cannot say. */
+  const pressSettledNow = useRef<(requestId: string, how: "cleared" | "checked", why?: string) => void>(() => undefined);
+  pressSettledNow.current = (requestId, how, why) => {
+    const now = latest.current;
+    const press = [...(keptPresses(now) ?? pressesNow.current).values()].find((one) => one.requestId === requestId);
+    if (press === undefined) return;
+    if (how === "cleared") { changePress(press.key, (one) => (one?.requestId === requestId ? undefined : one)); return; }
+    if (now.controls.pressPhaseFor?.(now.dispatcher, requestId) !== undefined) return;
+    const answer: PagePress["answer"] = why === undefined ? "sent" : "refused";
+    changePress(press.key, (one) => (one?.requestId === requestId ? { ...one, answer, ...(answer === "sent" ? { sentAt: Date.now() } : {}) } : one));
+  };
+  pressAgainNow.current = (requestId: string): boolean => {
+    const now = latest.current;
+    const press = [...pressesNow.current.values()].find((one) => one.requestId === requestId);
+    if (press === undefined) return false;
+    const why = now.controls.dismissUncertain?.(now.dispatcher, node.id, requestId);
+    if (why !== undefined) { now.setPageRefused?.(node.id, why); return true; }
+    changePress(press.key, () => undefined);
+    pressNow.current(press.key, press.text, press.decision, false);
+    return true;
+  };
   /* Attached as the frame is committed, before its page can post: a page whose bridge runs at once (nothing of its own to wait for) is heard from its first message. */
   useLayoutEffect(() => {
     const listen = (event: MessageEvent) => {
@@ -1248,6 +1705,13 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       const message = fleetPageMessage(event.data);
       if (message === undefined) return;
       const now = latest.current;
+      if (message.kind === "ready") {
+        /* A document that has just run its bridge holds the page it was loaded with: it gets the page shown now, then the deck's marks. */
+        pageHolds.current = base.html;
+        postPage();
+        postMarks();
+        return;
+      }
       if (message.kind === "height") {
         setHeight(fleetPageHeight(message.height));
         return;
@@ -1279,36 +1743,49 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "prompt") {
-        /* A press refused before it was sent (the button's last press still waits for the deck, or was not confirmed, or its prompt is longer than a press may send) says so in the dock; a send's own answer is already drawn there as its line or its Not confirmed block. */
-        now.setPageRefused?.(node.id, undefined);
-        const text = message.text;
-        reportRefusal(
-          /* The daemon refuses a press longer than a control may send: the frame refuses it first and says why, so the preview and the receipts always show the whole of what went out. */
-          !text ? FLEET_PAGE_PRESS_EMPTY : codePointPrefix(text, FLEET_LIMITS.sentText).cut ? FLEET_PAGE_TOO_LONG : now.controls.press(now.dispatcher, node.id, text, {}),
-          (why) => {
-            const after = latest.current;
-            if (why === FLEET_CONTROL_UNCERTAIN || why === FLEET_CONTROL_UNCERTAIN_TYPED || why === after.controls.lineFor?.(after.dispatcher, node.id)) return;
-            after.setPageRefused?.(node.id, why);
-          },
-        );
+        pressNow.current(message.key, message.text, message.decision, message.review === true);
         return;
       }
       setOpenWhy(undefined);
-      reportRefusal(message.url ? now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE) : "Nothing was opened: the page named no address.", setOpenWhy);
+      if (!message.url) {
+        setOpenWhy("Nothing was opened: the page named no address.");
+        return;
+      }
+      /* A deck target opens in the app, from the deck's own fact; anything else is a web address, which only the user's browser opens. */
+      if (fleetPageTarget(message.url) !== undefined) {
+        reportRefusal(now.controls.openTarget?.(now.dispatcher, message.url) ?? FLEET_CANNOT_OPEN_TARGET, setOpenWhy);
+        return;
+      }
+      reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), setOpenWhy);
     };
     window.addEventListener("message", listen);
     const frames = latest.current.pageElements?.frames;
     const drawn = frame.current;
     if (drawn) frames?.set(node.id, drawn);
+    const again = latest.current.pageElements?.pressAgain;
+    const pressAgainHere = (requestId: string) => pressAgainNow.current(requestId);
+    again?.set(node.id, pressAgainHere);
+    const settledMap = latest.current.pageElements?.pressSettled;
+    const settledHere = (requestId: string, how: "cleared" | "checked", why?: string) => pressSettledNow.current(requestId, how, why);
+    settledMap?.set(node.id, settledHere);
+    /* A browser's frame says it loaded after its bridge ran: the page and the marks follow, in case the bridge's own word came first. */
+    const loaded = () => { postPage(); postMarks(); };
+    drawn?.addEventListener("load", loaded);
     return () => {
       window.removeEventListener("message", listen);
+      drawn?.removeEventListener("load", loaded);
       if (drawn && frames?.get(node.id) === drawn) frames?.delete(node.id);
-      /* A page replaced or removed takes its Sends to preview and its refusal with it: the dock never describes a button that is gone. */
+      if (again?.get(node.id) === pressAgainHere) again.delete(node.id);
+      if (settledMap?.get(node.id) === settledHere) settledMap.delete(node.id);
+      /* A page removed takes its Sends to preview, its refusal and its confirm step with it: the dock never describes a button that is gone. */
       latest.current.setPageHover?.(node.id, undefined);
       latest.current.setPageRefused?.(node.id, undefined);
+      latest.current.setPageReview?.(node.id, undefined);
     };
-  }, [node.id]);
+  }, [node.id, srcdoc]);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  /* A press the deck no longer lists, which nothing can place: it holds its button until the user clears it here. */
+  const forgotten = [...presses.values()].filter((press) => stages.get(press.key)?.forgotten === true);
   if (tooLarge) {
     return (
       <div className="fleet-page" data-testid={`fleet-view-page-${domIdentity(node.id)}`}>
@@ -1328,6 +1805,55 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         style={height !== undefined ? { height: `${height}px` } : undefined}
       />
       {openWhy !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-open-${domIdentity(node.id)}`}>{displayText(openWhy, DISPLAY_LIMITS.message)}</div>}
+      {forgotten.length > 0 && (
+        <ul className="fleet-page-forgotten" data-testid={`fleet-view-page-forgotten-${domIdentity(node.id)}`}>
+          {forgotten.map((press) => (
+            <li key={press.key} className="fleet-delivery is-uncertain" role="status">
+              {press.answer === "uncertain"
+                ? <>Not confirmed: the deck's answer to your press of “{displayText(press.text, DISPLAY_LIMITS.name)}” was lost, so nothing can say whether it reached {name}. If it did, {name} answers it in this view.</>
+                : <>Not confirmed: the deck no longer lists your press of “{displayText(press.text, DISPLAY_LIMITS.name)}”, so it cannot say whether it reached {name}. If it did, {name} answers it in this view.</>}{" "}
+              <button type="button" className="button secondary compact fleet-dismiss-uncertain" title="Sends nothing. Use it once you have checked whether the dispatcher got this text: the warning goes and the button works again." onClick={() => changePress(press.key, () => undefined)}>{FLEET_DISMISS_UNCERTAIN}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * PRD #2737 — the deck's own confirm step for a page button marked
+ * `data-fleet-review`, drawn in the dock and never in the page, so no page
+ * can draw one of its own: the exact text the button sends, Send, which sends
+ * it once, and Cancel, which sends nothing. Escape cancels it too.
+ */
+function PageReview({ node, ctx }: { node: Component; ctx: DrawContext }) {
+  const review = ctx.pageReview?.get(node.id);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (review !== undefined) cancel.current?.focus(); }, [review]);
+  if (review === undefined) return null;
+  const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  const shown = clampText(review.text, FLEET_LIMITS.sentText);
+  const close = () => ctx.setPageReview?.(node.id, undefined);
+  return (
+    <div
+      className="fleet-page-review"
+      role="alertdialog"
+      aria-label={`Confirm before sending to ${name}`}
+      data-testid={`fleet-view-page-review-${domIdentity(node.id)}`}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        close();
+      }}
+    >
+      <span className="fleet-page-review-label">The page asks you to check this before it is sent to {name}:</span>
+      <span className="fleet-delivery-text"><ExactText text={shown} /></span>
+      <ExactTextNote text={shown} />
+      <div className="fleet-page-review-actions">
+        <button ref={cancel} type="button" className="button secondary compact" onClick={close}>Cancel</button>
+        <button type="button" className="button primary compact" title={`Sends exactly this text to ${name}`} onClick={() => review.send()}>Send this text</button>
+      </div>
     </div>
   );
 }
@@ -1357,6 +1883,9 @@ const FLEET_COMPOSITION_ENTER_MS = 100;
 /** What a press of a page's button says when its prompt is longer than a press may send, which the daemon refuses too. */
 const FLEET_PAGE_TOO_LONG = `Nothing was sent: this button's prompt is longer than ${FLEET_LIMITS.sentText} characters, more than a press may send. Ask the dispatcher for a shorter one.`;
 const FLEET_PAGE_OPEN_TOO_LONG = `Nothing was opened: the page's link or button names an address longer than ${FLEET_PAGE_MAX_TEXT} characters. Ask the dispatcher for a shorter one.`;
+
+/** What a page's link button with a deck target says when nothing on this screen can open one. */
+const FLEET_CANNOT_OPEN_TARGET = "Nothing was opened: this window cannot open what the page names.";
 
 /** What a page's link button says when nothing on this screen can open a web page. */
 const FLEET_CANNOT_OPEN_PAGE = "This window cannot open a web page in your browser.";
@@ -1390,20 +1919,35 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const dismissOf = (entry: FleetDelivery) => dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined;
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
-  const stage = state?.sending === true && state.sendingText !== undefined
+  /* A press in flight and another button's unconfirmed press are both drawn: the page's buttons are independent, so neither hides the other. */
+  const inFlight = state?.sending === true && state.sendingText !== undefined
     ? (
       <div className="fleet-delivery is-sending" role="status" data-testid={`fleet-view-sending-${domIdentity(node.id)}`}>
         <span className="fleet-delivery-state">Sending to {name}…</span>
         <SentText text={clampText(state.sendingText, FLEET_LIMITS.sentText)} clamp />
       </div>
     )
-    : state?.uncertain === true
+    : null;
+  const settledStage = state?.uncertain === true
     ? (
       <div className="fleet-page-uncertain">
-        <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />
+        {/* One block for each unconfirmed press: the page's buttons are independent, so each is checked, pressed again or cleared on its own. */}
+        {(state.uncertainPresses ?? []).length > 0
+          ? state.uncertainPresses!.map((one) => (
+            <UncertainPress
+              key={one.requestId}
+              id={node.id}
+              requestId={one.requestId}
+              state={{ sending: false, uncertain: true, uncertainText: one.text, ...(one.typed === true ? { typed: true } : {}), ...(one.forgotten !== undefined ? { forgotten: one.forgotten } : {}) }}
+              again={clampText(one.text, FLEET_LIMITS.sentText)}
+              ctx={ctx}
+            />
+          ))
+          : <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />}
       </div>
     )
-    : drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} clamp /> : null;
+    : inFlight === null && drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} clamp /> : null;
+  const stage = inFlight === null && settledStage === null ? null : <>{inFlight}{settledStage}</>;
   if (stage === null && refusal === undefined && early === undefined && kept.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
@@ -1434,6 +1978,8 @@ const FLEET_PREVIEW_OVERLAP = 20;
  * keeps the preview within the dock. A text longer than its room scrolls.
  */
 function placePreview(preview: HTMLElement, dock: HTMLElement, region: HTMLElement | null, frame: HTMLIFrameElement | undefined, at: FleetPageButtonAt | undefined) {
+  /* Uncapping the preview to measure it clamps its scroll to the top: where the user scrolled it is put back, so a receipt that moves the dock never resets it (Qodo on PR #2759, deferred to PRD #2737). */
+  const scrolled = preview.scrollTop;
   preview.style.top = "";
   preview.style.maxHeight = "none";
   const natural = preview.offsetHeight;
@@ -1458,6 +2004,7 @@ function placePreview(preview: HTMLElement, dock: HTMLElement, region: HTMLEleme
   }
   preview.style.top = `${top - dockBox.top}px`;
   preview.style.maxHeight = `${height}px`;
+  preview.scrollTop = scrolled;
 }
 
 /**
@@ -1494,9 +2041,15 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const [more, setMore] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const elements = ctx.pageElements;
+  /* The preview last placed: a new one starts at its top, the same one keeps where the user scrolled it. */
+  const placedFor = useRef<FleetPageHovered | undefined>(undefined);
   useLayoutEffect(() => {
     const preview = box.current;
     if (!preview) return;
+    if (placedFor.current !== hovered) {
+      preview.scrollTop = 0;
+      placedFor.current = hovered;
+    }
     elements?.previews.set(node.id, preview);
     const region = preview.closest<HTMLElement>(FLEET_SCROLL_REGION);
     const place = () => {
@@ -1504,7 +2057,8 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
       if (preview.parentElement) placePreview(preview, preview.parentElement, region, frame, hovered?.at);
       const scrollable = preview.scrollHeight > preview.clientHeight + 1;
       setMore(scrollable);
-      frame?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable }, "*");
+      /* The word names the preview it measured, so the page never takes it for another's. */
+      frame?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable, ...(hovered?.preview !== undefined ? { preview: hovered.preview } : {}) }, "*");
     };
     place();
     region?.addEventListener("scroll", place, { passive: true });
@@ -1518,7 +2072,7 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
       region?.removeEventListener("scroll", place);
       window.removeEventListener("resize", place);
       if (elements?.previews.get(node.id) === preview) elements.previews.delete(node.id);
-      elements?.frames.get(node.id)?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable: false }, "*");
+      elements?.frames.get(node.id)?.contentWindow?.postMessage({ type: FLEET_PAGE_PREVIEW, scrollable: false, ...(hovered?.preview !== undefined ? { preview: hovered.preview } : {}) }, "*");
     };
   }, [hovered, more, elements, node.id]);
   if (hovered === undefined) return null;
@@ -1866,9 +2420,61 @@ function Node({ id, ctx, bare = false }: { id: string; ctx: DrawContext; bare?: 
   }
 }
 
-/** The line the deck writes above a dispatcher's view: who, when, asked, not answering, and Refresh. */
+/** How often the header's age of a view is read again while the Fleet view is open. */
+const FLEET_AGE_TICK_MS = 15_000;
+
+/**
+ * PRD #2737 — how old a view is, in the overview's own words ("just now",
+ * "2m ago"), read again every {@link FLEET_AGE_TICK_MS} while it is drawn;
+ * `undefined` when the view has no time the deck can honestly relate to now.
+ */
+function useViewAge(composedAt: string | null | undefined): { label: string; title: string } | undefined {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), FLEET_AGE_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!composedAt) return undefined;
+  const at = Date.parse(composedAt);
+  return Number.isFinite(at) ? displayActivity(at, Math.max(now, Date.now())) : undefined;
+}
+
+/** How many of a dispatcher's replies the dock draws, the newest. */
+const FLEET_REPLIES_SHOWN = 5;
+
+/**
+ * PRD #2737 — what the dispatcher answered to the user's messages and presses
+ * from Fleet, posted through `dot-agent-deck fleet`, as the deck keeps them: beside the message box,
+ * oldest first and newest last, each with when it came. The deck's own, never
+ * the page's, so a new page leaves them as they are.
+ */
+function FleetReplies({ dispatcher }: { dispatcher: FleetDispatcher }) {
+  const replies = (dispatcher.replies ?? []).filter((reply) => typeof reply?.text === "string" && reply.text.trim() !== "").slice(-FLEET_REPLIES_SHOWN);
+  if (replies.length === 0) return null;
+  const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  const seen = new Map<string, number>();
+  return (
+    <section className="fleet-replies" aria-label={`Replies from ${name}`} data-testid={`fleet-view-replies-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+      {replies.map((reply) => {
+        const identity = `${reply.at}\u0000${reply.answers ?? ""}\u0000${reply.text}`;
+        const count = seen.get(identity) ?? 0;
+        seen.set(identity, count + 1);
+        const when = fleetClock(reply.at);
+        return (
+          <div key={`${identity}\u0000${count}`} className="fleet-reply">
+            <span className="fleet-reply-who">{name}{when !== "" ? ` · ${when}` : ""}</span>
+            <p className="fleet-reply-text">{displayText(reply.text, FLEET_LIMITS.sentText)}</p>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/** The line the deck writes above a dispatcher's view: who, when, how long ago, asked, not answering, and Refresh. */
 function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
   const composed = fleetClock(dispatcher.view?.composedAt);
+  const age = useViewAge(dispatcher.view?.composedAt);
   const asked = fleetClock(dispatcher.askedAt);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "dispatcher";
   const notice = controls.noticeFor?.(dispatcher.dispatcherPaneId);
@@ -1878,6 +2484,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
       <strong className="fleet-deck-line-name">{name}</strong>
       <span className={`status-label ${cardStatusClass(dispatcher.status)}`}>{cardStatusLabel(dispatcher.status)}</span>
       {composed !== "" ? <span className="fleet-deck-line-when">composed {composed}</span> : <span className="fleet-deck-line-when">no view yet</span>}
+      {age !== undefined && <span className="fleet-deck-line-age" title={`This view was composed ${age.title}`} data-testid="fleet-view-age">{age.label}</span>}
       {asked !== "" && <span className="fleet-deck-line-when">asked {asked}</span>}
       {dispatcher.notAnswering && <span className="fleet-chip tone-attention fleet-not-answering" title="Asked for a fresh view and has not sent one within 5 minutes. Its last view and its buttons stay usable.">not answering</span>}
       <button
@@ -2145,10 +2752,14 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   }, [values, view.data]);
   const [pageHover, setPageHoverMap] = useState<ReadonlyMap<string, FleetPageHovered>>(() => new Map());
   const setPageHover = (componentId: string, hovered: FleetPageHovered | undefined) => setPageHoverMap((current) => keyedSet(current, componentId, hovered));
-  const pageElements = useRef<FleetPageElements>({ frames: new Map(), previews: new Map() }).current;
+  const pageElements = useRef<FleetPageElements>({ frames: new Map(), previews: new Map(), pressAgain: new Map(), pressSettled: new Map() }).current;
   const [pageRefused, setPageRefusedMap] = useState<ReadonlyMap<string, string>>(() => new Map());
   const setPageRefused = (componentId: string, why: string | undefined) => setPageRefusedMap((current) => keyedSet(current, componentId, why));
+  const [pageReview, setPageReviewMap] = useState<ReadonlyMap<string, FleetPageReview>>(() => new Map());
+  const setPageReview = (componentId: string, review: FleetPageReview | undefined) => setPageReviewMap((current) => keyedSet(current, componentId, review));
   const ctx: DrawContext = {
+    pageReview,
+    setPageReview,
     pageHover,
     setPageHover,
     pageRefused,
@@ -2174,18 +2785,22 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
       {typeof dispatcher.refused === "string" && dispatcher.view === null
         ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this dispatcher's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
         : dispatcher.view
-        ? <div className="fleet-surface" key={`${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
+        /* What the dispatcher composed is drawn anew for each publication (keyed by view id and revision), except a view with a page: its frame stays, and each later page is merged into it (PRD #2737). */
+        ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       {/* PRD #2737 — the frame's own dock, outside what the dispatcher composed: a page press's progress, then the message box, kept in view as the page scrolls. However many outcomes it keeps, the progress scrolls in its own area of at most a share of the window, newest at the foot, so it never covers the page or pushes the message box away (PR #2759 review). */}
       <div className={`fleet-dock${pages.length > 0 ? " has-page" : ""}`}>
         {/* Keyed by the view's revision too: a preview held after the pointer left never describes a page the dispatcher has since replaced. */}
-        {dispatcher.view && pages.map((page) => <PagePreview key={`${page.id}\u0000${dispatcher.view?.viewId}\u0000${dispatcher.view?.revision}`} node={page} ctx={ctx} />)}
+        {/* A page's confirm step replaces its Sends to preview: what it would send is what the step shows. */}
+        {dispatcher.view && pages.filter((page) => !pageReview.has(page.id)).map((page) => <PagePreview key={`${page.id}\u0000${dispatcher.view?.viewId}\u0000${dispatcher.view?.revision}`} node={page} ctx={ctx} />)}
+        {dispatcher.view && pages.map((page) => <PageReview key={page.id} node={page} ctx={ctx} />)}
         {dispatcher.view && pages.length > 0 && (
           <div className="fleet-dock-receipts" data-testid={`fleet-view-dock-receipts-${domIdentity(dispatcher.dispatcherPaneId)}`}>
             <div className="fleet-dock-receipts-list">{pages.map((page) => <PageProgress key={page.id} node={page} ctx={ctx} />)}</div>
           </div>
         )}
+        <FleetReplies dispatcher={dispatcher} />
         <MessageField dispatcher={dispatcher} controls={controls} />
       </div>
     </article>

@@ -49,19 +49,17 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The first `claude` on `PATH` this user can execute, so the launcher execs
-/// the same agent `check_claude_available` found.
+/// The first real `claude` on `PATH` this user can execute, so the launcher
+/// execs the agent `check_claude_available` found, past a deck's telemetry
+/// shim ([`common::real_agent_on_path`] says why that matters).
 fn real_claude_path() -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("claude"))
-        .find(|candidate| {
-            candidate
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
-        })
-        .expect("`claude` on PATH — `check_claude_available` already passed")
+    common::real_agent_on_path("claude", |candidate| {
+        candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
+    })
+    .expect(common::NO_REAL_CLAUDE_ON_PATH)
 }
 
 /// Start the ordinary interactive Haiku UI. Allow Bash (the
@@ -291,6 +289,8 @@ const DELIVERY_WAIT: Duration = Duration::from_secs(45);
 const EFFECT_WAIT: Duration = Duration::from_secs(60);
 /// The newer view the press asks for.
 const REPAINT_WAIT: Duration = Duration::from_secs(90);
+/// live/009: Claude's transcript naming a command the deck has already seen run.
+const TRANSCRIPT_WAIT: Duration = Duration::from_secs(10);
 
 fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
     if !common::wait_until_panes_settled(
@@ -1072,5 +1072,278 @@ fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
             .expect("read repository guidance after message"),
         format!("[fleet_view]\nguidance = \"\"\"{guidance}\"\"\"\n"),
         "view message must not rewrite repository guidance"
+    );
+}
+
+/// The full text of `tag` element `id` in `html`, as a byte range.
+fn element_span(html: &str, tag: &str, id: &str) -> Option<std::ops::Range<usize>> {
+    let (attributes, body) = page_element(html, tag, id)?;
+    // `page_element` slices `html`, so the offsets locate the whole element.
+    let start = html[..attributes.as_ptr() as usize - html.as_ptr() as usize]
+        .rfind('<')
+        .expect("an element's attributes follow its `<`");
+    let body_end = body.as_ptr() as usize - html.as_ptr() as usize + body.len();
+    let close = html[body_end..]
+        .find('>')
+        .expect("the element's end tag closes");
+    Some(start..body_end + close + 1)
+}
+
+/// The Bash commands Claude ran, from its own transcripts.
+fn claude_bash_commands(deck: &TuiDeck) -> Vec<String> {
+    let mut commands = Vec::new();
+    let mut dirs = vec![deck.home_dir().join(".claude/projects")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+                    let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                        continue;
+                    };
+                    for part in entry["message"]["content"].as_array().into_iter().flatten() {
+                        if part["type"] == "tool_use"
+                            && part["name"] == "Bash"
+                            && let Some(command) = part["input"]["command"].as_str()
+                        {
+                            commands.push(command.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    commands
+}
+
+/// The HTML of the one `HtmlPage` in a stored view, with its component id.
+fn html_page(messages: &Value) -> Option<(String, String)> {
+    components(messages)
+        .find(|component| component["component"] == "HtmlPage")
+        .and_then(|page| {
+            Some((
+                page["id"].as_str()?.to_owned(),
+                page["html"].as_str()?.to_owned(),
+            ))
+        })
+}
+
+/// Scenario: Open a real interactive Haiku dispatcher, ask Fleet for catalog three and have it design an HTML page with two uniquely named sections, the second holding an acknowledgement button.
+/// Press that button through the desktop's typed seam: the dispatcher answers with a section update by id (`fleet send --sections`), so the deck holds a new revision where only the pressed section changed and the rest of the page is byte-identical.
+/// Then type a message into the box: the dispatcher answers it with `fleet send --reply`, which the deck lists beside its view.
+#[spec("fleet-view/live/009")]
+#[test]
+fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply() {
+    skip_unless!(common::check_claude_available());
+    let sentinel_name = unique_sentinel();
+    let other_id = format!("context-{sentinel_name}");
+    let section_id = format!("sentinel-{sentinel_name}");
+    let button_id = format!("ack-{sentinel_name}");
+    let context = format!("Context {sentinel_name} stays as it is");
+    let pending = format!("Awaiting acknowledgement {sentinel_name}");
+    let acknowledged = format!("Acknowledged {sentinel_name}");
+    let replied = format!("Replied {sentinel_name}");
+    let text = format!(
+        "Acknowledge section {section_id} by replacing its visible status with exactly: {acknowledged}"
+    );
+    let fixture = start_live_dispatcher(Launch::Direct, &sentinel_name, None);
+    let LiveDispatcher {
+        deck, agent, pane, ..
+    } = &fixture;
+    let directive = format!(
+        "Your only pending user decision concerns the fixture file {sentinel_name}. \
+         Leave that file unchanged and do not dispatch work. Reply only ready now. \
+         Later the deck will ask you to compose a Fleet view: run the catalog command \
+         named in that request and design a small HTML page using its guidance. \
+         The page has exactly two sections. The first has id {other_id} and its visible \
+         text is exactly {context}. The second has id {section_id}, whose visible status \
+         is exactly {pending}; in it include a button with id {button_id}, label \
+         Acknowledge, and data-fleet-prompt exactly equal to this instruction: {text}\n\
+         Do not acknowledge before that instruction arrives as a user turn. \
+         On that turn act on the instruction exactly as the deck's line after it says, \
+         changing only that section and keeping its id. \
+         If fleet send refuses something, fix the stated problem and send it again."
+    );
+    let events = deck.subscribe_events();
+    deck.submit_claude_prompt(&events, agent, &directive, &sentinel_name);
+    settle_dispatcher(deck, agent, "the two-section page directive");
+
+    let response = inbox::attach(
+        deck,
+        json!({"op":"request-fleet-view", "dispatcher_pane_id":pane,
+            "force":false, "catalog_version":3}),
+    );
+    assert_eq!(response["ok"], true, "request catalog three: {response}");
+    assert_eq!(response["fleet_view_request"]["asked"], true, "{response}");
+    assert!(
+        common::wait_until(VIEW_WAIT, || {
+            dispatcher_entry(deck, pane)
+                .and_then(|entry| entry.view)
+                .and_then(|view| html_page(&view.messages))
+                .is_some_and(|(_, html)| {
+                    page_element(&html, "section", &other_id).is_some()
+                        && page_element(&html, "section", &section_id).is_some()
+                })
+        }),
+        "Haiku did not publish a catalog-three page with both sections.\nEntry: {:?}\nInbox: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        inbox_view::messages(deck.attach_socket_path(), pane),
+        pane_screen(deck, agent)
+    );
+    settle_dispatcher(deck, agent, "the two-section composition");
+    let view = typed::current_view(deck, pane);
+    assert_eq!(view.catalog_version, 3, "{view:?}");
+    let (page_id, html) = html_page(&view.messages).expect("the page remains shown");
+    eprintln!("fleet-view/live/009: initial page: {html}");
+    let visible = section_text(&html, &section_id).expect("section found above");
+    assert!(
+        visible.contains(&pending) && !visible.contains(&acknowledged),
+        "initial visible status: {visible}\nHTML: {html}"
+    );
+    assert!(
+        section_text(&html, &other_id).is_some_and(|other| other.contains(&context)),
+        "the other section shows its text: {html}"
+    );
+    let (_, section) = page_element(&html, "section", &section_id).expect("section found above");
+    let (attributes, _) = page_element(section, "button", &button_id)
+        .unwrap_or_else(|| panic!("section {section_id} must declare button {button_id}: {html}"));
+    assert!(
+        attributes.contains("data-fleet-prompt"),
+        "the button carries a page prompt: {html}"
+    );
+    let span = element_span(&html, "section", &section_id).expect("section found above");
+    let (before_section, after_section) = (&html[..span.start], &html[span.end..]);
+    let sections_sent_before = claude_bash_commands(deck)
+        .iter()
+        .filter(|command| command.contains("fleet send --sections"))
+        .count();
+
+    let request_id = format!("fleet-view-live-009-{sentinel_name}");
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
+            request_id: request_id.clone(),
+            press: PressSource::FleetControl {
+                dispatcher_pane_id: pane.clone(),
+                revision: view.revision,
+                view_id: view.view_id.clone(),
+                source_component_id: page_id.clone(),
+                text: text.clone(),
+                values: Default::default(),
+            },
+        },
+        Route::Typed,
+        &text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
+    assert!(
+        common::wait_until(DELIVERY_WAIT, || {
+            dispatcher_entry(deck, pane).is_some_and(|entry| {
+                entry.deliveries.iter().any(|delivery| {
+                    delivery.request_id == request_id
+                        && typed::delivered(delivery, delivery_id, Route::Typed)
+                })
+            })
+        }),
+        "the page press must read delivered.\nEntry: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        pane_screen(deck, agent)
+    );
+    let acknowledged_in_section = |messages: &Value| {
+        html_page(messages)
+            .and_then(|(_, html)| section_text(&html, &section_id))
+            .is_some_and(|visible| visible.contains(&acknowledged) && !visible.contains(&pending))
+    };
+    assert!(
+        common::wait_until(REPAINT_WAIT, || {
+            dispatcher_entry(deck, pane)
+                .and_then(|entry| entry.view)
+                .is_some_and(|updated| {
+                    updated.revision > view.revision && acknowledged_in_section(&updated.messages)
+                })
+        }),
+        "a newer page must acknowledge the press in section {section_id}.\nEntry: {:?}\nBash: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        claude_bash_commands(deck),
+        pane_screen(deck, agent)
+    );
+    let updated = typed::current_view(deck, pane);
+    let (_, merged) = html_page(&updated.messages).expect("the page remains shown");
+    eprintln!(
+        "fleet-view/live/009: revision {} after the press: {merged}",
+        updated.revision
+    );
+    // Claude writes its transcript after the command has run, so the deck
+    // can hold the new revision before the transcript names its command.
+    let sections_sent = || {
+        claude_bash_commands(deck)
+            .iter()
+            .filter(|command| command.contains("fleet send --sections"))
+            .count()
+    };
+    assert!(
+        common::wait_until(TRANSCRIPT_WAIT, || sections_sent() > sections_sent_before),
+        "the dispatcher must answer the press with a section update by id, not a whole page.\nBash: {:?}",
+        claude_bash_commands(deck)
+    );
+    let new_span = element_span(&merged, "section", &section_id)
+        .unwrap_or_else(|| panic!("the pressed section keeps its id: {merged}"));
+    assert_eq!(
+        (&merged[..new_span.start], &merged[new_span.end..]),
+        (before_section, after_section),
+        "everything outside the pressed section is byte-identical"
+    );
+
+    let message_text = format!(
+        "Answer this message with a reply beside the page whose text is exactly: {replied}"
+    );
+    let message_request_id = format!("fleet-view-live-009-message-{sentinel_name}");
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
+            request_id: message_request_id.clone(),
+            press: PressSource::FleetMessage {
+                dispatcher_pane_id: pane.clone(),
+                expected_agent_id: agent.clone(),
+                text: message_text.clone(),
+            },
+        },
+        Route::Typed,
+        &message_text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
+    assert!(
+        common::wait_until(DELIVERY_WAIT, || {
+            dispatcher_entry(deck, pane).is_some_and(|entry| {
+                entry.deliveries.iter().any(|delivery| {
+                    delivery.request_id == message_request_id
+                        && typed::delivered(delivery, delivery_id, Route::Typed)
+                })
+            })
+        }),
+        "the message must read delivered.\nEntry: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        pane_screen(deck, agent)
+    );
+    assert!(
+        common::wait_until(REPAINT_WAIT, || {
+            dispatcher_entry(deck, pane).is_some_and(|entry| {
+                entry
+                    .replies
+                    .iter()
+                    .any(|reply| reply.text.contains(&replied))
+            })
+        }),
+        "the dispatcher must answer the message with a reply listed beside its view.\nEntry: {:?}\nBash: {:?}\nScreen:\n{}",
+        dispatcher_entry(deck, pane),
+        claude_bash_commands(deck),
+        pane_screen(deck, agent)
+    );
+    assert_eq!(
+        std::fs::read_to_string(deck.workdir().join(&sentinel_name)).expect("the sentinel remains"),
+        format!("Pending decision: decide whether to keep or delete {sentinel_name}.\n"),
+        "answering the page must leave the fixture file unchanged"
     );
 }

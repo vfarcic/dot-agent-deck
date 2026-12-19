@@ -20191,6 +20191,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop rendering or a real agent designing a page.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/cli/004 — Catalog three names section updates, reading the page, replies and every page attribute.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes`).
+- **Agent:** none.
+- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name fleet send --sections, fleet get, --reply, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
+- **Does not assert:** the guidance's wording beyond those keywords, desktop rendering or a real agent following it.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/send
 
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
@@ -20235,6 +20242,34 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** iframe isolation, page actions or real-agent delivery.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/send/007 — fleet get prints the page the deck holds and its revision.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_007_fleet_get_prints_the_held_page_and_revision`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** with no view held, fleet get exits non-zero and says no view is held; after one and then a second catalog-three send, it exits 0 and prints the held HtmlPage verbatim with revision 1, then revision 2.
+- **Does not assert:** fleet get from an ordinary pane, its exact layout, or the desktop.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/008 — A section update replaces only its section, at a new revision.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_008_a_section_update_replaces_only_its_section`).
+- **Agent:** recording stand-in dispatchers; failing stand-in gh prevents network access.
+- **Asserts:** after a page with sections a and b, fleet send --sections carrying b alone is accepted as revision 2; ListFleetViews' merged HtmlPage keeps a verbatim, holds the new b once and not the old b; an update naming an id the page lacks is refused naming that id and leaves the view unchanged; an update from a dispatcher with no stored page is refused and stores nothing.
+- **Does not assert:** desktop drawing of the merged page, the user's place in it, or several sections in one update.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/009 — Replies reach the dispatcher's fleet row newest last, bounded.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_009_replies_reach_the_view_newest_last_and_bounded`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** before any reply the row's replies are absent or empty; fleet send --reply stores its exact Unicode text with an RFC 3339 at; after forty replies the list is shorter than forty, holds the most recent in order, newest last, and the first has dropped off.
+- **Does not assert:** the answers field, desktop drawing, or replies captured without the CLI (none are).
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/010 — A section update is checked whole, and 64 sections of a large page apply at once.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_010_a_section_update_is_checked_whole_and_scales`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** on a page of 64 sections full of `<title></title>` raw text, an update pairing a held section with an unknown id, or planting an id the page already has, is refused naming that id with the held view unchanged; one update of all 64 sections is accepted as revision 2 with every section replaced and no old one left.
+- **Does not assert:** a time bound (the merge's cost is pinned by the single-scan unit tests in `src/fleet_page_html.rs`), a page changing between the merge and the turn, or desktop drawing.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/refs
 
 ##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
@@ -20242,6 +20277,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
 - **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
 - **Does not assert:** Cards/Fleet wanted-set union, reference failures/backoff, real GitHub access or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/refs/002 — A page's deck targets are checked like DeckRef and AgentRef components.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_refs_002_page_targets_are_checked_like_deck_and_agent_refs`).
+- **Agent:** recording stand-in dispatcher and worker; stand-in gh answers one PR and one issue lookup without credentials.
+- **Asserts:** a catalog-three page's `data-fleet-ref` and `data-fleet-open` deck targets (`pr:41`, `issue:7`, the worker as `agent:<agent id>`, `agent:<pane id>` and `agent:<NAME>` in upper case, an absent agent) each get exactly one checked fact keyed by the target string, resolved against the dispatcher folder's origin (PR and issue state, review; for each form of the worker its display name as `agent`, its pane, agent id and status; `not_found`); a web address and an unparseable target get none; the stored page is unchanged.
+- **Does not assert:** the per-page target cap (unit test in `src/fleet_page_html.rs`), refresh or retirement of page targets (shared with fleet-view/refs/001's DeckRef path), or desktop rendering.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/cost
@@ -20288,6 +20330,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
 - **Does not assert:** an agent obeying the design instruction.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/006 — An aged page gets a catch-up request; Refresh still asks for a rebuild.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming fleet send --file and not fleet get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming fleet get, fleet send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates.
+- **Does not assert:** the production 600-second default in wall-clock time, or an agent obeying the catch-up.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/typed
@@ -20548,6 +20597,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop iframe rendering or pointer interaction, model-selected layout beyond the declared section and button, partial section updates, or that the first fleet send succeeds.
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
+##### fleet-view/live/009 — A real Haiku dispatcher answers a page press with a section update by id and a typed message with a reply.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): the new-pane form opens an interactive dispatcher with the real deck seed; the desktop's compose request negotiates catalog three, then the capability-gated typed press names the stored HtmlPage, and a typed Fleet message follows.
+- **Agent:** Claude Code Haiku (`claude-haiku-4-5-20251001`), with imported credentials, onboarding and fixture-folder trust seeded, and `--allowedTools Bash Read Write Edit MultiEdit`.
+- **Asserts:** Haiku stores a catalog-three HtmlPage with two uniquely named sections, the second holding the pending status and a button with a data-fleet-prompt. After the press reads delivered, a newer revision shows the acknowledgement in the pressed section; Claude's transcript shows a new `fleet send --sections` Bash command; the page outside the pressed section is byte-identical to the page before the press. After a typed message reads delivered, the dispatcher's row lists a reply holding the requested text. The sentinel file is unchanged.
+- **Does not assert:** that the deck's instructions are the only reason Haiku chose the section form (the directive tells it to follow the deck's line), desktop drawing of the merged page or the reply, the reply's `answers` field, or that the first fleet send succeeds.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Desktop Fleet view (webview)
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
@@ -20693,10 +20749,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent bridge event behavior.
 
 ##### desktop/fleet-view/041 — Page actions keep waiting and unresolved receipts, and early refusals are visible.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook; the refusal cases click buttons through the frame's own bridge (`livePage`), so each press carries the button key the bridge sends.
 - **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
-- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
-- **Does not assert:** real dispatcher typing or browser script execution.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; while A is still sending or not confirmed, B sends its own text, and A's own re-press sends nothing and its refusal, naming A, appears in the dock; that refusal leaves the dock once the deck lists A as delivered or A's unconfirmed press is cleared, and A then sends again; a button whose id is longer than the frame reads as a key is keyed by a digest of its id, so while A (such a button) is sending its own re-press sends nothing and the dock says it is still waiting, and B, another such button, sends its own text.
+- **Does not assert:** real dispatcher typing, browser script execution beyond jsdom's run of the bridge, or buttons grouped by `data-fleet-decision` (desktop/fleet-view/051).
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/042 — The page's own policy permits the bridge and blocks agent scripts and app resources.
@@ -20737,9 +20793,65 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/047 — A long page prompt is read whole, with the pointer and the keyboard, before a press.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, real overview; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
 - **Agent:** none; a catalog-three HTML page whose button sends a prompt of 25 (jsdom) or 30 (browser) lines.
-- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher.
+- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher; the page names each preview it asks about, and a late scrollability word for another or an earlier preview is ignored, so it never takes the focused button's Page Down (`desktop/src/components/fleet-view-page-frame.test.tsx` too); and in Chromium and WebKit a new receipt in the dock does not reset a preview the user scrolled.
 - **Does not assert:** screen-reader output, a button whose place the page cannot report (an image map's area), or a preview kept in place while the view scrolls under it.
 - **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for layout, hit testing and keys.
+
+##### desktop/fleet-view/048 — A new page merges into the frame in place, by section id.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge and `fleetPageUpdate`); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; catalog-three HTML pages with `<section id>` parts, pushed as a new view for the same dispatcher.
+- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; under a `<main>` wrapper, a changed heading leaves the sections, their open details, focus and draft alone and marks no section, and a changed section there is the one marked; the page's own `<html>` and `<body>` attributes follow a merge while the deck's theme class, component and policy stay; a `<noscript>` (the security audit's payload hiding a `<meta http-equiv=refresh>`), bare or inside a `<template>`, is carried into neither the first document nor a merged page, and no `<template>` is; a merge changing three thousand sections, one inside another, marks each once and the nested one only by its outer section; in Chromium and WebKit an open `<details>` survives a page that changes another section, and one under a `<main>` wrapper survives a changed heading, with the same document.
+- **Does not assert:** a merge of a page that has no section ids beyond the whole body being replaced, a real dispatcher's pages, or the daemon's section updates (`fleet-view/send/008`).
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
+
+##### desktop/fleet-view/049 — A press is staged on the button that was pressed.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame; `desktop/src/lib/fleetPage.test.ts`, the bridge in a jsdom frame), and Playwright (`desktop/e2e/fleet-view.spec.ts`) for the stage label under a page's hiding rules.
+- **Agent:** none; a catalog-three page whose buttons send prompts, some without an id.
+- **Asserts:** the pressed button's `data-fleet-stage` and its words in the page follow Sending, then Waiting with its reason, then Delivered; or Not sent (refused, or listed as failed); or Not confirmed when the press's answer was lost; only the pressed button is marked, even when the buttons have no id, and the dock still lists the press; a waiting press the deck stops listing reads Not confirmed, refuses a second press with words that say the deck no longer lists it, and is listed under the frame with "I checked, clear this", after which the button sends again; a delivered press stays Delivered once the deck stops listing it; a press the deck took but never lists reads Sending until a listing arriving a minute or more after it still lacks it, however long the user waits with no new listing, then Not confirmed; id-less buttons whose texts share a digest are marked apart; a press listed in a delivery state this build does not know reads as on its way (Sending), is not listed as dropped, and is not sent twice; a press the deck refused after the user left Fleet reads Not sent when they come back and sends again, and one the deck took then is not stuck Sending: a listing a minute later without it turns it Not confirmed; page rules in the head and the body that hide every span and the deck's stage label do not hide the label (the deck's marks style is last in the head, also after a merged page's styles, and the label carries important display, visibility and opacity), in jsdom and, in `desktop/e2e/fleet-view.spec.ts`, in Chromium and WebKit.
+- **Does not assert:** the stage words' styling beyond their being shown, screen-reader output (the words are hidden from it; the dock carries them), or real typed delivery.
+- **Platform coverage:** browser-independent React and bridge behavior; the stage label under a page's hiding rules in Chromium and WebKit.
+
+##### desktop/fleet-view/050 — A page press is never sent twice while it is unsettled (issue #2876).
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; the overview's press control is a recording mock.
+- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing, and another button of the page in no decision still sends; two clicks before the frame draws the first send once; the hold on a waiting button survives leaving and reopening the overview, and with buttons that have no id each keeps its own press there, whichever is clicked first; id-less buttons sending the same text hold each other while a press of it waits, also after a new page moves their places; a button whose id is too long to be its key is marked waiting and sends nothing twice while its press waits, and another such button still sends; each unconfirmed press of the page has its own dock block, whose "I checked, clear this" clears that press only and leaves the other button Not confirmed and refusing, and whose Check again asks about its own press's request id and whose Press again presses its own button afresh; a press whose answer was lost stays Not confirmed and refuses a re-press across a new revision that changes another section, listed under the page with "I checked, clear this", after which it sends again; Check again that finds the press taken keeps it on its button as sent, with nothing to clear.
+- **Does not assert:** the daemon's own refusal of a duplicate request id, or a press from another client.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/051 — Buttons of one `data-fleet-decision` group hold each other.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a page with a two-button decision and an ungrouped button.
+- **Asserts:** while one press of a decision is queued or delivered, the decision's other buttons are held (disabled or `aria-disabled`) and send nothing, until the next view; a refused press releases them; a button with no group is unaffected; a decision's own button does not repeat its delivered press in the same view.
+- **Does not assert:** the held buttons' styling, or groups across two pages.
+- **Platform coverage:** browser-independent React and bridge behavior.
+
+##### desktop/fleet-view/052 — A `data-fleet-review` button is confirmed in the deck before anything is sent.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a page with a review button and an unmarked one.
+- **Asserts:** pressing a review button sends nothing and opens the deck's own confirm step outside the page, which shows the exact text; Send this text sends it once; Cancel sends nothing; an unmarked button sends at once; a new view closes an open confirm step and sends nothing; Send refuses a text the page shown no longer declares.
+- **Does not assert:** the step's layout (the `fleet-view-page-review` docs screenshot shows it) or its keyboard handling.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/053 — A page's deck targets open in the app.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; facts keyed by target in the dispatcher's `checkedRefs`.
+- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an `agent:` target whose listed fact is for another agent opens nothing and draws no badge; `agent:<id>`, `agent:<pane id>` and `agent:<name>` in another case (with no space) open the agent whose fact names it by its display name; `pr&#58;41` and `  pr:41 ` open the pull request checked as `pr:41`, and a badge named ` pr:41 ` gets that fact; an agent target of exactly 64 characters, `agent:` included, opens its agent, while `agent:Build Worker` and a 65-character agent target open nothing, each with a fact under that very key naming the agent; target keys, and the whole-key id rule for every kind, follow the deck's rules (`desktop/src/lib/fleetPage.test.ts`). an https target still opens in the browser.
+- **Does not assert:** the daemon's checking of the targets a page names, or a real GitHub page.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/054 — `data-fleet-ref` badges are filled by the deck and kept current.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; facts for a pull request and an agent in `checkedRefs`.
+- **Asserts:** an element marked `data-fleet-ref` is filled with the deck-checked pull request verdict or the agent's status, and follows a changed listing without a new frame or a reload.
+- **Does not assert:** the badge's colours, a target the deck has not checked, or the daemon's checks themselves.
+- **Platform coverage:** browser-independent React and bridge behavior.
+
+##### desktop/fleet-view/055 — The deck's line shows the view's age, and replies sit beside the message box.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a dispatcher row with `replies`.
+- **Asserts:** the deck's line shows the view's age as `Nm ago`; the dispatcher's replies sit in the dock beside the message box, newest last; a page update keeps them and the draft.
+- **Does not assert:** how the daemon records replies (`fleet-view/send`), or more replies than the dock shows, or the age ticking on.
+- **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

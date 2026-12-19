@@ -50,6 +50,12 @@ export const FLEET_PAGE_HOVER = "dot-agent-deck:fleet-hover";
 export const FLEET_PAGE_PREVIEW = "dot-agent-deck:fleet-preview";
 /** The message type a page posts when Page Down or Page Up on its focused button should scroll that button's preview. */
 export const FLEET_PAGE_PREVIEW_SCROLL = "dot-agent-deck:fleet-preview-scroll";
+/** The message type the frame posts to its page with the dispatcher's next page, which the bridge merges in by section id (PRD #2737). */
+export const FLEET_PAGE_UPDATE = "dot-agent-deck:fleet-page";
+/** The message type the frame posts to its page with the deck's marks on it: each pressed button's stage, the decisions held, and the deck's badges (PRD #2737). */
+export const FLEET_PAGE_MARKS = "dot-agent-deck:fleet-marks";
+/** The message type a page posts once its bridge runs: it is ready for its marks, and for a newer page. */
+export const FLEET_PAGE_READY = "dot-agent-deck:fleet-ready";
 /** The message type a page's height is posted as. */
 export const FLEET_PAGE_HEIGHT = "dot-agent-deck:fleet-height";
 /** The message type a page posts when a link to a part of it was followed: where that part now is, below the top of what the frame shows. */
@@ -97,6 +103,50 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     if (!el || el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) return el;
     return web(hrefOf(el)) === null ? null : el;
   }
+  /*
+   * Each pressed button's own key, so the frame marks the button pressed and no other: its id, or a digest of an id too
+   * long to post, else what it sends and its place among the buttons with no id that send the same. That is the same button in the same page drawn again, whatever
+   * the user clicked first, so a press the deck kept finds its own button after the overview is left and opened again.
+   */
+  function declared(el) { return el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open"); }
+  function sends(el) { var prompt = el.getAttribute("data-fleet-prompt"); return prompt !== null ? "p" + prompt : "o" + (el.getAttribute("data-fleet-open") || ""); }
+  function digest(text) {
+    var hash = 5381;
+    for (var at = 0; at < text.length; at++) hash = ((hash << 5) + hash + text.charCodeAt(at)) | 0;
+    return (hash >>> 0).toString(36);
+  }
+  /* Every declared button with no id, or with an id too long to be its key, by its key, and each one's key. */
+  function unnamed() {
+    var byKey = new Map();
+    var ofEl = new Map();
+    var counts = new Map();
+    each("[data-fleet-prompt], [data-fleet-open]", function (el) {
+      /* An id too long to post as a key (the frame reads one of at most FLEET_PAGE_MAX_NAME, 200, characters) is keyed by its digest, so its button still keeps its own press. */
+      if (el.id) {
+        if (el.id.length < 200) return;
+        var long = "^" + digest(el.id);
+        if (!byKey.has(long)) byKey.set(long, el);
+        ofEl.set(el, long);
+        return;
+      }
+      /* Counted by digest, not by text: two texts whose digests collide still get keys of their own. */
+      var hash = digest(sends(el));
+      var seen = counts.get(hash) || 0;
+      counts.set(hash, seen + 1);
+      var key = "~" + hash + "." + seen;
+      byKey.set(key, el);
+      ofEl.set(el, key);
+    });
+    return { byKey: byKey, ofEl: ofEl };
+  }
+  function keyOf(el, known) {
+    if (el.id && el.id.length < 200) return "#" + el.id;
+    return (known || unnamed()).ofEl.get(el) || "";
+  }
+  function byKey(key, known) {
+    var el = key.charAt(0) === "#" ? document.getElementById(key.slice(1)) : (known || unnamed()).byKey.get(key);
+    return el && el.isConnected && declared(el) ? el : null;
+  }
   /* A link to a part of the page scrolls this document there: a srcdoc page would otherwise resolve it against the app's address and leave. */
   function jump(fragment) {
     var id = fragment;
@@ -119,8 +169,9 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     event.preventDefault();
     var prompt = el.getAttribute("data-fleet-prompt");
     var open = el.getAttribute("data-fleet-open");
-    if (prompt !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt }); return; }
-    if (open !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: open }); return; }
+    /* The frame decides what a press does: a held button, one whose press is unsettled, and one marked for review each send nothing on their own. */
+    if (prompt !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", key: keyOf(el), decision: el.getAttribute("data-fleet-decision") || "", review: el.hasAttribute("data-fleet-review"), kind: "prompt", text: prompt }); return; }
+    if (open !== null) { post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", key: keyOf(el), kind: "open", url: open }); return; }
     var href = hrefOf(el) || "";
     if (href.charAt(0) === "#") { jump(href.slice(1)); return; }
     /* Every other address goes to the frame as written: it opens an http or https one, and says why it opened nothing otherwise. */
@@ -128,23 +179,40 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }, true);
   document.addEventListener("submit", function (event) { event.preventDefault(); }, true);
   var hovered = null;
+  /* Each preview shown is named afresh, so the frame's word about one is never taken for another's. */
+  var previews = 0;
+  var preview = 0;
   function show(el) {
     if (el === hovered) return;
     hovered = el;
     /* What the frame said about the last preview is not about this one. */
     previewScrolls = false;
-    if (!el) { post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
+    if (!el) { preview = 0; post({ type: "dot-agent-deck:fleet-hover", componentId: component, kind: "none" }); return; }
+    preview = ++previews;
     var prompt = el.getAttribute("data-fleet-prompt");
     /* Where the button is in the frame, so the frame draws its preview beside it and never over it. */
     var rect = el.getBoundingClientRect();
-    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom });
+    if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom, preview: preview });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom, preview: preview });
   }
   /* The frame says whether the preview of the focused button has more text than it shows; while it does, Page Down and Page Up on that button scroll the preview instead of the view, so the whole text is read before a press. */
   var previewScrolls = false;
+  /* What the frame last said to draw over the page: each pressed button's stage, the decisions held, and the deck's badges. */
+  var marks = { stages: [], holds: [], refs: {} };
   window.addEventListener("message", function (event) {
-    if (event.source !== parent || !event.data || event.data.type !== "dot-agent-deck:fleet-preview") return;
-    previewScrolls = event.data.scrollable === true;
+    var data = event.data;
+    if (event.source !== parent || !data || typeof data !== "object") return;
+    if (data.type === "dot-agent-deck:fleet-preview") {
+      /* A word about a preview no longer shown is not about this one. */
+      if (data.preview === undefined || data.preview === preview) previewScrolls = data.scrollable === true;
+      return;
+    }
+    if (data.componentId !== component) return;
+    if (data.type === "dot-agent-deck:fleet-page" && typeof data.html === "string") merge(data.html);
+    else if (data.type === "dot-agent-deck:fleet-marks") {
+      marks = { stages: Array.isArray(data.stages) ? data.stages : [], holds: Array.isArray(data.holds) ? data.holds : [], refs: data.refs && typeof data.refs === "object" ? data.refs : {} };
+      mark();
+    }
   });
   /* The keys follow the focused button, not the pointer: when the pointer has since cleared its preview or moved to another button's, the key brings the focused button's preview back first, and the next one scrolls it. */
   document.addEventListener("keydown", function (event) {
@@ -161,6 +229,204 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   document.addEventListener("focusout", function (event) { show(action(event.relatedTarget)); }, true);
   document.addEventListener("mouseleave", function () { show(document.hasFocus() ? action(document.activeElement) : null); });
   window.addEventListener("blur", function () { show(null); });
+  /* The deck's own marks on the page: the stage of each pressed button, written on that button, the buttons of a decision held, and each badge filled with the deck's checked fact. */
+  var badges = new Map();
+  /* What keeps a stage label shown and readable whatever the page's own rules say: set on the label, important. */
+  var LABEL_STYLE = [
+    ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
+    ["width", "auto"], ["height", "auto"], ["max-width", "none"], ["max-height", "none"], ["overflow", "visible"],
+    ["clip-path", "none"], ["transform", "none"], ["text-indent", "0"], ["font-size", "max(0.8em, 11px)"],
+    ["content-visibility", "visible"], ["filter", "none"]
+  ];
+  var LABEL_TONE = { sending: "attention", waiting: "attention", delivered: "ok", "not-sent": "danger", "not-confirmed": "danger" };
+  function each(selector, run) { var found = document.querySelectorAll(selector); for (var at = 0; at < found.length; at++) run(found[at]); }
+  function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
+  function mark() {
+    var known = unnamed();
+    each("[data-deck=stage]", function (label) { label.parentNode.removeChild(label); });
+    each("[data-fleet-stage]", function (el) { el.removeAttribute("data-fleet-stage"); });
+    marks.stages.forEach(function (stage) {
+      if (!stage || typeof stage.key !== "string" || typeof stage.stage !== "string") return;
+      var el = byKey(stage.key, known);
+      if (!el) return;
+      el.setAttribute("data-fleet-stage", stage.stage);
+      var label = document.createElement("span");
+      label.setAttribute("data-deck", "stage");
+      /* The button keeps its own name; the dock's status line says the same to a screen reader. */
+      label.setAttribute("aria-hidden", "true");
+      label.textContent = typeof stage.words === "string" ? stage.words : "";
+      /* On the element itself and important: no rule of the page's, in its head or its body, can hide the deck's word about a press. Set through the style object, which the frame's policy allows. */
+      LABEL_STYLE.forEach(function (rule) { label.style.setProperty(rule[0], rule[1], "important"); });
+      var tone = own(LABEL_TONE, stage.stage) || "muted";
+      label.style.setProperty("color", "var(--deck-" + tone + ")", "important");
+      label.style.setProperty("background", tone === "muted" ? "var(--deck-sunken)" : "var(--deck-" + tone + "-soft)", "important");
+      if (el.localName === "area" || el.localName === "input" || el.localName === "img") el.parentNode.insertBefore(label, el.nextSibling);
+      else el.appendChild(label);
+    });
+    each("[data-deck-held]", function (el) { el.removeAttribute("data-deck-held"); el.removeAttribute("aria-disabled"); });
+    each("[data-fleet-decision]", function (el) {
+      var decision = el.getAttribute("data-fleet-decision");
+      var held = marks.holds.some(function (hold) { return hold && hold.decision === decision && hold.except !== keyOf(el, known); });
+      if (held) { el.setAttribute("data-deck-held", ""); el.setAttribute("aria-disabled", "true"); }
+    });
+    each("[data-fleet-ref]", function (el) {
+      /* Keyed as the deck keys its facts: the target without ASCII whitespace at either end. */
+      var badge = own(marks.refs, (el.getAttribute("data-fleet-ref") || "").replace(/^[\\t\\n\\f\\r ]+|[\\t\\n\\f\\r ]+$/g, ""));
+      var drawn = badges.get(el);
+      if (badge && typeof badge.text === "string") {
+        if (drawn === undefined) badges.set(el, Array.prototype.slice.call(el.childNodes));
+        el.textContent = badge.text;
+        el.setAttribute("data-deck-badge", typeof badge.tone === "string" ? badge.tone : "");
+        if (typeof badge.title === "string") el.setAttribute("title", badge.title);
+      } else if (drawn !== undefined) {
+        el.textContent = "";
+        drawn.forEach(function (node) { el.appendChild(node); });
+        el.removeAttribute("data-deck-badge");
+        el.removeAttribute("title");
+        badges.delete(el);
+      }
+    });
+  }
+  /* What the page held as the deck last drew it, without the deck's own elements: a new page is compared with this, never with what the user changed since (an opened <details>, a typed field). */
+  function markup(node) { return node.nodeType === 1 ? node.outerHTML : node.nodeType + ":" + node.nodeValue; }
+  function deck(node) { return node.nodeType === 1 && node.hasAttribute("data-deck"); }
+  function bare(body) {
+    var copy = body.cloneNode(true);
+    var drawn = copy.querySelectorAll("[data-deck]");
+    for (var at = 0; at < drawn.length; at++) if (drawn[at].parentNode) drawn[at].parentNode.removeChild(drawn[at]);
+    return copy.innerHTML;
+  }
+  var sent = document.body ? bare(document.body) : "";
+  /* Whether two elements have the same start tag: the same name and the same attributes. */
+  function sameTag(a, b) {
+    if (a.nodeName !== b.nodeName || a.namespaceURI !== b.namespaceURI || a.attributes.length !== b.attributes.length) return false;
+    for (var at = 0; at < a.attributes.length; at++) {
+      var attribute = a.attributes[at];
+      if (b.getAttributeNS(attribute.namespaceURI, attribute.localName) !== attribute.value) return false;
+    }
+    return true;
+  }
+  function sections(parent) {
+    var found = new Map();
+    for (var child = parent.firstChild; child; child = child.nextSibling) if (child.nodeType === 1 && child.id && !found.has(child.id)) found.set(child.id, child);
+    return found;
+  }
+  function rest(parent, skip) {
+    var found = [];
+    for (var child = parent.firstChild; child; child = child.nextSibling) if (!(child.nodeType === 1 && child.id) && !(skip && deck(child))) found.push(child);
+    return found;
+  }
+  /*
+   * Bring live to next, keeping each child that was (the page as last drawn) already had: an element by its id, anything
+   * else by its place. An element whose start tag is the same and that holds elements with an id is kept and brought up to
+   * date the same way one level down, so a wrapper such as <main> keeps the sections in it, and only what changed is drawn
+   * anew. An element with an id is marked as changed for a moment when it is new, or when anything of its own changed.
+   * Answers whether anything here other than an element with an id changed.
+   */
+  function reconcile(live, was, next, changed) {
+    var liveIds = sections(live);
+    var wasIds = sections(was);
+    var liveRest = rest(live, true);
+    var wasRest = rest(was, false);
+    var wanted = [];
+    var place = 0;
+    var own = false;
+    for (var node = next.firstChild; node; node = node.nextSibling) {
+      var id = node.nodeType === 1 && node.id ? node.id : "";
+      var before = id ? wasIds.get(id) : wasRest[place];
+      var current = id ? liveIds.get(id) : liveRest[place];
+      if (!id) place++;
+      var kept = null;
+      if (before && current && current.nodeName === node.nodeName) {
+        if (before.isEqualNode(node)) kept = current;
+        else if (node.nodeType === 1 && before.nodeType === 1 && sameTag(before, node) && (node.querySelector("[id]") || before.querySelector("[id]"))) {
+          kept = current;
+          if (reconcile(current, before, node, changed)) {
+            if (id) changed.push(current);
+            else own = true;
+          }
+        }
+      }
+      if (kept && id) liveIds.delete(id);
+      if (!kept) {
+        kept = document.importNode(node, true);
+        if (id) changed.push(kept);
+        else own = true;
+      }
+      wanted.push(kept);
+    }
+    var keep = new Set(wanted);
+    for (var child = live.firstChild; child;) {
+      var after = child.nextSibling;
+      if (!keep.has(child) && !deck(child)) {
+        live.removeChild(child);
+        own = true;
+      }
+      child = after;
+    }
+    var cursor = live.firstChild;
+    for (var at = 0; at < wanted.length; at++) {
+      if (wanted[at] === cursor) cursor = cursor.nextSibling;
+      else live.insertBefore(wanted[at], cursor);
+    }
+    return own;
+  }
+  /* The page's own attributes on <html> or <body> follow it; the deck's on <html> (its theme class and the page's component) stay. */
+  function attributes(live, next, deckOwned) {
+    for (var at = live.attributes.length - 1; at >= 0; at--) {
+      var name = live.attributes[at].name;
+      if (!deckOwned(name) && !next.hasAttribute(name)) live.removeAttribute(name);
+    }
+    for (var index = 0; index < next.attributes.length; index++) {
+      var attribute = next.attributes[index];
+      if (!deckOwned(attribute.name) && live.getAttribute(attribute.name) !== attribute.value) live.setAttribute(attribute.name, attribute.value);
+    }
+  }
+  var THEMES = ["deck-light", "deck-dark"];
+  function rootAttributes(next) {
+    attributes(root, next, function (name) { return name === "data-fleet-component" || name === "class"; });
+    var classes = (next.getAttribute("class") || "").split(/\\s+/).filter(function (word) { return word !== "" && THEMES.indexOf(word) < 0; });
+    Array.prototype.forEach.call(root.classList, function (word) { if (THEMES.indexOf(word) >= 0) classes.push(word); });
+    if ((root.getAttribute("class") || "") !== classes.join(" ")) root.setAttribute("class", classes.join(" "));
+  }
+  var shown = [];
+  /* The dispatcher's next page, merged into this document rather than loaded: what the user opened, typed, selected or focused in a part the page did not change stays as it is. */
+  function merge(html) {
+    var page = new DOMParser().parseFromString(html, "text/html");
+    var before = new DOMParser().parseFromString("<!doctype html><html><head></head><body>" + sent + "</body></html>", "text/html");
+    var changed = [];
+    reconcile(document.body, before.body, page.body, changed);
+    /* A part marked inside a part that is marked is outlined once, by the outer one. */
+    var marked = new Set(changed);
+    changed = changed.filter(function (el) {
+      for (var up = el.parentNode; up && up !== document.body; up = up.parentNode) if (marked.has(up)) return false;
+      return true;
+    });
+    sent = page.body.innerHTML;
+    rootAttributes(page.documentElement);
+    if (document.body) attributes(document.body, page.body, function () { return false; });
+    /* The page's own styles follow it; the deck's policy, theme and base stay. */
+    var head = document.head;
+    if (head && page.head) {
+      var styles = function (from) { return Array.prototype.filter.call(from.children, function (el) { return el.localName === "style" && !el.hasAttribute("data-deck"); }); };
+      var now = styles(head);
+      var next = styles(page.head);
+      if (now.map(markup).join("") !== next.map(markup).join("")) {
+        now.forEach(function (el) { head.removeChild(el); });
+        /* Before the deck's marks, which stay last. */
+        var deckMarks = head.querySelector("style[data-deck=marks]");
+        next.forEach(function (el) { head.insertBefore(document.importNode(el, true), deckMarks); });
+      }
+    }
+    if (hovered && !hovered.isConnected) show(null);
+    badges.forEach(function (nodes, el) { if (!el.isConnected) badges.delete(el); });
+    mark();
+    shown.forEach(function (el) { el.removeAttribute("data-fleet-changed"); });
+    changed.forEach(function (el) { el.setAttribute("data-fleet-changed", ""); });
+    shown = changed;
+    setTimeout(function () { changed.forEach(function (el) { el.removeAttribute("data-fleet-changed"); }); }, 1600);
+    size();
+  }
   var last = -1;
   function size() {
     var body = document.body;
@@ -179,6 +445,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }
   window.addEventListener("load", size);
   size();
+  /* The frame hears that the page is ready for its marks and for a newer page. */
+  post({ type: "dot-agent-deck:fleet-ready", componentId: component });
 })();`;
 
 /**
@@ -186,7 +454,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-q8NSR4VA6NRuilza0WdFm1+WWDF4m1yhcuj35D+2FIk='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-emdnzl2C5LNOGPrNoEYa+DcugvmL6Sga5H5S/moil8U='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -276,12 +544,13 @@ export function fleetPageTooLarge(html: string): boolean {
 }
 
 /**
- * The document a page's frame shows: the dispatcher's HTML with its own CSS,
- * after the page's content security policy, a reset that holds `html` and
- * `body` at their content's height (`style[data-deck="base"]`), the deck's
- * theme, each button's exact text as its hover title, and the bridge.
+ * The dispatcher's HTML with what the deck adds, as a parsed document: the
+ * page's content security policy, a reset that holds `html` and `body` at
+ * their content's height (`style[data-deck="base"]`), the deck's theme and
+ * its marks' look (`style[data-deck="marks"]`), and each button's exact text
+ * as its hover title. Everything but the bridge.
  */
-export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetPageTheme): string {
+function fleetPageDocument(html: string, componentId: string, theme: FleetPageTheme): Document {
   const page = new DOMParser().parseFromString(html, "text/html");
   const root = page.documentElement;
   root.classList.remove("deck-light", "deck-dark");
@@ -292,13 +561,25 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
     button.setAttribute("title", button.getAttribute("data-fleet-prompt") ?? "");
   }
   for (const link of Array.from(page.querySelectorAll("[data-fleet-open]"))) {
-    if (!link.hasAttribute("data-fleet-prompt")) link.setAttribute("title", `Opens in your browser: ${link.getAttribute("data-fleet-open") ?? ""}`);
+    if (!link.hasAttribute("data-fleet-prompt")) link.setAttribute("title", fleetPageOpenTitle(link.getAttribute("data-fleet-open") ?? ""));
   }
   /* An ordinary web link opens in the browser too (the bridge), so it says so the same way. */
   for (const link of Array.from(page.querySelectorAll("a, area"))) {
     const href = (link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "").trim();
     if (!link.hasAttribute("data-fleet-prompt") && !link.hasAttribute("data-fleet-open") && /^https?:\/\//i.test(href)) link.setAttribute("title", `Opens in your browser: ${href}`);
   }
+  /*
+   * A <noscript> is read here with scripting off, as markup, but the frame runs the bridge and reads it as text up to the
+   * first "</noscript>", wherever that falls, even inside an attribute: the two would not be the same page, and what this
+   * check removes below could come back in the frame. The frame runs script, so it never shows a <noscript> anyway.
+   */
+  for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
+  /*
+   * Nor is a <template>: its content is a fragment of its own, which the strips here do not reach and which is written
+   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page has no script to
+   * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
+   */
+  for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
@@ -308,6 +589,11 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
   style.setAttribute("data-deck", "theme");
   style.textContent = `:root { ${theme.vars.map(([name, value]) => `${name}: ${value};`).join(" ")} }`;
   head.insertBefore(style, head.firstChild);
+  /* The deck's marks on the page: a pressed button's stage, a held decision's buttons, a badge, and a section a new page changed. Last in the head, after the page's own styles, so a rule of the page's as strong as a mark's does not win over it (PR #2918 review); the stage label is also styled on the element itself (the bridge's `mark`). */
+  const marks = page.createElement("style");
+  marks.setAttribute("data-deck", "marks");
+  marks.textContent = FLEET_PAGE_MARKS_CSS;
+  head.appendChild(marks);
   /* The frame takes the page's height, so a root sized to the frame (100vh, height: 100%) would grow it without end: the page's html and body take their content's height. */
   const base = page.createElement("style");
   base.setAttribute("data-deck", "base");
@@ -318,11 +604,87 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
   policy.setAttribute("http-equiv", "Content-Security-Policy");
   policy.setAttribute("content", FLEET_PAGE_POLICY);
   head.insertBefore(policy, base);
+  return page;
+}
+
+/** What a link button's hover title says: a web address opens in the browser, a deck target in the app. */
+function fleetPageOpenTitle(target: string): string {
+  const deck = fleetPageTarget(target);
+  if (deck === undefined) return `Opens in your browser: ${target}`;
+  return deck.kind === "agent" ? `Opens the pane of agent ${deck.value}` : `Opens ${deck.kind === "pr" ? "pull request" : "issue"} #${deck.value} in the app`;
+}
+
+/**
+ * PRD #2737 — what the deck draws over a page: a pressed button's stage
+ * (`data-fleet-stage` and its words), the other buttons of a decision while
+ * one of its presses is unsettled or taken (`data-deck-held`), a badge the
+ * deck filled (`data-deck-badge`), and for a moment a section a new page
+ * changed (`data-fleet-changed`). The colours are the frame's `--deck-*`
+ * variables only, which {@link fleetPageTheme} always sets on the page's
+ * `<html>`, so they follow the app's light or dark theme (PRD #743).
+ */
+const FLEET_PAGE_MARKS_CSS = [
+  "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
+  "[data-fleet-stage=sending] > [data-deck=stage], [data-fleet-stage=waiting] > [data-deck=stage] { background: var(--deck-attention-soft); color: var(--deck-attention); }",
+  "[data-fleet-stage=delivered] > [data-deck=stage] { background: var(--deck-ok-soft); color: var(--deck-ok); }",
+  "[data-fleet-stage=not-sent] > [data-deck=stage], [data-fleet-stage=not-confirmed] > [data-deck=stage] { background: var(--deck-danger-soft); color: var(--deck-danger); }",
+  "[data-deck-held] { opacity: .55; cursor: not-allowed; }",
+  "[data-deck-badge] { display: inline-block; padding: 0 .45em; border: 1px solid var(--deck-line); border-radius: 999px; font: 600 .85em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-text); }",
+  "[data-deck-badge=ok] { border-color: var(--deck-ok); color: var(--deck-ok); }",
+  "[data-deck-badge=attention] { border-color: var(--deck-attention); color: var(--deck-attention); }",
+  "[data-deck-badge=danger] { border-color: var(--deck-danger); color: var(--deck-danger); }",
+  "[data-deck-badge=info] { border-color: var(--deck-accent); color: var(--deck-accent); }",
+  "[data-fleet-changed] { outline: 2px solid var(--deck-accent); outline-offset: 2px; border-radius: var(--deck-radius, 4px); }",
+].join("\n");
+
+/**
+ * The document a page's frame shows: the dispatcher's HTML with what the
+ * deck adds ({@link fleetPageDocument}) and the bridge.
+ */
+export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetPageTheme): string {
+  const page = fleetPageDocument(html, componentId, theme);
   const script = page.createElement("script");
   script.setAttribute("data-deck", "bridge");
   script.textContent = FLEET_PAGE_BRIDGE;
-  (page.body ?? root).appendChild(script);
-  return `<!doctype html>\n${root.outerHTML}`;
+  (page.body ?? page.documentElement).appendChild(script);
+  return `<!doctype html>\n${page.documentElement.outerHTML}`;
+}
+
+/**
+ * PRD #2737 — what the frame posts to its page for the dispatcher's next
+ * page: that page with everything the deck adds but the bridge, which merges
+ * it into the document by section id rather than loading it, so what the user
+ * opened, typed, selected or focused in a part that did not change stays.
+ */
+export function fleetPageUpdate(html: string, componentId: string, theme: FleetPageTheme): { type: typeof FLEET_PAGE_UPDATE; componentId: string; html: string } {
+  return { type: FLEET_PAGE_UPDATE, componentId, html: `<!doctype html>\n${fleetPageDocument(html, componentId, theme).documentElement.outerHTML}` };
+}
+
+/** A deck target a page's `data-fleet-open` or `data-fleet-ref` names: `agent:<agent id>`, `pr:<number>` or `issue:<number>`. */
+export interface FleetPageTarget {
+  kind: "agent" | "pr" | "issue";
+  value: string;
+}
+
+/** `target` as a deck target, when it is written as one (`agent:`, `pr:` or `issue:`), whether or not what it names is valid; `undefined` for anything else, such as a web address. */
+export function fleetPageTarget(target: string): FleetPageTarget | undefined {
+  const match = /^(agent|pr|issue):(.*)$/is.exec(fleetPageTargetKey(target));
+  if (!match) return undefined;
+  return { kind: match[1].toLowerCase() as FleetPageTarget["kind"], value: match[2] };
+}
+
+/**
+ * PRD #2737 (PR #2918 review) — a target as the deck reads it from a page, and keys its fact by: the attribute's value
+ * (character references already decoded by the page's parse) without ASCII whitespace at either end. Whitespace inside
+ * it is kept, and refused where a target is opened.
+ */
+export function fleetPageTargetKey(target: string): string {
+  return target.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+}
+
+/** PRD #2737 (PR #2918 review) — a target key ({@link fleetPageTargetKey}) the deck checks: the whole key, its kind and `:` included, passes its `valid_id` rule, 1 to 64 letters, digits, "-", "_", "." and ":". */
+export function fleetPageTargetKeyValid(key: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,64}$/.test(key);
 }
 
 /** How many pages' prompts {@link fleetPagePrompts} keeps, most recently read first out last. */
@@ -354,15 +716,47 @@ export function fleetPagePrompts(html: string): readonly string[] {
 
 /** What a page's frame posted, once checked: a prompt to send, an address to open, its height, or where a link to a part of it scrolled. */
 export type FleetPageMessage =
-  | { kind: "prompt"; actionId: string; text: string }
-  | { kind: "open"; actionId: string; url: string }
+  | ({ kind: "prompt"; actionId: string; text: string } & FleetPagePress)
+  | ({ kind: "open"; actionId: string; url: string } & Pick<FleetPagePress, "key">)
   /* A press whose prompt or address is longer than a message may carry: nothing of it is kept, and the frame says why nothing went out. */
   | { kind: "prompt-too-long"; actionId: string }
   | { kind: "open-too-long"; actionId: string }
   | { kind: "height"; height: number }
   | { kind: "scroll"; top: number }
-  | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt } | undefined }
-  | { kind: "preview-scroll"; by: 1 | -1 };
+  | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number } | undefined }
+  | { kind: "preview-scroll"; by: 1 | -1 }
+  /* PRD #2737 — the page's bridge runs: it is ready for the deck's marks, and for a newer page. */
+  | { kind: "ready" };
+
+/**
+ * PRD #2737 — what a page's bridge says about the button pressed: its key, by
+ * which the frame marks that button and no other (its id, or one the bridge
+ * gave it), the decision it belongs to (`data-fleet-decision`), and whether
+ * it is marked for review (`data-fleet-review`). Each only when the page
+ * posted it.
+ */
+export interface FleetPagePress {
+  key?: string;
+  decision?: string;
+  review?: true;
+}
+
+/** The longest key or decision name the frame reads from a page. */
+const FLEET_PAGE_MAX_NAME = 200;
+
+/** The press details a page's action message carries, each only when well formed. */
+function pressOf(record: Record<string, unknown>): FleetPagePress {
+  return {
+    ...(typeof record.key === "string" && record.key !== "" && record.key.length <= FLEET_PAGE_MAX_NAME ? { key: record.key } : {}),
+    ...(typeof record.decision === "string" && record.decision !== "" && record.decision.length <= FLEET_PAGE_MAX_NAME ? { decision: record.decision } : {}),
+    ...(record.review === true ? { review: true as const } : {}),
+  };
+}
+
+/** The preview a hover names, when it names one: a positive whole number, new for each preview the page shows. */
+function previewOf(record: Record<string, unknown>): { preview?: number } {
+  return typeof record.preview === "number" && Number.isSafeInteger(record.preview) && record.preview > 0 ? { preview: record.preview } : {};
+}
 
 /** Where a hovered or focused button is, in CSS pixels below the top of what its frame shows. */
 export interface FleetPageButtonAt {
@@ -390,23 +784,25 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
     return typeof record.top === "number" && Number.isFinite(record.top) ? { kind: "scroll", top: Math.min(FLEET_PAGE_MAX_HEIGHT, Math.max(0, record.top)) } : undefined;
   }
   if (record.type === FLEET_PAGE_HOVER) {
-    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text, ...buttonAt(record) } };
-    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url, ...buttonAt(record) } };
+    if (record.kind === "prompt" && typeof record.text === "string" && record.text.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "prompt", text: record.text, ...buttonAt(record), ...previewOf(record) } };
+    if (record.kind === "open" && typeof record.url === "string" && record.url.length <= FLEET_PAGE_MAX_TEXT) return { kind: "hover", hovered: { kind: "open", url: record.url, ...buttonAt(record), ...previewOf(record) } };
     return { kind: "hover", hovered: undefined };
   }
   if (record.type === FLEET_PAGE_PREVIEW_SCROLL) {
     return record.by === 1 || record.by === -1 ? { kind: "preview-scroll", by: record.by } : undefined;
   }
+  if (record.type === FLEET_PAGE_READY) return { kind: "ready" };
   if (record.type !== FLEET_PAGE_ACTION) return undefined;
   if (record.kind === "prompt") {
     if (typeof record.text !== "string" || record.text.trim() === "") return undefined;
     /* Longer than any press may send (FLEET_LIMITS.sentText code points are at most twice as many UTF-16 units): refused with a reason, never dropped unexplained (PR #2759 review). */
-    return record.text.length <= FLEET_PAGE_MAX_TEXT ? { kind: "prompt", actionId, text: record.text } : { kind: "prompt-too-long", actionId };
+    return record.text.length <= FLEET_PAGE_MAX_TEXT ? { kind: "prompt", actionId, text: record.text, ...pressOf(record) } : { kind: "prompt-too-long", actionId };
   }
   if (record.kind === "open") {
     const url = typeof record.url === "string" ? record.url : typeof record.text === "string" ? record.text : undefined;
     if (url === undefined) return undefined;
-    return url.length <= FLEET_PAGE_MAX_TEXT ? { kind: "open", actionId, url } : { kind: "open-too-long", actionId };
+    const key = pressOf(record).key;
+    return url.length <= FLEET_PAGE_MAX_TEXT ? { kind: "open", actionId, url, ...(key !== undefined ? { key } : {}) } : { kind: "open-too-long", actionId };
   }
   return undefined;
 }

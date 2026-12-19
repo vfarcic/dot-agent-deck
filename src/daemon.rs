@@ -9061,12 +9061,14 @@ async fn run_hook_loop_with_limits(
                                             agent_id,
                                             ..
                                         } => {
-                                            crate::fleet_view_store::store(
+                                            // PRD #2737: a whole view, a
+                                            // section update, a reply or a
+                                            // read of the held view.
+                                            crate::fleet_view_store::handle_send(
                                                 &pty_registry,
                                                 &state,
-                                                &request.pane_id,
+                                                &request,
                                                 &agent_id,
-                                                &request.fleet_view,
                                             )
                                             .await
                                         }
@@ -9169,6 +9171,11 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
+                                        // PRD #2737: section updates, replies
+                                        // and reading the held view.
+                                        fleet_view_updates: Some(
+                                            crate::event::FLEET_VIEW_UPDATES,
+                                        ),
                                         // Issue #929: `instance list` and
                                         // `instance close` are answered.
                                         on_demand_instances: Some(

@@ -57,12 +57,12 @@ const LAUNCHER_DELAY_SECS: u64 = 3;
 /// unusable earlier one, and the launcher's `exec` would die with a permission
 /// error — reported as "the fixture itself did not run", which names the wrong
 /// thing.
+///
+/// Past a deck's telemetry shim, which a run from a deck pane has on `PATH`
+/// ahead of the real `claude` ([`common::real_agent_on_path`] says why that
+/// matters).
 fn real_claude_path() -> PathBuf {
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("claude"))
-        .find(|candidate| this_user_can_exec(candidate))
-        .expect("`claude` on PATH — `check_claude_available` already passed")
+    common::real_agent_on_path("claude", this_user_can_exec).expect(common::NO_REAL_CLAUDE_ON_PATH)
 }
 
 /// Whether `candidate` is a regular file this user can actually execute — the

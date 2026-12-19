@@ -1560,12 +1560,12 @@ const FLEET_PAGE_HTML = `<!doctype html>
     <h2>Waiting on you</h2>
     <div class="cards">
       <div class="card">
-        <span class="ref">pull request #412</span>
+        <span class="ref">pull request <span data-fleet-ref="pr:412">#412</span></span>
         <h3>Retry failed payments</h3>
         <p>Approved by the agent reviewer, CI passes, nothing else waits on it. Read the retry back-off in <code>checkout/retry.ts</code> before you merge.</p>
         <div class="actions">
-          <button id="merge-412" class="primary" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
-          <button id="hold-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
+          <button id="merge-412" class="primary" data-fleet-review data-fleet-decision="pr-412" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
+          <button id="hold-412" data-fleet-decision="pr-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
           <button id="open-412" data-fleet-open="https://github.com/acme/storefront/pull/412">Open on GitHub</button>
         </div>
       </div>
@@ -1591,8 +1591,8 @@ const FLEET_PAGE_HTML = `<!doctype html>
   <section id="units">
     <h2>Units at work</h2>
     <table>
-      <tr><td>saved-cards</td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td></tr>
-      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td></tr>
+      <tr><td><span data-fleet-ref="agent:2">saved-cards</span></td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td><td><button id="open-unit" data-fleet-open="agent:2">Open its pane</button></td></tr>
+      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td><td></td></tr>
     </table>
   </section>
 </body></html>`;
@@ -1604,8 +1604,26 @@ const FLEET_PAGE_VIEW = [
   ] } },
 ];
 
+/**
+ * PRD #2737 — the facts the deck checked for the page's deck targets, keyed by
+ * the target as the page writes it: the badge of pull request #412 and of
+ * the unit at work, and what the unit's Open its pane opens.
+ */
+const FLEET_PAGE_FACTS = {
+  "pr:412": FLEET_ITEMS_FACTS.pr,
+  // As the desktop's DTO sends an agent fact (`fleet_checked_ref` in desktop/src-tauri/src/dto.rs): for a page
+  // target the deck names the agent by its display name, and the target (here its id) matches the fact's agent id.
+  "agent:2": { kind: "agent", agent: "Desktop implementation", agentId: "2", paneId: "docs-pane-2", status: "working" },
+};
+
+/** PRD #2737 — what the dispatcher answered from Fleet, as the deck keeps it beside the message box. */
+const FLEET_PAGE_REPLIES = [
+  { text: "Queued #415 behind #412 as you asked. It merges once #412 is in and main's CI is green again.", at: "2026-09-01T11:55:00Z" },
+  { text: "Started a unit on the rounding test. I'll show its fix in the main CI card when it is ready.", at: "2026-09-01T11:58:00Z", answers: "fleet-message-1" },
+];
+
 /** Fleet with the dispatcher's release-day page drawn in its frame. */
-async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
+async function openFleetPage(page: Page, status?: string, replies: readonly unknown[] = []): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
@@ -1614,18 +1632,20 @@ async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher:
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
-  const pane = await page.evaluate(({ messages, status }) => {
-    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
-    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+  const pane = await page.evaluate(({ messages, status, facts, replies }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown>; replies?: unknown[] }[] }; push: (views: unknown) => void };
+    // Through unknown: the e2e specs declare the hook on Window with a row type that has no replies.
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
     const next = hook.snapshot();
     const row = next.dispatchers[0];
     row.view = { revision: 5, viewId: "fixture-dispatcher-5-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
     Object.assign(row.view, { catalogVersion: 3 });
-    row.checkedRefs = {};
+    row.checkedRefs = facts;
+    if (replies.length > 0) row.replies = [...replies];
     if (status !== undefined) row.status = status;
     hook.push(next);
     return row.dispatcherPaneId;
-  }, { messages: FLEET_PAGE_VIEW, status });
+  }, { messages: FLEET_PAGE_VIEW, status, facts: FLEET_PAGE_FACTS, replies });
   const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
   const holder = dispatcher.getByTestId("fleet-view-page-root");
   await expect(holder).toBeVisible();
@@ -1633,14 +1653,20 @@ async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher:
   await expect(frame.getByRole("heading", { name: /Two decisions stand between you/ })).toBeVisible();
   // The bridge has sized the frame to its page: no scroll bar inside it.
   await expect.poll(async () => holder.locator("iframe").evaluate((node) => (node as HTMLIFrameElement).getBoundingClientRect().height)).toBeGreaterThan(600);
+  // The deck has filled the page's badges from its own checked facts.
+  await expect(frame.locator("[data-fleet-ref='pr:412']")).toHaveText("#412 · open · ready to merge");
+  await expect(frame.locator("[data-fleet-ref='agent:2']")).toHaveText("Desktop implementation · working");
   return { dispatcher, frame };
 }
 
 // The page as the dispatcher designed it, full width under the deck's header
-// line, with the message box docked under it.
+// line, which says how long ago it was composed, with the deck's own badges
+// for pull request #412 and the unit at work filled in, and the message box
+// docked under it.
 desktopScenario("fleet-view-page", async (page) => {
   const { dispatcher, frame } = await openFleetPage(page);
   await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-age")).toHaveText("2m ago");
   await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
 });
 
@@ -1658,16 +1684,57 @@ desktopScenario("fleet-view-page-hover", async (page) => {
   await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
 });
 
-// Merge #412 pressed while the dispatcher is working: the dock says it waits,
-// with the exact text that went out and a Cancel.
-desktopScenario("fleet-view-page-pressed", async (page) => {
-  const { dispatcher, frame } = await openFleetPage(page, "working");
+// PRD #2737 — Merge #412 is marked for review, so pressing it sends nothing
+// yet: the deck's own confirm step, in the dock and outside the page, shows
+// the exact text with Send this text and Cancel.
+async function reviewMerge(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator; review: Locator }> {
+  const { dispatcher, frame } = await openFleetPage(page, status);
   await frame.getByRole("button", { name: "Merge #412" }).click();
+  const review = dispatcher.getByTestId("fleet-view-page-review-root");
+  await expect(review).toContainText("Merge #412 now, then tell me when main's CI is green");
+  await expect(review.getByRole("button", { name: "Send this text" })).toBeVisible();
+  return { dispatcher, frame, review };
+}
+
+desktopScenario("fleet-view-page-review", async (page) => {
+  await reviewMerge(page);
+  await page.mouse.move(0, 0);
+});
+
+// Merge #412 confirmed and sent while the dispatcher is working: the button
+// itself says it waits and why, Hold (the other choice of the decision) is
+// held, and the dock says the same with the exact text that went out and a
+// Cancel.
+desktopScenario("fleet-view-page-pressed", async (page) => {
+  const { dispatcher, frame, review } = await reviewMerge(page, "working");
+  await review.getByRole("button", { name: "Send this text" }).click();
+  await expect(frame.locator("#merge-412")).toHaveAttribute("data-fleet-stage", "waiting");
+  await expect(frame.locator("#merge-412")).toContainText("Waiting: the dispatcher is busy");
+  await expect(frame.locator("#hold-412")).toHaveAttribute("aria-disabled", "true");
   const progress = dispatcher.getByTestId("fleet-view-page-progress-root");
   await expect(progress).toContainText("Waiting: the dispatcher is busy.");
   await expect(progress).toContainText("Merge #412 now, then tell me when main's CI is green");
   await expect(progress.getByRole("button", { name: "Cancel" })).toBeVisible();
   await page.mouse.move(0, 0);
+});
+
+// PRD #2737 — the page's Open its pane, whose target is the unit's agent
+// (`agent:2`): the agent's pane opens over Fleet, as an AgentRef opens it.
+desktopScenario("fleet-view-page-open-agent", async (page) => {
+  const { frame } = await openFleetPage(page);
+  await frame.getByRole("button", { name: "Open its pane" }).click();
+  await expect(page.getByTestId("agent-pane-overlay")).toContainText("Desktop implementation");
+  await page.mouse.move(0, 0);
+});
+
+// PRD #2737 — what the dispatcher answered from Fleet, beside the message
+// box under the page, oldest first and newest last.
+desktopScenario("fleet-view-replies", async (page) => {
+  const { dispatcher } = await openFleetPage(page, undefined, FLEET_PAGE_REPLIES);
+  const replies = dispatcher.getByTestId("fleet-view-replies-docs-pane-1");
+  await expect(replies).toContainText(FLEET_PAGE_REPLIES[0].text);
+  await expect(replies).toContainText(FLEET_PAGE_REPLIES[1].text);
+  await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
 });
 
 // The message box under the page with a draft: Enter sends it, Shift+Enter

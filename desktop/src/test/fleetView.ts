@@ -110,6 +110,65 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
   return runtime;
 }
 
+/**
+ * PRD #2737 follow-up — a drawn page frame, run the way a browser runs it:
+ * jsdom never loads a `srcdoc`, so this puts the frame's `srcdoc` document
+ * into the iframe's own document and runs the bridge script it carries in the
+ * iframe's own realm. The page's posts reach the app as its own frame's
+ * (`source` the iframe's window, `origin` `"null"`), and the app's posts reach
+ * the page as its parent's, each delivered at once. A `load` event follows, as
+ * a browser's does. No behaviour of the app lives here: the bridge is the one
+ * the frame put in its `srcdoc`.
+ *
+ * A changed `srcdoc` is a reload in a browser: the document's content is
+ * replaced by the new one (an open `<details>`, focus and anything the test set
+ * inside it are lost), and `reloads()` counts it.
+ */
+export function livePage(iframe: HTMLIFrameElement) {
+  const win = iframe.contentWindow as (Window & typeof globalThis & { eval(code: string): unknown }) | null;
+  const doc = iframe.contentDocument;
+  if (!win || !doc) throw new Error("the page frame has no window in jsdom");
+  let reloads = 0;
+  const fill = (): string => {
+    const page = new win.DOMParser().parseFromString(iframe.getAttribute("srcdoc") ?? "", "text/html");
+    const bridges = Array.from(page.querySelectorAll("script[data-deck=bridge]"));
+    const code = bridges.map((script) => script.textContent ?? "").join("\n");
+    for (const script of bridges) script.remove();
+    const root = doc.documentElement;
+    for (const attribute of Array.from(root.attributes)) root.removeAttribute(attribute.name);
+    for (const attribute of Array.from(page.documentElement.attributes)) root.setAttribute(attribute.name, attribute.value);
+    root.innerHTML = page.documentElement.innerHTML;
+    return code;
+  };
+  const toPage: unknown[] = [];
+  const fromPage: unknown[] = [];
+  vi.spyOn(window, "postMessage").mockImplementation(((data: unknown) => {
+    fromPage.push(data);
+    window.dispatchEvent(new MessageEvent("message", { data, source: win, origin: "null" }));
+  }) as typeof window.postMessage);
+  vi.spyOn(win, "postMessage").mockImplementation(((data: unknown) => {
+    toPage.push(data);
+    win.dispatchEvent(new win.MessageEvent("message", { data, source: window }));
+  }) as typeof window.postMessage);
+  const code = fill();
+  const watcher = new MutationObserver(() => { reloads++; fill(); });
+  watcher.observe(iframe, { attributes: true, attributeFilter: ["srcdoc"] });
+  win.eval(code);
+  iframe.dispatchEvent(new Event("load"));
+  const element = <T extends Element = HTMLElement>(selector: string): T => {
+    const found = doc.querySelector<T>(selector);
+    if (!found) throw new Error(`the page has no ${selector}: ${doc.body?.innerHTML ?? ""}`);
+    return found;
+  };
+  return {
+    doc, win, toPage, fromPage, element,
+    reloads: () => reloads,
+    /** A pointer click on the page's element, as the user makes it. */
+    click: (selector: string) => element(selector).dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true })),
+    stop: () => watcher.disconnect(),
+  };
+}
+
 export function clockAt(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
