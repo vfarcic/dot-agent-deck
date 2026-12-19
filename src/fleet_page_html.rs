@@ -474,12 +474,22 @@ pub enum PageTarget {
 
 /// `value` as a deck target, when it is one: `pr:<number>`,
 /// `issue:<number>` or `agent:<id>`, the forms the desktop opens
-/// (`fleetPageTarget` in `desktop/src/lib/fleetPage.ts`). An agent target's
-/// whole value must be a valid component id ([`crate::fleet_view::valid_id`]),
-/// since the deck lists its fact under it. Anything else, a web address
-/// included, is not.
+/// (`fleetPageTarget` in `desktop/src/lib/fleetPage.ts`). `value` is an
+/// attribute's value as the page reads it ([`target_key`]), and ASCII
+/// whitespace at its ends is ignored.
+///
+/// The whole value must be a valid component id
+/// ([`crate::fleet_view::valid_id`]: at most 64 letters, digits, `-`, `_`,
+/// `.` or `:`), since the deck lists its fact under it and a client drops a
+/// fact whose key is not one. So `pr: 41` and `agent:Build Worker` are not
+/// targets. The kind is read in any case; a number is `[1-9][0-9]{0,9}`; an
+/// agent's id is what follows the first `:`, and is not empty. Anything else,
+/// a web address included, is not a target.
 pub fn parse_target(value: &str) -> Option<PageTarget> {
-    let value = value.trim();
+    let value = value.trim_ascii();
+    if !crate::fleet_view::valid_id(value) {
+        return None;
+    }
     let (kind, rest) = value.split_once(':')?;
     // The desktop's `^[1-9]\d{0,9}$`.
     let number = || {
@@ -494,17 +504,91 @@ pub fn parse_target(value: &str) -> Option<PageTarget> {
     match kind.to_ascii_lowercase().as_str() {
         "pr" => number().map(PageTarget::PullRequest),
         "issue" => number().map(PageTarget::Issue),
-        "agent" if !rest.is_empty() && crate::fleet_view::valid_id(value) => {
-            Some(PageTarget::Agent(rest.to_string()))
-        }
+        "agent" if !rest.is_empty() => Some(PageTarget::Agent(rest.to_string())),
         _ => None,
     }
 }
 
+/// The key a target attribute's raw `value` is read and listed under: the
+/// value as the page's DOM reads it (`getAttribute`, character references
+/// decoded), with ASCII whitespace (tab, line feed, form feed, carriage
+/// return, space) trimmed from both ends. The desktop looks a target's fact
+/// up by the same string, so `pr&#58;41` and ` pr:41 ` are both `pr:41`.
+pub fn target_key(value: &str) -> String {
+    decode_char_refs(value).trim_ascii().to_string()
+}
+
+/// `value` with its character references decoded as a browser decodes them
+/// in an attribute: numeric ones (`&#58;`, `&#x3a;`, the `;` optional) in
+/// full, and of the named ones exactly those that decode to a character a
+/// target may hold or to ASCII whitespace: `&colon;`, `&period;`,
+/// `&lowbar;`, `&UnderBar;`, `&Tab;`, `&NewLine;` and `&fjlig;` (`fj`), the
+/// whole list in the HTML table (checked against Python's
+/// `html.entities.html5`). Every other named reference decodes to a
+/// character no target holds, so leaving it as written (its `&` refuses the
+/// value just the same) gives every value the same verdict and every target
+/// the same key as a full decoder would. A numeric reference to no character
+/// (zero, a surrogate, past U+10FFFF) is U+FFFD, as in a browser; one in
+/// U+0080 to U+009F is kept, where a browser maps most of them to other
+/// characters, none of which a target holds either.
+pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
+    const NAMED: [(&str, &str); 7] = [
+        ("colon;", ":"),
+        ("period;", "."),
+        ("lowbar;", "_"),
+        ("UnderBar;", "_"),
+        ("Tab;", "\t"),
+        ("NewLine;", "\n"),
+        ("fjlig;", "fj"),
+    ];
+    if !value.contains('&') {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(numeric) = after.strip_prefix('#') {
+            let (hex, digits) = match numeric.strip_prefix(['x', 'X']) {
+                Some(hex) => (true, hex),
+                None => (false, numeric),
+            };
+            let len = digits
+                .bytes()
+                .take_while(|b| {
+                    if hex {
+                        b.is_ascii_hexdigit()
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+                .count();
+            if len > 0 {
+                let code = u32::from_str_radix(&digits[..len], if hex { 16 } else { 10 })
+                    .ok()
+                    .filter(|&c| c != 0);
+                out.push(code.and_then(char::from_u32).unwrap_or('\u{FFFD}'));
+                let tail = &digits[len..];
+                rest = tail.strip_prefix(';').unwrap_or(tail);
+                continue;
+            }
+        } else if let Some((name, text)) = NAMED.iter().find(|(name, _)| after.starts_with(name)) {
+            out.push_str(text);
+            rest = &after[name.len()..];
+            continue;
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 /// The deck targets `html` names in [`TARGET_ATTRIBUTES`], each once, in
-/// the order they first appear, as `(the attribute's value, the target)`;
-/// at most [`MAX_PAGE_TARGETS`]. A value that is not a deck target is
-/// skipped.
+/// the order they first appear, as `(its key, the target)`, the key being
+/// [`target_key`] of the attribute's value; at most [`MAX_PAGE_TARGETS`]. A
+/// value that is not a deck target is skipped.
 pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
     let mut out: Vec<(String, PageTarget)> = Vec::new();
     for tag in tags(html) {
@@ -515,7 +599,7 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
             if !TARGET_ATTRIBUTES.contains(&name.as_str()) {
                 continue;
             }
-            let key = value.clone();
+            let key = target_key(value);
             if out.iter().any(|(k, _)| *k == key) {
                 continue;
             }
@@ -641,6 +725,107 @@ mod tests {
             "https://x/pr:1",
         ] {
             assert!(parse_target(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// Review of PR #2918 (Qodo 5): a target is read as the page reads it,
+    /// references decoded and ASCII whitespace trimmed, and keyed by that
+    /// string; a value with whitespace inside, or that is no valid id, is no
+    /// target, so the deck never checks one a client would drop.
+    #[test]
+    fn a_target_is_read_as_the_page_reads_it_and_keyed_by_that() {
+        let html = concat!(
+            "<b data-fleet-ref=\"pr&#58;41\"></b>",
+            "<b data-fleet-open=' pr:41\t'></b>",
+            "<b data-fleet-ref=\"issue&colon;7\"></b>",
+            "<b data-fleet-ref=\"&#x20;ISSUE&#x3A;8&NewLine;\"></b>",
+            "<b data-fleet-ref=\"agent:build&period;worker\"></b>",
+            "<b data-fleet-ref=\"agent&#58;w&lowbar;1\"></b>",
+        );
+        assert_eq!(
+            page_targets(html),
+            vec![
+                ("pr:41".to_string(), PageTarget::PullRequest(41)),
+                ("issue:7".to_string(), PageTarget::Issue(7)),
+                ("ISSUE:8".to_string(), PageTarget::Issue(8)),
+                (
+                    "agent:build.worker".to_string(),
+                    PageTarget::Agent("build.worker".to_string())
+                ),
+                (
+                    "agent:w_1".to_string(),
+                    PageTarget::Agent("w_1".to_string())
+                ),
+            ]
+        );
+        assert_eq!(target_key("\r\n\x0c pr:41 \t"), "pr:41");
+        let longest = format!("agent:{}", "a".repeat(crate::fleet_view::MAX_ID_CHARS - 6));
+        assert_eq!(
+            parse_target(&longest),
+            Some(PageTarget::Agent(
+                "a".repeat(crate::fleet_view::MAX_ID_CHARS - 6)
+            ))
+        );
+        for bad in [
+            "pr: 41".to_string(),
+            "pr :41".to_string(),
+            "pr:4 1".to_string(),
+            "agent:Build Worker".to_string(),
+            "agent: w1".to_string(),
+            format!("{longest}a"),
+            "\u{a0}pr:41".to_string(),
+            "pr:41\u{a0}".to_string(),
+            "agent:a&b".to_string(),
+        ] {
+            assert!(parse_target(&target_key(&bad)).is_none(), "{bad:?}");
+        }
+        for (raw, refused) in [
+            (
+                "<b data-fleet-ref=\"pr&#58; 41\"></b>",
+                "a space after the decoded colon",
+            ),
+            (
+                "<b data-fleet-ref=\"&nbsp;pr:41\"></b>",
+                "a no-break space is not ASCII",
+            ),
+            (
+                "<b data-fleet-ref=\"pr&amp;#58;41\"></b>",
+                "an escaped ampersand stays one",
+            ),
+            (
+                "<b data-fleet-ref=\"agent:Build&#32;Worker\"></b>",
+                "a decoded space",
+            ),
+        ] {
+            assert_eq!(page_targets(raw), vec![], "{refused}: {raw}");
+        }
+    }
+
+    /// The decoder decodes numeric references in full and the named ones a
+    /// target can hold, and leaves everything else as written.
+    #[test]
+    fn character_references_decode_as_a_browser_decodes_them_in_an_attribute() {
+        for (raw, decoded) in [
+            ("plain", "plain"),
+            ("pr&#58;41", "pr:41"),
+            ("pr&#x3a;41", "pr:41"),
+            ("pr&#X3A;41", "pr:41"),
+            ("pr&#58 x", "pr: x"),
+            ("a&period;b&lowbar;c&UnderBar;d", "a.b_c_d"),
+            ("&Tab;&NewLine;", "\t\n"),
+            ("&fjlig;ord", "fjord"),
+            ("&#0;", "\u{FFFD}"),
+            ("&#xD800;", "\u{FFFD}"),
+            ("&#x110000;", "\u{FFFD}"),
+            ("&#99999999999999999999;", "\u{FFFD}"),
+            ("&#x;", "&#x;"),
+            ("&#;", "&#;"),
+            ("&colon", "&colon"),
+            ("&Colon;", "&Colon;"),
+            ("&amp;colon;", "&amp;colon;"),
+            ("a & b &", "a & b &"),
+        ] {
+            assert_eq!(decode_char_refs(raw), decoded, "{raw}");
         }
     }
 

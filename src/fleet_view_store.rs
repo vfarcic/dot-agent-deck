@@ -2373,14 +2373,16 @@ fn merge_sections(
             *slot = Value::String(html);
         }
     }
-    let mut checked: Vec<String> = Vec::new();
+    // A set, so a section full of ids is checked in linear time (review of
+    // PR #2918).
+    let mut checked: std::collections::HashSet<String> = std::collections::HashSet::new();
     for section in sections {
         let inside = IdIndex::of(&section.html);
         for id in std::iter::once(&section.id).chain(inside.ids()) {
-            if checked.contains(id) {
+            if checked.contains(id.as_str()) {
                 continue;
             }
-            checked.push(id.clone());
+            checked.insert(id.clone());
             let count = total(&after, id);
             if count != 1 {
                 problems.push(format!(
@@ -3772,6 +3774,39 @@ mod tests {
             [
                 "<section id=\"a\"><p id=\"a1\">one</p></section><section id=\"b\">B</section><i id=\"c\">C</i>"
             ]
+        );
+    }
+
+    /// Review of PR #2918 (Greptile P2): a section holding thousands of ids
+    /// is checked once per id, each clash named once, however often the
+    /// section repeats it. The set this relies on keeps the check linear;
+    /// this pins what it reports, not how long it takes.
+    #[test]
+    fn a_section_full_of_ids_is_checked_once_per_id() {
+        let messages = serde_json::json!([
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "page", "component": "HtmlPage", "html": "<section id=\"b\">B</section><i id=\"c\"></i>"}
+            ]}}
+        ]);
+        let many = |extra: &str| {
+            let ids: String = (0..5_000).map(|n| format!("<i id=\"n{n}\"></i>")).collect();
+            crate::fleet_page_html::sections(&format!("<section id=\"b\">{ids}{extra}</section>"))
+                .unwrap()
+        };
+        let merged = merge_sections(&messages, &many("")).unwrap();
+        assert_eq!(
+            crate::fleet_page_html::IdIndex::of(page_htmls(&merged)[0]).count("n4999"),
+            1
+        );
+        let clashes = "<i id=\"n7\"></i><i id=\"n7\"></i><i id=\"c\"></i><i id=\"c\"></i>";
+        let reasons = merge_sections(&messages, &many(clashes)).unwrap_err();
+        assert_eq!(
+            reasons,
+            [
+                "after this update the id `n7` would name 3 elements of the page; an id names one element, so give it another id or replace the element that has it",
+                "after this update the id `c` would name 3 elements of the page; an id names one element, so give it another id or replace the element that has it",
+            ],
+            "each clash once, in the order the section names it"
         );
     }
 

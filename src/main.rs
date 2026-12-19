@@ -1155,19 +1155,25 @@ enum FleetAction {
     ))]
     Send {
         /// The whole view: a JSON array of A2UI v1.0 messages (`-` for stdin).
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         file: Option<String>,
         /// Sections of the page the deck holds (`-` for stdin): HTML
         /// elements, each replacing the page's element with the same `id`.
         /// The rest of the page is kept as it is.
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         sections: Option<String>,
         /// A reply to the user, shown beside the view (to a press or a
-        /// message from the Fleet view).
-        #[arg(long, value_name = "TEXT")]
+        /// message from the Fleet view). It may start with `-`.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         reply: Option<String>,
         /// With --reply: the request id of the press or message it answers.
-        #[arg(long, value_name = "REQUEST_ID", requires = "reply")]
+        /// A request id may start with `-`.
+        #[arg(
+            long,
+            value_name = "REQUEST_ID",
+            requires = "reply",
+            allow_hyphen_values = true
+        )]
         answers: Option<String>,
     },
     /// Print the fleet view the deck holds for this dispatcher, with its
@@ -6445,6 +6451,55 @@ mod tests {
             assert_eq!(name, given("--name"), "{argv:?}");
             assert_eq!(pane, given("--pane"), "{argv:?}");
         }
+    }
+
+    /// Review of PR #2918 (Qodo 2): `fleet send` takes a reply, a request id
+    /// or a path that starts with `-` as the flag's value, not as a flag.
+    #[test]
+    fn fleet_send_takes_values_that_start_with_a_hyphen() {
+        let send = |argv: &[&str]| {
+            let mut full = vec!["dot-agent-deck", "fleet", "send"];
+            full.extend_from_slice(argv);
+            match Cli::try_parse_from(full).map(|cli| cli.command) {
+                Ok(Some(Commands::Fleet {
+                    action:
+                        FleetAction::Send {
+                            file,
+                            sections,
+                            reply,
+                            answers,
+                        },
+                })) => (file, sections, reply, answers),
+                Ok(_) => panic!("not a fleet send: {argv:?}"),
+                Err(error) => panic!("{argv:?} refused: {error}"),
+            }
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            send(&["--reply", "- merged", "--answers", "-r1"]),
+            (None, None, some("- merged"), some("-r1"))
+        );
+        assert_eq!(
+            send(&["--reply", "-1 PR left"]),
+            (None, None, some("-1 PR left"), None)
+        );
+        assert_eq!(
+            send(&["--reply=--force is off"]),
+            (None, None, some("--force is off"), None)
+        );
+        assert_eq!(send(&["--sections", "-"]), (None, some("-"), None, None));
+        assert_eq!(
+            send(&["--sections", "-page.html"]),
+            (None, some("-page.html"), None, None)
+        );
+        assert_eq!(
+            send(&["--file", "-view.json"]),
+            (some("-view.json"), None, None, None)
+        );
+        // `--answers` still needs a reply.
+        assert!(
+            Cli::try_parse_from(["dot-agent-deck", "fleet", "send", "--answers", "-r1"]).is_err()
+        );
     }
 
     #[test]
