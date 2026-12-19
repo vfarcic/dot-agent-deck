@@ -4958,12 +4958,12 @@ const MAX_WAITING_NOTICE_DEBOUNCE: std::time::Duration = std::time::Duration::fr
 /// that genuinely waits, is answered, and waits again, to one orchestrator turn
 /// per cooldown. It DELAYS a notice and never drops one: a worker still waiting
 /// when the cooldown ends is reported then.
-const WAITING_NOTICE_COOLDOWN_FACTOR: u32 = 4;
+pub(crate) const WAITING_NOTICE_COOLDOWN_FACTOR: u32 = 4;
 
 /// Issue #447: the resolved debounce, or `None` when the notice is switched off
 /// (`0` from [`DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS`]). A non-numeric value
 /// falls back to the default with a `warn!`; an out-of-range one is clamped.
-fn waiting_notice_debounce() -> Option<std::time::Duration> {
+pub(crate) fn waiting_notice_debounce() -> Option<std::time::Duration> {
     let debounce = std::env::var(DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS)
         .ok()
         .and_then(|raw| {
@@ -5510,6 +5510,17 @@ impl AppState {
         {
             superseded.insert(previous);
         }
+        // Issue #2896: the same wait, for the agent that dispatched the unit
+        // this pane belongs to, if any.
+        crate::unit_waiting::watch_hook_status(
+            &pane_id,
+            event_agent_id.as_deref(),
+            live_agent_id.as_deref(),
+            self.pane_status(&pane_id) == Some(SessionStatus::WaitingForInput),
+            applied == AppliedEvent::StatusAsserted,
+            self.untagged_status_panes.contains(&pane_id),
+            registry,
+        );
         if self.pane_status(&pane_id) == Some(SessionStatus::WaitingForInput) {
             self.open_waiting_episode(
                 &pane_id,
@@ -5785,6 +5796,59 @@ fn ends_turn_on_error(event: &AgentEvent) -> bool {
             .contains_key(crate::event::DELIVERY_NOTICE_METADATA_KEY)
 }
 
+/// Issue #447's read of a waiting agent's own screen, shared with issue
+/// #2896: the last rows of `agent_id`'s pane, keyed by AGENT id so it is this
+/// generation's, fenced by [`quote_untrusted_pane_text`]. Every failure
+/// degrades to `None`, "no readable text": a notice must not fail louder than
+/// the wait it reports. Off the async worker, because the snapshot takes the
+/// registry's and the scrollback's synchronous mutexes and copies the buffer
+/// (Qodo, #1347).
+pub(crate) async fn fenced_pane_text(
+    registry: &Arc<AgentPtyRegistry>,
+    agent_id: &str,
+) -> Option<String> {
+    pane_tail_lines(registry, agent_id)
+        .await
+        .as_deref()
+        .and_then(quote_untrusted_pane_text)
+}
+
+/// Issue #2896: [`fenced_pane_text`]'s rows unfenced, for a message that
+/// carries them as its UNTRUSTED body; `None` when no row could be read or
+/// every row is blank. Whitespace is collapsed to one line, as
+/// [`quote_untrusted_pane_text`] does: a screen copied row for row into
+/// another agent's terminal would draw the waiting agent's prompt there, which
+/// whatever reads that terminal's screen could take for the recipient's own.
+pub(crate) async fn pane_tail_text(
+    registry: &Arc<AgentPtyRegistry>,
+    agent_id: &str,
+) -> Option<String> {
+    let text = pane_tail_lines(registry, agent_id)
+        .await?
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
+}
+
+async fn pane_tail_lines(registry: &Arc<AgentPtyRegistry>, agent_id: &str) -> Option<Vec<String>> {
+    let snapshot_registry = Arc::clone(registry);
+    let snapshot_agent = agent_id.to_string();
+    tokio::task::spawn_blocking(move || snapshot_registry.snapshot_with_pty_size(&snapshot_agent))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|(bytes, rows, cols)| {
+            crate::pane_screen_text::visible_tail_lines(
+                &bytes,
+                rows,
+                cols,
+                crate::pane_screen_text::MAX_REPORTED_ROWS,
+            )
+        })
+}
+
 /// Issue #447: the waiting episode's task. Sleeps out the debounce (and the
 /// pane's cooldown, when later), racing the episode's cancellation, then
 /// reports the worker to the orchestrator its commission is owed to.
@@ -5887,24 +5951,7 @@ fn arm_waiting_notice_watch(
         // text" — the notice must not fail louder than the wait it reports.
         // Off the async worker: the snapshot takes the registry's and the
         // scrollback's synchronous mutexes and copies the buffer (Qodo, #1347).
-        let snapshot_registry = Arc::clone(&registry);
-        let snapshot_agent = worker_agent_id.clone();
-        let pane_text = tokio::task::spawn_blocking(move || {
-            snapshot_registry.snapshot_with_pty_size(&snapshot_agent)
-        })
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|(bytes, rows, cols)| {
-            crate::pane_screen_text::visible_tail_lines(
-                &bytes,
-                rows,
-                cols,
-                crate::pane_screen_text::MAX_REPORTED_ROWS,
-            )
-        })
-        .as_deref()
-        .and_then(quote_untrusted_pane_text);
+        let pane_text = fenced_pane_text(&registry, &worker_agent_id).await;
         let notice = if failed {
             compose_worker_failed_notice(&role, opened.elapsed(), pane_text.as_deref())
         } else {

@@ -543,6 +543,14 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(dispatch_return_030_real_single_unit_sends_an_update_to_its_report)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# Issue #2896: `dispatch/waiting/003` waits on a real Haiku dispatcher's seed
+# turn and dispatch, the unit's own discovery and question, the 3s debounce,
+# and the dispatcher's relay turn, then holds 10s to see no second notice. Its
+# own waits add up to about 8 minutes; 600s matches its pinned pane lifetime.
+[[profile.default.overrides]]
+filter = 'test(dispatch_waiting_003_real_unit_asking_the_user_tells_the_real_dispatcher)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # Issue #1616: `scheduler/dispatch/028` waits in five phases on a real
 # interactive Haiku — the first turn starting (90s), its output (90s), the card
 # settling Idle (120s), the follow-up's turn starting (60s) and its output
