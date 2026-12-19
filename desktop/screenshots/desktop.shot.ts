@@ -1611,8 +1611,9 @@ const FLEET_PAGE_VIEW = [
  */
 const FLEET_PAGE_FACTS = {
   "pr:412": FLEET_ITEMS_FACTS.pr,
-  // As the desktop's DTO sends an agent fact (`fleet_checked_ref` in desktop/src-tauri/src/dto.rs).
-  "agent:2": { kind: "agent", agent: "Desktop implementation", agentId: "2", paneId: "docs-pane-2", status: "working" },
+  // As the desktop's DTO sends an agent fact (`fleet_checked_ref` in desktop/src-tauri/src/dto.rs): for a page
+  // target the deck names the agent as the target does, here by its id.
+  "agent:2": { kind: "agent", agent: "2", agentId: "2", paneId: "docs-pane-2", status: "working" },
 };
 
 /** PRD #2737 — what the dispatcher answered from Fleet, as the deck keeps it beside the message box. */
@@ -1654,7 +1655,7 @@ async function openFleetPage(page: Page, status?: string, replies: readonly unkn
   await expect.poll(async () => holder.locator("iframe").evaluate((node) => (node as HTMLIFrameElement).getBoundingClientRect().height)).toBeGreaterThan(600);
   // The deck has filled the page's badges from its own checked facts.
   await expect(frame.locator("[data-fleet-ref='pr:412']")).toHaveText("#412 · open · ready to merge");
-  await expect(frame.locator("[data-fleet-ref='agent:2']")).toHaveText("Desktop implementation · working");
+  await expect(frame.locator("[data-fleet-ref='agent:2']")).toHaveText("2 · working");
   return { dispatcher, frame };
 }
 

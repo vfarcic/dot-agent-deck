@@ -103,19 +103,41 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     if (!el || el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) return el;
     return web(hrefOf(el)) === null ? null : el;
   }
-  /* Each pressed button's own key, so the frame marks the button pressed and no other: its id, else one the bridge gives it. */
-  var keys = new Map();
-  var keyed = new Map();
-  var lastKey = 0;
-  function keyOf(el) {
-    if (el.id) return "#" + el.id;
-    var key = keys.get(el);
-    if (key === undefined) { key = "~" + (++lastKey); keys.set(el, key); keyed.set(key, el); }
-    return key;
+  /*
+   * Each pressed button's own key, so the frame marks the button pressed and no other: its id, else what it sends and its
+   * place among the buttons with no id that send the same. That is the same button in the same page drawn again, whatever
+   * the user clicked first, so a press the deck kept finds its own button after the overview is left and opened again.
+   */
+  function declared(el) { return el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open"); }
+  function sends(el) { var prompt = el.getAttribute("data-fleet-prompt"); return prompt !== null ? "p" + prompt : "o" + (el.getAttribute("data-fleet-open") || ""); }
+  function digest(text) {
+    var hash = 5381;
+    for (var at = 0; at < text.length; at++) hash = ((hash << 5) + hash + text.charCodeAt(at)) | 0;
+    return (hash >>> 0).toString(36);
   }
-  function byKey(key) {
-    var el = key.charAt(0) === "#" ? document.getElementById(key.slice(1)) : keyed.get(key);
-    return el && el.isConnected && (el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) ? el : null;
+  /* Every declared button with no id, by its key, and each one's key. */
+  function unnamed() {
+    var byKey = new Map();
+    var ofEl = new Map();
+    var counts = new Map();
+    each("[data-fleet-prompt], [data-fleet-open]", function (el) {
+      if (el.id) return;
+      var text = sends(el);
+      var seen = counts.get(text) || 0;
+      counts.set(text, seen + 1);
+      var key = "~" + digest(text) + "." + seen;
+      byKey.set(key, el);
+      ofEl.set(el, key);
+    });
+    return { byKey: byKey, ofEl: ofEl };
+  }
+  function keyOf(el, known) {
+    if (el.id) return "#" + el.id;
+    return (known || unnamed()).ofEl.get(el) || "";
+  }
+  function byKey(key, known) {
+    var el = key.charAt(0) === "#" ? document.getElementById(key.slice(1)) : (known || unnamed()).byKey.get(key);
+    return el && el.isConnected && declared(el) ? el : null;
   }
   /* A link to a part of the page scrolls this document there: a srcdoc page would otherwise resolve it against the app's address and leave. */
   function jump(fragment) {
@@ -204,11 +226,12 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   function each(selector, run) { var found = document.querySelectorAll(selector); for (var at = 0; at < found.length; at++) run(found[at]); }
   function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
   function mark() {
+    var known = unnamed();
     each("[data-deck=stage]", function (label) { label.parentNode.removeChild(label); });
     each("[data-fleet-stage]", function (el) { el.removeAttribute("data-fleet-stage"); });
     marks.stages.forEach(function (stage) {
       if (!stage || typeof stage.key !== "string" || typeof stage.stage !== "string") return;
-      var el = byKey(stage.key);
+      var el = byKey(stage.key, known);
       if (!el) return;
       el.setAttribute("data-fleet-stage", stage.stage);
       var label = document.createElement("span");
@@ -222,7 +245,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     each("[data-deck-held]", function (el) { el.removeAttribute("data-deck-held"); el.removeAttribute("aria-disabled"); });
     each("[data-fleet-decision]", function (el) {
       var decision = el.getAttribute("data-fleet-decision");
-      var held = marks.holds.some(function (hold) { return hold && hold.decision === decision && hold.except !== (el.id ? "#" + el.id : keys.get(el)); });
+      var held = marks.holds.some(function (hold) { return hold && hold.decision === decision && hold.except !== keyOf(el, known); });
       if (held) { el.setAttribute("data-deck-held", ""); el.setAttribute("aria-disabled", "true"); }
     });
     each("[data-fleet-ref]", function (el) {
@@ -252,16 +275,14 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     return copy.innerHTML;
   }
   var sent = document.body ? bare(document.body) : "";
-  /* An element with the elements with an id inside it left out: what is the element's own. */
-  function shell(el) {
-    var copy = el.cloneNode(true);
-    var inner = copy.querySelectorAll("[id]");
-    for (var at = inner.length - 1; at >= 0; at--) {
-      var slot = copy.ownerDocument.createElement("x-deck-slot");
-      slot.setAttribute("id", inner[at].id);
-      if (inner[at].parentNode) inner[at].parentNode.replaceChild(slot, inner[at]);
+  /* Whether two elements have the same start tag: the same name and the same attributes. */
+  function sameTag(a, b) {
+    if (a.nodeName !== b.nodeName || a.namespaceURI !== b.namespaceURI || a.attributes.length !== b.attributes.length) return false;
+    for (var at = 0; at < a.attributes.length; at++) {
+      var attribute = a.attributes[at];
+      if (b.getAttributeNS(attribute.namespaceURI, attribute.localName) !== attribute.value) return false;
     }
-    return copy.outerHTML;
+    return true;
   }
   function sections(parent) {
     var found = new Map();
@@ -273,7 +294,13 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     for (var child = parent.firstChild; child; child = child.nextSibling) if (!(child.nodeType === 1 && child.id) && !(skip && deck(child))) found.push(child);
     return found;
   }
-  /* Bring live to next, keeping each child that was (the page as last drawn) already had: an element by its id, anything else by its place. A section the new page changed is drawn anew and marked for a moment; one that changed only inside its own sections keeps its element. */
+  /*
+   * Bring live to next, keeping each child that was (the page as last drawn) already had: an element by its id, anything
+   * else by its place. An element whose start tag is the same and that holds elements with an id is kept and brought up to
+   * date the same way one level down, so a wrapper such as <main> keeps the sections in it, and only what changed is drawn
+   * anew. An element with an id is marked as changed for a moment when it is new, or when anything of its own changed.
+   * Answers whether anything here other than an element with an id changed.
+   */
   function reconcile(live, was, next, changed) {
     var liveIds = sections(live);
     var wasIds = sections(was);
@@ -281,6 +308,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var wasRest = rest(was, false);
     var wanted = [];
     var place = 0;
+    var own = false;
     for (var node = next.firstChild; node; node = node.nextSibling) {
       var id = node.nodeType === 1 && node.id ? node.id : "";
       var before = id ? wasIds.get(id) : wasRest[place];
@@ -288,19 +316,30 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (!id) place++;
       var kept = null;
       if (before && current && current.nodeName === node.nodeName) {
-        if (markup(before) === markup(node)) kept = current;
-        else if (node.nodeType === 1 && node.querySelector("[id]") && shell(before) === shell(node)) { kept = current; reconcile(current, before, node, changed); }
+        if (before.isEqualNode(node)) kept = current;
+        else if (node.nodeType === 1 && before.nodeType === 1 && sameTag(before, node) && (node.querySelector("[id]") || before.querySelector("[id]"))) {
+          kept = current;
+          if (reconcile(current, before, node, changed)) {
+            if (id) changed.push(current);
+            else own = true;
+          }
+        }
       }
       if (kept && id) liveIds.delete(id);
       if (!kept) {
         kept = document.importNode(node, true);
         if (id) changed.push(kept);
+        else own = true;
       }
       wanted.push(kept);
     }
+    var keep = new Set(wanted);
     for (var child = live.firstChild; child;) {
       var after = child.nextSibling;
-      if (wanted.indexOf(child) < 0 && !deck(child)) live.removeChild(child);
+      if (!keep.has(child) && !deck(child)) {
+        live.removeChild(child);
+        own = true;
+      }
       child = after;
     }
     var cursor = live.firstChild;
@@ -308,6 +347,25 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (wanted[at] === cursor) cursor = cursor.nextSibling;
       else live.insertBefore(wanted[at], cursor);
     }
+    return own;
+  }
+  /* The page's own attributes on <html> or <body> follow it; the deck's on <html> (its theme class and the page's component) stay. */
+  function attributes(live, next, deckOwned) {
+    for (var at = live.attributes.length - 1; at >= 0; at--) {
+      var name = live.attributes[at].name;
+      if (!deckOwned(name) && !next.hasAttribute(name)) live.removeAttribute(name);
+    }
+    for (var index = 0; index < next.attributes.length; index++) {
+      var attribute = next.attributes[index];
+      if (!deckOwned(attribute.name) && live.getAttribute(attribute.name) !== attribute.value) live.setAttribute(attribute.name, attribute.value);
+    }
+  }
+  var THEMES = ["deck-light", "deck-dark"];
+  function rootAttributes(next) {
+    attributes(root, next, function (name) { return name === "data-fleet-component" || name === "class"; });
+    var classes = (next.getAttribute("class") || "").split(/\\s+/).filter(function (word) { return word !== "" && THEMES.indexOf(word) < 0; });
+    Array.prototype.forEach.call(root.classList, function (word) { if (THEMES.indexOf(word) >= 0) classes.push(word); });
+    if ((root.getAttribute("class") || "") !== classes.join(" ")) root.setAttribute("class", classes.join(" "));
   }
   var shown = [];
   /* The dispatcher's next page, merged into this document rather than loaded: what the user opened, typed, selected or focused in a part the page did not change stays as it is. */
@@ -316,7 +374,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var before = new DOMParser().parseFromString("<!doctype html><html><head></head><body>" + sent + "</body></html>", "text/html");
     var changed = [];
     reconcile(document.body, before.body, page.body, changed);
+    /* A part marked inside a part that is marked is outlined once, by the outer one. */
+    changed = changed.filter(function (el) { return !changed.some(function (other) { return other !== el && other.contains(el); }); });
     sent = page.body.innerHTML;
+    rootAttributes(page.documentElement);
+    if (document.body) attributes(document.body, page.body, function () { return false; });
     /* The page's own styles follow it; the deck's policy, theme and base stay. */
     var head = document.head;
     if (head && page.head) {
@@ -329,7 +391,6 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       }
     }
     if (hovered && !hovered.isConnected) show(null);
-    keyed.forEach(function (el, key) { if (!el.isConnected) { keyed.delete(key); keys.delete(el); } });
     badges.forEach(function (nodes, el) { if (!el.isConnected) badges.delete(el); });
     mark();
     shown.forEach(function (el) { el.removeAttribute("data-fleet-changed"); });
@@ -365,7 +426,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-C5oORTMwy/D8ftXRsAh2qrIRSu70ss1ummrOfJKMkOU='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-Lr2r6x7ejDY62Q5Sb5xY/XgNzoFg5lyO9glUp4Ceipw='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -479,6 +540,12 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
     const href = (link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "").trim();
     if (!link.hasAttribute("data-fleet-prompt") && !link.hasAttribute("data-fleet-open") && /^https?:\/\//i.test(href)) link.setAttribute("title", `Opens in your browser: ${href}`);
   }
+  /*
+   * A <noscript> is read here with scripting off, as markup, but the frame runs the bridge and reads it as text up to the
+   * first "</noscript>", wherever that falls, even inside an attribute: the two would not be the same page, and what this
+   * check removes below could come back in the frame. The frame runs script, so it never shows a <noscript> anyway.
+   */
+  for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();

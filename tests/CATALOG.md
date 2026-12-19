@@ -20793,42 +20793,42 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/048 — A new page merges into the frame in place, by section id.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge and `fleetPageUpdate`); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
 - **Agent:** none; catalog-three HTML pages with `<section id>` parts, pushed as a new view for the same dispatcher.
-- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; in Chromium and WebKit an open `<details>` survives a page that changes another section, with the same document.
+- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; under a `<main>` wrapper, a changed heading leaves the sections, their open details, focus and draft alone and marks no section, and a changed section there is the one marked; the page's own `<html>` and `<body>` attributes follow a merge while the deck's theme class, component and policy stay; a `<noscript>` (the security audit's payload hiding a `<meta http-equiv=refresh>`) is carried into neither the first document nor a merged page; in Chromium and WebKit an open `<details>` survives a page that changes another section, and one under a `<main>` wrapper survives a changed heading, with the same document.
 - **Does not assert:** a merge of a page that has no section ids beyond the whole body being replaced, a real dispatcher's pages, or the daemon's section updates (`fleet-view/send/008`).
 - **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
 
 ##### desktop/fleet-view/049 — A press is staged on the button that was pressed.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; a catalog-three page whose buttons send prompts, some without an id.
-- **Asserts:** the pressed button's `data-fleet-stage` and its words in the page follow Sending, then Waiting with its reason, then Delivered; or Not sent (refused, or listed as failed); or Not confirmed when the press's answer was lost; only the pressed button is marked, even when the buttons have no id, and the dock still lists the press.
+- **Asserts:** the pressed button's `data-fleet-stage` and its words in the page follow Sending, then Waiting with its reason, then Delivered; or Not sent (refused, or listed as failed); or Not confirmed when the press's answer was lost; only the pressed button is marked, even when the buttons have no id, and the dock still lists the press; a waiting press the deck stops listing reads Not confirmed, refuses a second press with words that say the deck no longer lists it, and is listed under the frame with "I checked, clear this", after which the button sends again; a delivered press stays Delivered once the deck stops listing it; a press the deck took but never lists reads Sending for a minute, then Not confirmed.
 - **Does not assert:** the stage words' styling, screen-reader output (the words are hidden from it; the dock carries them), or real typed delivery.
 - **Platform coverage:** browser-independent React and bridge behavior.
 
 ##### desktop/fleet-view/050 — A page press is never sent twice while it is unsettled (issue #2876).
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; the overview's press control is a recording mock.
-- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing; the hold on a waiting button survives leaving and reopening the overview.
+- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing, and another button of the page in no decision still sends; two clicks before the frame draws the first send once; the hold on a waiting button survives leaving and reopening the overview, and with buttons that have no id each keeps its own press there, whichever is clicked first.
 - **Does not assert:** the daemon's own refusal of a duplicate request id, or a press from another client.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/051 — Buttons of one `data-fleet-decision` group hold each other.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; a page with a two-button decision and an ungrouped button.
-- **Asserts:** while one press of a decision is queued or delivered, the decision's other buttons are held (disabled or `aria-disabled`) and send nothing, until the next view; a refused press releases them; a button with no group is unaffected.
+- **Asserts:** while one press of a decision is queued or delivered, the decision's other buttons are held (disabled or `aria-disabled`) and send nothing, until the next view; a refused press releases them; a button with no group is unaffected; a decision's own button does not repeat its delivered press in the same view.
 - **Does not assert:** the held buttons' styling, or groups across two pages.
 - **Platform coverage:** browser-independent React and bridge behavior.
 
 ##### desktop/fleet-view/052 — A `data-fleet-review` button is confirmed in the deck before anything is sent.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; a page with a review button and an unmarked one.
-- **Asserts:** pressing a review button sends nothing and opens the deck's own confirm step outside the page, which shows the exact text; Send this text sends it once; Cancel sends nothing; an unmarked button sends at once.
+- **Asserts:** pressing a review button sends nothing and opens the deck's own confirm step outside the page, which shows the exact text; Send this text sends it once; Cancel sends nothing; an unmarked button sends at once; a new view closes an open confirm step and sends nothing; Send refuses a text the page shown no longer declares.
 - **Does not assert:** the step's layout (the `fleet-view-page-review` docs screenshot shows it) or its keyboard handling.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/053 — A page's deck targets open in the app.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; facts keyed by target in the dispatcher's `checkedRefs`.
-- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an https target still opens in the browser.
+- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an `agent:` target whose listed fact is for another agent opens nothing and draws no badge; an https target still opens in the browser.
 - **Does not assert:** the daemon's checking of the targets a page names, or a real GitHub page.
 - **Platform coverage:** browser-independent React behavior.
 

@@ -580,6 +580,39 @@ test("desktop/fleet-view/048 — a new page that changes only section b leaves s
   expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
 });
 
+/// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a; the dispatcher then sends a page that changes only the heading. The heading shows the new text, the details stay open, and the frame keeps its document.
+test("desktop/fleet-view/048 — a changed heading inside a <main> wrapper leaves the sections' open details open", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const publish = (heading: string) => page.evaluate((title) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<main><h1>${title}</h1><section id="a"><details id="more"><summary>More about the train</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 is running</p></section></main>` },
+      ] } },
+    ];
+    hook.push(next);
+  }, heading);
+  await publish("Train 7");
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Train 7" })).toBeVisible();
+  await frame.getByText("More about the train").click();
+  await expect.poll(() => frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.evaluate(() => { (window as Window & { __fleetKept?: string }).__fleetKept = "the same document"; });
+  await publish("Train 8");
+  await expect(frame.getByRole("heading", { name: "Train 8" })).toBeVisible();
+  expect(await frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open), "the open <details> under the wrapper stays open").toBe(true);
+  const kept = await (await (await iframe.elementHandle())!.contentFrame())!.evaluate(() => (window as Window & { __fleetKept?: string }).__fleetKept);
+  expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
+});
+
 /// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt and press Page Down until its Sends to preview has scrolled; then the deck lists an earlier press of the page as not sent, which adds a receipt to the dock. In Chromium and WebKit the preview stays where the user scrolled it instead of jumping back to its first line (Qodo on PR #2759, deferred to PRD #2737).
 test("desktop/fleet-view/047 — a new receipt in the dock does not reset a scrolled preview", async ({ page }) => {
   const { dispatcher, button, box, preview } = await longPromptPage(page);

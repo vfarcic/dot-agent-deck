@@ -2258,4 +2258,6 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-reply-who { color: var(--muted); font-size: var(--text-xs); }
 .fleet-reply-text { margin: 0; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-deck-line-age { color: var(--muted); }
+.fleet-page-forgotten { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fleet-page-forgotten > li { padding: 4px 8px; border-radius: var(--radius); background: var(--paper-sunken); }
 .fleet-message-keys { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--faint); }

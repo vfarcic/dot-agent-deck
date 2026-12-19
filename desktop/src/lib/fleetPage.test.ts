@@ -404,4 +404,38 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
       expect(page.doc.getElementById("c")).toBeNull();
     } finally { page.remove(); }
   });
+
+  /// Scenario: the dispatcher's next page gives its `<html>` a class and a language and its `<body>` a class, and the page after that drops them. The bridge applies each page's own attributes to the frame's document as it merges; the deck's theme class, the page's component and the deck's policy stay.
+  it("desktop/fleet-view/048: the page's own <html> and <body> attributes follow a merge, and the deck's stay", () => {
+    const page = framedPage(FIRST);
+    try {
+      const root = page.doc.documentElement;
+      page.send(fleetPageUpdate(`<!doctype html><html class="release" lang="en"><head></head><body class="calm">${SECOND}</body></html>`, "page", THEME));
+      expect(page.doc.body.getAttribute("class")).toBe("calm");
+      expect(root.classList.contains("release")).toBe(true);
+      expect(root.getAttribute("lang")).toBe("en");
+      expect(root.classList.contains("deck-dark"), "the deck's theme class stays").toBe(true);
+      expect(root.getAttribute("data-fleet-component")).toBe("page");
+      expect(page.doc.querySelector('meta[http-equiv="Content-Security-Policy"]'), "the deck's policy stays").not.toBeNull();
+      page.send(fleetPageUpdate(FIRST, "page", THEME));
+      expect(page.doc.body.hasAttribute("class"), "an attribute the next page drops goes").toBe(false);
+      expect(root.classList.contains("release")).toBe(false);
+      expect(root.hasAttribute("lang")).toBe(false);
+      expect(root.classList.contains("deck-dark")).toBe(true);
+      expect(root.getAttribute("data-fleet-component")).toBe("page");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload). Neither the frame's first document nor a page merged into it holds the `<noscript>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
+  it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
+    const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";
+    const srcdoc = fleetPageSrcdoc(`<p>Status</p>${PAYLOAD}`, "page", THEME);
+    expect(srcdoc).not.toMatch(/noscript/i);
+    expect(srcdoc).not.toMatch(/refresh/i);
+    expect(srcdoc).toContain("<p>Status</p>");
+    const update = fleetPageUpdate(`<p>Later</p>${PAYLOAD}`, "page", THEME);
+    expect(update.html).not.toMatch(/noscript/i);
+    expect(update.html).not.toMatch(/refresh/i);
+    expect(update.html).toContain("<p>Later</p>");
+  });
 });

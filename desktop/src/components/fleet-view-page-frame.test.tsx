@@ -511,3 +511,213 @@ describe("desktop/fleet-view — a page button's preview answers its own button 
     expect(word!.preview, "and names the preview it measured").toEqual(hover!.preview);
   });
 });
+
+/*
+ * PRD #2737 review fixes (reviewer 1 to 6 and 9, auditor 5 and 6): what a
+ * merge keeps under a wrapper, a press the deck stops listing, a decision's
+ * own button, independent buttons, the confirm step across a new view, keys
+ * of buttons with no id, and an agent target answered for another agent.
+ */
+describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
+  const WRAPPED = '<main><h1>Train 7</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details><label>Note <input id="note" value="first"></label></section><section id="b"><p>Build 41 is running</p></section></main>';
+
+  /// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a and types in its field; then the dispatcher sends a page that changes only the heading. The `<main>` and section a are the same elements, the details stay open and the draft and focus stay; only the heading shows the new text, and no section is marked as changed.
+  it("desktop/fleet-view/048: a changed heading inside a <main> wrapper leaves the sections in it alone", async () => {
+    const views = pageViews(WRAPPED);
+    const { update } = draw(views);
+    const page = livePage(frame());
+    const main = page.doc.querySelector("main");
+    const sectionA = page.element("#a");
+    page.element<HTMLDetailsElement>("#more").open = true;
+    const note = page.element<HTMLInputElement>("#note");
+    note.focus();
+    note.value = "draft the user typed";
+    await update(nextPage(views, WRAPPED.replace("Train 7", "Train 8")));
+    expect(page.reloads()).toBe(0);
+    expect(page.doc.querySelector("main"), "the wrapper stays the same element").toBe(main);
+    expect(page.doc.getElementById("a"), "a section under the wrapper stays the same element").toBe(sectionA);
+    expect(page.element<HTMLDetailsElement>("#more").open, "its open <details> stays open").toBe(true);
+    expect(page.doc.activeElement, "focus stays where the user left it").toBe(note);
+    expect(note.value).toBe("draft the user typed");
+    expect(page.doc.querySelector("h1")).toHaveTextContent("Train 8");
+    expect(page.element("#a")).not.toHaveAttribute("data-fleet-changed");
+    expect(page.element("#b")).not.toHaveAttribute("data-fleet-changed");
+  });
+
+  /// Scenario: the same wrapped page, and the dispatcher's next page changes the heading and section b's text. Section a keeps its open details; b shows the new text and is the one section marked as changed.
+  it("desktop/fleet-view/048: a section changed under a <main> wrapper is marked, and the others are kept", async () => {
+    const views = pageViews(WRAPPED);
+    const { update } = draw(views);
+    const page = livePage(frame());
+    const sectionA = page.element("#a");
+    page.element<HTMLDetailsElement>("#more").open = true;
+    await update(nextPage(views, WRAPPED.replace("Train 7", "Train 8").replace("Build 41 is running", "Build 41 passed")));
+    expect(page.doc.getElementById("a")).toBe(sectionA);
+    expect(page.element<HTMLDetailsElement>("#more").open).toBe(true);
+    expect(page.element("#b")).toHaveTextContent("Build 41 passed");
+    expect(page.element("#b"), "the changed section is marked").toHaveAttribute("data-fleet-changed");
+    expect(page.element("#a")).not.toHaveAttribute("data-fleet-changed");
+  });
+
+  const ONE = '<button id="go" data-fleet-prompt="Merge #41">Merge</button><button id="other" data-fleet-prompt="Rerun CI on #42">Rerun</button>';
+
+  /// Scenario: press a page button, have the deck queue it as waiting, and then have the deck's ledger drop it (it keeps only the latest presses). The button reads Not confirmed rather than waiting for good; pressing it again sends nothing and says the deck no longer lists the first press; once the user clicks "I checked, clear this" under the page, the mark goes and the button sends again.
+  it("desktop/fleet-view/049: a press the deck stops listing while it waits reads Not confirmed until the user clears it", async () => {
+    const views = pageViews(ONE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Merge #41", "t-go")]; }));
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "waiting");
+    await update(listed(views, (row) => { row.deliveries = []; }));
+    expect(page.element("#go"), "a press the deck no longer lists is not shown as waiting").toHaveAttribute("data-fleet-stage", "not-confirmed");
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "nothing can say whether the first press reached the dispatcher, so nothing more is sent").toHaveBeenCalledTimes(1);
+    expect(dispatcher()).toHaveTextContent(/no longer lists your first press/);
+    const notice = screen.getByTestId("fleet-view-page-forgotten-page");
+    expect(notice).toHaveTextContent("Merge #41");
+    await act(async () => { fireEvent.click(within(notice).getByRole("button", { name: /I checked, clear this/i })); });
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page")).toBeNull();
+    expect(page.element("#go")).not.toHaveAttribute("data-fleet-stage");
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "once cleared, the button sends again").toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: press a page button whose press the deck delivers, and then have the deck's ledger drop it. The button still reads Delivered: a settled stage is kept.
+  it("desktop/fleet-view/049: a delivered press stays Delivered once the deck stops listing it", async () => {
+    const views = pageViews(ONE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [delivered(requestId, "Merge #41", "t-go")]; }));
+    await update(listed(views, (row) => { row.deliveries = []; }));
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "delivered");
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page")).toBeNull();
+  });
+
+  /// Scenario: press a page button; the deck answers that it took the press but never lists it. For a minute the button reads Sending; after that it reads Not confirmed, with "I checked, clear this" under the page.
+  it("desktop/fleet-view/049: a press the deck took but never lists reads Sending only for a minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = new Date(SENT_AT).getTime();
+    vi.setSystemTime(start);
+    const views = pageViews(ONE);
+    const { update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    await update(listed(views, () => undefined));
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "sending");
+    vi.setSystemTime(start + 61_000);
+    await update(listed(views, () => undefined));
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "not-confirmed");
+    expect(screen.getByTestId("fleet-view-page-forgotten-page")).toHaveTextContent("Merge #41");
+  });
+
+  /// Scenario: press one page button while its press is still sending, or after its answer was lost, and then press another button of the page that is in no decision. The other button sends at once: page buttons are independent.
+  it.each(["sending", "not confirmed"] as const)("desktop/fleet-view/050: while one button's press is %s, another button of the page still sends", async (stage) => {
+    const { runtime } = draw(pageViews(ONE));
+    const page = livePage(frame());
+    if (stage === "sending") deferredSend(runtime);
+    else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)", true));
+    await act(async () => { page.click("#go"); });
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "the same button sends nothing more").toHaveBeenCalledTimes(1);
+    await act(async () => { page.click("#other"); });
+    expect(runtime.sendFleetControl, "another button is not held by it").toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Rerun CI on #42");
+  });
+
+  /// Scenario: click a page button twice so fast that the frame has not drawn the first press yet. Only one press is sent.
+  it("desktop/fleet-view/050: two quick clicks on one button send once", async () => {
+    const { runtime } = draw(pageViews(ONE));
+    const page = livePage(frame());
+    deferredSend(runtime);
+    await act(async () => { page.click("#go"); page.click("#go"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a page's two buttons have no id; press the first, have the deck queue it as waiting, leave the Dashboard and come back to Fleet, and click the second button first. The second sends its own text, and the first still shows its waiting press: each button keeps its own press, whichever is clicked first.
+  it("desktop/fleet-view/050: buttons with no id keep their own presses after the overview is drawn again", async () => {
+    const views = pageViews('<button data-fleet-prompt="Ship B">B</button><button data-fleet-prompt="Ship C">C</button>');
+    const runtime = runtimeFor(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const first = livePage(frame());
+    await act(async () => { first.click("button:nth-of-type(1)"); });
+    const requestId = lastRequest(runtime).requestId;
+    const queued = listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; });
+    await act(async () => { drawn.rerender(tree(queued)); });
+    first.stop();
+    drawn.unmount();
+    vi.restoreAllMocks();
+    render(tree(queued));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    await waitFor(() => expect(page.element("button:nth-of-type(1)")).toHaveAttribute("data-fleet-stage", "waiting"));
+    await act(async () => { page.click("button:nth-of-type(2)"); });
+    expect(runtime.sendFleetControl, "the second button is not refused with the first one's press").toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Ship C");
+    expect(page.element("button:nth-of-type(1)"), "the first button still shows its own press").toHaveAttribute("data-fleet-stage", "waiting");
+    await act(async () => { page.click("button:nth-of-type(1)"); });
+    expect(runtime.sendFleetControl, "and still sends nothing twice").toHaveBeenCalledTimes(2);
+  });
+
+  const DECISION = '<button id="yes" data-fleet-decision="merge-41" data-fleet-prompt="Merge #41">Merge</button><button id="no" data-fleet-decision="merge-41" data-fleet-prompt="Close #41">Close</button>';
+
+  /// Scenario: press Merge of a two-button decision and have the deck deliver it, then press Merge again in the same view. Nothing more is sent, and the frame says the decision was already pressed, as an Item's buttons do.
+  it("desktop/fleet-view/051: a decision's own button does not repeat a delivered press in the same view", async () => {
+    const views = pageViews(DECISION);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#yes"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [delivered(requestId, "Merge #41", "t-yes")]; }));
+    await act(async () => { page.click("#yes"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(dispatcher()).toHaveTextContent(/this decision was already pressed/);
+  });
+
+  const REVIEWED = "Delete branch release/7 and close #41";
+
+  /// Scenario: press a page button marked for review, so the deck's confirm step opens, and then the dispatcher sends its next view. The confirm step closes and nothing is sent.
+  it("desktop/fleet-view/052: a new view closes an open confirm step", async () => {
+    const views = pageViews(`<button id="drop" data-fleet-review data-fleet-prompt="${REVIEWED}">Drop</button>`);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#drop"); });
+    expect(screen.queryByTestId("fleet-view-page-review-page")).not.toBeNull();
+    await update(nextPage(views, '<p>The release is held.</p>'));
+    expect(screen.queryByTestId("fleet-view-page-review-page"), "the confirm step of the page before goes with it").toBeNull();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: press a page button marked for review, and while its confirm step is open the page shown changes so that no button sends that text any more. Send in the confirm step sends nothing and says the page changed.
+  it("desktop/fleet-view/052: Send refuses a reviewed text the page no longer declares", async () => {
+    const views = pageViews(`<button id="drop" data-fleet-review data-fleet-prompt="${REVIEWED}">Drop</button>`);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#drop"); });
+    await update(listed(views, (row) => { row.view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: '<button id="keep" data-fleet-prompt="Keep release/7">Keep</button>' }]); }));
+    const step = screen.getByTestId("fleet-view-page-review-page");
+    await act(async () => { fireEvent.click(within(step).getByRole("button", { name: /^Send/ })); });
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    expect(dispatcher()).toHaveTextContent(/the page changed, and no button on it sends/);
+  });
+
+  /// Scenario: a page names `agent:x`, and the fact listed under that key is for another agent (a component's AgentRef that happened to use the id `agent:x`). Pressing the page's button opens nothing and says why, and the page's badge for it stays the page's own text.
+  it("desktop/fleet-view/053: an agent target answered by another agent's fact opens nothing", async () => {
+    const views = pageViews('<button id="open" data-fleet-open="agent:x">Open x</button><span id="badge" data-fleet-ref="agent:x">x</span>');
+    views.dispatchers[0].checkedRefs = { "agent:x": { ...CHECKED_AGENT, agent: "y" } };
+    const { runtime, host } = drawShell(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(host.open).not.toHaveBeenCalled();
+    expect(runtime.openWebPage).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("fleet-view-page-open-page")).toHaveTextContent(/Nothing was opened/);
+    expect(page.element("#badge")).toHaveTextContent("x");
+    expect(page.element("#badge")).not.toHaveAttribute("data-deck-badge");
+  });
+});

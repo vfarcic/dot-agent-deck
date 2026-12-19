@@ -241,6 +241,11 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return { pressed: self, held: !self, ...(pressed.length === 0 ? { waiting: true } : {}) };
   }, [controlUnsettled, controlTaken]);
 
+  /* PRD #2737 — whether a control is a page the dispatcher designed (`HtmlPage`). */
+  const pageControl = useCallback((dispatcher: FleetDispatcher, sourceComponentId: string): boolean => (
+    dispatcher.view ? parsedFleetView(dispatcher.view.messages).byId.get(sourceComponentId)?.component === FLEET_PAGE_COMPONENT : false
+  ), []);
+
   /* Issue #2616 (audit round 2, N1) — the daemon process whose listing drew a dispatcher's row: the row's own, stamped by the bridge, else its deck's listing's. */
   const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
 
@@ -311,12 +316,20 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      and leaves the line and its turn alone, so the in-flight press's own
      answer still lands. A send's start clears the previous line, and its
      answer is the line only while no later send of the control started. */
-  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false, requestId?: string): Promise<string | undefined> => {
+  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false, requestId?: string, ownButton = false): Promise<string | undefined> => {
     const control = controlOf(deckId, dispatcher, sourceComponentId);
     if (!control) return "This dispatcher has no view to act on.";
     /* Issue #2616 — a decision the deck took holds until the dispatcher's next view: nothing contradicts it, or repeats it, before then. */
     const decision = decisionOf(deckId, dispatcher, sourceComponentId);
     if (decision !== undefined) return (decision.waiting === true ? fleetDecisionWaiting : fleetDecisionTaken)(text || (store.ofControl(control).at(-1)?.text ?? ""));
+    /* PRD #2737 — a page's buttons are one control but independent of each other: the page keeps each button's own press, and refuses a button whose own press is sending or not confirmed (FleetPage), so another button's press holds none of them here. A press the page cannot place on a button is held by every earlier one, as any control's is. */
+    if (!again && ownButton && pageControl(dispatcher, sourceComponentId)) {
+      if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
+      const turn = store.lineStarted(control, text);
+      const why = await sendPress(control, dispatcher, text, values, requestId);
+      store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
+      return why;
+    }
     const earlier = store.ofControl(control);
     if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
     const uncertain = earlier.filter((entry) => entry.state === "uncertain");
@@ -340,7 +353,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     const why = await sendPress(control, dispatcher, text, values, requestId);
     store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
     return why;
-  }, [checkPress, controlOf, decisionOf, sendPress, store]);
+  }, [checkPress, controlOf, decisionOf, pageControl, sendPress, store]);
 
   /* "I checked, clear this": the control's unconfirmed presses go, and nothing is sent. */
   const dismissUncertain = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string): string | undefined => {
@@ -574,7 +587,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
-    press: (dispatcher, sourceComponentId, text, values, requestId) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId),
+    press: (dispatcher, sourceComponentId, text, values, requestId, ownButton) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true),
     pressPhaseFor: (_dispatcher, requestId) => store.all().find((entry) => entry.deckId === deckId && entry.requestId === requestId)?.state,
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),
     pageButtonsFor: (dispatcher, componentId) => store.pageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
