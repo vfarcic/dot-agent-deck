@@ -1,0 +1,22 @@
+---
+source: tests/render_whats_new.rs
+expression: screen
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+      ┌ Ask your agent about what's new ─────────────────────────────────────────────────────┐      
+      │  Starts an agent in your home folder to explain everything in this What's new list.  │      
+      │                                                                                      │      
+      │  Command: claude                                                                     │      
+      │                                                                                      │      
+      │  Ask your agent did not start: your home folder, where it starts the agent, cannot   │      
+      │  be determined from this app's environment.                                          │      
+      │                                                                                      │      
+      │ [Cancel]                                                                             │      
+      │  Esc: cancel                                                                         │      
+      │                                                                                      │      
+      │                                                                                      │      
+      └──────────────────────────────────────────────────────────────────────────────────────┘

@@ -415,8 +415,7 @@ fn open_ask_form(deck: &TuiDeck) -> String {
 /// Scenario: After an upgrade, with `default_command` set to a stand-in script
 /// that records its folder and then waits, the user opens the list with `W`
 /// and presses `a`. The list closes and the New Agent form opens titled for
-/// What's new, with no Mode row, the home folder, `whats-new` and the stand-in
-/// filled in. Enter starts the stand-in in the home folder; its first inbox
+/// What's new, showing only Command, with the stand-in filled in. Enter starts the stand-in in the home folder; its first inbox
 /// message names every entry of 2.0.0 and 1.5.0 and each page's
 /// `dot-agent-deck docs` command, the list is recorded seen, and the next
 /// launch shows no hint.
@@ -437,26 +436,18 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
         !form.contains(FIRST_ITEM),
         "the list closed for the form:\n{form}"
     );
-    for absent in ["Mode:", "No mode", "[dispatcher]", "[schedule]"] {
+    for absent in ["Dir:", "Name:", "Mode:", "No mode", "[dispatcher]"] {
         assert!(
             !form.contains(absent),
-            "the form offers no mode choice ({absent:?}):\n{form}"
+            "the form shows only Command ({absent:?}):\n{form}"
         );
     }
-    let row = |needle: &str| {
-        form.lines()
-            .find(|line| line.contains(needle))
-            .unwrap_or_else(|| panic!("no {needle:?} row:\n{form}"))
-            .to_string()
-    };
-    let home_shown = deck.home_dir().display().to_string();
+    let command = form
+        .lines()
+        .find(|line| line.contains("Command:"))
+        .unwrap_or_else(|| panic!("no Command row:\n{form}"));
     assert!(
-        row("Dir:").contains(&home_shown),
-        "the directory is the home folder {home_shown}:\n{form}"
-    );
-    assert!(row("Name:").contains("whats-new"), "{form}");
-    assert!(
-        row("Command:").contains(&script.display().to_string()),
+        command.contains(&script.display().to_string()),
         "the command is the deck's default_command:\n{form}"
     );
 

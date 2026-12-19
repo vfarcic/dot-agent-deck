@@ -674,7 +674,7 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "whats-new-ask",
         description: "The New agent form What's new's Ask your agent opens, titled Ask your agent about what's new: only Command, filled in with the daemon's default agent, ready to create (PRD #2905).",
-        clients: &[Client::Desktop],
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "whats-new-settings",

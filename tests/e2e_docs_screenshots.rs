@@ -1938,6 +1938,28 @@ fn docs_screenshot_whats_new_list() {
     });
 }
 
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, open the What's new
+/// list with `W`, press `a`, and capture the New Agent form it opens, showing
+/// only Command with Claude Code filled in, as `whats-new-ask-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_ask() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    deck.wait_for_string(&scene.hint());
+    deck.send_keys(b"W");
+    deck.wait_for_string("[Ask your agent a]");
+    deck.send_keys(b"a");
+    capture(&deck, "whats-new-ask", |grid| {
+        grid.contains("Ask your agent about what's new")
+            && grid.contains("Command: claude")
+            && grid.contains("[Submit]")
+            && !grid.contains("Dir:")
+    });
+}
+
 /// Scenario: Start the deck on a launch the star reminder shows at — its
 /// state file says nine launches have been counted, so this one is the tenth
 /// — and capture the star prompt over the empty dashboard as

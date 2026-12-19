@@ -7,9 +7,7 @@
 //! it, reopening the list from Help and Ask your agent — is
 //! `tests/e2e_whats_new.rs`.
 
-use dot_agent_deck::ui::{
-    render_new_pane_form_whats_new_to_buffer, render_whats_new_list_to_buffer,
-};
+use dot_agent_deck::ui::{render_whats_new_ask_form_to_buffer, render_whats_new_list_to_buffer};
 use dot_agent_deck::whats_new::{ReleaseNotes, Since, entries, select};
 use spec::spec;
 
@@ -213,48 +211,70 @@ fn whats_new_list_003_a_long_list_wraps_every_item_and_scrolls() {
     }
 }
 
-/// Scenario: Draw the New Agent form What's new's Ask your agent opens. It is
-/// titled `Ask your agent about what's new`, has no Mode row (no dispatcher,
-/// orchestration or schedule chip), and shows the directory, `whats-new` as
-/// the name and the default command as editable fields, with Submit and
-/// Cancel.
+/// Scenario: Draw the New Agent form What's new's Ask your agent opens. Titled
+/// `Ask your agent about what's new`, it says it starts an agent in the home
+/// folder and shows one field, Command, filled in with the default agent,
+/// with Submit and Cancel: no directory, name or mode.
 #[spec("whats-new/ask/004")]
 #[test]
-fn whats_new_ask_004_the_form_is_locked_to_a_plain_agent() {
-    let screen = text(&render_new_pane_form_whats_new_to_buffer(
-        "/home/user",
-        "claude",
-        90,
-        24,
+fn whats_new_ask_004_the_form_shows_only_the_command() {
+    let screen = text(&render_whats_new_ask_form_to_buffer(
+        "claude", true, 100, 24,
     ));
     insta::assert_snapshot!(screen);
 
     assert!(
-        screen.contains("Ask your agent about what's new"),
-        "the title says what the form is for:\n{screen}"
+        screen.contains("Ask your agent about what's new")
+            && screen.contains(
+                "Starts an agent in your home folder to explain everything in this What's new list."
+            ),
+        "the title and the line below it say what the form is for:\n{screen}"
     );
-    for absent in ["Mode:", "dispatcher", "No mode", "schedule", "Tip:"] {
+    for absent in [
+        "Dir:",
+        "Name:",
+        "Mode:",
+        "dispatcher",
+        "No mode",
+        "schedule",
+        "Tip:",
+        "/home/user",
+        "switch field",
+    ] {
         assert!(
             !screen.contains(absent),
-            "the form offers no mode choice ({absent:?}):\n{screen}"
+            "only Command is offered ({absent:?}):\n{screen}"
         );
     }
-    let dir = row_of(&screen, "Dir:");
-    let name = row_of(&screen, "Name:");
-    let command = row_of(&screen, "Command:");
-    assert!(
-        dir < name && name < command,
-        "Dir, Name, Command:\n{screen}"
-    );
-    assert!(row(&screen, "Dir:").contains("/home/user"), "{screen}");
-    assert!(row(&screen, "Name:").contains("whats-new"), "{screen}");
     assert!(row(&screen, "Command:").contains("claude"), "{screen}");
     assert!(
         screen.contains("[Submit]") && screen.contains("[Cancel]"),
         "{screen}"
     );
+}
+
+/// Scenario: Draw the same form when the home folder cannot be determined. It
+/// says why the agent cannot start and offers Cancel, with no Submit and no
+/// Enter key.
+#[spec("whats-new/ask/005")]
+#[test]
+fn whats_new_ask_005_with_no_home_folder_the_form_says_so() {
+    let screen = text(&render_whats_new_ask_form_to_buffer(
+        "claude", false, 100, 24,
+    ));
+    insta::assert_snapshot!(screen);
+
+    let flat = screen
+        .replace('\u{2502}', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        screen.contains("Tab: switch field") && !screen.contains("mode"),
-        "the footer names no mode key:\n{screen}"
+        flat.contains(dot_agent_deck::whats_new::ASK_NO_HOME),
+        "the form gives the reason:\n{screen}"
+    );
+    assert!(
+        screen.contains("[Cancel]") && !screen.contains("[Submit]") && !screen.contains("Enter:"),
+        "nothing offers to start it:\n{screen}"
     );
 }

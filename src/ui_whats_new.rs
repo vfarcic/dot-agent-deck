@@ -17,15 +17,15 @@
 //! - `H` ([`KbAction::DismissWhatsNew`]) dismisses the hint without opening
 //!   the list;
 //! - `a` in the list ([`ask`]) closes it as closing it would and opens the New
-//!   Agent form locked to a plain agent (`NewPaneFormState::new_whats_new`):
-//!   no Mode row, the directory pre-filled with the home folder
-//!   ([`whats_new::ask_dir`], or the picker's usual start when there is
-//!   none), the name with [`whats_new::ASK_AGENT_NAME`] and the command with
-//!   the deck's default agent ([`whats_new::ask_command`]), all editable.
-//!   Submitting it starts that agent seeded with
+//!   Agent form showing only Command ([`ask_form`]), pre-filled with the
+//!   deck's default agent ([`whats_new::ask_command`]). Submitting it starts a
+//!   plain agent named [`whats_new::ASK_AGENT_NAME`] in the home folder
+//!   ([`whats_new::ask_dir`]), seeded with
 //!   [`whats_new::ask_seed_for_notes`] of the whole list; Escape starts
-//!   nothing. The list has no selection: it shows every item in full and
-//!   scrolls when it is taller than its popup.
+//!   nothing. With no home folder the form says so
+//!   ([`whats_new::ASK_NO_HOME`]) and starts nothing. The list has no
+//!   selection: it shows every item in full and scrolls when it is taller than
+//!   its popup.
 
 use super::*;
 use crate::whats_new::{self, Entry, ReleaseNotes, Since, WhatsNewState};
@@ -243,7 +243,7 @@ pub(super) fn scroll(ui: &mut UiState, by: isize) {
 }
 
 /// Ask your agent about the whole open list: close it (which dismisses it, as
-/// any close does) and open the What's new New Agent form, seeded with
+/// any close does) and open [`ask_form`], seeded with
 /// `whats_new::ask_seed_for_notes` of every entry the list showed. Nothing
 /// happens while the list is closed or empty, where Ask your agent is not
 /// offered.
@@ -251,9 +251,8 @@ pub(super) fn ask(ui: &mut UiState) {
     ask_in(ui, whats_new::ask_dir())
 }
 
-/// [`ask`] with the home folder `ask_dir` answered. With none, the form opens
-/// on the directory picker's usual start (`picker_start_dir`) instead.
-fn ask_in(ui: &mut UiState, home: Result<std::path::PathBuf, &'static str>) {
+/// [`ask`] with the home folder `ask_dir` answered.
+fn ask_in(ui: &mut UiState, home: Result<PathBuf, &'static str>) {
     let Some(list) = ui.whats_new.list.as_ref() else {
         return;
     };
@@ -261,16 +260,33 @@ fn ask_in(ui: &mut UiState, home: Result<std::path::PathBuf, &'static str>) {
     if seed.is_empty() {
         return;
     }
-    let dir = home.unwrap_or_else(|_| picker_start_dir(&ui.config));
     let command = whats_new::ask_command(Some(&ui.config.default_command));
     close(ui);
-    ui.new_pane_form = Some(NewPaneFormState::new_whats_new(
-        dir,
+    ui.new_pane_form = Some(ask_form(home, command, seed));
+    ui.mode = UiMode::NewPaneForm;
+}
+
+/// The New Agent form Ask your agent opens, in the desktop app's words: only
+/// Command shows, and the agent is a plain one in `home`, seeded with `seed`.
+/// With no `home` the form gives the reason and cannot be submitted.
+pub(super) fn ask_form(
+    home: Result<PathBuf, &'static str>,
+    command: String,
+    seed: String,
+) -> NewPaneFormState {
+    let refusal = home.as_ref().err().copied();
+    NewPaneFormState::new_command_only(
+        home.unwrap_or_default(),
         whats_new::ASK_AGENT_NAME.to_string(),
         command,
-        seed,
-    ));
-    ui.mode = UiMode::NewPaneForm;
+        FormPreset {
+            title: "Ask your agent about what's new",
+            intro: "Starts an agent in your home folder to explain everything in this What's new \
+                    list.",
+            seed,
+            refusal,
+        },
+    )
 }
 
 /// Keys while the list is open: `j`/`k`, the arrows and PageUp/PageDown
@@ -570,12 +586,12 @@ mod tests {
         assert_eq!(ui.mode, UiMode::WhatsNew);
     }
 
-    /// Scenario: `a` on the list closes it and opens the What's new form
-    /// pre-filled with the home folder, `whats-new` and the deck's default
-    /// command, seeded with every entry of every release; with no
-    /// home folder it opens on the picker's usual start instead of refusing.
+    /// Scenario: `a` on the list closes it and opens the form with only Command
+    /// to fill in, the deck's default one, for a plain agent named `whats-new`
+    /// in the home folder, seeded with every entry of every release; with no
+    /// home folder the form says why and Enter starts nothing.
     #[test]
-    fn whats_new_tui_002_ask_opens_the_locked_form_for_the_whole_list() {
+    fn whats_new_tui_002_ask_opens_a_command_only_form_for_the_whole_list() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         let mut list = one_item_list();
         list.notes.push(ReleaseNotes {
@@ -595,7 +611,7 @@ mod tests {
         assert!(ui.whats_new.list.is_none(), "the list closed");
         assert_eq!(ui.mode, UiMode::NewPaneForm);
         let form = ui.new_pane_form.as_ref().expect("the form opened");
-        assert!(form.is_whats_new() && !form.has_mode_field);
+        assert_eq!(form.visible_fields(), vec![FormField::Command]);
         assert_eq!(form.dir, home);
         assert_eq!(form.name, whats_new::ASK_AGENT_NAME);
         assert_eq!(form.command, "claude");
@@ -609,55 +625,38 @@ mod tests {
         ui.new_pane_form = None;
         ask_in(&mut ui, Err(whats_new::ASK_NO_HOME));
         let form = ui.new_pane_form.as_ref().expect("the form opened");
-        assert_eq!(form.dir, picker_start_dir(&ui.config));
+        assert_eq!(form.refusal(), Some(whats_new::ASK_NO_HOME));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let action = handle_new_pane_form_key(enter, &mut ui);
+        assert!(matches!(action, Action::Continue), "nothing starts");
+        assert_eq!(ui.mode, UiMode::NewPaneForm, "the form stays open");
     }
 
-    /// Scenario: on the What's new form Tab moves Dir → Name → Command, typing
-    /// edits the focused one, a blank Command still starts the default agent,
-    /// and a directory that is not a folder keeps the form open and says so.
+    /// Scenario: on the Ask your agent form Tab and Shift+Tab stay on Command,
+    /// typing edits it, and left blank it still starts the default agent with
+    /// the form's seed.
     #[test]
-    fn whats_new_tui_003_the_locked_form_edits_every_field() {
+    fn whats_new_tui_003_only_the_command_is_editable() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         let home = std::env::temp_dir();
-        ui.new_pane_form = Some(NewPaneFormState::new_whats_new(
-            home.clone(),
-            "whats-new".into(),
-            "claude".into(),
-            "seed".into(),
-        ));
+        ui.new_pane_form = Some(ask_form(Ok(home.clone()), "claude".into(), "seed".into()));
         ui.mode = UiMode::NewPaneForm;
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let focused = |ui: &UiState| ui.new_pane_form.as_ref().unwrap().focused;
-        assert_eq!(focused(&ui), FormField::Command);
-        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
-        assert_eq!(focused(&ui), FormField::Dir);
+        for code in [KeyCode::Tab, KeyCode::BackTab] {
+            handle_new_pane_form_key(key(code), &mut ui);
+            let form = ui.new_pane_form.as_ref().unwrap();
+            assert_eq!(form.focused, FormField::Command);
+        }
         handle_new_pane_form_key(key(KeyCode::Char('x')), &mut ui);
-        let form = ui.new_pane_form.as_ref().unwrap();
-        assert_eq!(form.dir, PathBuf::from(format!("{}x", home.display())));
-        let action = handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
-        assert!(matches!(action, Action::Continue));
-        assert_eq!(focused(&ui), FormField::Name);
-        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
-        for _ in 0.."claude".len() {
+        assert_eq!(ui.new_pane_form.as_ref().unwrap().command, "claudex");
+        for _ in 0.."claudex".len() {
             handle_new_pane_form_key(key(KeyCode::Backspace), &mut ui);
         }
-        let action = handle_new_pane_form_key(key(KeyCode::Enter), &mut ui);
-        assert!(matches!(action, Action::Continue), "refused");
-        assert_eq!(focused(&ui), FormField::Dir);
-        assert!(
-            ui.status_message
-                .as_ref()
-                .is_some_and(|(m, _)| m.contains("is not a folder")),
-            "{:?}",
-            ui.status_message
-        );
-        handle_new_pane_form_key(key(KeyCode::Backspace), &mut ui);
-        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
-        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
         let Action::SpawnPane(req) = handle_new_pane_form_key(key(KeyCode::Enter), &mut ui) else {
-            panic!("Enter on Command starts the agent");
+            panic!("Enter starts the agent");
         };
         assert_eq!(req.dir, home);
+        assert_eq!(req.name, whats_new::ASK_AGENT_NAME);
         assert_eq!(
             req.command, "claude",
             "a blank Command starts the default agent"

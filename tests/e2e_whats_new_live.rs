@@ -164,7 +164,7 @@ fn whats_new_ask_002_a_live_claude_reads_the_items_page_and_answers() {
     deck.send_keys(b"W");
     deck.wait_for_string(REMOVAL);
     deck.send_keys(b"a");
-    // The New Agent form, pre-filled with the home folder and the default
+    // The New Agent form, pre-filled with the default
     // agent: Enter starts it as it stands.
     deck.wait_until_grid("the What's new form", |grid| {
         grid.contains("Ask your agent about what's new") && grid.contains(HAIKU_MODEL)

@@ -3,11 +3,11 @@
 //! Agent form they open is pre-filled with.
 //!
 //! The TUI's list and the desktop app's dialog both offer one Ask your agent
-//! for the whole list. It closes the list and opens the New Agent form with no
-//! mode choice, the directory pre-filled with [`ask_dir`] and the command with
-//! [`ask_command`]; the agent the form creates is seeded with
-//! [`ask_seed_for_notes`] of the list it was asked from, so the same list gets
-//! the same question in either client (CLAUDE.md rule 22).
+//! for the whole list. It closes the list and opens the New Agent form showing
+//! only Command, pre-filled with [`ask_command`]; the form starts a plain agent
+//! named [`ASK_AGENT_NAME`] in [`ask_dir`], seeded with [`ask_seed_for_notes`]
+//! of the list it was asked from, so the same list gets the same question in
+//! either client (CLAUDE.md rule 22).
 
 use super::{EntryKind, ReleaseNotes};
 
@@ -83,20 +83,18 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
     seed
 }
 
-/// The name the New Agent form Ask your agent opens is pre-filled with, in
-/// both clients.
+/// The name of the agent Ask your agent starts, in both clients.
 pub const ASK_AGENT_NAME: &str = "whats-new";
 
-/// Why [`ask_dir`] has no folder to offer: the home folder cannot be
-/// determined. It names no variable: on Unix the home folder is `HOME`, on
-/// Windows the user profile, so the sentence holds on both. Neither client
-/// refuses with it: both open the New Agent form on their usual default
-/// directory instead, for the user to change.
+/// What the form Ask your agent opens says, in both clients, when it cannot
+/// start the agent because the home folder cannot be determined
+/// ([`ask_dir`]). It names no variable: on Unix the home folder is `HOME`, on
+/// Windows the user profile, so the sentence holds on both.
 pub const ASK_NO_HOME: &str = "Ask your agent did not start: your home folder, where it starts \
      the agent, cannot be determined from this app's environment.";
 
-/// The folder Ask your agent's New Agent form is pre-filled with: the user's
-/// home folder, or [`ASK_NO_HOME`] when it cannot be determined. Both clients call this
+/// The folder Ask your agent starts its agent in: the user's home folder, or
+/// [`ASK_NO_HOME`] when it cannot be determined. Both clients call this
 /// rather than `platform::paths::home_dir`, whose fallback is the filesystem
 /// root: an agent asked about the release notes has no business starting
 /// there.

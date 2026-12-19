@@ -1,0 +1,21 @@
+---
+source: tests/render_whats_new.rs
+expression: screen
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+      ┌ Ask your agent about what's new ─────────────────────────────────────────────────────┐      
+      │  Starts an agent in your home folder to explain everything in this What's new list.  │      
+      │                                                                                      │      
+      │  Command: claude                                                                     │      
+      │                                                                                      │      
+      │ [Submit] [Cancel]                                                                    │      
+      │  Enter: confirm  Esc: cancel                                                         │      
+      │                                                                                      │      
+      │                                                                                      │      
+      └──────────────────────────────────────────────────────────────────────────────────────┘

@@ -10147,11 +10147,11 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### whats-new/ask
 
-##### whats-new/ask/001 — Ask your agent opens the locked New Agent form, and Enter starts a seeded agent in the home folder with the deck's default command.
+##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in the home folder with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Mode:` row, no `No mode`, `[dispatcher]` or `[schedule]` chip, Dir the deck's HOME, Name `whats-new` and Command the configured `default_command`; Enter starts a pane whose folder is HOME running that command; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it shows no hint.
-- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing the form's fields (`whats_new_tui_003` in `src/ui_whats_new.rs`).
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane whose folder is HOME running that command; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it shows no hint.
+- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
@@ -10165,14 +10165,21 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with the stand-in `default_command` of `whats-new/ask/001`.
 - **Agent:** none (stand-in).
 - **Asserts:** after `W` from the hint, `a`, and Escape on the form, the form's title is gone and the dashboard shows no hint; the state records `seen_through` 2.0.0; the daemon has no agent and the stand-in never ran.
-- **Does not assert:** the form with no home folder (it opens on the picker's usual start: `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
+- **Does not assert:** the form with no home folder (`whats-new/ask/005`, and `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
 - **Platform coverage:** mac+linux.
 
-##### whats-new/ask/004 — The Ask your agent form is the New Agent form locked to a plain agent.
-- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_new_pane_form_whats_new_to_buffer` seam.
+##### whats-new/ask/004 — The Ask your agent form is the New Agent form showing only Command.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_ask_form_to_buffer` seam.
 - **Agent:** none.
-- **Asserts:** the modal is titled `Ask your agent about what's new`; it has no `Mode:` row, `dispatcher`, `No mode`, `schedule` or `Tip:` text; Dir, Name and Command rows in that order carry `/home/user`, `whats-new` and `claude`; `[Submit]` and `[Cancel]`; the footer says `Tab: switch field` and names no mode key.
-- **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a directory or command wider than the terminal.
+- **Asserts:** the modal is titled `Ask your agent about what's new` and says `Starts an agent in your home folder to explain everything in this What's new list.`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no home path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
+- **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a command wider than the terminal.
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/ask/005 — With no home folder the Ask your agent form says why and cannot be submitted.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam with no home folder.
+- **Agent:** none.
+- **Asserts:** the form shows `ASK_NO_HOME` whole, with `[Cancel]` and neither `[Submit]` nor an `Enter:` hint.
+- **Does not assert:** Enter starting nothing (`whats_new_tui_002` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux+windows.
 
 ### Shared remote registry (issue #1350)
