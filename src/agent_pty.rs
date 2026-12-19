@@ -20777,17 +20777,27 @@ impl AgentPtyRegistry {
         // the ioctl so the agent's repaint for the new size is kept. See
         // `AgentBus::resize_and_clear` for the residual best-effort gap.
         let master = &agent.master;
-        agent
-            .bus
-            .resize_and_clear(rows, cols, || {
-                master.resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
+        let resize = || {
+            master.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
             })
-            .map_err(|e| AgentPtyError::Resize(e.to_string()))?;
+        };
+        // PRD #2662 M9b: an agent that never started repaints nothing, so its
+        // ring, the line saying why, is kept for whoever attaches next.
+        if Self::never_started(agent) {
+            agent.bus.resize_and_mark_edge(
+                crate::evidence_state::EdgeReason::Resize,
+                rows,
+                cols,
+                resize,
+            )
+        } else {
+            agent.bus.resize_and_clear(rows, cols, resize)
+        }
+        .map_err(|e| AgentPtyError::Resize(e.to_string()))?;
         agent.pty_rows = rows;
         agent.pty_cols = cols;
         agent.geometry_changes += 1;
@@ -22365,7 +22375,15 @@ impl AgentPtyRegistry {
             .lock()
             .agents
             .get(agent_id)
-            .and_then(|agent| agent.placement.as_ref())
+            .is_some_and(Self::never_started)
+    }
+
+    /// PRD #2662 M9a: whether `agent` never started
+    /// ([`LinkView::StartFailed`]).
+    fn never_started(agent: &RunningAgent) -> bool {
+        agent
+            .placement
+            .as_ref()
             .is_some_and(|placement| placement.view().link == LinkView::StartFailed)
     }
 

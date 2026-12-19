@@ -22608,6 +22608,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** git's own reason, since the checkout is refused before git runs (`substrate/start/008` covers a clone git refuses).
 - **Platform coverage:** mac+linux.
 
+##### substrate/start/010 — A failed start's reason outlives a client of another size.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over a transport whose host is refused.
+- **Agent:** none.
+- **Asserts:** after a start failed, clients attaching at two sizes other than the agent's each get their size applied and are sent the pane's line with the reason.
+- **Does not assert:** what each client draws (`substrate/start/007`).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/007 — A start the cluster has no room for ends as failed in the TUI.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with its start refused.
 - **Agent:** none.

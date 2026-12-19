@@ -4817,6 +4817,43 @@ fn start_006_a_clone_that_fails_ends_the_pane_as_a_start_that_failed() {
     assert!(registry.failed_start_records().is_empty());
 }
 
+/// Scenario: Substrate refuses an agent's sandbox because no worker has room, so its pane's one line says so and nothing will draw it again. A client whose pane is another size attaches afterwards, then one of a third size, and each is still sent that line.
+#[spec("substrate/start/010")]
+#[test]
+fn start_010_a_failed_starts_reason_outlives_a_client_of_another_size() {
+    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    const NO_ROOM: &str = "the cluster has no room for the agent: no worker has room for the actor";
+    let registry = Arc::new(AgentPtyRegistry::new());
+    registry.run_next_agent_on(RemoteLaunch::new(
+        Arc::new(Refused(NO_ROOM)),
+        false,
+        None,
+        Box::new(|| {}),
+    ));
+    let id = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("exec cat"),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "s010".into())],
+            ..SpawnOptions::default()
+        })
+        .expect("the pane opens");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while registry.failed_start_records().is_empty() {
+        assert!(Instant::now() < deadline, "the start never failed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for size in [(30, 90), (45, 160)] {
+        let attached = registry
+            .subscribe_with_viewport(&id, Some(size), true)
+            .expect("a client attaches");
+        assert_eq!((attached.pty_rows, attached.pty_cols), size);
+        let shown = String::from_utf8_lossy(&attached.snapshot).into_owned();
+        assert!(shown.contains(NO_ROOM), "at {size:?}: {shown:?}");
+        registry.release_viewer(&id, attached.viewer.as_deref().expect("a viewer"));
+    }
+    registry.close_agent(&id).expect("it closes");
+}
+
 /// A transport that dials only once `open` is set, letting the test act
 /// before the host greets (recheck 6 of M9a, R1).
 #[derive(Debug)]
