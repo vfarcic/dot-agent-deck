@@ -1427,6 +1427,11 @@ pub struct DesktopSettingsSnapshot {
     /// ssh rows. Not part of the document: the app does not edit them.
     #[serde(rename = "clusterDecks", skip_serializing_if = "Vec::is_empty")]
     pub cluster_decks: Vec<crate::cluster_decks::ClusterDeckDto>,
+    /// The revision [`Self::cluster_decks`] was put into force at
+    /// ([`crate::cluster_decks::ClusterDecksUpdate`]), which the window
+    /// orders them by against the change events.
+    #[serde(rename = "clusterDecksRevision")]
+    pub cluster_decks_revision: u64,
 }
 
 /// Issue #2663: the order of the settings snapshots the app hands its window.
@@ -1500,6 +1505,7 @@ pub fn load_snapshot() -> DesktopSettingsSnapshot {
 /// startup and before the first snapshot, in [`migrate_legacy_decks`], never
 /// here.
 pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSnapshot {
+    let cluster_decks = crate::cluster_decks::listed();
     let (mut settings, problem) = load_document(path);
     if let Some(problem) = &problem {
         log_document_problem(problem);
@@ -1512,7 +1518,10 @@ pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSn
         // straight to the webview.
         problem: problem.map(|problem| problem.public().to_string()),
         revision: None,
-        cluster_decks: crate::cluster_decks::refresh(),
+        // The list in force, never the file: only the deck-list watch puts a
+        // changed file into force (M9b recheck 2).
+        cluster_decks: cluster_decks.decks,
+        cluster_decks_revision: cluster_decks.revision,
     }
 }
 
@@ -2613,6 +2622,15 @@ pub(crate) fn deck_list_error(
         // carries the path.
         RemoteConfigError::Locked { reason, .. } => {
             format!("could not save the deck list: {reason}")
+        }
+        // PRD #2662 M9b: the other file a name is checked against. Named, so
+        // the user is not sent to fix a `remotes.toml` that is fine; the
+        // reason can quote the file's line, so it stays in the detail.
+        RemoteConfigError::ClusterDecks { .. } => {
+            "could not save the deck list: cluster-decks.toml, the list of decks in clusters, \
+             cannot be read, so the name could not be checked against it. Fix it, then try \
+             again — nothing was saved"
+                .to_string()
         }
     };
     SettingsWriteError {
@@ -6751,6 +6769,7 @@ forms it is.";
             problem: None,
             revision: Some(1),
             cluster_decks: Vec::new(),
+            cluster_decks_revision: 0,
         };
         assert_free_of_sentinel(
             &format!("{what}: the `desktop_get_settings` snapshot"),

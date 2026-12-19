@@ -962,6 +962,13 @@ export interface DesktopSettingsSnapshotDto {
    * selector lists after the ssh rows. Absent when there are none.
    */
   clusterDecks?: ClusterDeckDto[];
+  /**
+   * The revision the app put `clusterDecks` into force at: the cluster-deck
+   * change events carry the same counter, and a later change has a higher
+   * one, so the window keeps whichever list is newest however the replies and
+   * events arrive.
+   */
+  clusterDecksRevision?: number;
 }
 
 /** PRD #2662 M9b: a deck in a Kubernetes cluster, as the selector lists it. */
@@ -973,7 +980,26 @@ export interface ClusterDeckDto {
   namespace: string;
 }
 
-/** The cluster decks in an event's payload: each row with its four strings, others dropped. */
+/** PRD #2662 M9b: a cluster-deck change event's payload, the list in force and its revision. */
+export interface ClusterDecksUpdate {
+  decks: ClusterDeckDto[];
+  /** As {@link DesktopSettingsSnapshotDto.clusterDecksRevision}. Absent from a backend that sends none. */
+  revision?: number;
+}
+
+/** A revision the backend sent, or `undefined`. */
+function clusterDecksRevision(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** A cluster-deck change event's payload, read defensively. */
+export function clusterDecksUpdate(value: unknown): ClusterDecksUpdate {
+  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const revision = clusterDecksRevision(record.revision);
+  return { decks: clusterDeckList(record.decks), ...(revision !== undefined ? { revision } : {}) };
+}
+
+/** The cluster decks in a payload: each row with its four strings, others dropped. */
 export function clusterDeckList(value: unknown): ClusterDeckDto[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((row: unknown) => {
@@ -1070,6 +1096,12 @@ function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapsh
     settings: settings.revision === undefined ? { ...settings, revision: settingsRevision(record.revision) } : settings,
     path: typeof record.path === "string" && record.path ? record.path : undefined,
     problem: typeof record.problem === "string" && record.problem ? record.problem : undefined,
+    // PRD #2662 M9b: the decks in clusters and the revision they were put
+    // into force at. The list is omitted when empty, so a revision with no
+    // list is an empty list.
+    ...(clusterDecksRevision(record.clusterDecksRevision) !== undefined
+      ? { clusterDecks: clusterDeckList(record.clusterDecks), clusterDecksRevision: clusterDecksRevision(record.clusterDecksRevision) }
+      : Array.isArray(record.clusterDecks) ? { clusterDecks: clusterDeckList(record.clusterDecks) } : {}),
   };
 }
 
@@ -1248,7 +1280,7 @@ export interface DeckBridge {
    * in a terminal. The backend has already put the list into force when it
    * fires. Optional.
    */
-  subscribeClusterDecks?(listener: (decks: ClusterDeckDto[]) => void): Promise<Unsubscribe>;
+  subscribeClusterDecks?(listener: (update: ClusterDecksUpdate) => void): Promise<Unsubscribe>;
   /**
    * Test one deck end to end and resolve with a **named state** (PRD #741 M10).
    *
@@ -5349,9 +5381,9 @@ export class TauriDeckBridge implements DeckBridge {
     return this.afterSettingsWrite(normalizeDesktopSettings(raw));
   }
 
-  async subscribeClusterDecks(listener: (decks: ClusterDeckDto[]) => void): Promise<Unsubscribe> {
+  async subscribeClusterDecks(listener: (update: ClusterDecksUpdate) => void): Promise<Unsubscribe> {
     const { listen } = await import("@tauri-apps/api/event");
-    return listen<unknown>("desktop://cluster-decks-changed", (event) => listener(clusterDeckList(event.payload)));
+    return listen<unknown>("desktop://cluster-decks-changed", (event) => listener(clusterDecksUpdate(event.payload)));
   }
 
   async subscribeDeckList(listener: (settings: DesktopSettingsDto) => void): Promise<Unsubscribe> {

@@ -5,11 +5,19 @@
 //! --kubernetes …`) in `cluster-decks.toml`
 //! ([`dot_agent_deck::cluster_link::registry`]), a file of their own beside
 //! `remotes.toml`, so the ssh rows the desktop edits stay as they are. The app
-//! reads the file when it loads its settings, and again whenever it changes
-//! while the app is open ([`crate::deck_list_watch::ClusterDecksPoll`], beside
-//! the `remotes.toml` poll), and keeps the list here, so
+//! reads the file when it starts ([`load_at_start`]), and again whenever it
+//! changes while the app is open ([`crate::deck_list_watch::ClusterDecksPoll`],
+//! beside the `remotes.toml` poll), and keeps the list here, so
 //! [`crate::settings::EndpointSettings::resolve`] can name a cluster deck
 //! without reading a file. The app does not edit the file.
+//!
+//! The list kept here is the one **in force**: the fleet and the selection
+//! were resolved against it. Only those two change it (M9b recheck 2): a
+//! settings read answers it ([`listed`]) and never reads the file, so a
+//! registration the poll has not applied yet cannot reach the window, or
+//! make the poll think it already applied it. Each change takes the next
+//! [`ClusterDecksUpdate::revision`], which the window orders snapshots and
+//! change events by.
 //!
 //! A cluster deck's id on the desktop's wire is `cluster-<deck id>`
 //! ([`endpoint_id`]): the deck's own id, which is unique in the file, under a
@@ -27,12 +35,28 @@ use crate::settings::EndpointId;
 const ID_PREFIX: &str = "cluster-";
 
 /// The event the webview's settings hook takes the cluster decks from when
-/// the file changed while the app is open; its payload is the list as
-/// [`set`] answers it.
+/// the file changed while the app is open; its payload is the
+/// [`ClusterDecksUpdate`] [`set`] answers.
 pub(crate) const CLUSTER_DECKS_CHANGED_EVENT: &str = "desktop://cluster-decks-changed";
 
-/// The list the app loaded last.
-static DECKS: RwLock<Vec<ClusterDeckEntry>> = RwLock::new(Vec::new());
+/// The list in force, and its revision.
+struct InForce {
+    revision: u64,
+    decks: Vec<ClusterDeckEntry>,
+}
+
+static DECKS: RwLock<InForce> = RwLock::new(InForce {
+    revision: 0,
+    decks: Vec::new(),
+});
+
+/// The list in force as the webview shows it, with the revision it was put
+/// into force at: a later change has a higher one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ClusterDecksUpdate {
+    pub revision: u64,
+    pub decks: Vec<ClusterDeckDto>,
+}
 
 /// A cluster deck as the webview lists it: no path, no key, nothing the
 /// webview needs not.
@@ -53,10 +77,11 @@ pub fn endpoint_id(deck: &ClusterDeckEntry) -> Option<EndpointId> {
     EndpointId::parse(&format!("{ID_PREFIX}{}", deck.id)).ok()
 }
 
-/// Read the registry again and keep what it holds. A file that cannot be
-/// read is logged and leaves no cluster deck listed, as an unreadable
-/// `remotes.toml` leaves no remote deck.
-pub fn refresh() -> Vec<ClusterDeckDto> {
+/// Read the registry as the app starts, before its stored selection goes into
+/// force, and put what it holds into force. A file that cannot be read is
+/// logged and leaves no cluster deck listed, as an unreadable `remotes.toml`
+/// leaves no remote deck; the poll reads it again.
+pub fn load_at_start() {
     let decks = match ClusterDecksFile::load(&default_path()) {
         Ok(file) => file.decks,
         Err(error) => {
@@ -64,14 +89,28 @@ pub fn refresh() -> Vec<ClusterDeckDto> {
             Vec::new()
         }
     };
-    set(decks)
+    set(decks);
 }
 
-/// Keep `decks` as the list, and answer it as the webview shows it.
-pub fn set(decks: Vec<ClusterDeckEntry>) -> Vec<ClusterDeckDto> {
-    let rows = decks.iter().filter_map(dto).collect();
-    *DECKS.write().unwrap_or_else(|p| p.into_inner()) = decks;
-    rows
+/// Put `decks` into force under the next revision, and answer them as the
+/// webview shows them.
+pub fn set(decks: Vec<ClusterDeckEntry>) -> ClusterDecksUpdate {
+    let mut in_force = DECKS.write().unwrap_or_else(|p| p.into_inner());
+    in_force.revision += 1;
+    in_force.decks = decks;
+    update_of(&in_force)
+}
+
+/// The list in force now, as the webview shows it.
+pub fn listed() -> ClusterDecksUpdate {
+    update_of(&DECKS.read().unwrap_or_else(|p| p.into_inner()))
+}
+
+fn update_of(in_force: &InForce) -> ClusterDecksUpdate {
+    ClusterDecksUpdate {
+        revision: in_force.revision,
+        decks: in_force.decks.iter().filter_map(dto).collect(),
+    }
 }
 
 fn dto(deck: &ClusterDeckEntry) -> Option<ClusterDeckDto> {
@@ -83,9 +122,13 @@ fn dto(deck: &ClusterDeckEntry) -> Option<ClusterDeckDto> {
     })
 }
 
-/// The list kept now.
+/// The list in force now.
 pub fn current() -> Vec<ClusterDeckEntry> {
-    DECKS.read().unwrap_or_else(|p| p.into_inner()).clone()
+    DECKS
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .decks
+        .clone()
 }
 
 /// The endpoint of the listed cluster deck `id` names, if one does.
@@ -94,6 +137,7 @@ pub fn find(id: &EndpointId) -> Option<Endpoint> {
     DECKS
         .read()
         .unwrap_or_else(|p| p.into_inner())
+        .decks
         .iter()
         .find(|deck| deck.id == deck_id)
         .cloned()
@@ -105,6 +149,7 @@ pub fn endpoints() -> Vec<Endpoint> {
     DECKS
         .read()
         .unwrap_or_else(|p| p.into_inner())
+        .decks
         .iter()
         .cloned()
         .map(Endpoint::Cluster)
@@ -133,7 +178,11 @@ pub(crate) mod tests {
         let _held = LIST.lock().unwrap_or_else(|p| p.into_inner());
         let mut with_config = deck("team", "abcdefgh");
         with_config.kubeconfig = Some("/home/dev/.kube/team".into());
-        let rows = set(vec![with_config.clone(), deck("other", "bcdefghi")]);
+        let before = listed().revision;
+        let update = set(vec![with_config.clone(), deck("other", "bcdefghi")]);
+        assert!(update.revision > before, "a change takes a later revision");
+        assert_eq!(listed(), update);
+        let rows = update.decks;
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "cluster-abcdefgh");
         assert!(!serde_json::to_string(&rows).unwrap().contains(".kube"));

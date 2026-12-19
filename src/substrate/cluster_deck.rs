@@ -63,26 +63,64 @@ pub const FIXED_AT_INSTALL: &str = "is fixed when the deck is installed in its c
 /// stalled mount can block its read for as long as the mount stalls.
 pub const KUBERNETES_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `work` on a thread of its own, waited for at most `limit`: `None` when it
-/// did not finish in time (or the thread could not start).
+/// Room for one [`read_detached`] read at a time: a read that outlives its
+/// caller's wait keeps the slot until it returns (PRD #2662 M9b re-audit 2
+/// R2), so a stalled mount holds one thread, however often it is asked for.
+pub(crate) struct ReadSlot(std::sync::atomic::AtomicBool);
+
+impl ReadSlot {
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(false))
+    }
+}
+
+/// Why [`read_detached`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// It did not finish within its limit, or its thread could not start.
+    TimedOut,
+    /// A read from an earlier call still holds the slot.
+    StillReading,
+}
+
+/// `work` on a thread of its own, waited for at most `limit`, while `slot`
+/// is free; a call that finds the slot taken starts nothing.
 ///
 /// Not tokio's blocking pool, on purpose: a runtime shutting down waits for
 /// every task in that pool, so a read stuck on a stalled mount would hold
 /// the daemon's exit for as long as the mount stalls. A detached thread
 /// holds nothing when the process exits. A read that never returns keeps
-/// its thread until the process exits.
+/// its thread, and `slot`, until the process exits.
 pub(crate) async fn read_detached<T: Send + 'static>(
+    slot: &'static ReadSlot,
     limit: std::time::Duration,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> Result<T, Unread> {
+    use std::sync::atomic::Ordering;
+    if slot.0.swap(true, Ordering::AcqRel) {
+        return Err(Unread::StillReading);
+    }
+    /// Frees the slot when the read ends, a panic included.
+    struct Held(&'static ReadSlot);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.0.store(false, Ordering::Release);
+        }
+    }
+    let held = Held(slot);
     let (tx, rx) = tokio::sync::oneshot::channel();
+    // A thread that cannot start drops `held` with its closure.
     std::thread::Builder::new()
         .name("deck-file-read".into())
         .spawn(move || {
+            let _held = held;
             let _ = tx.send(work());
         })
-        .ok()?;
-    tokio::time::timeout(limit, rx).await.ok()?.ok()
+        .map_err(|_| Unread::TimedOut)?;
+    match tokio::time::timeout(limit, rx).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(Unread::TimedOut),
+    }
 }
 
 /// The directory a cluster deck reads: [`CLUSTER_DIR`], or in an `e2e` build
@@ -262,19 +300,21 @@ impl ClusterDeck {
     /// A Kubernetes API client with the token and CA read now, within
     /// [`KUBERNETES_FILES_TIMEOUT`] ([`read_detached`]).
     pub async fn kubernetes(self: &Arc<Self>) -> Result<KubeClient, String> {
+        static KUBERNETES_FILES_READ: ReadSlot = ReadSlot::new();
         let deck = Arc::clone(self);
-        let (ca, token) = read_detached(KUBERNETES_FILES_TIMEOUT, move || {
+        let (ca, token) = read_detached(&KUBERNETES_FILES_READ, KUBERNETES_FILES_TIMEOUT, move || {
             Ok::<_, String>((
                 read(&deck.path(KUBERNETES_CA_FILE))?,
                 deck.token(KUBERNETES_TOKEN_FILE)?,
             ))
         })
         .await
-        .ok_or_else(|| {
-            format!(
+        .map_err(|unread| match unread {
+            Unread::TimedOut => format!(
                 "reading the deck's Kubernetes CA and token did not finish within {}s",
                 KUBERNETES_FILES_TIMEOUT.as_secs()
-            )
+            ),
+            Unread::StillReading => "still reading the deck's Kubernetes CA and token from an earlier check: the mount they are on may be stalled".to_string(),
         })??;
         KubeClient::new(&self.install.kubernetes_api, &ca, token)
     }
@@ -486,13 +526,19 @@ mod tests {
             .build()
             .unwrap();
         let started = std::time::Instant::now();
+        static SLOT: ReadSlot = ReadSlot::new();
         let read = runtime.block_on(read_detached(
+            &SLOT,
             std::time::Duration::from_millis(200),
             move || {
                 let _ = stalled.recv();
             },
         ));
-        assert_eq!(read, None, "a read that did not finish is no answer");
+        assert_eq!(
+            read,
+            Err(super::Unread::TimedOut),
+            "a read that did not finish is no answer"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let (dropped, shut_down) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -507,6 +553,43 @@ mod tests {
             prompt,
             "the runtime shut down without waiting for the stuck read"
         );
+    }
+
+    /// Scenario: The deck's mounted Kubernetes files stall, and readiness checks keep asking for them. The first check's read waits on the mount; every later check is told at once that an earlier read is still going and starts no read of its own; once the mount answers, the next check reads again.
+    #[spec("substrate/check/012")]
+    #[tokio::test]
+    async fn check_012_repeated_checks_on_a_stalled_mount_hold_one_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SLOT: super::ReadSlot = super::ReadSlot::new();
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let limit = std::time::Duration::from_millis(50);
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let stalled = std::sync::Mutex::new(stalled);
+        let first = super::read_detached(&SLOT, limit, move || {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            let _ = stalled.lock().unwrap().recv();
+        })
+        .await;
+        assert_eq!(first, Err(super::Unread::TimedOut));
+        for _ in 0..5 {
+            let later = super::read_detached(&SLOT, limit, || {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+            assert_eq!(later, Err(super::Unread::StillReading));
+        }
+        assert_eq!(STARTED.load(Ordering::SeqCst), 1, "one read, one thread");
+        drop(release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match super::read_detached(&SLOT, limit, || 7).await {
+                Ok(value) => break assert_eq!(value, 7),
+                Err(super::Unread::StillReading) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await
+                }
+                other => panic!("the slot did not free once the mount answered: {other:?}"),
+            }
+        }
     }
 
     fn files() -> tempfile::TempDir {

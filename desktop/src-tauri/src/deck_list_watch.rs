@@ -122,7 +122,7 @@ pub(crate) trait DeckListIo<'a> {
     /// Put `settings` into force and tell the window, under `order`.
     async fn publish(&'a self, order: Self::Order, settings: DesktopSettings);
     /// Tell the window the decks in clusters changed, once they are in force.
-    fn cluster_decks_changed(&self, rows: &[crate::cluster_decks::ClusterDeckDto]);
+    fn cluster_decks_changed(&self, update: &crate::cluster_decks::ClusterDecksUpdate);
 }
 
 /// PRD #2662 M9b review P3: the poll of `cluster-decks.toml`, beside the deck
@@ -174,9 +174,9 @@ impl ClusterDecksPoll {
                 return Tick::Failed;
             }
         };
-        let rows = crate::cluster_decks::set(decks);
+        let update = crate::cluster_decks::set(decks);
         io.publish(order, disk).await;
-        io.cluster_decks_changed(&rows);
+        io.cluster_decks_changed(&update);
         self.acknowledged = Some(now);
         Tick::Published
     }
@@ -307,10 +307,10 @@ impl<'a> DeckListIo<'a> for AppDeckList {
         let _ = self.app.emit(DECK_LIST_CHANGED_EVENT, &disk);
     }
 
-    fn cluster_decks_changed(&self, rows: &[crate::cluster_decks::ClusterDeckDto]) {
+    fn cluster_decks_changed(&self, update: &crate::cluster_decks::ClusterDecksUpdate) {
         let _ = self
             .app
-            .emit(crate::cluster_decks::CLUSTER_DECKS_CHANGED_EVENT, rows);
+            .emit(crate::cluster_decks::CLUSTER_DECKS_CHANGED_EVENT, update);
     }
 }
 
@@ -465,7 +465,7 @@ mod tests {
         snapshots: RefCell<VecDeque<Result<DesktopSettings, String>>>,
         in_force: RefCell<Vec<RemoteEndpointSettings>>,
         published: RefCell<Vec<DesktopSettings>>,
-        cluster_events: RefCell<Vec<Vec<crate::cluster_decks::ClusterDeckDto>>>,
+        cluster_events: RefCell<Vec<crate::cluster_decks::ClusterDecksUpdate>>,
     }
 
     impl Scripted {
@@ -523,8 +523,8 @@ mod tests {
             *self.in_force.borrow_mut() = rows_of(&settings);
             self.published.borrow_mut().push(settings);
         }
-        fn cluster_decks_changed(&self, rows: &[crate::cluster_decks::ClusterDeckDto]) {
-            self.cluster_events.borrow_mut().push(rows.to_vec());
+        fn cluster_decks_changed(&self, update: &crate::cluster_decks::ClusterDecksUpdate) {
+            self.cluster_events.borrow_mut().push(update.clone());
         }
     }
 
@@ -739,7 +739,7 @@ mode = ",
         );
         let events = io.cluster_events.borrow().clone();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0][0].name, "team");
+        assert_eq!(events[0].decks[0].name, "team");
         assert_eq!(
             poll.tick(&io, &path).await,
             Tick::Unmoved,
@@ -762,6 +762,130 @@ mode = ",
             "a broken file keeps the list"
         );
         crate::cluster_decks::set(Vec::new());
+    }
+
+    /// Scenario: With the desktop app open, a deck in a cluster is registered from a terminal, and the window reads its settings before the next poll. The read answers the list in force, without the new deck, and changes nothing; the next poll then puts the deck into force with the settings and tells the window.
+    #[spec::spec("cluster/registry/008")]
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
+    )]
+    async fn registry_008_a_settings_read_does_not_apply_a_cluster_deck_the_poll_has_not() {
+        use dot_agent_deck::cluster_link::registry::ClusterDecksFile;
+        let _held = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        crate::cluster_decks::set(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cluster-decks.toml");
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("DOT_AGENT_DECK_CLUSTER_DECKS", &path) };
+        let io = Scripted::starting_with(Vec::new());
+        let mut poll = ClusterDecksPoll::default();
+        assert_eq!(poll.tick(&io, &path).await, Tick::Unchanged);
+
+        let mut file = ClusterDecksFile::default();
+        file.decks.push(cluster_deck("team", "abcdefgh"));
+        file.save(&path).unwrap();
+        let before = crate::cluster_decks::listed();
+        let snapshot = crate::settings::load_snapshot_at(
+            &dir.path().join("desktop.toml"),
+            &dir.path().join("remotes.toml"),
+        );
+        assert!(
+            snapshot.cluster_decks.is_empty(),
+            "the read answers the list in force"
+        );
+        assert_eq!(snapshot.cluster_decks_revision, before.revision);
+        assert!(
+            crate::cluster_decks::current().is_empty(),
+            "the read put nothing into force"
+        );
+
+        io.snapshot_then(Ok(settings_with(Vec::new())));
+        assert_eq!(poll.tick(&io, &path).await, Tick::Published);
+        assert_eq!(
+            io.published().len(),
+            1,
+            "the settings were put into force again"
+        );
+        let events = io.cluster_events.borrow().clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].decks[0].name, "team");
+        assert!(events[0].revision > before.revision);
+        crate::cluster_decks::set(Vec::new());
+        unsafe { std::env::remove_var("DOT_AGENT_DECK_CLUSTER_DECKS") };
+    }
+
+    /// Scenario: With the desktop app open on a deck in a cluster, its registration is corrected from a terminal to another context, and later removed; each time the window reads its settings before the next poll. The read changes nothing, and each poll then puts the correction, and the removal, into force with the settings and tells the window.
+    #[spec::spec("cluster/registry/010")]
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
+    )]
+    async fn registry_010_a_settings_read_does_not_apply_a_correction_or_removal_the_poll_has_not()
+    {
+        use dot_agent_deck::cluster_link::registry::ClusterDecksFile;
+        let _held = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cluster-decks.toml");
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("DOT_AGENT_DECK_CLUSTER_DECKS", &path) };
+        let read_settings = || {
+            crate::settings::load_snapshot_at(
+                &dir.path().join("desktop.toml"),
+                &dir.path().join("remotes.toml"),
+            )
+        };
+        let mut old = cluster_deck("team", "abcdefgh");
+        old.context = "kind-old".into();
+        crate::cluster_decks::set(vec![old.clone()]);
+        let mut file = ClusterDecksFile::default();
+        file.decks.push(old.clone());
+        file.save(&path).unwrap();
+        let io = Scripted::starting_with(Vec::new());
+        let mut poll = ClusterDecksPoll::default();
+        assert_eq!(poll.tick(&io, &path).await, Tick::Unchanged);
+        let id = crate::cluster_decks::endpoint_id(&old).unwrap();
+
+        let mut corrected = old.clone();
+        corrected.context = "kind-deck-corrected".into();
+        file.decks = vec![corrected.clone()];
+        file.save(&path).unwrap();
+        assert_eq!(read_settings().cluster_decks[0].context, "kind-old");
+        assert_eq!(crate::cluster_decks::current(), vec![old.clone()]);
+        io.snapshot_then(Ok(settings_with(Vec::new())));
+        assert_eq!(poll.tick(&io, &path).await, Tick::Published);
+        assert_eq!(
+            crate::cluster_decks::find(&id),
+            Some(dot_agent_deck::daemon_client::Endpoint::Cluster(
+                corrected.clone()
+            ))
+        );
+
+        file.decks.clear();
+        file.save(&path).unwrap();
+        assert_eq!(read_settings().cluster_decks.len(), 1);
+        assert_eq!(crate::cluster_decks::current(), vec![corrected]);
+        io.snapshot_then(Ok(settings_with(Vec::new())));
+        assert_eq!(poll.tick(&io, &path).await, Tick::Published);
+        assert_eq!(crate::cluster_decks::find(&id), None);
+        assert_eq!(
+            io.published().len(),
+            2,
+            "each change put the settings into force"
+        );
+        let events = io.cluster_events.borrow().clone();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].decks[0].context, "kind-deck-corrected");
+        assert!(events[1].decks.is_empty());
+        assert!(events[1].revision > events[0].revision);
+        crate::cluster_decks::set(Vec::new());
+        unsafe { std::env::remove_var("DOT_AGENT_DECK_CLUSTER_DECKS") };
     }
 
     /// Scenario: With the desktop app open and its settings file unreadable for a moment, a deck in a cluster is registered from a terminal. The app lists nothing new, puts nothing into force and tells the window nothing; once the settings file reads again, the next poll applies the registration whole, though the cluster file did not change again.

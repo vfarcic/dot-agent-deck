@@ -6272,6 +6272,9 @@ pub fn run() {
         // default level makes this a no-op rather than a special case.
         .setup(|app| {
             init_features();
+            // PRD #2662 M9b: the decks in clusters go into force first, so a
+            // stored selection naming one resolves.
+            cluster_decks::load_at_start();
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose

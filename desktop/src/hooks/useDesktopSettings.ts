@@ -391,11 +391,24 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     let answered = 0;
     // Whether a read's path has been taken.
     let pathTaken = false;
-    // PRD #2662 M9b: the decks in clusters are ordered on their own, by send
-    // order. A read's list is taken only when the read was sent after the
-    // last list taken; a change event outranks every read sent before it, so
-    // a reply to an older read never puts back a list the event replaced.
+    // PRD #2662 M9b: the decks in clusters are ordered on their own, by the
+    // revision the backend put them into force at, which snapshots and change
+    // events both carry: a list is taken only when its revision is newer than
+    // the one shown, however the replies and events arrive. A reply without a
+    // revision, from a bridge that sends none, falls back to send order and
+    // never replaces a list that carried one.
+    let clusterRevision: number | undefined;
     let clusterOrder = 0;
+    const takeClusterDecks = (decks: readonly ClusterDeckDto[] | undefined, revision: number | undefined, order: number) => {
+      if (revision !== undefined) {
+        if (clusterRevision !== undefined && revision <= clusterRevision) return;
+        clusterRevision = revision;
+      } else if (clusterRevision !== undefined || order <= clusterOrder) {
+        return;
+      }
+      clusterOrder = Math.max(clusterOrder, order);
+      setClusterDecks(decks);
+    };
     const load = () => {
       const order = ++readsSent.current;
       // Taken when the read is sent, as it always was: a save accepted before
@@ -416,10 +429,7 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
             pathTaken = true;
             setPath(snapshot.path);
           }
-          if (snapshot.path !== undefined && order > clusterOrder) {
-            clusterOrder = order;
-            setClusterDecks(snapshot.clusterDecks);
-          }
+          if (snapshot.path !== undefined) takeClusterDecks(snapshot.clusterDecks, snapshot.clusterDecksRevision, order);
           if (newerFile) {
             fileRevision.current = stamped ?? fileRevision.current;
             fileOrder.current = Math.max(fileOrder.current, order);
@@ -494,10 +504,9 @@ export function useDesktopSettings(runtime: DeckRuntimeState): DesktopSettingsSt
     // installed reached no one, and the backend announces each change once.
     let stopClusters: (() => void) | undefined;
     if (subscribeClusterDecks) {
-      subscribeClusterDecks((decks) => {
-        if (cancelled) return;
-        clusterOrder = readsSent.current;
-        setClusterDecks(decks);
+      subscribeClusterDecks((update) => {
+        // Without a revision, newer than every read sent before it.
+        if (!cancelled) takeClusterDecks(update.decks, update.revision, readsSent.current + 0.5);
       })
         .then((unsubscribe) => {
           if (cancelled) {

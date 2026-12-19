@@ -2035,6 +2035,12 @@ pub enum RemoteConfigError {
     /// written. `reason` names no path.
     #[error("Cannot take the edit lock for remotes file at {path}: {reason}")]
     Locked { path: String, reason: String },
+    /// PRD #2662 M9b: the list of decks in clusters
+    /// (`crate::cluster_link::registry::ClusterDecksFile`) could not be read
+    /// or does not validate, so nothing that needed it was done. `reason` is
+    /// the read's, parse's or row's own error.
+    #[error("Cannot read the cluster decks file at {path}: {reason}")]
+    ClusterDecks { path: String, reason: String },
 }
 
 impl RemotesFile {
