@@ -20282,7 +20282,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/refs/002 — A page's deck targets are checked like DeckRef and AgentRef components.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_refs_002_page_targets_are_checked_like_deck_and_agent_refs`).
 - **Agent:** recording stand-in dispatcher and worker; stand-in gh answers one PR and one issue lookup without credentials.
-- **Asserts:** a catalog-three page's `data-fleet-ref` and `data-fleet-open` deck targets (`pr:41`, `issue:7`, `agent:<agent id>`, an absent agent) each get exactly one checked fact keyed by the target string, resolved against the dispatcher folder's origin (PR and issue state, review, the worker's pane, agent id and status, `not_found`); a web address and an unparseable target get none; the stored page is unchanged.
+- **Asserts:** a catalog-three page's `data-fleet-ref` and `data-fleet-open` deck targets (`pr:41`, `issue:7`, the worker as `agent:<agent id>`, `agent:<pane id>` and `agent:<NAME>` in upper case, an absent agent) each get exactly one checked fact keyed by the target string, resolved against the dispatcher folder's origin (PR and issue state, review; for each form of the worker its display name as `agent`, its pane, agent id and status; `not_found`); a web address and an unparseable target get none; the stored page is unchanged.
 - **Does not assert:** the per-page target cap (unit test in `src/fleet_page_html.rs`), refresh or retirement of page targets (shared with fleet-view/refs/001's DeckRef path), or desktop rendering.
 - **Platform coverage:** mac+linux.
 

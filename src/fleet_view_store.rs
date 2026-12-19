@@ -1079,7 +1079,11 @@ fn checked_refs(
                     .iter()
                     .find(|a| a.agent_id == *agent)
                     .or_else(|| find_agent(agents, agent));
-                agent_fact(agent, found)
+                // The badge names the agent as the deck shows it, not the
+                // target's id: the desktop matches the target against the
+                // fact's agent id, name and pane id, so each form the deck
+                // resolves still matches.
+                agent_fact(found.map_or(agent.as_str(), |a| a.name.as_str()), found)
             }
         };
         out.insert(key.clone(), checked);

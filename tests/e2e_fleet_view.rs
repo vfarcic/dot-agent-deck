@@ -1404,7 +1404,7 @@ exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
     );
 }
 
-/// Scenario: A dispatcher whose folder's origin is a GitHub repository sends an HTML page whose data-fleet-ref and data-fleet-open attributes name a pull request, an issue, a live agent, an absent agent, a web address and an unparseable target. The fleet listing carries the deck's own checked facts under each deck target exactly as the page wrote it (the stand-in gh's PR and issue states, the agent's pane and status, not_found for the absent one), and nothing for the web address or the unparseable target.
+/// Scenario: A dispatcher whose folder's origin is a GitHub repository sends an HTML page whose data-fleet-ref and data-fleet-open attributes name a pull request, an issue, a live agent (by agent id, by pane id and by its name in another case), an absent agent, a web address and an unparseable target. The fleet listing carries the deck's own checked facts under each deck target exactly as the page wrote it (the stand-in gh's PR and issue states; for the live agent its display name, pane and status, whichever form named it; not_found for the absent one), and nothing for the web address or the unparseable target.
 #[test]
 #[spec("fleet-view/refs/002")]
 fn fleet_view_refs_002_page_targets_are_checked_like_deck_and_agent_refs() {
@@ -1459,11 +1459,14 @@ exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
         true
     );
     let live = format!("agent:{}", worker.agent);
+    let by_pane = format!("agent:{}", worker.id);
+    let by_name = "agent:PAGE-TARGET-WORKER".to_string();
     let page = format!(
         "<!doctype html><html><body><section id=\"work\">\
          <p>PR <span data-fleet-ref=\"pr:41\"></span> <button id=\"open-41\" data-fleet-open=\"pr:41\">Open</button></p>\
          <p>Issue <span data-fleet-ref=\"issue:7\"></span></p>\
          <p>Worker <span data-fleet-ref=\"{live}\"></span> <button id=\"go-worker\" data-fleet-open=\"{live}\">Show</button></p>\
+         <p>By pane <span data-fleet-ref=\"{by_pane}\"></span> by name <span data-fleet-ref=\"{by_name}\"></span></p>\
          <p>Gone <span data-fleet-ref=\"agent:no-such-agent-2737\"></span></p>\
          <a id=\"web\" href=\"https://example.com/x\" data-fleet-open=\"https://example.com/x\">web</a>\
          <span data-fleet-ref=\"pr:not-a-number\"></span>\
@@ -1496,8 +1499,11 @@ exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
         "issue:7".to_string(),
         "pr:41".to_string(),
         live.clone(),
+        by_pane.clone(),
+        by_name.clone(),
     ];
     expected.sort();
+    expected.dedup();
     assert_eq!(keys, expected, "one fact per deck target: {row}");
     for (key, number, kind) in [("pr:41", 41, "pull_request"), ("issue:7", 7, "issue")] {
         assert_eq!(refs[key]["type"], "reference", "{row}");
@@ -1508,10 +1514,16 @@ exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
         assert_eq!(refs[key]["result"]["status"], "checked", "{row}");
     }
     assert_eq!(refs["pr:41"]["result"]["review"], "approved", "{row}");
-    assert_eq!(refs[&live]["type"], "agent", "{row}");
-    assert_eq!(refs[&live]["pane_id"], worker.id, "{row}");
-    assert_eq!(refs[&live]["agent_id"], worker.agent, "{row}");
-    assert_ne!(refs[&live]["status"], "not_found", "{row}");
+    for key in [&live, &by_pane, &by_name] {
+        assert_eq!(refs[key]["type"], "agent", "{key}: {row}");
+        assert_eq!(refs[key]["pane_id"], worker.id, "{key}: {row}");
+        assert_eq!(refs[key]["agent_id"], worker.agent, "{key}: {row}");
+        assert_eq!(
+            refs[key]["agent"], "page-target-worker",
+            "{key}: the badge names the agent's display name: {row}"
+        );
+        assert_ne!(refs[key]["status"], "not_found", "{key}: {row}");
+    }
     assert_eq!(refs["agent:no-such-agent-2737"]["type"], "agent", "{row}");
     assert_eq!(
         refs["agent:no-such-agent-2737"]["status"], "not_found",
