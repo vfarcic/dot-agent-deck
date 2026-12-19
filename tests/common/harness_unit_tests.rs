@@ -7531,3 +7531,44 @@ fn owned_env(imported: &DeckCredentials) -> Option<(&'static str, String)> {
         .env()
         .map(|(name, value)| (name, value.to_string()))
 }
+
+/// Scenario: A fixture repository holds a project's own files and every file
+/// a running deck writes beside them. Committing the fixture commits the
+/// project's files alone, so a deck that replaces or removes one of its own
+/// files while git adds cannot fail the commit, and leaves the tree clean.
+#[test]
+fn a_fixture_commit_leaves_out_what_the_running_deck_writes() {
+    let root = harness_tempdir().expect("fixture root");
+    let repo = root.path().join("repo");
+    for dir in ["home", "state", "src"] {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let out = fixture_git(&repo, root.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    for file in [".dot-agent-deck.toml", "src/session.toml", "agent.sh"] {
+        std::fs::write(repo.join(file), "project\n").unwrap();
+    }
+    for file in [
+        "home/h",
+        "state/s",
+        "session.toml.42.tmp",
+        ".star-prompt-state.json.lock",
+    ] {
+        std::fs::write(repo.join(file), "deck\n").unwrap();
+    }
+    for file in DECK_FILES_IN_FIXTURE {
+        std::fs::write(repo.join(file), "deck\n").unwrap();
+    }
+
+    commit_fixture_repo(&repo);
+
+    assert_eq!(
+        git(&["ls-files"]).lines().collect::<Vec<_>>(),
+        [".dot-agent-deck.toml", "agent.sh", "src/session.toml"]
+    );
+    assert_eq!(git(&["status", "--porcelain"]), "", "nothing left over");
+}
