@@ -1046,7 +1046,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /* PRD #2905: Settings → What's new closes Settings and opens the list over the app. */
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
-  const starReady = !connectionBanner && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !overlaysOpen.settings && !prBrowser;
+  /* PRD #2905 review — what every startup dialog waits behind; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). */
+  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !overlaysOpen.settings && !prBrowser;
+  const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
     <OpenPullRequest.Provider value={openPullRequest}>
@@ -1061,9 +1063,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
         {/* PRD #2905: the startup dialogs in order — the Antigravity notice, then What's new, then the star reminder. What's new waits while the notice is due; the star reminder waits while What's new is due, and both wait behind whichever is on screen (the overlay stack). */}
-        <WhatsNewGate notes={whatsNew.due} ready={starReady && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} />
+        <WhatsNewGate notes={whatsNew.due} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />
         {/* Settings → What's new: asked for, so shown at once. */}
-        {whatsNew.open && <WhatsNewDialog notes={whatsNew.open} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} />}
+        {whatsNew.open && <WhatsNewDialog notes={whatsNew.open} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} asking={whatsNew.asking} />}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && whatsNew.due === null} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}

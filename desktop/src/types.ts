@@ -2283,7 +2283,7 @@ export interface DeckRuntimeState {
   whatsNewLaunch?: () => Promise<import("./lib/whatsNew").WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<import("./lib/whatsNew").WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  whatsNewAsk?: (entry: import("./lib/whatsNew").WhatsNewEntry) => Promise<void>;
+  whatsNewAsk?: (entry: import("./lib/whatsNew").WhatsNewEntry) => Promise<unknown>;
   /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the

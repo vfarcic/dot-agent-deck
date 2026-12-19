@@ -1,9 +1,12 @@
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 
+import { announceNewAgentStart } from "./antigravityNotice";
+
 /**
  * PRD #2905 — What's new: after an upgrade, the list of what changed since
- * the version last seen, shown once at startup (never on a first install),
- * dismissed in one click, and reopened from Settings → What's new.
+ * the version last seen, shown at startup until it is dismissed (never on a
+ * first install), dismissed in one click, and reopened from Settings → What's
+ * new.
  *
  * The list and the record of what was seen are the crate's
  * (`desktop/src-tauri/src/whats_new.rs`, over `dot_agent_deck::whats_new`):
@@ -15,12 +18,25 @@ import { createContext, useCallback, useEffect, useRef, useState } from "react";
 /** The dialog's title. */
 export const WHATS_NEW_TITLE = "What's new in DOT Deck";
 
+/**
+ * The empty list's words, the crate's (`dot_agent_deck::whats_new`), so the
+ * CLI, the TUI and the app say the same: a list that starts after a version
+ * names it, and a list of the running version's own items names that.
+ */
+export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since">): string {
+  if (notes.since !== null) return `Nothing new since v${notes.since}.`;
+  return notes.running ? `Nothing new in v${notes.running}.` : "Nothing new to show.";
+}
+
+/** What Ask your agent says once the agent is started: the dialog stays open over it. */
+export const WHATS_NEW_ASK_STARTED = "Started an agent to explain this item. It is on the dashboard.";
+
 /** One item. `page` is the `dot-agent-deck docs` topic that covers it. */
 export type WhatsNewEntry = { kind: "new" | "changed" | "removed"; text: string; page: string; instead: string | null };
 /** One release's items, in file order. `version` is bare (`0.53.0`). */
 export type WhatsNewRelease = { version: string; entries: WhatsNewEntry[] };
 /** A list, newest release first: `dot-agent-deck whats-new --json`'s shape. */
-export type WhatsNewNotes = { running: string; since: string | null; releases: WhatsNewRelease[] };
+export type WhatsNewNotes = { running: string; since: string | null; releases: readonly WhatsNewRelease[] };
 /** What the launch found: the list due now, and why the record could not be read or saved. */
 export type WhatsNewLaunch = { due: WhatsNewNotes | null; problem: string | null };
 
@@ -29,8 +45,29 @@ export type WhatsNewRuntime = {
   whatsNewLaunch?: () => Promise<WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  whatsNewAsk?: (entry: WhatsNewEntry) => Promise<void>;
+  /**
+   * Starts the agent. A {@link WhatsNewAsked} answer names the command it was
+   * started with (the deck's default agent), so a start of Antigravity counts
+   * toward its notice as a New agent start does; any other answer counts
+   * nothing ({@link askedFrom}).
+   */
+  whatsNewAsk?: (entry: WhatsNewEntry) => Promise<unknown>;
 };
+
+/** What Ask your agent started: the agent's id and the command it runs. */
+export type WhatsNewAsked = { agentId: string; command: string };
+
+/** The crate's answer to Ask your agent, read defensively; anything else is no answer. */
+export function askedFrom(value: unknown): WhatsNewAsked | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { agentId, command } = value as Record<string, unknown>;
+  return typeof agentId === "string" && typeof command === "string" ? { agentId, command } : undefined;
+}
+
+/** One item's identity, for the set of items whose agent is being started. */
+export function whatsNewEntryKey(entry: WhatsNewEntry): string {
+  return JSON.stringify([entry.kind, entry.page, entry.text, entry.instead]);
+}
 
 const KINDS = new Set(["new", "changed", "removed"]);
 
@@ -85,14 +122,19 @@ function reason(cause: unknown): string {
  * - `due`: the list the launch found, until it is dismissed. The shell shows
  *   it once nothing it waits behind is open.
  * - `open`: a list the user asked for from Settings, shown at once.
+ * - `asking`: the items ({@link whatsNewEntryKey}) whose agent is being
+ *   started; their Ask your agent waits until the start answers, so one click
+ *   starts one agent.
  *
- * `report` is given the launch's problem, and why a dismissal could not be
- * saved or an agent could not be started.
+ * `report` is given the launch's problem, why a dismissal could not be saved,
+ * and how Ask your agent went: {@link WHATS_NEW_ASK_STARTED}, or why no agent
+ * was started.
  */
 export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) => void): {
   launched: boolean;
   due: WhatsNewNotes | null;
   open: WhatsNewNotes | null;
+  asking: ReadonlySet<string>;
   dismiss: () => void;
   ask: (entry: WhatsNewEntry) => void;
   reopen: () => void;
@@ -122,8 +164,9 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   }, [launch, report]);
 
   const dismissList = runtime.whatsNewDismiss;
-  /* Closing the list, however it was opened, marks it seen: the crate never
-     moves the mark back, so a list reopened from Settings records nothing new. */
+  /* Closing the list, however it was opened (at startup or from Settings),
+     dismisses it, as the TUI's does: the crate marks everything up to the
+     running version seen, and never moves the mark back. */
   const dismiss = useCallback(() => {
     setDue(null);
     setOpen(null);
@@ -132,9 +175,32 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   }, [dismissList, report]);
 
   const askAgent = runtime.whatsNewAsk;
+  const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set());
+  /* The keys in flight, read synchronously: a second click before the re-render still finds its item busy. */
+  const inFlight = useRef(new Set<string>());
   const ask = useCallback((entry: WhatsNewEntry) => {
     if (!askAgent) return;
-    void askAgent(entry).then(undefined, (cause: unknown) => report(reason(cause)));
+    const key = whatsNewEntryKey(entry);
+    if (inFlight.current.has(key)) return;
+    inFlight.current.add(key);
+    setAsking(new Set(inFlight.current));
+    const settle = () => {
+      inFlight.current.delete(key);
+      setAsking(new Set(inFlight.current));
+    };
+    void askAgent(entry).then(
+      (answer) => {
+        settle();
+        report(WHATS_NEW_ASK_STARTED);
+        /* As the TUI's start does: an Antigravity default counts toward its notice. */
+        const started = askedFrom(answer);
+        if (started) announceNewAgentStart(started.command);
+      },
+      (cause: unknown) => {
+        settle();
+        report(reason(cause));
+      },
+    );
   }, [askAgent, report]);
 
   const notes = runtime.whatsNewNotes;
@@ -150,7 +216,7 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
     );
   }, [notes, report]);
 
-  return { launched, due, open, dismiss, ask, reopen };
+  return { launched, due, open, asking, dismiss, ask, reopen };
 }
 
 /**

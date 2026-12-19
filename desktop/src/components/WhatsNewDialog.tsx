@@ -3,7 +3,7 @@ import { MessageSquare, Sparkles } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
-import { WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewNotes } from "../lib/whatsNew";
+import { nothingNew, WHATS_NEW_TITLE, whatsNewEntryKey, type WhatsNewEntry, type WhatsNewNotes } from "../lib/whatsNew";
 
 /**
  * How long the dialog's `Esc` waits after it is drawn before it dismisses: it
@@ -18,14 +18,20 @@ export const WHATS_NEW_KEYS_ARM_MS = 400;
  * and no overlay is open at all, read from the overlay stack, as the star
  * reminder's gate does. Once up it stays up until dismissed, since it is then
  * on the stack itself, and whatever waits behind it waits for that.
+ *
+ * Unlike the star reminder it does not wait for a connected deck: the list
+ * needs no daemon, and a connection banner is a row on the dashboard rather
+ * than an overlay, so the dialog draws over it like over the rest of the
+ * dashboard. Right after an upgrade the previous release's daemon is often
+ * still running, and that banner can stay up all session.
  */
-export function WhatsNewGate({ notes, ready, onDismiss, onAsk }: { notes: WhatsNewNotes | null; ready: boolean; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void }) {
+export function WhatsNewGate({ notes, ready, onDismiss, onAsk, asking }: { notes: WhatsNewNotes | null; ready: boolean; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void; asking?: ReadonlySet<string> }) {
   const nothingOpen = useOverlayStackEmpty();
   const [up, setUp] = useState(false);
   const mayOpen = notes !== null && ready && nothingOpen;
   if (mayOpen && !up) setUp(true);
   if (notes === null && up) setUp(false);
-  return notes !== null && (up || mayOpen) ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} /> : null;
+  return notes !== null && (up || mayOpen) ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} asking={asking} /> : null;
 }
 
 /** `Esc` dismisses, once the keys arm. */
@@ -36,14 +42,17 @@ const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
  * seen, newest first, its new and changed items first and its removals in a
  * section of their own, a removal naming what to use instead when there is
  * something. Every item offers **Ask your agent**, which starts an agent on
- * this machine to explain it, and leaves the list open. **Dismiss** (or `Esc`)
- * closes it, and the list does not come back until the next upgrade.
+ * this machine to explain it, and leaves the list open; the button waits
+ * while that item's start is in flight (`asking`, keyed by
+ * {@link whatsNewEntryKey}), and the shell says when the agent started.
+ * **Dismiss** (or `Esc`) closes it, and the list does not come back until the
+ * next upgrade.
  *
  * On the overlay stack, like the star reminder: the rest of the window is
  * fenced while it is open, focus goes back to where it was when it closes,
  * and the other startup dialogs wait behind it.
  */
-export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNotes; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void }) {
+export function WhatsNewDialog({ notes, onDismiss, onAsk, asking }: { notes: WhatsNewNotes; onDismiss: () => void; onAsk: (entry: WhatsNewEntry) => void; asking?: ReadonlySet<string> }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const keys = useReminderKeys(ref, KEYS, WHATS_NEW_KEYS_ARM_MS, onDismiss);
 
@@ -52,18 +61,19 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
     if (keys.pressed(event)) act();
   };
 
-  const item = (entry: WhatsNewEntry, index: number) => (
-    <li key={index} className="whats-new-item">
+  const item = (entry: WhatsNewEntry, index: number) => {
+    const starting = asking?.has(whatsNewEntryKey(entry)) ?? false;
+    return <li key={index} className="whats-new-item">
       <div className="whats-new-item-text">
         <span>{entry.text}</span>
         {entry.instead !== null && <span className="whats-new-instead">Instead: {entry.instead}</span>}
         <span className="whats-new-docs">Docs: <code>dot-agent-deck docs {entry.page}</code></span>
       </div>
-      <button type="button" className="button secondary compact" onClick={(event) => pressed(event, () => onAsk(entry))}>
+      <button type="button" className="button secondary compact" disabled={starting} aria-busy={starting} onClick={(event) => pressed(event, () => onAsk(entry))}>
         <MessageSquare size={13} aria-hidden="true" /> Ask your agent
       </button>
-    </li>
-  );
+    </li>;
+  };
 
   return <div className="dialog-backdrop" role="presentation">
     <section
@@ -82,7 +92,7 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
       {notes.since !== null && notes.releases.length > 0 && <p className="whats-new-since">Since v{notes.since}</p>}
       <div className="whats-new-releases">
         {notes.releases.length === 0
-          ? <p className="whats-new-nothing">{notes.running ? `Nothing new in v${notes.running}.` : "Nothing new to show."}</p>
+          ? <p className="whats-new-nothing">{nothingNew(notes)}</p>
           : notes.releases.map((release) => {
             const changes = release.entries.filter((entry) => entry.kind !== "removed");
             const removals = release.entries.filter((entry) => entry.kind === "removed");

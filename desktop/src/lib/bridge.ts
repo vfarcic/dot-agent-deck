@@ -21,7 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { launchFrom, notesFrom, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./whatsNew";
+import { askedFrom, launchFrom, notesFrom, type WhatsNewAsked, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./whatsNew";
 import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
@@ -93,8 +93,6 @@ interface StartDaemonResultDto {
   snapshot: DesktopSnapshotDto;
 }
 
-/** Exact DTO returned by the Tauri `desktop_get_snapshot` command. */
-
 /**
  * PRD #2905 — the list the browser preview's What's new shows: an upgrade
  * from v0.52.4 with one new item and one sample removal that names what to
@@ -112,6 +110,7 @@ const FIXTURE_WHATS_NEW: WhatsNewNotes = {
   }],
 };
 
+/** Exact DTO returned by the Tauri `desktop_get_snapshot` command. */
 export interface DesktopSnapshotDto {
   connection: {
     status: "connected" | "disconnected" | "incompatible";
@@ -1359,8 +1358,12 @@ export interface DeckBridge {
   whatsNewNotes?(): Promise<WhatsNewNotes | null>;
   /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
   whatsNewDismiss?(): Promise<void>;
-  /** PRD #2905 — Ask your agent: start an agent on this machine's daemon to explain `entry`. Rejects with why none was started. */
-  whatsNewAsk?(entry: WhatsNewEntry): Promise<void>;
+  /**
+   * PRD #2905 — Ask your agent: start an agent on this machine's daemon to
+   * explain `entry`. Resolves the agent's id and the command it runs (for the
+   * Antigravity notice); rejects with why none was started.
+   */
+  whatsNewAsk?(entry: WhatsNewEntry): Promise<WhatsNewAsked | void>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -3540,7 +3543,7 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   /** The preview has no daemon to start an agent on, and says so. */
-  async whatsNewAsk(_entry: WhatsNewEntry): Promise<void> {
+  async whatsNewAsk(_entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
     await Promise.resolve();
     throw new Error("The browser preview cannot start an agent. In the desktop app, Ask your agent starts one on this machine to explain the item.");
   }
@@ -5732,10 +5735,10 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("desktop_whats_new_dismiss");
   }
 
-  async whatsNewAsk(entry: WhatsNewEntry): Promise<void> {
+  async whatsNewAsk(entry: WhatsNewEntry): Promise<WhatsNewAsked | void> {
     const invoke = await this.getInvoke();
-    /* Answers the started agent's id, which the dashboard shows by itself. */
-    await invoke<unknown>("desktop_whats_new_ask", { entry });
+    /* The started agent shows on the dashboard by itself; its command is for the Antigravity notice. */
+    return askedFrom(await invoke<unknown>("desktop_whats_new_ask", { entry }));
   }
 
 
