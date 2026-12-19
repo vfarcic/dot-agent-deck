@@ -19,11 +19,16 @@ import { announceNewAgentStart } from "./antigravityNotice";
 export const WHATS_NEW_TITLE = "What's new in DOT Deck";
 
 /**
- * The empty list's words, the crate's (`dot_agent_deck::whats_new`), so the
- * CLI, the TUI and the app say the same: a list that starts after a version
- * names it, and a list of the running version's own items names that.
+ * What an empty list says: the crate's line (`notes.empty`, from
+ * `dot_agent_deck::whats_new::empty_message`, the copy the CLI and the TUI
+ * read), so the clients cannot drift apart. Only a list that does not carry
+ * one (a test double, an older crate) falls back to the same words made here:
+ * a list that starts after a version names it, a list of the running
+ * version's own items names that, and a list that knows no version says
+ * nothing about one.
  */
-export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since">): string {
+export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since" | "empty">): string {
+  if (notes.empty) return notes.empty;
   if (notes.since !== null) return `Nothing new since v${notes.since}.`;
   return notes.running ? `Nothing new in v${notes.running}.` : "Nothing new to show.";
 }
@@ -35,8 +40,15 @@ export const WHATS_NEW_ASK_STARTED = "Started an agent to explain this item. It 
 export type WhatsNewEntry = { kind: "new" | "changed" | "removed"; text: string; page: string; instead: string | null };
 /** One release's items, in file order. `version` is bare (`0.53.0`). */
 export type WhatsNewRelease = { version: string; entries: WhatsNewEntry[] };
-/** A list, newest release first: `dot-agent-deck whats-new --json`'s shape. */
-export type WhatsNewNotes = { running: string; since: string | null; releases: readonly WhatsNewRelease[] };
+/** Which releases a list covers, as `dot-agent-deck whats-new --json` names it. */
+export type WhatsNewRange = "since" | "running" | "all";
+/**
+ * A list, newest release first: `dot-agent-deck whats-new --json`'s shape
+ * (`range` included), plus `empty`, the crate's line for a list with nothing
+ * in it. Both are optional because a runtime that does not send them (a test
+ * double, an older crate) still has a list to show.
+ */
+export type WhatsNewNotes = { running: string; since: string | null; range?: WhatsNewRange; empty?: string; releases: readonly WhatsNewRelease[] };
 /** What the launch found: the list due now, and why the record could not be read or saved. */
 export type WhatsNewLaunch = { due: WhatsNewNotes | null; problem: string | null };
 
@@ -85,11 +97,13 @@ function entryFrom(value: unknown): WhatsNewEntry | undefined {
  */
 export function notesFrom(value: unknown): WhatsNewNotes | null {
   if (typeof value !== "object" || value === null) return null;
-  const { running, since, releases } = value as Record<string, unknown>;
+  const { running, since, range, empty, releases } = value as Record<string, unknown>;
   if (typeof running !== "string" || !Array.isArray(releases)) return null;
   return {
     running,
     since: typeof since === "string" ? since : null,
+    ...(range === "since" || range === "running" || range === "all" ? { range } : {}),
+    ...(typeof empty === "string" && empty !== "" ? { empty } : {}),
     releases: releases.flatMap((release: unknown) => {
       if (typeof release !== "object" || release === null) return [];
       const { version, entries } = release as Record<string, unknown>;

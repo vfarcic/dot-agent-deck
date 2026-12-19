@@ -110,6 +110,7 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk, asking }: { notes: Wha
           })}
       </div>
       <div>
+        {/* The TUI's word too: `dot_agent_deck::whats_new::DISMISS_LABEL`, its twin, which a desktop-crate test reads this file against. */}
         <button type="button" className="button primary" onClick={(event) => pressed(event, onDismiss)}>Dismiss</button>
       </div>
     </section>

@@ -18,9 +18,12 @@
 //! - [`dismiss_at`] marks the list seen;
 //! - [`ask_seed`] is the crate's prompt for Ask your agent, the TUI's too.
 //!
-//! The notes are the shape `dot-agent-deck whats-new --json` prints:
-//! `{"running", "since", "releases": [{"version", "entries": [{"kind",
-//! "text", "page", "instead"}]}]}`, releases newest first.
+//! The notes are the shape `dot-agent-deck whats-new --json` prints,
+//! `{"running", "since", "range", "releases": [{"version", "entries":
+//! [{"kind", "text", "page", "instead"}]}]}` with releases newest first, plus
+//! `empty`: the line an empty list shows, the crate's
+//! [`crate_whats_new::empty_message`], so the dialog reads the CLI's and the
+//! TUI's copy rather than one of its own.
 //!
 //! **The launch comes before the star reminder's.** A first install with no
 //! What's new record reads the star reminder's launch count as a sign that an
@@ -72,13 +75,19 @@ pub struct WhatsNewReleaseDto {
     pub entries: Vec<WhatsNewEntryDto>,
 }
 
-/// A list: the CLI's `--json` shape.
+/// A list: the CLI's `--json` shape, plus `empty`.
 #[derive(Debug, Clone, Serialize)]
 pub struct WhatsNewNotesDto {
     pub running: String,
     /// The version the list starts after, or `null` when it covers the
     /// running version only (or every release).
     pub since: Option<String>,
+    /// Which range the list covers: `since`, `running` or `all`
+    /// ([`Since::range_name`]), as the CLI's `--json` says it.
+    pub range: &'static str,
+    /// What the dialog says when `releases` is empty: the crate's
+    /// [`crate_whats_new::empty_message`], the CLI's and the TUI's words.
+    pub empty: String,
     /// Newest first.
     pub releases: Vec<WhatsNewReleaseDto>,
 }
@@ -98,6 +107,8 @@ fn notes_dto(running: &semver::Version, since: &Since, notes: &[ReleaseNotes]) -
             Since::After(version) => Some(version.to_string()),
             Since::RunningOnly | Since::Beginning => None,
         },
+        range: since.range_name(),
+        empty: crate_whats_new::empty_message(since, running),
         releases: notes
             .iter()
             .map(|release| WhatsNewReleaseDto {
@@ -411,6 +422,86 @@ instead = "the search box's filter chips"
         )
         .await;
         assert_eq!(refused.err().as_deref(), Some(UNKNOWN_ENTRY));
+    }
+}
+
+/// The list's words come from the crate: `empty` is
+/// [`crate_whats_new::empty_message`] and `range` is [`Since::range_name`],
+/// for a launch and for Settings' reopen.
+#[cfg(test)]
+mod words_tests {
+    use super::*;
+
+    use dot_agent_deck::whats_new::{entries, parse_version};
+
+    fn v(text: &str) -> semver::Version {
+        parse_version(text).unwrap()
+    }
+
+    fn file() -> EntriesFile {
+        entries::parse(
+            r#"
+[[release]]
+version = "0.53.0"
+[[release.entry]]
+kind = "new"
+text = "Schedules run on any deck."
+page = "scheduling"
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_launched_list_carries_the_crates_empty_line_and_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whats-new-state.json");
+        launch_at(&path, &v("0.52.0"), &file(), false);
+        let due = launch_at(&path, &v("0.53.0"), &file(), false)
+            .due
+            .expect("an upgrade with entries is due");
+        assert_eq!(due.range, "since");
+        assert_eq!(
+            due.empty,
+            crate_whats_new::empty_message(&Since::After(v("0.52.0")), &v("0.53.0"))
+        );
+        let json = serde_json::to_value(&due).unwrap();
+        assert_eq!(json["range"], "since");
+        assert_eq!(json["empty"], "Nothing new since v0.52.0.");
+    }
+
+    /// The dialog's close button is the TUI's word, `DISMISS_LABEL`.
+    #[test]
+    fn the_dialogs_close_button_is_the_crates_dismiss_label() {
+        let dialog = include_str!("../../src/components/WhatsNewDialog.tsx");
+        let button = format!(">{}</button>", crate_whats_new::DISMISS_LABEL);
+        assert!(
+            dialog.contains(&button),
+            "WhatsNewDialog.tsx has no {button}"
+        );
+    }
+
+    #[test]
+    fn a_reopened_list_carries_the_crates_empty_line_and_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whats-new-state.json");
+        // No record at all: the running version's own entries.
+        let notes = notes_at(&path, &v("0.54.0"), &file());
+        assert!(notes.releases.is_empty());
+        assert_eq!(notes.range, Since::RunningOnly.range_name());
+        assert_eq!(
+            notes.empty,
+            crate_whats_new::empty_message(&Since::RunningOnly, &v("0.54.0"))
+        );
+        // After an upgrade: the range after the version run before.
+        launch_at(&path, &v("0.53.0"), &file(), false);
+        launch_at(&path, &v("0.54.0"), &file(), false);
+        let notes = notes_at(&path, &v("0.54.0"), &file());
+        assert_eq!(notes.range, "since");
+        assert_eq!(
+            notes.empty,
+            crate_whats_new::empty_message(&Since::After(v("0.53.0")), &v("0.54.0"))
+        );
     }
 }
 

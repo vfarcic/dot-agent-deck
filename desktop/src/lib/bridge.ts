@@ -101,6 +101,8 @@ interface StartDaemonResultDto {
 const FIXTURE_WHATS_NEW: WhatsNewNotes = {
   running: "0.53.0",
   since: "0.52.4",
+  range: "since",
+  empty: "Nothing new since v0.52.4.",
   releases: [{
     version: "0.53.0",
     entries: [
