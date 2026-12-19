@@ -3931,7 +3931,6 @@ mod tests {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -9924,7 +9923,6 @@ start = true
     const PROTECTED_OPS: &[&str] = &[
         "list-agents",
         "subscribe-events",
-        "subscribe-turn-replies",
         "start-agent",
         "start-prepared-agent",
         "prepare-orchestration",

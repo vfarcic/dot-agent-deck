@@ -401,7 +401,7 @@ fn probe_060_the_counter_rule() {
     let input = GenerationInput::new(CprWaitEnd::Counted);
     noted(&input, &[CPR, CPR, CPR]);
     input.enqueue(Writer::Human, CPR_REPLY);
-    input.enqueue(Writer::Answer, CPR_REPLY);
+    input.enqueue(Writer::Human, CPR_REPLY);
     assert!(input.backlog(), "one outstanding");
     input.enqueue(Writer::Human, b"\x1b[5;");
     assert!(input.backlog(), "half a reply");

@@ -367,12 +367,11 @@ fn live_002_case(launched: bool) {
     agy.card("Idle");
 }
 
-/// Scenario: Ask genuine interactive Antigravity to remove a uniquely named scratch sentinel without pre-approving its tools. Its permission menu and Needs Input card appear before the file is removed; answering Allow Once through the deck's question API runs the command, removes the sentinel and lets the turn finish Idle.
+/// Scenario: Ask genuine interactive Antigravity to remove a uniquely named scratch sentinel without pre-approving its tools. Its permission menu and Needs Input card appear before the file is removed; typing the menu's Allow Once digit at the pane runs the command, removes the sentinel, clears the question and lets the turn finish Idle.
 #[spec("question/live/009")]
 #[test]
 fn question_live_009_antigravity_permission_allow_once_continues() {
-    use dot_agent_deck::daemon_client::AnswerReport;
-    use dot_agent_deck::question::{AnswerChannel, OptionRole, QuestionKind};
+    use dot_agent_deck::question::{OptionRole, QuestionKind};
 
     skip_unless!(check_antigravity_available());
     let agy = Agy::start_with_permissions(false, false, false);
@@ -390,19 +389,10 @@ fn question_live_009_antigravity_permission_allow_once_continues() {
         agy.evidence()
     );
     let q = questions::pending(&agy.deck, &agy.pane.agent, QuestionKind::Permission);
-    assert_eq!(q.channel, AnswerChannel::Keys);
     assert_eq!(q.questions[0].options[0].role, OptionRole::AllowOnce);
-    assert!(!q.questions[0].options[0].keyboard_only);
     assert!(sentinel.exists(), "the command ran before approval");
-    assert_eq!(
-        questions::answer(
-            &agy.deck,
-            &agy.pane.agent,
-            &q,
-            vec![questions::selection(0, &[1])]
-        ),
-        AnswerReport::Answered
-    );
+    // Antigravity's menu takes the option's digit with no Enter.
+    input.write("1");
     assert!(
         common::wait_until(BUDGET, || !sentinel.exists()),
         "the approved real command did not remove its sentinel: {}",

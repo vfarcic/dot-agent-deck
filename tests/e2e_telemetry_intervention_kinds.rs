@@ -7,12 +7,11 @@ dot_agent_deck_test_harness::link!();
 
 use common::TuiDeck;
 use dot_agent_deck::agent_pty::AgentRecord;
-use dot_agent_deck::daemon_client::{AnswerReport, DaemonClient};
+use dot_agent_deck::daemon_client::DaemonClient;
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::event::{AgentEvent, DaemonMessage, EventType, QuestionSignal};
 use dot_agent_deck::question::{
-    AnswerChannel, OptionRole, PendingQuestion, Question, QuestionAnswer, QuestionKind,
-    QuestionOption,
+    AnswerChannel, OptionRole, PendingQuestion, Question, QuestionKind, QuestionOption,
 };
 use serde_json::{Value, json};
 use spec::spec;
@@ -356,8 +355,6 @@ fn question() -> PendingQuestion {
                 label: "Yes".into(),
                 description: None,
                 role: OptionRole::AllowOnce,
-                keyboard_only: false,
-                scope: None,
                 maybe_hidden: false,
             }],
         }],
@@ -366,7 +363,6 @@ fn question() -> PendingQuestion {
         channel: AnswerChannel::Held,
         subagent_id: None,
         revision: None,
-        answer_queued: false,
     }
 }
 
@@ -475,45 +471,6 @@ fn hold_question(deck: &TuiDeck, agent: &AgentRecord) -> (BufReader<UnixStream>,
         .pending_question
         .unwrap();
     (reader, pending)
-}
-
-/// Scenario: Hold a synthetic permission hook open and answer it through the same client API used by desktop voice answering. The hook receives the chosen answer, no answer keys reach the pane, and the exported run counts one answer intervention.
-#[spec("telemetry/otlp/033")]
-#[test]
-fn telemetry_otlp_033_deck_held_answer_intervention() {
-    let receiver = Receiver::start();
-    let (deck, agent) = launch(&receiver);
-    let (mut reader, pending) = hold_question(&deck, &agent);
-    let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
-    let result = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(client.answer_question_while(
-            || true,
-            &agent.id,
-            &pending.id,
-            pending.revision,
-            vec![QuestionAnswer {
-                question_index: 0,
-                option_indices: vec![1],
-                text: None,
-            }],
-            false,
-        ))
-        .unwrap();
-    assert_eq!(result, AnswerReport::Answered);
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let answered: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(answered["outcome"], "answered", "{answered}");
-    assert!(
-        std::fs::read(deck.workdir().join("intervention-input.bin"))
-            .unwrap()
-            .is_empty(),
-        "held answer must use the hook channel"
-    );
-    assert_kinds(&finish(&receiver, &deck, &agent), &["answer"]);
 }
 
 /// Scenario: Type private steering text and then Ctrl+C in the same attached-pane burst. One intervention is exported with interrupt precedence, and the typed text remains private.

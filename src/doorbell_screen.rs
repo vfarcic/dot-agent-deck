@@ -1208,8 +1208,7 @@ fn antigravity_ready(grid: &Grid) -> bool {
 
 /// The rows `agy` 1.5.9 draws around its permission menus' choices: the
 /// command menu's and the file-creation menu's two frame rows (measured
-/// 2026-11-16 and 2026-11-17; the same rows `question::antigravity_deny_shown`
-/// reads).
+/// 2026-11-16 and 2026-11-17).
 const ANTIGRAVITY_MENU_FRAME_ROWS: [&str; 4] = [
     "Requesting permission for:",
     "Run this command?",

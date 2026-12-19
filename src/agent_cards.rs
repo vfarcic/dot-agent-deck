@@ -855,9 +855,8 @@ pub struct CardAction {
     /// prompt, a question option's own prompt, and the answer the deck
     /// composes for an option without one, which quotes the agent's question
     /// and option label — audit A1). `null` when `prompt` is. A client sends
-    /// an `agent` prompt only from a control that showed the user its text;
-    /// voice, which names an action by its label, opens the card's review
-    /// step for it instead. `source` says who offered the action.
+    /// an `agent` prompt only from a control that showed the user its text.
+    /// `source` says who offered the action.
     #[serde(default)]
     pub prompt_source: Option<String>,
     pub text_input: bool,
@@ -5610,7 +5609,6 @@ mod tests {
                         channel: crate::question::AnswerChannel::Unsupported,
                         subagent_id: None,
                         revision: None,
-                        answer_queued: false,
                     });
                 f
             },

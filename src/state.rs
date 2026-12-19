@@ -1119,8 +1119,8 @@ pub struct SessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_reason: Option<String>,
     /// PRD #1631: the question this session's agent is waiting on —
-    /// [`SessionState::pending_question`]. The one model the desktop's voice
-    /// answers and #1497's spoken prompts both read. Additive optional, the
+    /// [`SessionState::pending_question`]. The desktop's question badge and
+    /// notification read it. Additive optional, the
     /// `blocked` precedent: an older reader ignores the key and a newer one
     /// tolerates its absence, so no `PROTOCOL_VERSION` bump. Restored by
     /// [`AppState::seed_hydrated_session`].
@@ -1162,14 +1162,6 @@ pub struct SessionSnapshot {
     /// no `PROTOCOL_VERSION` bump. No daemon sets it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_held: Option<crate::inbox_display::InputHeld>,
-    /// PRD #1666 part 3 (Q35): the outcomes of this pane's recently held
-    /// answers that carried a client token, newest first, at most
-    /// [`crate::question::MAX_ANSWER_SETTLEMENTS`], each kept
-    /// [`crate::question::ANSWER_SETTLEMENT_RETENTION`]. Additive, as
-    /// [`Self::input_held`] is; absent while empty. The daemon fills it per
-    /// agent generation ([`AppState::live_session_for`], Q35-17).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub answer_settlements: Vec<crate::question::AnswerSettlement>,
     /// PRD #1790 PR C (journal/restore/138, 166): the agent that last reported
     /// in this agent's pane ([`SessionState::reporting_agent_type`]), which
     /// says whether a card shows the launch's restore warning
@@ -1528,7 +1520,6 @@ impl SessionState {
             // and set by no daemon yet; the settlements are the daemon's
             // per generation, which `AppState::live_session_for` fills.
             input_held: None,
-            answer_settlements: Vec::new(),
             reporting_agent_type: self.reporting_agent_type(),
         }
     }
@@ -2759,14 +2750,6 @@ pub struct AppState {
     /// Issue #1678: what the last applied event did to its card's background
     /// work — see [`Self::take_applied_background`].
     applied_background: Option<AppliedBackground>,
-    /// PRD #1666 part 3 (Q35-17): per agent generation, the settled answers a
-    /// fence held whose requests carried a client token, newest first, with
-    /// when each settled ([`Self::push_answer_settlement`]). Only the daemon
-    /// writes it; a client's own state keeps it empty.
-    answer_settlements: HashMap<
-        String,
-        std::collections::VecDeque<(std::time::Instant, crate::question::AnswerSettlement)>,
-    >,
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
@@ -8895,10 +8878,6 @@ impl AppState {
                     session_id: session_id.clone(),
                     established_ms: established_at.timestamp_millis(),
                 });
-            // PRD #1666 part 3 (Q35-17): this generation's settled held
-            // answers.
-            snapshot.answer_settlements =
-                self.answer_settlements_at(agent_id, std::time::Instant::now());
             snapshot
         })
     }
@@ -8926,76 +8905,6 @@ impl AppState {
     /// as the branch badge resolves a session's branch.
     pub fn live_session_cwd_for(&self, agent_id: &str, pane_id: Option<&str>) -> Option<String> {
         self.live_session_state_for(agent_id, pane_id)?.cwd.clone()
-    }
-
-    /// PRD #1666 part 3 (Q35-17, OQ6): record that an answer `generation`'s
-    /// pane held, whose request carried a client token, settled as
-    /// `settlement` says, at `now`. Each generation keeps its
-    /// [`crate::question::MAX_ANSWER_SETTLEMENTS`] most recent, each for
-    /// [`crate::question::ANSWER_SETTLEMENT_RETENTION`]; expired ones, any
-    /// generation's, are dropped here.
-    pub fn push_answer_settlement(
-        &mut self,
-        generation: &str,
-        settlement: crate::question::AnswerSettlement,
-        now: std::time::Instant,
-    ) {
-        let retention = crate::question::ANSWER_SETTLEMENT_RETENTION;
-        self.answer_settlements.retain(|_, kept| {
-            kept.retain(|(at, _)| now.saturating_duration_since(*at) < retention);
-            !kept.is_empty()
-        });
-        let kept = self
-            .answer_settlements
-            .entry(generation.to_string())
-            .or_default();
-        kept.push_front((now, settlement));
-        kept.truncate(crate::question::MAX_ANSWER_SETTLEMENTS);
-    }
-
-    /// PRD #1666 part 3 (Q35-17): `generation`'s settlements as of `now`,
-    /// newest first, without the expired ones.
-    pub fn answer_settlements_at(
-        &self,
-        generation: &str,
-        now: std::time::Instant,
-    ) -> Vec<crate::question::AnswerSettlement> {
-        self.answer_settlements
-            .get(generation)
-            .into_iter()
-            .flatten()
-            .filter(|(at, _)| {
-                now.saturating_duration_since(*at) < crate::question::ANSWER_SETTLEMENT_RETENTION
-            })
-            .map(|(_, settlement)| settlement.clone())
-            .collect()
-    }
-
-    /// PRD #1666 part 3 (Q35-17, OQ6): mark the question pending on `pane_id`
-    /// as `question_id` at `revision` as holding a queued answer, or not.
-    /// Nothing when another question, or another revision, is pending there:
-    /// the flag belongs to the revision the answer was accepted for. Whether
-    /// one was changed.
-    pub fn set_answer_queued(
-        &mut self,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        queued: bool,
-    ) -> bool {
-        let mut changed = false;
-        for session in self.sessions.values_mut() {
-            if session.pane_id.as_deref() == Some(pane_id)
-                && let Some(question) = session
-                    .pending_question
-                    .as_mut()
-                    .filter(|q| q.id == question_id && q.revision == revision)
-            {
-                changed |= question.answer_queued != queued;
-                question.answer_queued = queued;
-            }
-        }
-        changed
     }
 
     /// PRD #1631 (audit T2): the pane of the session `session_id`, if it has
@@ -9133,36 +9042,6 @@ impl AppState {
             }
         }
         cleared
-    }
-
-    /// PRD #1631 (audit A4): the deck typed part of `question_id`'s answer on
-    /// `pane_id` and could not finish, so the agent's prompt has moved past
-    /// what the stored question describes. It stays pending — the agent is
-    /// still waiting — but its channel becomes `Unsupported`, so every client
-    /// offers it to the keyboard only, and it moves to `new_revision`, so a
-    /// client's answer worked out against the old one is stale. Returns the
-    /// question as marked, `None` when none was.
-    pub fn mark_pending_question_keyboard_only(
-        &mut self,
-        pane_id: &str,
-        question_id: &str,
-        revision: Option<u64>,
-        new_revision: u64,
-    ) -> Option<crate::question::PendingQuestion> {
-        let mut marked = None;
-        for session in self.sessions.values_mut() {
-            if session.pane_id.as_deref() == Some(pane_id)
-                && let Some(question) = session
-                    .pending_question
-                    .as_mut()
-                    .filter(|q| q.id == question_id && q.revision == revision)
-            {
-                question.channel = crate::question::AnswerChannel::Unsupported;
-                question.revision = Some(new_revision);
-                marked = Some(question.clone());
-            }
-        }
-        marked
     }
 
     /// [`Self::live_session_for`] over a whole `ListAgents` reply, writing each
@@ -17743,11 +17622,10 @@ impl AppState {
                 asserted
             }
             EventType::Unknown => {
-                // Forward-compat catch-all — informational at most. Its two
-                // emitters in this build are the daemon's question release
-                // (`QUESTION_RELEASED_BY_DECK_METADATA_KEY`) and its answer to
-                // a question with a deny (`QUESTION_ANSWERED_BY_DECK_METADATA_KEY`),
-                // which rely on exactly this: no status change.
+                // Forward-compat catch-all — informational at most. Its
+                // emitter in this build is the daemon's question release
+                // (`QUESTION_RELEASED_BY_DECK_METADATA_KEY`), which relies on
+                // exactly this: no status change.
                 false
             }
             // PRD #1401: returned early at the top of `apply_event_unsettled`.
@@ -17765,21 +17643,10 @@ impl AppState {
         // card reads Needs Input — also when the question rides a `ToolStart`
         // (Codex's `request_user_input`), which on its own would read Working.
         // A Blocked card keeps its status: it is the stickier truth.
-        // PRD #1666 part 3 (Q35-17): `answer_queued` is the daemon's mark of
-        // an answer a fence holds, which a question read off an event never
-        // carries (`PendingQuestion::sanitized`): a repeat of the pending
-        // question at its revision keeps it.
-        let queued = session
-            .pending_question
-            .as_ref()
-            .filter(|q| q.answer_queued)
-            .map(|q| (q.id.clone(), q.revision));
         if clears_question {
             session.pending_question = None;
         }
-        if let Some(mut question) = raised_question {
-            question.answer_queued = queued
-                .is_some_and(|(id, revision)| id == question.id && revision == question.revision);
+        if let Some(question) = raised_question {
             session.pending_question = Some(question);
             if session.status != SessionStatus::Blocked {
                 if session.status != SessionStatus::WaitingForInput {
@@ -29002,7 +28869,6 @@ mod tests {
             pull_request_revision: None,
             background: None,
             background_revision: None,
-            answer_settlements: Vec::new(),
             input_held: None,
         };
         let wire = serde_json::to_value(&snap).unwrap();
@@ -29077,7 +28943,6 @@ mod tests {
             pull_request_revision: None,
             background: None,
             background_revision: None,
-            answer_settlements: Vec::new(),
             input_held: None,
         };
         let hydrated = |resets_at_ms| {

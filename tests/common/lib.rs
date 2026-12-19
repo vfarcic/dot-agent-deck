@@ -6973,8 +6973,7 @@ const OPENCODE_PROBE_ANSWER: &str = "4444";
 /// keeps the default window loses its diagnostics to the kill once the box is
 /// starved enough to scale the probe past ~120 s — where the flat 60 s failed
 /// it anyway. When this was written, three OpenCode-probing tests kept the
-/// default: `prompt_voice_keys_005`, `reading_reply_004` and
-/// `status_blocked_023`.
+/// default; `status_blocked_023` is the one PRD #2875 left.
 const OPENCODE_PROBE_BASE: Duration = Duration::from_secs(60);
 
 /// One bounded, minimal turn against [`opencode_test_model`], so a model these

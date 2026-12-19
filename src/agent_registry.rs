@@ -26,7 +26,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ratatui::style::Color;
-use serde::{Deserialize, Serialize};
 
 use crate::event::AgentType;
 
@@ -61,14 +60,12 @@ pub enum IntegrationStrategy {
     Wrapper,
 }
 
-/// PRD #1541: the keys that edit or interrupt this agent's prompt — what voice
-/// control presses to interrupt a turn, clear the prompt, or remove what it last
-/// typed.
+/// PRD #1541: the keys that edit this agent's prompt — what the doorbell
+/// presses to clear the prompt, or to remove the line it typed.
 ///
 /// **Measured, per agent and per version, and only for the versions named.**
 /// Each value below was driven against the real agent in a private tmux server
-/// on 2026-10-03 (`https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/1541-voice-agent-prompt-control.md`, "Verified per-agent
-/// key table"): Claude Code 2.1.289, Codex 0.160.0, OpenCode 1.18.34 and Pi
+/// on 2026-10-03 (PRD #1541's "Verified per-agent key table"): Claude Code 2.1.289, Codex 0.160.0, OpenCode 1.18.34 and Pi
 /// 0.87.1. An agent upgrade can move a key, so a reader citing one of these
 /// should cite the version beside it, and a change here is a re-measurement, not
 /// an edit.
@@ -80,49 +77,17 @@ pub enum IntegrationStrategy {
 ///
 /// **`Ctrl+C` (`0x03`) is never one of these keys, deliberately.** On an empty
 /// prompt it quits Codex and OpenCode outright, and a second one quits Pi, so a
-/// misheard or repeated command could end the agent. The interrupt is `ESC`
-/// instead, which ends the turn and keeps the agent, its session and any draft
-/// typed mid-turn in every measured agent. A unit test pins that no sequence
-/// here contains `0x03`.
-///
-/// **Served by the daemon, not compiled into a client** (PRD #1541 M1 decision
-/// 7, CLAUDE.md rule 18): a deck answers for the agent versions on its own host, the way
-/// [`crate::agent_pty::AgentRecord::cli_name`] answers which binary it forked
-/// (issue #856). It reaches clients as
-/// [`crate::agent_pty::AgentRecord::prompt_keys`], an additive optional field.
+/// repeated press could end the agent. A unit test pins that no sequence here
+/// contains `0x03`.
 ///
 /// The strings are the exact bytes to write to the agent's PTY, unbracketed —
-/// the same path the user's own keystrokes take. They are all ASCII control
-/// characters today, and `str` rather than bytes so a JSON client can hand them
-/// to its terminal-write call unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// the same path the user's own keystrokes take.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptKeys {
-    /// Interrupt the agent's current turn: the steps to write in order, each
-    /// followed by its pause. One `ESC` for Claude Code, Codex and Pi; `ESC`,
-    /// ~300 ms, `ESC` for OpenCode, whose first `ESC` only arms "esc again to
-    /// interrupt".
-    ///
-    /// **Only while the agent is working.** On an IDLE agent a repeated `ESC`
-    /// opens Rewind in Claude Code (and clears a draft), the transcript browser
-    /// in Codex and the Session Tree in Pi, so the sender's guard — send only
-    /// while the status says working, and never twice in quick succession — is
-    /// part of this key's contract, not an option.
-    pub interrupt: Cow<'static, [KeyStep]>,
     /// Clear the whole prompt.
     pub clear: ClearKey,
     /// Delete the one character before the cursor.
     pub delete_char: DeleteCharKey,
-}
-
-/// One write in a [`PromptKeys`] sequence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeyStep {
-    /// The bytes to write.
-    pub bytes: Cow<'static, str>,
-    /// How long to wait after this write before the next step, in
-    /// milliseconds. `0` on the last step.
-    #[serde(default)]
-    pub pause_after_ms: u32,
 }
 
 /// How [`PromptKeys::clear`] empties the prompt: one key, pressed as many times
@@ -131,7 +96,7 @@ pub struct KeyStep {
 /// **Over-counting is harmless** in every measured agent — an extra press on an
 /// empty prompt does nothing — so a sender that cannot see the prompt should
 /// round up rather than risk leaving text behind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClearKey {
     /// The key to press. `Ctrl+U` (`0x15`, NAK) in every measured agent.
     pub bytes: Cow<'static, str>,
@@ -142,19 +107,16 @@ pub struct ClearKey {
     /// observed. Claude Code ignores a single write of 64 or more NAKs
     /// ENTIRELY (10 to 63 worked), so its writes are capped well below that, at
     /// 32. Codex, OpenCode and Pi took 300 in one write.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_presses_per_write: Option<u32>,
     /// How long to wait between two writes of one clear, in milliseconds;
     /// `None` where back-to-back writes were measured to work. Claude Code
     /// reads two 32-press writes sent back to back as ONE read of 64, which it
     /// ignores whole like a single write of 64, so its writes are 1 s apart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_between_writes_ms: Option<u32>,
 }
 
 /// What one [`ClearKey`] press removes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearPresses {
     /// One press per WRAPPED screen row (Claude Code): a prompt of `n`
     /// characters in a pane `cols` wide needs `ceil(n / cols)` presses, plus
@@ -163,85 +125,31 @@ pub enum ClearPresses {
     /// One press per logical line (Codex, OpenCode, Pi): a single-line prompt
     /// needs one press however long it is, and a multi-line draft two per line.
     PerLine,
-    /// Forward-compat catch-all: a rule a NEWER daemon names that this build
-    /// does not know. A client cannot count presses for it and must treat the
-    /// key as unsupported. Never produced by this build.
-    #[serde(other)]
-    Unknown,
 }
 
 /// How [`PromptKeys::delete_char`] removes text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteCharKey {
     /// The key that deletes one character. `DEL` (`0x7f`) in every measured
     /// agent. Bursts of 150 in one write were exact in Claude Code, Codex,
     /// OpenCode and Pi; Antigravity's must be paced
     /// ([`Self::max_presses_per_write`]).
     pub bytes: Cow<'static, str>,
-    /// The longest single unbracketed write, in characters, that this agent is
-    /// measured to keep as typed text — so that pressing [`Self::bytes`] once
-    /// per character removes it exactly. Above it the agent collapses the write
-    /// into a paste placeholder that ONE delete removes whole: Claude Code
-    /// above 800 characters (`[Pasted text #N]`), Codex above 1000 (`[Pasted
-    /// Content …]`). `None` where no collapse was observed (OpenCode and Pi
-    /// kept 2290 characters as text).
-    ///
-    /// This is the AGENT's measured figure, not voice's policy. Voice refuses
-    /// to remove a write longer than 800 characters for every agent (PRD #1541
-    /// M1), so a sender applies `min(800, this)` — the per-agent value exists so
-    /// that policy is a client decision that can be revisited against the
-    /// deck's own measurement rather than baked into the wire.
-    ///
-    /// PRD #211: on an agent whose deletes are paced
-    /// ([`Self::max_presses_per_write`]) it is that per-write cap instead,
-    /// and the agent claims no collapse limit. A client that predates pacing
-    /// sends a write's deletes in one burst, and it applies this bound: so it
-    /// removes only a write that one paced write's presses delete, and
-    /// refuses a longer one rather than burst deletes the agent drops. A
-    /// client that paces takes no bound from it.
-    /// `paced_deletes_bound_a_burst_client_to_one_write` keeps the two equal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_literal_write_chars: Option<u32>,
     /// The most presses of [`Self::bytes`] to put in one write; `None` where
     /// a whole burst was measured exact. Antigravity (`agy` 1.5.9) dropped
     /// some deletes from a single write of 50 and of 2290, while 101 deletes
     /// each written on its own 20 ms apart removed exactly 101 characters, so
-    /// its deletes go one per write (PRD #211). An additive field: a client
-    /// that does not know it bursts its deletes, which
-    /// [`Self::max_literal_write_chars`] keeps to one write's worth.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// its deletes go one per write (PRD #211).
     pub max_presses_per_write: Option<u32>,
     /// How long to wait between two writes of one deletion, in milliseconds;
     /// `None` where no pause is needed. 20 ms for Antigravity, as measured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_between_writes_ms: Option<u32>,
 }
 
-/// `ESC`: the interrupt key in every measured agent.
-const ESC: &str = "\x1b";
 /// `Ctrl+U` (NAK): deletes to the start of the line in every measured agent.
 const CTRL_U: &str = "\x15";
 /// `DEL`: deletes one character in every measured agent.
 const DEL: &str = "\x7f";
-
-/// The single `ESC` that interrupts Claude Code, Codex and Pi.
-static SINGLE_ESC: [KeyStep; 1] = [KeyStep {
-    bytes: Cow::Borrowed(ESC),
-    pause_after_ms: 0,
-}];
-
-/// OpenCode's interrupt: the first `ESC` only arms "esc again to interrupt",
-/// the second, ~300 ms later, interrupts.
-static OPENCODE_DOUBLE_ESC: [KeyStep; 2] = [
-    KeyStep {
-        bytes: Cow::Borrowed(ESC),
-        pause_after_ms: 300,
-    },
-    KeyStep {
-        bytes: Cow::Borrowed(ESC),
-        pause_after_ms: 0,
-    },
-];
 
 /// PRD #20 finding #15: an integration-hook handler (install / uninstall) —
 /// `Ok(())` on success, `Err(message)` on a reported failure.
@@ -330,8 +238,7 @@ pub struct AgentSpec {
     /// what the install could not read or write, which the startup install
     /// only logs. `None` exactly where `startup_auto_install` is.
     pub refresh_install: Option<fn() -> crate::hooks_refresh::InstallAttempt>,
-    /// PRD #1541: the keys that interrupt this agent's turn and edit its
-    /// prompt, as measured against the versions [`PromptKeys`] names. `None`
+    /// PRD #1541: the keys that edit this agent's prompt, as measured against the versions [`PromptKeys`] names. `None`
     /// where they are unmeasured (Devin) or there is no agent to press them at
     /// (the neutral placeholder). See [`PromptKeys`].
     pub prompt_keys: Option<PromptKeys>,
@@ -365,10 +272,8 @@ pub struct AgentSpec {
     pub first_hook: FirstHook,
     /// PRD #1631: the options this agent draws on screen but never reports in
     /// a payload — its permission and plan menus, and the free-text entries it
-    /// appends to a multiple-choice list — with the keys that pick each where
-    /// the deck answers by keys. Read by the producers that build a
-    /// [`crate::question::PendingQuestion`] and by the daemon's keys channel
-    /// ([`crate::question::answer_keys`]). `None` for an agent with no such
+    /// appends to a multiple-choice list. Read by the producers that build a
+    /// [`crate::question::PendingQuestion`]. `None` for an agent with no such
     /// menus (Pi, whose dialogs report their own options) and the placeholder.
     pub questions: Option<&'static QuestionTables>,
     /// PRD #211: the agent writes its own status to its terminal as an OSC
@@ -2346,11 +2251,12 @@ pub type StrandedLineRecogniser =
 #[derive(Debug)]
 pub struct QuestionTables {
     /// The oldest version these tables are known to describe. A version below
-    /// it lists the table's options keyboard-only and refuses the keys channel.
-    /// An unknown version is treated as covered; lane-2 tests verify the menu.
+    /// it turns the keys channel `Unsupported`
+    /// ([`crate::question::AnswerChannel`]). An unknown version is treated as
+    /// covered; lane-2 tests verify the menu.
     pub verified_from: (u64, u64, u64),
-    /// The newest version the tables were verified on. Typed answers are
-    /// covered through this major.minor, including later patches.
+    /// The newest version the tables were verified on. The keys channel is
+    /// kept through this major.minor, including later patches.
     pub verified_on: (u64, u64, u64),
     pub menus: &'static [MenuTable],
 }
@@ -2365,8 +2271,9 @@ impl QuestionTables {
             .unwrap_or(&[])
     }
 
-    /// Whether typed answers are covered for `version`. Unknown versions keep
-    /// the table's answers; hook decisions do not use this keystroke bound.
+    /// Whether the keys channel is kept for `version`: within
+    /// [`Self::verified_from`] and [`Self::verified_on`]'s major.minor.
+    /// Unknown versions are covered.
     pub fn covers(&self, version: Option<(u64, u64, u64)>) -> bool {
         version.is_none_or(|v| {
             v >= self.verified_from && (v.0, v.1) <= (self.verified_on.0, self.verified_on.1)
@@ -2416,17 +2323,9 @@ pub struct TableOption {
     /// filled from the payload.
     pub label: &'static str,
     pub role: crate::question::OptionRole,
-    /// What the keys channel types to pick this option, with no Enter after it.
-    /// `None` where the agent is answered another way, or where the keys are
-    /// unknown.
-    pub keys: Option<&'static str>,
-    /// The deck shows this option but cannot pick it.
-    pub keyboard_only: bool,
     /// The agent may or may not draw this option, on something its payload
     /// does not say ([`crate::question::QuestionOption::maybe_hidden`]).
     pub maybe_hidden: bool,
-    /// For an "always" option: what it covers, for the confirmation.
-    pub scope: Option<&'static str>,
     pub when: TableWhen,
     /// The first agent release that draws this option; `None` for every
     /// release from the oldest ([`TableOption::drawn_on`]).
@@ -2451,36 +2350,19 @@ impl TableOption {
     }
 }
 
-const fn table_option(
-    label: &'static str,
-    role: crate::question::OptionRole,
-    keys: Option<&'static str>,
-) -> TableOption {
+const fn table_option(label: &'static str, role: crate::question::OptionRole) -> TableOption {
     TableOption {
         label,
         role,
-        keys,
-        keyboard_only: false,
         maybe_hidden: false,
-        scope: None,
         when: TableWhen::Always,
         drawn_from: None,
         drawn_until: None,
     }
 }
 
-const fn keyboard_only(mut option: TableOption) -> TableOption {
-    option.keyboard_only = true;
-    option
-}
-
 const fn maybe_hidden(mut option: TableOption) -> TableOption {
     option.maybe_hidden = true;
-    option
-}
-
-const fn scoped(mut option: TableOption, scope: &'static str) -> TableOption {
-    option.scope = Some(scope);
     option
 }
 
@@ -2514,9 +2396,9 @@ use crate::question::OptionRole::{AllowAlways, AllowOnce, Choice, Deny, FreeText
 /// Claude Code, verified on 2.1.289 (PRD #1631 M1 and follow-up b), and its
 /// `AskUserQuestion` appended options on 2.1.346 (issue #2805). The
 /// `PermissionRequest` hook it rests on is installed from 2.1.136
-/// ([`crate::hooks_manage::PERMISSION_REQUEST_MIN_CLAUDE_VERSION`]). Permission
-/// and choice answers go through the held hook, so they name no keys; plan
-/// approval is answered by keys because a hook decision does not dismiss it.
+/// ([`crate::hooks_manage::PERMISSION_REQUEST_MIN_CLAUDE_VERSION`]). Its
+/// permission and choice prompts are held by the hook; its plan approval is
+/// not, because a hook decision does not dismiss it.
 pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (2, 1, 136),
     verified_on: (2, 1, 346),
@@ -2524,13 +2406,7 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes", AllowOnce, None),
-                // The "always" options carry no `scope` here: what "always"
-                // grants is the permission update the hook sends, so the
-                // producer writes the confirmation's sentence from that update
-                // itself (`crate::question::claude_update_scope`) and makes
-                // the option keyboard-only when it cannot describe it.
-                //
+                table_option("Yes", AllowOnce),
                 // The labels are Claude Code's own on-screen text, kept short
                 // on purpose: the `setMode` label drops the two parentheticals
                 // Claude draws ("(auto-approve file edits and common file
@@ -2544,23 +2420,18 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                     table_option(
                         "Yes, and always allow access to {dir} from this project",
                         AllowAlways,
-                        None,
                     ),
                     TableWhen::SuggestionAddDirectories,
                 ),
                 // `{mode}` is filled per mode; only "accept edits" was seen.
                 when(
-                    table_option(
-                        "Yes, and switch to {mode} for this session",
-                        AllowAlways,
-                        None,
-                    ),
+                    table_option("Yes, and switch to {mode} for this session", AllowAlways),
                     TableWhen::SuggestionSetMode,
                 ),
                 // Label and index unverified: M1 saw only the two suggestion
                 // kinds above.
                 when(
-                    table_option("Yes, and don't ask again", AllowAlways, None),
+                    table_option("Yes, and don't ask again", AllowAlways),
                     TableWhen::SuggestionOther,
                 ),
                 // Read from 2.1.296's own bundle (PR #1698): its Bash prompt
@@ -2572,17 +2443,11 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                 // in those two modes for Bash, marked as one Claude may leave
                 // out: where it does, No is drawn one number lower than the
                 // deck's, so a client takes No by name, not number.
-                // Keyboard-only: picking it switches Claude's mode on Claude's
-                // side, which a hook decision cannot do.
                 when(
-                    maybe_hidden(keyboard_only(table_option(
-                        "Yes, and switch to auto mode",
-                        AllowAlways,
-                        None,
-                    ))),
+                    maybe_hidden(table_option("Yes, and switch to auto mode", AllowAlways)),
                     TableWhen::AutoModeOffer,
                 ),
-                table_option("No", Deny, None),
+                table_option("No", Deny),
             ],
         },
         MenuTable {
@@ -2596,17 +2461,17 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
                 // same index, by its newer label and leaves out "Chat about
                 // this". Through 2.1.337 [observed on 2.1.289]:
                 drawn_until(
-                    table_option("Type something.", FreeText, None),
+                    table_option("Type something.", FreeText),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
                 drawn_until(
-                    keyboard_only(table_option("Chat about this", Choice, None)),
+                    table_option("Chat about this", Choice),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
                 // From 2.1.339 [observed on 2.1.346, issue #2805]: the
                 // free-text option is relabelled and "Chat about this" is gone.
                 drawn_from(
-                    table_option("Type something else", FreeText, None),
+                    table_option("Type something else", FreeText),
                     CLAUDE_TYPE_SOMETHING_ELSE_FROM,
                 ),
             ],
@@ -2614,13 +2479,9 @@ pub static CLAUDE_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Plan,
             options: &[
-                // `1` is inferred from `2` [observed].
-                scoped(
-                    table_option("Yes, auto-accept edits", AllowAlways, Some("1")),
-                    "file edits for the rest of this session (auto-accept)",
-                ),
-                table_option("Yes, manually approve edits", AllowOnce, Some("2")),
-                keyboard_only(table_option("Tell Claude what to change", FreeText, None)),
+                table_option("Yes, auto-accept edits", AllowAlways),
+                table_option("Yes, manually approve edits", AllowOnce),
+                table_option("Tell Claude what to change", FreeText),
             ],
         },
     ],
@@ -2635,32 +2496,24 @@ pub static CODEX_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes, proceed", AllowOnce, Some("1")),
-                scoped(
-                    table_option(
-                        "Yes, and don't ask again for commands that start with the prefix shown",
-                        AllowAlways,
-                        Some("p"),
-                    ),
-                    "commands that start with the prefix Codex shows for `{detail}`",
+                table_option("Yes, proceed", AllowOnce),
+                table_option(
+                    "Yes, and don't ask again for commands that start with the prefix shown",
+                    AllowAlways,
                 ),
-                table_option("No, and tell Codex what to do differently", Deny, Some("3")),
+                table_option("No, and tell Codex what to do differently", Deny),
             ],
         },
         MenuTable {
             menu: MenuKind::ChoiceAppended,
             // Its notes are typed after Tab, which is not measured.
-            options: &[keyboard_only(table_option(
-                "None of the above",
-                FreeText,
-                None,
-            ))],
+            options: &[table_option("None of the above", FreeText)],
         },
     ],
 };
 
-/// OpenCode, verified on 1.18.34 (PRD #1631 M1 and follow-up d). Answered
-/// through the plugin's reply API, so no keys.
+/// OpenCode, verified on 1.18.34 (PRD #1631 M1 and follow-up d). Its
+/// questions are held by the plugin.
 pub static OPEN_CODE_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (1, 18, 34),
     verified_on: (1, 18, 34),
@@ -2668,38 +2521,34 @@ pub static OPEN_CODE_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Allow once", AllowOnce, None),
-                scoped(
-                    table_option("Allow always", AllowAlways, None),
-                    "requests matching {patterns}",
-                ),
-                table_option("Reject", Deny, None),
+                table_option("Allow once", AllowOnce),
+                table_option("Allow always", AllowAlways),
+                table_option("Reject", Deny),
             ],
         },
         MenuTable {
             menu: MenuKind::ChoiceAppended,
-            options: &[table_option("Type your own answer", FreeText, None)],
+            options: &[table_option("Type your own answer", FreeText)],
         },
     ],
 };
 
 /// Devin 3000.11.3, from its documentation only: no logged-in Devin has run
-/// it, so every entry here — the labels, their order and both keys — is
-/// UNVERIFIED. Only Allow once and Deny are answerable.
+/// it, so every entry here — the labels and their order — is UNVERIFIED.
 pub static DEVIN_QUESTIONS: QuestionTables = QuestionTables {
     verified_from: (3000, 11, 3),
     verified_on: (3000, 11, 3),
     menus: &[MenuTable {
         menu: MenuKind::Permission,
         options: &[
-            table_option("Allow once", AllowOnce, Some("\r")),
-            keyboard_only(table_option("Allow for session", AllowAlways, None)),
-            keyboard_only(table_option("Allow for project", AllowAlways, None)),
-            keyboard_only(table_option("Allow for project (local)", AllowAlways, None)),
-            keyboard_only(table_option("Allow globally", AllowAlways, None)),
-            keyboard_only(table_option("Edit command", FreeText, None)),
-            keyboard_only(table_option("Describe change to command", FreeText, None)),
-            table_option("Deny", Deny, Some("\x1b")),
+            table_option("Allow once", AllowOnce),
+            table_option("Allow for session", AllowAlways),
+            table_option("Allow for project", AllowAlways),
+            table_option("Allow for project (local)", AllowAlways),
+            table_option("Allow globally", AllowAlways),
+            table_option("Edit command", FreeText),
+            table_option("Describe change to command", FreeText),
+            table_option("Deny", Deny),
         ],
     }],
 };
@@ -2719,24 +2568,16 @@ pub static ANTIGRAVITY_QUESTIONS: QuestionTables = QuestionTables {
         MenuTable {
             menu: MenuKind::Permission,
             options: &[
-                table_option("Yes, run command", AllowOnce, Some("1")),
-                scoped(
-                    table_option(
-                        "Yes, and always allow in this conversation for commands that start with '{detail}'",
-                        AllowAlways,
-                        Some("2"),
-                    ),
-                    "commands that start with '{detail}', for the rest of this conversation",
+                table_option("Yes, run command", AllowOnce),
+                table_option(
+                    "Yes, and always allow in this conversation for commands that start with '{detail}'",
+                    AllowAlways,
                 ),
-                scoped(
-                    table_option(
-                        "Yes, and always allow for commands that start with '{detail}' (Persist to settings.json)",
-                        AllowAlways,
-                        Some("3"),
-                    ),
-                    "commands that start with '{detail}', in every later conversation too (saved to Antigravity's settings.json)",
+                table_option(
+                    "Yes, and always allow for commands that start with '{detail}' (Persist to settings.json)",
+                    AllowAlways,
                 ),
-                table_option("No, cancel", Deny, Some("4")),
+                table_option("No, cancel", Deny),
             ],
         },
         MenuTable {
@@ -2744,8 +2585,8 @@ pub static ANTIGRAVITY_QUESTIONS: QuestionTables = QuestionTables {
             // existing file [observed].
             menu: MenuKind::FileCreation,
             options: &[
-                table_option("Yes, allow creation", AllowOnce, Some("1")),
-                table_option("No, deny creation", Deny, Some("2")),
+                table_option("Yes, allow creation", AllowOnce),
+                table_option("No, deny creation", Deny),
             ],
         },
     ],
@@ -2929,11 +2770,9 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
     startup_auto_install: Some(crate::hooks_manage::auto_install),
     configured_pins: Some(crate::hooks_manage::configured_pins),
     refresh_install: Some(crate::hooks_manage::refresh_install),
-    // PRD #1541, measured on Claude Code 2.1.289: one ESC interrupts; one
-    // Ctrl+U per WRAPPED row, and a single write of 64+ is ignored, so 32 per
-    // write; an unbracketed write over 800 characters collapses to a paste.
+    // PRD #1541, measured on Claude Code 2.1.289: one Ctrl+U per WRAPPED
+    // row, and a single write of 64+ is ignored, so 32 per write.
     prompt_keys: Some(PromptKeys {
-        interrupt: Cow::Borrowed(&SINGLE_ESC),
         clear: ClearKey {
             bytes: Cow::Borrowed(CTRL_U),
             presses: ClearPresses::PerWrappedRow,
@@ -2942,7 +2781,6 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
         },
         delete_char: DeleteCharKey {
             bytes: Cow::Borrowed(DEL),
-            max_literal_write_chars: Some(800),
             max_presses_per_write: None,
             pause_between_writes_ms: None,
         },
@@ -3017,10 +2855,8 @@ pub static OPEN_CODE: AgentSpec = AgentSpec {
     startup_auto_install: Some(crate::opencode_manage::auto_install),
     configured_pins: Some(crate::opencode_manage::configured_pins),
     refresh_install: Some(crate::opencode_manage::refresh_install),
-    // PRD #1541, measured on OpenCode 1.18.34: ESC, ~300 ms, ESC interrupts;
-    // one Ctrl+U per line; no paste collapse of an unbracketed write.
+    // PRD #1541, measured on OpenCode 1.18.34: one Ctrl+U per line.
     prompt_keys: Some(PromptKeys {
-        interrupt: Cow::Borrowed(&OPENCODE_DOUBLE_ESC),
         clear: ClearKey {
             bytes: Cow::Borrowed(CTRL_U),
             presses: ClearPresses::PerLine,
@@ -3029,7 +2865,6 @@ pub static OPEN_CODE: AgentSpec = AgentSpec {
         },
         delete_char: DeleteCharKey {
             bytes: Cow::Borrowed(DEL),
-            max_literal_write_chars: None,
             max_presses_per_write: None,
             pause_between_writes_ms: None,
         },
@@ -3064,10 +2899,8 @@ pub static PI: AgentSpec = AgentSpec {
     startup_auto_install: None,
     configured_pins: None,
     refresh_install: None,
-    // PRD #1541, measured on Pi 0.87.1: one ESC interrupts; one Ctrl+U per
-    // line; no paste collapse of an unbracketed write.
+    // PRD #1541, measured on Pi 0.87.1: one Ctrl+U per line.
     prompt_keys: Some(PromptKeys {
-        interrupt: Cow::Borrowed(&SINGLE_ESC),
         clear: ClearKey {
             bytes: Cow::Borrowed(CTRL_U),
             presses: ClearPresses::PerLine,
@@ -3076,7 +2909,6 @@ pub static PI: AgentSpec = AgentSpec {
         },
         delete_char: DeleteCharKey {
             bytes: Cow::Borrowed(DEL),
-            max_literal_write_chars: None,
             max_presses_per_write: None,
             pause_between_writes_ms: None,
         },
@@ -3125,10 +2957,8 @@ pub static CODEX: AgentSpec = AgentSpec {
     startup_auto_install: Some(crate::codex_hooks_manage::auto_install_and_trust_at_startup),
     configured_pins: Some(crate::codex_hooks_manage::configured_pins),
     refresh_install: Some(crate::codex_hooks_manage::refresh_install),
-    // PRD #1541, measured on Codex 0.160.0: one ESC interrupts; one Ctrl+U per
-    // line; an unbracketed write over 1000 characters collapses to a paste.
+    // PRD #1541, measured on Codex 0.160.0: one Ctrl+U per line.
     prompt_keys: Some(PromptKeys {
-        interrupt: Cow::Borrowed(&SINGLE_ESC),
         clear: ClearKey {
             bytes: Cow::Borrowed(CTRL_U),
             presses: ClearPresses::PerLine,
@@ -3137,7 +2967,6 @@ pub static CODEX: AgentSpec = AgentSpec {
         },
         delete_char: DeleteCharKey {
             bytes: Cow::Borrowed(DEL),
-            max_literal_write_chars: Some(1000),
             max_presses_per_write: None,
             pause_between_writes_ms: None,
         },
@@ -3408,14 +3237,10 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     configured_pins: Some(crate::antigravity_hooks_manage::configured_pins),
     refresh_install: Some(crate::antigravity_hooks_manage::refresh_install),
     // PRD #211, measured on `agy` 1.5.9 (2026-11-16, isolated interactive
-    // HOME): one ESC interrupts a running turn and keeps the agent; one
-    // Ctrl+U removes one logical line, however far it wraps, and 300 in one
-    // write still cleared; one DEL removes one character, but a single write
-    // of 50 or 2290 DELs left part of the text behind, while 101 DELs written
-    // one at a time 20 ms apart removed exactly 101. No paste collapse was
-    // observed, so the literal-write field carries the per-write cap a
-    // client that bursts its deletes must stay within
-    // ([`DeleteCharKey::max_literal_write_chars`]). Ctrl+C quits on a second
+    // HOME): one Ctrl+U removes one logical line, however far it wraps, and
+    // 300 in one write still cleared; one DEL removes one character, but a
+    // single write of 50 or 2290 DELs left part of the text behind, while 101
+    // DELs written one at a time 20 ms apart removed exactly 101. Ctrl+C quits on a second
     // press, so it is never sent. The doorbell submits with CR; to withdraw
     // its own line it reads the delete pacing and, because a doorbell
     // line's paced deletes outlast its deadline, presses Ctrl+U once for
@@ -3424,7 +3249,6 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     // press on the empty composer drew nothing, and two in one write did
     // what one did).
     prompt_keys: Some(PromptKeys {
-        interrupt: Cow::Borrowed(&SINGLE_ESC),
         clear: ClearKey {
             bytes: Cow::Borrowed(CTRL_U),
             presses: ClearPresses::PerLine,
@@ -3433,7 +3257,6 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
         },
         delete_char: DeleteCharKey {
             bytes: Cow::Borrowed(DEL),
-            max_literal_write_chars: Some(1),
             max_presses_per_write: Some(1),
             pause_between_writes_ms: Some(20),
         },
@@ -4943,65 +4766,43 @@ mod tests {
             .unwrap_or_else(|| panic!("{agent_type:?} should carry prompt keys"))
     }
 
-    fn step(bytes: &'static str, pause_after_ms: u32) -> KeyStep {
-        KeyStep {
-            bytes: Cow::Borrowed(bytes),
-            pause_after_ms,
-        }
-    }
-
-    /// Scenario: Read each measured agent's prompt keys, including Antigravity, and compare the interrupt, clear and delete values with the verified interactive measurements.
+    /// Scenario: Read each measured agent's prompt keys, including Antigravity, and compare the clear and delete values with the verified interactive measurements.
     /// A change here is a re-measurement; update the versions in [`PromptKeys`]'s doc comment with it (PRD #1541).
     #[test]
     fn prompt_keys_match_the_verified_table() {
         let claude = keys(AgentType::ClaudeCode);
-        assert_eq!(claude.interrupt.as_ref(), &[step("\x1b", 0)]);
         assert_eq!(claude.clear.bytes, "\x15");
         assert_eq!(claude.clear.presses, ClearPresses::PerWrappedRow);
         assert_eq!(claude.clear.max_presses_per_write, Some(32));
         assert_eq!(claude.clear.pause_between_writes_ms, Some(1000));
         assert_eq!(claude.delete_char.bytes, "\x7f");
-        assert_eq!(claude.delete_char.max_literal_write_chars, Some(800));
 
         let codex = keys(AgentType::Codex);
-        assert_eq!(codex.interrupt.as_ref(), &[step("\x1b", 0)]);
         assert_eq!(codex.clear.bytes, "\x15");
         assert_eq!(codex.clear.presses, ClearPresses::PerLine);
         assert_eq!(codex.clear.max_presses_per_write, None);
         assert_eq!(codex.clear.pause_between_writes_ms, None);
         assert_eq!(codex.delete_char.bytes, "\x7f");
-        assert_eq!(codex.delete_char.max_literal_write_chars, Some(1000));
 
         let opencode = keys(AgentType::OpenCode);
-        assert_eq!(
-            opencode.interrupt.as_ref(),
-            &[step("\x1b", 300), step("\x1b", 0)],
-            "OpenCode's first ESC only arms the interrupt"
-        );
         assert_eq!(opencode.clear.bytes, "\x15");
         assert_eq!(opencode.clear.presses, ClearPresses::PerLine);
         assert_eq!(opencode.clear.max_presses_per_write, None);
         assert_eq!(opencode.clear.pause_between_writes_ms, None);
         assert_eq!(opencode.delete_char.bytes, "\x7f");
-        assert_eq!(opencode.delete_char.max_literal_write_chars, None);
 
         let pi = keys(AgentType::Pi);
-        assert_eq!(pi.interrupt.as_ref(), &[step("\x1b", 0)]);
         assert_eq!(pi.clear.bytes, "\x15");
         assert_eq!(pi.clear.presses, ClearPresses::PerLine);
         assert_eq!(pi.clear.max_presses_per_write, None);
         assert_eq!(pi.clear.pause_between_writes_ms, None);
         assert_eq!(pi.delete_char.bytes, "\x7f");
-        assert_eq!(pi.delete_char.max_literal_write_chars, None);
 
-        // agy 1.5.9, isolated interactive HOME, 2026-11-16: one ESC
-        // interrupts; one Ctrl+U removes a logically single-line draft even
-        // when wrapped; 300 Ctrl+U in one write still clears; one DEL removes
-        // one character; 101 separate DEL writes 20 ms apart remove exactly
-        // 101 characters. Bulk delete measurements left residual input even
-        // at 50 characters, so this table does not invent a literal-write cap.
+        // agy 1.5.9, isolated interactive HOME, 2026-11-16: one Ctrl+U
+        // removes a logically single-line draft even when wrapped; 300 Ctrl+U
+        // in one write still clears; one DEL removes one character; 101
+        // separate DEL writes 20 ms apart remove exactly 101 characters.
         let antigravity = keys(AgentType::Antigravity);
-        assert_eq!(antigravity.interrupt.as_ref(), &[step("\x1b", 0)]);
         assert_eq!(antigravity.clear.bytes, "\x15");
         assert_eq!(antigravity.clear.presses, ClearPresses::PerLine);
         assert_eq!(antigravity.clear.max_presses_per_write, None);
@@ -5011,7 +4812,7 @@ mod tests {
 
     /// PRD #1541: Devin is unsupported until measured logged in, and the
     /// neutral placeholder has no agent to press keys at — so neither carries
-    /// keys, and a client refuses rather than guessing.
+    /// keys.
     #[test]
     fn devin_and_the_placeholder_have_no_prompt_keys() {
         assert!(spec(&AgentType::Devin).prompt_keys.is_none());
@@ -5028,12 +4829,7 @@ mod tests {
             let Some(keys) = agent.prompt_keys.as_ref() else {
                 continue;
             };
-            let sequences = keys
-                .interrupt
-                .iter()
-                .map(|step| step.bytes.as_ref())
-                .chain([keys.clear.bytes.as_ref(), keys.delete_char.bytes.as_ref()]);
-            for bytes in sequences {
+            for bytes in [keys.clear.bytes.as_ref(), keys.delete_char.bytes.as_ref()] {
                 assert!(
                     !bytes.is_empty(),
                     "{}: an empty key presses nothing",
@@ -5045,251 +4841,26 @@ mod tests {
                     agent.label
                 );
             }
-            assert!(
-                !keys.interrupt.is_empty(),
-                "{}: an interrupt needs at least one step",
-                agent.label
-            );
-            assert_eq!(
-                keys.interrupt.last().map(|step| step.pause_after_ms),
-                Some(0),
-                "{}: nothing follows the last interrupt step, so it waits for nothing",
-                agent.label
-            );
         }
     }
 
-    /// PRD #1541 A-B1: every entry's keys are within the desktop's exact
-    /// allowlist (`map_prompt_keys` in `desktop/src-tauri/src/dto.rs`), which
-    /// drops a whole set that strays from it: one or two interrupt steps of a
-    /// single `ESC` each, pausing 2 s at most in total; `Ctrl+U` to clear;
-    /// `DEL` or `0x08` to delete. A new key here needs that allowlist widened
-    /// in the same change, or the desktop refuses every voice prompt command
-    /// for the agent.
+    /// PRD #211: Antigravity's deletes are paced — one per write, 20 ms apart,
+    /// as measured on `agy` 1.5.9 — and no other agent's are.
     #[test]
-    fn prompt_keys_stay_within_the_desktop_allowlist() {
-        let entries = ALL.iter().copied().chain(std::iter::once(&NONE));
-        for agent in entries {
-            let Some(keys) = agent.prompt_keys.as_ref() else {
-                continue;
-            };
-            assert!(
-                (1..=2).contains(&keys.interrupt.len()),
-                "{}: an interrupt is one or two steps",
-                agent.label
-            );
-            for step in keys.interrupt.iter() {
-                assert_eq!(
-                    step.bytes, ESC,
-                    "{}: each interrupt step is one ESC",
-                    agent.label
-                );
-            }
-            let pause: u64 = keys
-                .interrupt
-                .iter()
-                .map(|step| u64::from(step.pause_after_ms))
-                .sum();
-            assert!(pause <= 2_000, "{}: interrupt pauses over 2 s", agent.label);
-            assert_eq!(keys.clear.bytes, CTRL_U, "{}: the clear key", agent.label);
-            assert!(
-                [DEL, "\x08"].contains(&keys.delete_char.bytes.as_ref()),
-                "{}: the delete key",
-                agent.label
-            );
-            assert_ne!(keys.clear.presses, ClearPresses::Unknown);
-        }
-    }
-
-    /// PRD #1541: the wire spelling of the keys — snake_case, the bytes as a
-    /// JSON string, absent limits as absent keys — and a round trip back.
-    #[test]
-    fn prompt_keys_round_trip_through_json() {
-        let claude = keys(AgentType::ClaudeCode);
-        let value = serde_json::to_value(claude).expect("serializes");
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "interrupt": [{"bytes": "\u{1b}", "pause_after_ms": 0}],
-                "clear": {"bytes": "\u{15}", "presses": "per_wrapped_row", "max_presses_per_write": 32, "pause_between_writes_ms": 1000},
-                "delete_char": {"bytes": "\u{7f}", "max_literal_write_chars": 800},
-            })
-        );
-        let back: PromptKeys = serde_json::from_value(value).expect("deserializes");
-        assert_eq!(&back, claude);
-
-        let pi = serde_json::to_value(keys(AgentType::Pi)).expect("serializes");
-        assert!(pi["clear"].get("max_presses_per_write").is_none());
-        assert!(pi["clear"].get("pause_between_writes_ms").is_none());
-        assert!(pi["delete_char"].get("max_literal_write_chars").is_none());
-    }
-
-    /// PRD #211: Antigravity's deletes are served paced — one per write,
-    /// 20 ms apart, as measured on `agy` 1.5.9 — and the pace is additive on
-    /// the wire: absent for every other agent, and a record without it still
-    /// decodes.
-    #[test]
-    fn antigravity_deletes_are_served_paced() {
+    fn antigravity_deletes_are_paced() {
         let antigravity = keys(AgentType::Antigravity);
         assert_eq!(antigravity.delete_char.max_presses_per_write, Some(1));
         assert_eq!(antigravity.delete_char.pause_between_writes_ms, Some(20));
-        assert_eq!(antigravity.delete_char.max_literal_write_chars, Some(1));
-        let value = serde_json::to_value(antigravity).unwrap();
-        assert_eq!(
-            value["delete_char"],
-            serde_json::json!({"bytes": "\u{7f}", "max_literal_write_chars": 1, "max_presses_per_write": 1, "pause_between_writes_ms": 20})
-        );
         for agent in [
             AgentType::ClaudeCode,
             AgentType::Codex,
             AgentType::OpenCode,
             AgentType::Pi,
         ] {
-            let value = serde_json::to_value(keys(agent)).unwrap();
-            assert!(value["delete_char"].get("max_presses_per_write").is_none());
-            assert!(
-                value["delete_char"]
-                    .get("pause_between_writes_ms")
-                    .is_none()
-            );
+            let keys = keys(agent);
+            assert_eq!(keys.delete_char.max_presses_per_write, None);
+            assert_eq!(keys.delete_char.pause_between_writes_ms, None);
         }
-        let older: DeleteCharKey =
-            serde_json::from_value(serde_json::json!({"bytes": "\u{7f}"})).unwrap();
-        assert_eq!(older.max_presses_per_write, None);
-        assert_eq!(older.pause_between_writes_ms, None);
-    }
-
-    /// PRD #211: an agent whose deletes are paced serves its per-write cap as
-    /// its literal-write bound, so a client that predates pacing, and sends a
-    /// write's deletes in one burst, never sends more of them in one write
-    /// than the agent keeps.
-    #[test]
-    fn paced_deletes_bound_a_burst_client_to_one_write() {
-        for spec in ALL {
-            let Some(keys) = spec.prompt_keys.as_ref() else {
-                continue;
-            };
-            if let Some(cap) = keys.delete_char.max_presses_per_write {
-                assert_eq!(
-                    keys.delete_char.max_literal_write_chars,
-                    Some(cap),
-                    "{}: a paced agent's literal-write bound is its per-write cap",
-                    spec.label
-                );
-            }
-        }
-    }
-
-    /// PRD #211, the reviewer's contract finding: a desktop built before
-    /// pacing existed, attached to this daemon, reads Antigravity's served
-    /// keys by its own rules — the pre-branch `map_prompt_keys` allowlist in
-    /// `desktop/src-tauri/src/dto.rs` and the pre-branch "scratch that" in
-    /// `VoiceControlPanel.tsx`, which refuses a write longer than
-    /// `min(800, maxLiteralWriteChars)` and otherwise writes
-    /// `deleteChar.bytes.repeat(length)` at once. Those rules, frozen here,
-    /// applied to the JSON this daemon serves, never send a burst longer than
-    /// the agent's per-write cap, while its interrupt and clear still map.
-    #[test]
-    fn a_pre_pacing_client_never_bursts_antigravity_deletes() {
-        // The pre-branch wire types: unknown fields are ignored, as there.
-        #[derive(Deserialize)]
-        struct OldStep {
-            bytes: String,
-            pause_after_ms: u32,
-        }
-        #[derive(Deserialize)]
-        struct OldClear {
-            bytes: String,
-            presses: ClearPresses,
-            #[serde(default)]
-            max_presses_per_write: Option<u32>,
-            #[serde(default)]
-            pause_between_writes_ms: Option<u32>,
-        }
-        #[derive(Deserialize)]
-        struct OldDelete {
-            bytes: String,
-            #[serde(default)]
-            max_literal_write_chars: Option<u32>,
-        }
-        #[derive(Deserialize)]
-        struct OldKeys {
-            interrupt: Vec<OldStep>,
-            clear: OldClear,
-            delete_char: OldDelete,
-        }
-        // The pre-branch `map_prompt_keys`: `Some(literal limit)` when the
-        // set reaches the panel.
-        fn old_map(keys: &OldKeys) -> Option<Option<u32>> {
-            if keys.interrupt.is_empty() || keys.interrupt.len() > 2 {
-                return None;
-            }
-            if keys.interrupt.iter().any(|step| step.bytes != "\x1b")
-                || keys
-                    .interrupt
-                    .iter()
-                    .map(|step| u64::from(step.pause_after_ms))
-                    .sum::<u64>()
-                    > 2_000
-            {
-                return None;
-            }
-            if keys.clear.bytes != "\x15" || !["\x7f", "\x08"].contains(&&*keys.delete_char.bytes) {
-                return None;
-            }
-            let total: u64 = match keys.clear.presses {
-                ClearPresses::PerWrappedRow => 64,
-                ClearPresses::PerLine => 32,
-                ClearPresses::Unknown => return None,
-            };
-            let per_write = match keys.clear.max_presses_per_write {
-                Some(0) => return None,
-                Some(cap) => u64::from(cap),
-                None => total,
-            };
-            if (total.div_ceil(per_write) - 1)
-                * u64::from(keys.clear.pause_between_writes_ms.unwrap_or(0))
-                > 3_000
-            {
-                return None;
-            }
-            Some(keys.delete_char.max_literal_write_chars)
-        }
-        // The pre-branch scratch: the one write of deletes it sends for a
-        // dictated write of `chars` characters, or `None` when it refuses.
-        fn old_scratch(limit: Option<u32>, chars: u32) -> Option<u32> {
-            (chars <= 800u32.min(limit.unwrap_or(800))).then_some(chars)
-        }
-
-        let served = keys(AgentType::Antigravity);
-        let cap = served.delete_char.max_presses_per_write.expect("paced");
-        let old: OldKeys = serde_json::from_value(serde_json::to_value(served).unwrap()).unwrap();
-        let limit = old_map(&old).expect("an old client still gets interrupt and clear");
-        for chars in 1..=900 {
-            if let Some(burst) = old_scratch(limit, chars) {
-                assert!(
-                    burst <= cap,
-                    "an old client would burst {burst} deletes into agy in one write"
-                );
-            }
-        }
-        assert_eq!(old_scratch(limit, 1), Some(1), "one character is one write");
-        assert_eq!(old_scratch(limit, 2), None, "longer is refused, not burst");
-    }
-
-    /// PRD #1541: a clear rule a NEWER daemon names decodes as `Unknown`
-    /// rather than failing the whole record — an older client must keep
-    /// listing agents, and treats the key as unsupported.
-    #[test]
-    fn an_unknown_clear_rule_decodes_as_unknown() {
-        let newer = serde_json::json!({
-            "interrupt": [{"bytes": "\u{1b}"}],
-            "clear": {"bytes": "\u{15}", "presses": "per_paragraph", "future_field": 1},
-            "delete_char": {"bytes": "\u{7f}"},
-        });
-        let keys: PromptKeys = serde_json::from_value(newer).expect("a newer shape decodes");
-        assert_eq!(keys.clear.presses, ClearPresses::Unknown);
-        assert_eq!(keys.interrupt[0].pause_after_ms, 0);
     }
 
     /// PRD #381 Open Question 4 / M6: the `hooks install --agent codex` adapter

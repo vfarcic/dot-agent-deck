@@ -1165,30 +1165,16 @@ pub struct DesktopInboxAttention {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPendingQuestion {
-    /// The daemon's id for the question — what an answer names.
+    /// The daemon's id for the question.
     pub id: String,
     /// `permission`, `choice`, `plan`, `confirm` or `unknown`.
     pub kind: String,
-    /// `held`, `keys`, `unsupported` or `unknown` — how the deck would answer.
+    /// `held`, `keys`, `unsupported` or `unknown`.
     pub channel: String,
     pub questions: Vec<DesktopQuestion>,
     /// What a permission or plan prompt is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<DesktopQuestionTool>,
-    /// Whether the deck can answer this question at all: its channel is one
-    /// the deck can use and at least one option is answerable.
-    pub answerable: bool,
-    /// The daemon's revision of the question (audit A4): which registration
-    /// of it an answer is bound to. The webview echoes it with the answer, so
-    /// a question replaced under the same id since it was read is refused
-    /// rather than answered with a choice made for the old one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
-    /// PRD #1666 part 3 (Q35, OQ6): the daemon accepted an answer to this
-    /// question and holds it until it can write it, so the question shows as
-    /// queued. Its outcome is a settlement, never this clearing.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub answer_queued: bool,
     /// Issue #2075: when the agent raised the question, in milliseconds since
     /// the Unix epoch, as its producer stamped it. The tile's `QUESTION <age>`
     /// badge and the one notification after N minutes count from it. Absent
@@ -1229,18 +1215,6 @@ pub struct DesktopQuestionOption {
     pub description: Option<String>,
     /// `allow_once`, `allow_always`, `deny`, `choice`, `free_text` or `unknown`.
     pub role: String,
-    /// Whether the deck can send this option: not keyboard-only, a role this
-    /// build knows, and a question channel the deck can use.
-    pub answerable: bool,
-    /// For `allow_always`: what "always" covers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    /// PR #1698: set when the number the agent draws beside this option is
-    /// not certain — every number it may be, lowest first — because the agent
-    /// may leave out an option before it, or this one. Such an option is
-    /// named by its label, never chosen by a number said.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub screen_numbers: Option<Vec<u32>>,
 }
 
 /// PRD #1631: [`DesktopPendingQuestion`] from the daemon's question.
@@ -1248,7 +1222,6 @@ pub(crate) fn map_pending_question(
     question: &dot_agent_deck::question::PendingQuestion,
 ) -> DesktopPendingQuestion {
     use dot_agent_deck::question::{AnswerChannel, OptionRole, QuestionKind};
-    let channel_answers = matches!(question.channel, AnswerChannel::Held | AnswerChannel::Keys);
     let questions: Vec<DesktopQuestion> = question
         .questions
         .iter()
@@ -1280,20 +1253,10 @@ pub(crate) fn map_pending_question(
                         OptionRole::Unknown => "unknown",
                     }
                     .to_string(),
-                    answerable: channel_answers && option.answerable(),
-                    scope: option
-                        .scope
-                        .as_deref()
-                        .map(safe_display_text)
-                        .filter(|scope| !scope.is_empty()),
-                    screen_numbers: (!q.number_certain(option)).then(|| q.screen_numbers(option)),
                 })
                 .collect(),
         })
         .collect();
-    let answerable = questions
-        .iter()
-        .any(|q| q.options.iter().any(|option| option.answerable));
     DesktopPendingQuestion {
         id: question.id.clone(),
         kind: match question.kind {
@@ -1320,9 +1283,6 @@ pub(crate) fn map_pending_question(
                 .map(safe_display_text)
                 .filter(|detail| !detail.is_empty()),
         }),
-        answerable,
-        revision: question.revision,
-        answer_queued: question.answer_queued,
         raised_at_ms: (question.raised_at_ms > 0).then_some(question.raised_at_ms),
     }
 }
@@ -5223,14 +5183,12 @@ mod tests {
                 pull_request_revision: None,
                 background: None,
                 background_revision: None,
-                answer_settlements: Vec::new(),
                 input_held: None,
             }),
             spawned_at_ms: None,
             // Issue #856: as the DAEMON reported it. The fixture agent is
             // Codex, and `codex` is what a codex daemon resolves.
             cli_name: Some("codex".into()),
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -5368,7 +5326,7 @@ mod tests {
         .unwrap();
         live.pending_question = serde_json::from_value(serde_json::json!({
             "id": "q-1", "kind": "permission", "channel": "held", "questions": [],
-            "raised_at_ms": 1, "revision": 7, "answer_queued": true
+            "raised_at_ms": 1, "revision": 7
         }))
         .unwrap();
         let value = serde_json::to_value(map_agent(record)).unwrap();
@@ -5387,7 +5345,13 @@ mod tests {
             value["inputHeld"],
             serde_json::json!({"generation": 9, "cause": "unknown", "heldOps": 2, "heldBytes": 7, "sinceMs": 5})
         );
-        assert_eq!(value["pendingQuestion"]["answerQueued"], true);
+        assert_eq!(value["pendingQuestion"]["id"], "q-1");
+        for retired in ["answerQueued", "answerable", "revision"] {
+            assert!(
+                value["pendingQuestion"].get(retired).is_none(),
+                "{retired}: {value}"
+            );
+        }
 
         let value = serde_json::to_value(map_agent(fixture_record())).unwrap();
         for absent in ["inputHeld", "inputDiscarded", "answerSettlements"] {
@@ -5507,21 +5471,6 @@ mod tests {
         let value = serde_json::to_value(map_agent(record)).unwrap();
         assert_eq!(value["agentType"], "codex");
         assert!(value.get("cliName").is_none());
-    }
-
-    /// PRD #1541: a record the daemon served no keys for has none in the
-    /// webview — even for an agent type this crate's own registry has keys
-    /// for. A local fallback would answer for a deck whose agent versions this
-    /// build never measured (the #856 principle).
-    #[test]
-    fn absent_prompt_keys_are_never_filled_from_the_local_registry() {
-        let mut record = fixture_record();
-        record.agent_type = Some(AgentType::ClaudeCode);
-        record.live = None;
-        record.prompt_keys = None;
-        let value = serde_json::to_value(map_agent(record)).unwrap();
-        assert_eq!(value["agentType"], "claude_code");
-        assert!(value.get("promptKeys").is_none());
     }
 
     #[test]

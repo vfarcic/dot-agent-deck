@@ -297,7 +297,7 @@ test("typed_015 reload replaces the actual pre-fix receiver before matching huma
 		const url = name === "inbox-receiver.js"
 			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
 			: new URL(`../src/${name}`, import.meta.url);
-		return `from ${JSON.stringify(url.href)}`;
+		return `from ${JSON.stringify(archivedImport(name, url))}`;
 	});
 	const types = registerHooks({ resolve(specifier, context, next) {
 		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
@@ -469,7 +469,7 @@ test("typed_015 a press carried from the v5 receiver never commits by its text",
 		const url = name === "inbox-receiver.js"
 			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
 			: new URL(`../src/${name}`, import.meta.url);
-		return `from ${JSON.stringify(url.href)}`;
+		return `from ${JSON.stringify(archivedImport(name, url))}`;
 	});
 	const types = registerHooks({ resolve(specifier, context, next) {
 		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
@@ -510,6 +510,23 @@ test("typed_015 a press carried from the v5 receiver never commits by its text",
 });
 
 /**
+ * What an archived extension's import of `name`, resolved to `url`, loads.
+ * PRD #2875 removed the turn-reply exports the archived extensions still
+ * import from today's `orchestrator.ts` (`createTurnReplyTracker`,
+ * `execWithStdin`), so that module is wrapped with stand-ins: a tracker with
+ * no reply to take, so the archived reporter never reaches `execWithStdin`.
+ */
+function archivedImport(name: string, url: URL): string {
+	if (name !== "orchestrator.ts" || !url.href.includes("/src/")) {
+		return url.href;
+	}
+	const shim = `export * from ${JSON.stringify(url.href)};
+export function createTurnReplyTracker() { return { observe() {}, take() { return undefined; } }; }
+export function execWithStdin() { return Promise.reject(new Error("retired by PRD #2875")); }`;
+	return `data:text/javascript;base64,${Buffer.from(shim).toString("base64")}`;
+}
+
+/**
  * The default export of an archived earlier version of `index.ts` under
  * `fixtures/<dir>/`, loaded as Pi loads an extension. Its `./` imports resolve
  * to that fixture's own copy where it has one, else to `../src/`, unchanged
@@ -520,7 +537,7 @@ async function archivedExtension(dir: string): Promise<typeof extension> {
 	const source = readFileSync(new URL(`./fixtures/${dir}/index.ts.txt`, import.meta.url), "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
 		const own = new URL(`./fixtures/${dir}/${name}`, import.meta.url);
 		const url = existsSync(own) ? own : new URL(`../src/${name}`, import.meta.url);
-		return `from ${JSON.stringify(url.href)}`;
+		return `from ${JSON.stringify(archivedImport(name, url))}`;
 	});
 	const types = registerHooks({ resolve(specifier, context, next) {
 		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };

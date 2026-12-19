@@ -957,13 +957,12 @@ const DOCS_PENDING_QUESTION: PendingQuestionDto = {
     prompt: "Allow Bash?",
     multiSelect: false,
     options: [
-      { index: 1, label: "Yes, proceed", role: "allow_once", answerable: true },
-      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always", answerable: true, scope: `commands that start with the prefix Codex shows for \`${DOCS_QUESTION_COMMAND}\`` },
-      { index: 3, label: "No, and tell Codex what to do differently", role: "deny", answerable: true },
+      { index: 1, label: "Yes, proceed", role: "allow_once" },
+      { index: 2, label: "Yes, and don't ask again for commands that start with the prefix shown", role: "allow_always" },
+      { index: 3, label: "No, and tell Codex what to do differently", role: "deny" },
     ],
   }],
   tool: { name: "Bash", detail: DOCS_QUESTION_COMMAND },
-  answerable: true,
   // Issue #2075: asked twelve minutes before the page loads, so the tile's
   // badge reads `QUESTION 12m`.
   raisedAtMs: Date.now() - 12 * 60 * 1000,
@@ -1669,14 +1668,13 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
             prompt: "Approve Bash: rm -f probe.txt",
             multiSelect: false,
             options: [
-              { index: 1, label: "Yes, run command", role: "allow_once", answerable: true },
-              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always", answerable: true, scope: "this conversation" },
-              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always", answerable: true, scope: "settings.json" },
-              { index: 4, label: "No, cancel", role: "deny", answerable: true },
+              { index: 1, label: "Yes, run command", role: "allow_once" },
+              { index: 2, label: "Yes, and always allow in this conversation for commands that start with 'rm -f probe.txt'", role: "allow_always" },
+              { index: 3, label: "Yes, and always allow for commands that start with 'rm -f probe.txt' (Persist to settings.json)", role: "allow_always" },
+              { index: 4, label: "No, cancel", role: "deny" },
             ],
           }],
           tool: { name: "Bash", detail: "rm -f probe.txt" },
-          answerable: true,
           raisedAtMs: Date.now(),
         },
         // The same permission menu replayed by tests/fixtures/antigravity/agy.

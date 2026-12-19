@@ -7,8 +7,7 @@ dot_agent_deck_test_harness::link!();
 mod questions;
 
 use common::TuiDeck;
-use dot_agent_deck::daemon_client::AnswerReport;
-use dot_agent_deck::question::{AnswerChannel, QuestionKind};
+use dot_agent_deck::question::QuestionKind;
 use questions::*;
 use spec::spec;
 use std::process::{Command, Stdio};
@@ -66,9 +65,18 @@ fn pi_deck_with_selector(result: &std::path::Path, env: &[(&str, String)]) -> (T
     (deck, id)
 }
 
+/// Choose Blue in Pi's selector at the keyboard, the way a person does: move
+/// the highlight down to the third option and press Enter.
+fn choose_blue(deck: &TuiDeck) {
+    deck.send_keys(b"\x1b[B");
+    deck.send_keys(b"\x1b[B");
+    deck.send_keys(b"\r");
+}
+
 /// Scenario: Launch offline Pi with no credentials and an extension slash
-/// command that opens a colour selector. Answer Blue through the deck client;
-/// the dialog closes and the extension records and visibly reports Blue.
+/// command that opens a colour selector. The card shows the question; choose
+/// Blue at the keyboard, and the dialog closes, the extension records and
+/// visibly reports Blue, and the card's question clears.
 #[spec("question/live/006")]
 #[test]
 fn question_live_006_pi_extension_select_without_model() {
@@ -77,7 +85,6 @@ fn question_live_006_pi_extension_select_without_model() {
     let result = target.path().join("question_pi_186c5a9f.json");
     let (deck, id) = pi_deck_with_selector(&result, &[]);
     let q = pending(&deck, &id, QuestionKind::Choice);
-    assert_eq!(q.channel, AnswerChannel::Held);
     assert_eq!(q.questions.len(), 1);
     assert_eq!(
         q.questions[0]
@@ -88,10 +95,7 @@ fn question_live_006_pi_extension_select_without_model() {
         ["Red", "Green", "Blue"]
     );
     assert!(!result.exists(), "dialog resolved before answer");
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[3])]),
-        AnswerReport::Answered
-    );
+    choose_blue(&deck);
     assert!(
         common::wait_until(TURN, || std::fs::read_to_string(&result)
             .is_ok_and(|s| s == "\"Blue\"")),
@@ -110,8 +114,8 @@ fn question_live_006_pi_extension_select_without_model() {
 /// minute, open the colour selector and leave it unanswered. The card shows
 /// `QUESTION` and the question's age; after a minute the TUI sends exactly one
 /// terminal notification naming the question, and no second one after that;
-/// and the question, still held, is answered Blue through the deck client
-/// (issue #2075).
+/// and the question, still open, is answered Blue at the keyboard, which
+/// clears it from the card (issue #2075).
 #[spec("question/live/007")]
 #[test]
 fn question_live_007_an_unanswered_pi_question_shows_its_age_and_notifies_once() {
@@ -127,8 +131,7 @@ fn question_live_007_an_unanswered_pi_question_shows_its_age_and_notifies_once()
             config.to_string_lossy().into_owned(),
         )],
     );
-    let q = pending(&deck, &id, QuestionKind::Choice);
-    assert_eq!(q.channel, AnswerChannel::Held);
+    pending(&deck, &id, QuestionKind::Choice);
     deck.send_keys(b"\x04");
     visible(&deck, "QUESTION ");
     let notification = "\x1b]9;Question waiting 1m";
@@ -159,10 +162,9 @@ fn question_live_007_an_unanswered_pi_question_shows_its_age_and_notifies_once()
         stream.contains("question_pi_186c5a9f colour"),
         "the notification does not name the question"
     );
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[3])]),
-        AnswerReport::Answered
-    );
+    deck.send_keys(b"\r");
+    visible(&deck, "question_pi_186c5a9f colour");
+    choose_blue(&deck);
     assert!(
         common::wait_until(TURN, || std::fs::read_to_string(&result)
             .is_ok_and(|s| s == "\"Blue\"")),

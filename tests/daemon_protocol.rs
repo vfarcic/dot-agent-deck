@@ -750,7 +750,6 @@ fn agent_record_round_trips_explicit_agent_type() {
         live: None,
         spawned_at_ms: None,
         cli_name: None,
-        prompt_keys: None,
         crashed: None,
         orchestrator_context_path: None,
         authoring_kind: None,
@@ -782,7 +781,6 @@ fn agent_record_omits_agent_type_when_none() {
         live: None,
         spawned_at_ms: None,
         cli_name: None,
-        prompt_keys: None,
         crashed: None,
         orchestrator_context_path: None,
         authoring_kind: None,
@@ -915,7 +913,6 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -937,7 +934,6 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -2703,6 +2699,62 @@ async fn hello_advertises_the_project_capabilities() {
             .any(|c| c == "guarded_send" || c == "guarded-send"),
         "nothing advertises the removed guarded send: {advertised:?}"
     );
+
+    // PRD #2875 removed the deck's answer to a question and the finished-turn
+    // replies stream, so nothing advertises them.
+    for removed in REMOVED_ANSWER_AND_REPLY_CAPABILITIES {
+        assert!(
+            !advertised.iter().any(|c| c == removed),
+            "nothing advertises the removed `{removed}`: {advertised:?}"
+        );
+    }
+}
+
+/// The capability strings PRD #2875 removed with the deck's answer and the
+/// finished-turn replies stream, spelled out: their constants go with them.
+const REMOVED_ANSWER_AND_REPLY_CAPABILITIES: [&str; 3] =
+    ["turn-replies", "answer-question", "answer-settlement"];
+
+/// Scenario: Read both of the daemon's capability lists, the Unix one and the
+/// one a Windows build advertises, from the source. Neither names the removed
+/// deck answer, its settlements or the finished-turn replies stream, by
+/// constant or by string, so no build of the daemon offers them (PRD #2875).
+#[test]
+fn no_build_advertises_the_removed_answer_or_reply_capabilities() {
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/daemon_protocol.rs"),
+    )
+    .expect("read src/daemon_protocol.rs");
+    let marker = "pub const DAEMON_CAPABILITIES: &[&str] = &[";
+    let lists: Vec<&str> = source
+        .match_indices(marker)
+        .map(|(at, _)| {
+            let body = &source[at + marker.len()..];
+            &body[..body.find("];").expect("the list closes")]
+        })
+        .collect();
+    assert_eq!(
+        lists.len(),
+        2,
+        "expected the Unix and the non-Unix capability lists"
+    );
+    for (list, platform) in lists.iter().zip(["first", "second"]) {
+        for name in [
+            "CAP_TURN_REPLIES",
+            "CAP_ANSWER_QUESTION",
+            "CAP_ANSWER_SETTLEMENT",
+        ]
+        .iter()
+        .chain(REMOVED_ANSWER_AND_REPLY_CAPABILITIES.iter())
+        {
+            assert!(
+                !list
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+                    .any(|word| word == *name),
+                "the {platform} DAEMON_CAPABILITIES list still names `{name}`"
+            );
+        }
+    }
 }
 
 /// Scenario: Ask the daemon for its supported operations through Hello. It advertises config generation alongside inbox delivery while retaining protocol version 12 so older clients can still attach.

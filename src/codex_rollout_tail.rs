@@ -24,18 +24,16 @@
 //!   Codex writes the failure before the daemon handles the hook. The pure
 //!   record classifier is [`crate::quota_signals::CodexTurnWatch`].
 //! * **Disarming.** On the watched turn's `task_complete` (with or without an
-//!   error), a Codex `Stop` naming that turn and carrying its final reply, or
-//!   a newer arm. A `Stop` without the reply leaves the turn armed, since its
-//!   `task_complete` is then the only report of the reply (PRD #1497). That is
-//!   every `Stop` a hook CLI older than PRD #1497 sends, since it attaches no
-//!   reply, so under such a hook each turn is normally disarmed by its
-//!   `task_complete`. A watch whose `task_complete` does not come is retired,
-//!   delivering nothing (PRD #1497 re-audit R3), by whichever comes first of:
+//!   error), or a newer arm. A Codex `Stop` naming the watched turn leaves it
+//!   armed, so the turn is normally disarmed by its `task_complete`, read
+//!   whichever of the two reaches the deck first. A watch whose
+//!   `task_complete` does not come is retired, delivering nothing (re-audit
+//!   R3), by whichever comes first of:
 //!   - the watched turn's `turn_aborted` record (an interrupted turn);
-//!   - [`DRAIN_AFTER_STOP`] after a reply-less `Stop` naming the watched turn
-//!     ([`ArmCommand::StoppedWithoutReply`]): the turn is no longer running,
-//!     so only its `task_complete` is still awaited. A turn with no `Stop` yet
-//!     is never timed out, however long it runs;
+//!   - [`DRAIN_AFTER_STOP`] after a `Stop` naming the watched turn
+//!     ([`ArmCommand::Stopped`]): the turn is no longer running, so only its
+//!     `task_complete` is still awaited. A turn with no `Stop` yet is never
+//!     timed out, however long it runs;
 //!   - the rollout's path no longer naming the file the watch holds open —
 //!     unlinked, or replaced by another file — noticed by the first tick
 //!     after it happens (Unix compares device and inode; elsewhere only a path
@@ -64,7 +62,7 @@
 //!   The `Stop` and the arm of one turn come from separate hook processes, so
 //!   they may reach the daemon in either order. Each agent therefore keeps a
 //!   short record of its turns that have ended ([`MAX_ENDED_TURNS`] per agent,
-//!   dropped with the agent): a reply-less `Stop` that arrives before its
+//!   dropped with the agent): a `Stop` that arrives before its
 //!   turn's arm starts that turn's drain when the arm comes, a repeated arm of
 //!   the watched turn changes nothing, and an arm of a turn already over
 //!   (completed, aborted, disarmed or retired) opens no new watch
@@ -76,7 +74,7 @@
 //!   newer turn's included. Repeated arms of that turn keep the watch, as
 //!   does an arm naming only the same rollout; an arm for another turn or a
 //!   different rollout replaces it; and its completion or abort, a later
-//!   reply-less `Stop` for it and the drain that follows, its rollout's path
+//!   `Stop` for it and the drain that follows, its rollout's path
 //!   no longer naming the file (on Unix; elsewhere only a path that no longer
 //!   resolves is noticed), or the agent's exit closes it. See
 //!   [`MAX_ENDED_TURNS`].
@@ -139,9 +137,9 @@ pub fn admissible_turn_id(turn_id: &str) -> bool {
 /// How often the daemon polls its armed tailers.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How long a watch waits for its turn's `task_complete` after a reply-less
-/// `Stop` named that turn ([`ArmCommand::StoppedWithoutReply`]) before it is
-/// retired with nothing delivered (PRD #1497 re-audit R3).
+/// How long a watch waits for its turn's `task_complete` after a `Stop` named
+/// that turn ([`ArmCommand::Stopped`]) before it is retired with nothing
+/// delivered (re-audit R3).
 ///
 /// Measured on the development machine on 2026-10-09 over 312 Codex turns
 /// whose `Stop` reached the daemon (`deck.log`'s `Received event … Idle`
@@ -186,7 +184,7 @@ const MAX_PENDING_BYTES: usize = 1024 * 1024;
 /// replaces the watch the agent had at that moment, which may be a newer
 /// turn's. Repeated arms of that turn keep the watch, as does an arm naming
 /// only the same rollout; an arm for another turn or a different rollout
-/// replaces it; its completion or abort, a later reply-less `Stop` for it and
+/// replaces it; its completion or abort, a later `Stop` for it and
 /// the drain that follows, its rollout's path no longer naming the file (on
 /// Unix; elsewhere only a path that no longer resolves is noticed), or the
 /// agent's exit closes it. That is accepted rather than ordered: it needs
@@ -207,20 +205,12 @@ const MAX_REFUSED_BYTES: usize = 1024 * 1024;
 pub enum ArmCommand {
     /// A Codex event that named a rollout and/or a turn.
     Arm(ArmRequest),
-    /// A Codex `Stop` for `turn_id` that carried the turn's final reply: that
-    /// turn ended normally and its reply is reported. A watch for any other
-    /// turn is left armed; an arm of `turn_id` arriving afterwards opens none.
-    Disarm {
-        pane_id: String,
-        agent_id: String,
-        turn_id: String,
-    },
-    /// A Codex `Stop` for `turn_id` that carried no reply: the turn has
-    /// stopped running, so its watch keeps waiting for the `task_complete`
-    /// only for [`DRAIN_AFTER_STOP`] (PRD #1497 re-audit R3), counted from
-    /// this `Stop` even when the turn's arm arrives after it. A watch for any
-    /// other turn is left as it is.
-    StoppedWithoutReply {
+    /// A Codex `Stop` for `turn_id`: the turn has stopped running, so its
+    /// watch keeps waiting for the `task_complete` only for
+    /// [`DRAIN_AFTER_STOP`] (re-audit R3), counted from this `Stop` even when
+    /// the turn's arm arrives after it. A watch for any other turn is left as
+    /// it is.
+    Stopped {
         pane_id: String,
         agent_id: String,
         turn_id: String,
@@ -232,12 +222,7 @@ impl ArmCommand {
     /// counts.
     pub fn byte_len(&self) -> usize {
         match self {
-            ArmCommand::Disarm {
-                pane_id,
-                agent_id,
-                turn_id,
-            }
-            | ArmCommand::StoppedWithoutReply {
+            ArmCommand::Stopped {
                 pane_id,
                 agent_id,
                 turn_id,
@@ -280,15 +265,6 @@ pub struct CodexTurnFailure {
     pub outcome: FailureOutcome,
     /// The `task_complete` error message, unscrubbed.
     pub message: Option<String>,
-}
-
-/// PRD #1497: a watched turn's final reply read from its rollout's
-/// `task_complete`, for the daemon to publish to reading subscribers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexTurnReply {
-    pub pane_id: String,
-    pub agent_id: String,
-    pub reply: crate::daemon_protocol::FinalReply,
 }
 
 /// The queue between the hook loop and the monitor task.
@@ -352,7 +328,7 @@ impl CodexRolloutArms {
                 ArmCommand::Arm(req) => {
                     req.agent_id == agent_id && req.turn_id.as_deref().is_some_and(|t| t != turn_id)
                 }
-                ArmCommand::Disarm { .. } | ArmCommand::StoppedWithoutReply { .. } => false,
+                ArmCommand::Stopped { .. } => false,
             })
     }
 
@@ -387,7 +363,7 @@ struct Tailer {
     watch: Option<CodexTurnWatch>,
     /// Start the next read [`BACK_WINDOW`] before the end of the file.
     rewind: bool,
-    /// When a reply-less `Stop` for the watched turn was applied — the start
+    /// When a `Stop` for the watched turn was applied — the start
     /// of its [`DRAIN_AFTER_STOP`]. `None` while the turn has reached no such
     /// `Stop`; set from the agent's [`EndedTurn`] record by a new watch, and
     /// kept by a repeated arm of the same turn.
@@ -411,11 +387,11 @@ impl Tailer {
 /// How a turn of an agent's ended, as far as the tailer has been told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TurnEnd {
-    /// A reply-less `Stop` named it at this instant; its `task_complete` may
-    /// still come, for [`DRAIN_AFTER_STOP`].
+    /// A `Stop` named it at this instant; its `task_complete` may still
+    /// come, for [`DRAIN_AFTER_STOP`].
     Stopped(Instant),
-    /// It is over: completed, aborted, disarmed by a reply-bearing `Stop`, or
-    /// retired. A later arm of it opens no watch.
+    /// It is over: completed, aborted or retired. A later arm of it opens no
+    /// watch.
     Over,
 }
 
@@ -454,15 +430,12 @@ pub struct CodexRolloutTailers {
     refused: HashSet<String>,
     /// The sum of the lengths of `refused`.
     refused_bytes: usize,
-    /// PRD #1497: replies found by [`Self::tick`], until
-    /// [`Self::take_replies`]. At most one per armed tailer per tick.
-    replies: Vec<CodexTurnReply>,
     /// Each agent's recently ended turns (re-audit R3.2).
     ended: HashMap<String, EndedTurns>,
 }
 
 /// Record that `agent_id`'s `turn_id` ended as `end`. A turn already `Over`
-/// stays over, and a repeated reply-less `Stop` keeps the first one's instant,
+/// stays over, and a repeated `Stop` keeps the first one's instant,
 /// so neither a duplicate nor a late command can extend a drain.
 fn note_end(
     ended: &mut HashMap<String, EndedTurns>,
@@ -500,28 +473,7 @@ impl CodexRolloutTailers {
     /// Apply one command from the hook loop.
     pub fn apply(&mut self, command: ArmCommand) {
         match command {
-            ArmCommand::Disarm {
-                pane_id,
-                agent_id,
-                turn_id,
-            } => {
-                note_end(
-                    &mut self.ended,
-                    &pane_id,
-                    &agent_id,
-                    &turn_id,
-                    TurnEnd::Over,
-                );
-                if let Some(tailer) = self.tailers.get_mut(&agent_id)
-                    && tailer
-                        .watch
-                        .as_ref()
-                        .is_some_and(|w| w.turn_id() == turn_id)
-                {
-                    tailer.close_watch();
-                }
-            }
-            ArmCommand::StoppedWithoutReply {
+            ArmCommand::Stopped {
                 pane_id,
                 agent_id,
                 turn_id,
@@ -608,12 +560,6 @@ impl CodexRolloutTailers {
         }
     }
 
-    /// PRD #1497: the final replies the ticks so far found in watched turns'
-    /// `task_complete` records — successful and failed — oldest first.
-    pub fn take_replies(&mut self) -> Vec<CodexTurnReply> {
-        std::mem::take(&mut self.replies)
-    }
-
     /// Whether `agent_id` has a turn armed. For tests and diagnostics.
     pub fn is_armed(&self, agent_id: &str) -> bool {
         self.tailers
@@ -645,7 +591,7 @@ impl CodexRolloutTailers {
     }
 
     /// [`Self::tick`] with `now` as the current time, which the drain after a
-    /// reply-less `Stop` is measured against.
+    /// `Stop` is measured against.
     pub fn tick_at(
         &mut self,
         now: Instant,
@@ -702,14 +648,7 @@ impl CodexRolloutTailers {
                 .watch
                 .as_ref()
                 .map_or_else(String::new, |w| w.turn_id().to_owned());
-            let (found, reply) = read_tailer(tailer);
-            if let Some(reply) = reply {
-                self.replies.push(CodexTurnReply {
-                    pane_id: tailer.pane_id.clone(),
-                    agent_id: agent_id.clone(),
-                    reply,
-                });
-            }
+            let found = read_tailer(tailer);
             if let Some((outcome, message)) = found {
                 failures.push(CodexTurnFailure {
                     pane_id: tailer.pane_id.clone(),
@@ -732,7 +671,7 @@ impl CodexRolloutTailers {
                 let reason = if tailer.stopped_at.is_some_and(|stopped| {
                     now.saturating_duration_since(stopped) >= DRAIN_AFTER_STOP
                 }) {
-                    Some("no task_complete within the drain after a reply-less Stop")
+                    Some("no task_complete within the drain after a Stop")
                 } else if tailer
                     .open
                     .as_ref()
@@ -807,22 +746,14 @@ fn opens_mid_record(file: &File, start: u64) -> bool {
 }
 
 /// Read what `tailer`'s rollout gained since its last read, feeding each
-/// complete line to its watch. Returns the failure the watch found, if any,
-/// and the watched turn's final reply once its `task_complete` is read.
-fn read_tailer(
-    tailer: &mut Tailer,
-) -> (
-    Option<FoundFailure>,
-    Option<crate::daemon_protocol::FinalReply>,
-) {
-    let Some(open) = tailer.open.as_mut() else {
-        return (None, None);
-    };
+/// complete line to its watch. Returns the failure the watch found, if any.
+fn read_tailer(tailer: &mut Tailer) -> Option<FoundFailure> {
+    let open = tailer.open.as_mut()?;
     let len = match open.file.metadata() {
         Ok(meta) => meta.len(),
         Err(_) => {
             tailer.open = None;
-            return (None, None);
+            return None;
         }
     };
     // A retiring watch reads only up to the length its file had when
@@ -837,7 +768,7 @@ fn read_tailer(
         Some(boundary) if len < boundary => {
             if len <= open.offset {
                 tailer.open = None;
-                return (None, None);
+                return None;
             }
             tailer.retiring = Some(len);
             len
@@ -857,14 +788,14 @@ fn read_tailer(
     }
     let want = end.saturating_sub(open.offset).min(MAX_READ_PER_TICK);
     if want == 0 {
-        return (None, None);
+        return None;
     }
     let mut buf = Vec::with_capacity(want as usize);
     if open.file.seek(SeekFrom::Start(open.offset)).is_err()
         || (&open.file).take(want).read_to_end(&mut buf).is_err()
     {
         tailer.open = None;
-        return (None, None);
+        return None;
     }
     open.offset += buf.len() as u64;
     // A read that came back short of `want` met the end of the file before the
@@ -876,9 +807,7 @@ fn read_tailer(
     // skipped for this one retiring turn.
     let shrank_while_retiring = tailer.retiring.is_some() && (buf.len() as u64) < want;
 
-    let Some(watch) = tailer.watch.as_mut() else {
-        return (None, None);
-    };
+    let watch = tailer.watch.as_mut()?;
     let mut found = None;
     let mut ended = false;
     let mut start = 0;
@@ -922,14 +851,13 @@ fn read_tailer(
             open.partial.extend_from_slice(rest);
         }
     }
-    let reply = watch.take_reply();
     if ended {
         tailer.watch = None;
         tailer.open = None;
     } else if shrank_while_retiring {
         tailer.open = None;
     }
-    (found, reply)
+    found
 }
 
 /// Whether `path` still names `file`, the rollout a watch holds open: false
@@ -1108,22 +1036,18 @@ mod tests {
         assert!(tailers.tick(live).is_empty(), "reported once");
 
         // Another turn's failure is not ours; a Stop for the watched turn
-        // disarms, and a late Stop for an earlier turn does not.
+        // starts its drain, and a late Stop for an earlier turn does not.
         tailers.apply(arm("a", &rollout, Some("turn-2")));
         append(&rollout, failure_lines("turn-other").as_bytes());
         assert!(tailers.tick(live).is_empty());
-        tailers.apply(ArmCommand::Disarm {
-            pane_id: "pane-a".into(),
-            agent_id: "a".into(),
-            turn_id: TURN.into(),
-        });
+        tailers.apply(stopped("a", TURN));
         assert!(tailers.is_armed("a"), "a Stop for another turn");
-        tailers.apply(ArmCommand::Disarm {
-            pane_id: "pane-a".into(),
-            agent_id: "a".into(),
-            turn_id: "turn-2".into(),
-        });
-        assert!(!tailers.is_armed("a"));
+        assert!(tailers.tailers["a"].stopped_at.is_none());
+        tailers.apply(stopped("a", "turn-2"));
+        assert!(
+            tailers.is_armed("a") && tailers.tailers["a"].stopped_at.is_some(),
+            "a Stop for the watched turn waits, bounded, for its task_complete"
+        );
 
         // The failure may be written before the arm is handled: the back
         // window covers it.
@@ -1277,80 +1201,9 @@ mod tests {
         );
     }
 
-    /// PRD #1497: a watched turn's `task_complete` hands its final reply to the
-    /// daemon — a successful one and a failed one alike — once, with the
-    /// tailer's pane and agent; another turn's completion, and one with no
-    /// reply, hand nothing.
-    #[test]
-    fn a_watched_turns_task_complete_yields_its_reply_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let rollout = dir.path().join("rollout-2026-10-08T05-00-00-r.jsonl");
-        append(&rollout, b"{\"type\":\"session_meta\"}\n");
-        let mut tailers = CodexRolloutTailers::default();
-
-        tailers.apply(arm("r", &rollout, Some("turn-ok")));
-        append(
-            &rollout,
-            concat!(
-                r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"other","last_agent_message":"not ours"}}"#,
-                "\n",
-                r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-ok","last_agent_message":"All tests pass."}}"#,
-                "\n"
-            )
-            .as_bytes(),
-        );
-        assert!(
-            tailers.tick(live).is_empty(),
-            "a successful turn is no failure"
-        );
-        let replies = tailers.take_replies();
-        assert_eq!(
-            replies,
-            vec![CodexTurnReply {
-                pane_id: "pane-r".into(),
-                agent_id: "r".into(),
-                reply: crate::daemon_protocol::FinalReply {
-                    turn_id: Some("turn-ok".into()),
-                    text: "All tests pass.".into(),
-                    failed: false,
-                },
-            }]
-        );
-        assert!(tailers.take_replies().is_empty(), "taken once");
-        assert!(!tailers.is_armed("r"), "the completed turn disarms");
-
-        // A failed turn's reply is marked failed and still reported as a failure.
-        tailers.apply(arm("r", &rollout, Some("turn-bad")));
-        append(
-            &rollout,
-            concat!(
-                r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-bad","last_agent_message":"I could not finish.","error":{"message":"boom","codex_error_info":"other"}}}"#,
-                "\n"
-            )
-            .as_bytes(),
-        );
-        assert_eq!(tailers.tick(live).len(), 1);
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1);
-        assert!(replies[0].reply.failed);
-        assert_eq!(replies[0].reply.text, "I could not finish.");
-
-        // A completion with no reply hands an empty one, marked failed here:
-        // the turn ended with nothing to read (audit A2), and is still
-        // reported as a failure.
-        tailers.apply(arm("r", &rollout, Some("turn-quiet")));
-        append(&rollout, failure_lines("turn-quiet").as_bytes());
-        assert_eq!(tailers.tick(live).len(), 1);
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1);
-        assert!(replies[0].reply.is_empty());
-        assert!(replies[0].reply.failed);
-        assert_eq!(replies[0].reply.turn_id.as_deref(), Some("turn-quiet"));
-    }
-
-    /// Issue #714 (audit A3): disarming — by a matching `Stop` or by the turn's
-    /// own `task_complete` — closes the rollout, keeping only its path, and the
-    /// next arm re-opens it through the full path validation.
+    /// Issue #714 (audit A3): disarming — by the turn's own `task_complete` —
+    /// closes the rollout, keeping only its path, and the next arm re-opens it
+    /// through the full path validation.
     #[test]
     fn a_disarmed_tailer_closes_its_file_and_revalidates_on_the_next_arm() {
         let dir = tempfile::tempdir().unwrap();
@@ -1363,16 +1216,10 @@ mod tests {
         assert!(tailers.tick(live).is_empty());
         assert!(is_open(&tailers), "an armed turn holds the rollout open");
 
-        // A matching Stop closes it; the path is kept.
-        tailers.apply(ArmCommand::Disarm {
-            pane_id: "pane-c".into(),
-            agent_id: "c".into(),
-            turn_id: TURN.into(),
-        });
-        assert!(
-            !is_open(&tailers),
-            "a Stop for the watched turn closes the file"
-        );
+        // The turn's completion closes it; the path is kept.
+        append(&rollout, completed(TURN, "Done.").as_bytes());
+        assert!(tailers.tick(live).is_empty());
+        assert!(!is_open(&tailers), "a completed turn closes the file");
         assert!(tailers.has_tailer("c"));
         assert!(tailers.tick(live).is_empty());
         assert!(!is_open(&tailers), "a tick with no watch opens nothing");
@@ -1388,7 +1235,7 @@ mod tests {
         assert!(tailers.tick(live).is_empty());
         assert!(is_open(&tailers), "the next arm re-opens the kept path");
 
-        // The turn's own task_complete closes it too.
+        // A failed turn's task_complete closes it too.
         append(&rollout, failure_lines("turn-2").as_bytes());
         assert_eq!(tailers.tick(live).len(), 1);
         assert!(!tailers.is_armed("c"));
@@ -1418,7 +1265,7 @@ mod tests {
     }
 
     fn stopped(agent: &str, turn: &str) -> ArmCommand {
-        ArmCommand::StoppedWithoutReply {
+        ArmCommand::Stopped {
             pane_id: format!("pane-{agent}"),
             agent_id: agent.into(),
             turn_id: turn.into(),
@@ -1446,7 +1293,28 @@ mod tests {
         )
     }
 
-    /// PRD #1497: one tailer per agent and one watch per tailer, replaced by
+    /// One `task_complete` record of `turn` failing with `message`: a failed
+    /// turn the tailer reports as an error carrying that message.
+    fn failed(turn: &str, message: &str) -> String {
+        format!(
+            concat!(
+                r#"{{"type":"event_msg","payload":{{"type":"task_complete","turn_id":"{t}","error":{{"message":"{m}","codex_error_info":"other"}}}}}}"#,
+                "\n"
+            ),
+            t = turn,
+            m = message
+        )
+    }
+
+    /// The messages of the failures one tick reports.
+    fn messages(failures: Vec<CodexTurnFailure>) -> Vec<String> {
+        failures
+            .into_iter()
+            .map(|f| f.message.unwrap_or_default())
+            .collect()
+    }
+
+    /// Re-audit R3: one tailer per agent and one watch per tailer, replaced by
     /// the agent's next arm or by a new rollout path, and dropped with the
     /// agent. So turns that never write a record (a Codex that crashed
     /// mid-turn) leave an agent holding at most one open rollout, and none
@@ -1484,13 +1352,13 @@ mod tests {
         assert_eq!(open_files(&tailers), 0);
     }
 
-    /// PRD #1497 re-audit R3: after a reply-less `Stop` for the watched turn,
-    /// the watch waits [`DRAIN_AFTER_STOP`] for the turn's `task_complete` and
-    /// is then retired: the file is closed, and the turn's later
-    /// `task_complete` hands no reply and no failure. A repeated `Stop` does
-    /// not extend the drain, and a `Stop` for another turn does not start one.
+    /// Re-audit R3: after a `Stop` for the watched turn, the watch waits
+    /// [`DRAIN_AFTER_STOP`] for the turn's `task_complete` and is then
+    /// retired: the file is closed, and the turn's later `task_complete`
+    /// reports no failure. A repeated `Stop` does not extend the drain, and a
+    /// `Stop` for another turn does not start one.
     #[test]
-    fn a_reply_less_stop_retires_the_watch_after_the_drain() {
+    fn a_stop_retires_the_watch_after_the_drain() {
         let dir = tempfile::tempdir().unwrap();
         let rollout = dir.path().join("rollout-2026-10-09T07-00-00-d.jsonl");
         append(&rollout, b"{\"type\":\"session_meta\"}\n");
@@ -1525,13 +1393,10 @@ mod tests {
         assert!(tailers.tick_at(started + DRAIN_AFTER_STOP, live).is_empty());
         assert!(!tailers.is_armed("d"), "the drain ran out");
         assert!(!tailers.holds_file("d"), "and the file is closed");
-        assert!(tailers.take_replies().is_empty(), "nothing is delivered");
 
         // The turn's task_complete arriving afterwards is not read.
-        append(&rollout, completed("turn-1", "Late.").as_bytes());
         append(&rollout, failure_lines("turn-1").as_bytes());
         assert!(tailers.tick(live).is_empty());
-        assert!(tailers.take_replies().is_empty());
         assert!(!tailers.holds_file("d"));
 
         // A new watch starts with no drain, even after one ran out.
@@ -1539,9 +1404,9 @@ mod tests {
         assert!(tailers.tailers["d"].stopped_at.is_none());
     }
 
-    /// PRD #1497 re-audit R3: a turn that has reached no `Stop` is still
-    /// running, and is never timed out however long it runs; its
-    /// `task_complete` still yields its reply once and disarms.
+    /// Re-audit R3: a turn that has reached no `Stop` is still running, and is
+    /// never timed out however long it runs; its failed `task_complete` is
+    /// still reported once and disarms.
     #[test]
     fn a_turn_with_no_stop_is_never_drained() {
         let dir = tempfile::tempdir().unwrap();
@@ -1557,22 +1422,16 @@ mod tests {
             assert!(tailers.holds_file("n"));
         }
 
-        append(
-            &rollout,
-            completed("turn-1", "All 42 tests pass.").as_bytes(),
-        );
-        assert!(tailers.tick(live).is_empty());
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "All 42 tests pass.");
+        append(&rollout, failed("turn-1", "A late failure.").as_bytes());
+        assert_eq!(messages(tailers.tick(live)), ["A late failure."]);
         assert!(!tailers.is_armed("n"));
         assert!(!tailers.holds_file("n"));
     }
 
-    /// PRD #1497 re-audit R3: an interrupted turn writes `turn_aborted`, not a
+    /// Re-audit R3: an interrupted turn writes `turn_aborted`, not a
     /// `task_complete`. That record, for the watched turn, retires the watch
-    /// and closes the file with nothing delivered — the hub announces no
-    /// interrupted turn — whether or not a reply-less `Stop` came first.
+    /// and closes the file with nothing reported, whether or not a `Stop` came
+    /// first.
     /// Another turn's `turn_aborted` leaves the watch armed.
     #[test]
     fn a_turn_aborted_record_disarms_and_closes_the_file() {
@@ -1589,22 +1448,20 @@ mod tests {
 
         append(&rollout, aborted("turn-1").as_bytes());
         assert!(tailers.tick(live).is_empty(), "an abort is no failure");
-        assert!(tailers.take_replies().is_empty(), "and hands no reply");
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
 
-        // After a reply-less Stop, likewise, well inside the drain.
+        // After a Stop, likewise, well inside the drain.
         tailers.apply(arm("a", &rollout, Some("turn-2")));
         assert!(tailers.tick(live).is_empty());
         tailers.apply(stopped("a", "turn-2"));
         append(&rollout, aborted("turn-2").as_bytes());
         assert!(tailers.tick(live).is_empty());
-        assert!(tailers.take_replies().is_empty());
         assert!(!tailers.is_armed("a"));
         assert!(!tailers.holds_file("a"));
     }
 
-    /// PRD #1497 re-audit R3: a watched rollout that is unlinked, or whose path
+    /// Re-audit R3: a watched rollout that is unlinked, or whose path
     /// is replaced by another file, while its agent stays alive is closed by
     /// the next tick rather than held — what the old file still had to say is
     /// read first. The replacement is not read for the old watch.
@@ -1624,11 +1481,10 @@ mod tests {
         assert!(tailers.tick(live).is_empty());
         assert!(!tailers.holds_file("u"), "an unlinked rollout is closed");
         assert!(!tailers.is_armed("u"));
-        assert!(tailers.take_replies().is_empty());
 
         // Replaced: the path now names another file, which carries the
-        // watched turn's completion; the old file is closed and the new one
-        // is not read for this watch.
+        // watched turn's failure; the old file is closed and the new one is
+        // not read for this watch.
         let rollout = dir.path().join("rollout-2026-10-09T10-00-01-r.jsonl");
         append(&rollout, b"{\"type\":\"session_meta\"}\n");
         let mut tailers = CodexRolloutTailers::default();
@@ -1638,26 +1494,22 @@ mod tests {
         let replacement = dir.path().join("replacement.tmp");
         append(
             &replacement,
-            completed("turn-1", "From the new file.").as_bytes(),
+            failed("turn-1", "From the new file.").as_bytes(),
         );
         std::fs::rename(&replacement, &rollout).unwrap();
         assert!(tailers.tick(live).is_empty());
         assert!(!tailers.holds_file("r"), "a replaced rollout is closed");
         assert!(!tailers.is_armed("r"));
-        assert!(tailers.take_replies().is_empty());
 
-        // A completion the old file got before the swap is still read.
+        // A failure the old file got before the swap is still read.
         let rollout = dir.path().join("rollout-2026-10-09T10-00-02-k.jsonl");
         append(&rollout, b"{\"type\":\"session_meta\"}\n");
         let mut tailers = CodexRolloutTailers::default();
         tailers.apply(arm("k", &rollout, Some("turn-1")));
         assert!(tailers.tick(live).is_empty());
-        append(&rollout, completed("turn-1", "Written before.").as_bytes());
+        append(&rollout, failed("turn-1", "Written before.").as_bytes());
         std::fs::remove_file(&rollout).unwrap();
-        assert!(tailers.tick(live).is_empty());
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "Written before.");
+        assert_eq!(messages(tailers.tick(live)), ["Written before."]);
         assert!(!tailers.holds_file("k"));
     }
 
@@ -1678,11 +1530,11 @@ mod tests {
         t.tailers[agent].open.as_ref().unwrap().offset
     }
 
-    /// PRD #1497 re-audit R3.1: a watched rollout unlinked, or replaced, while
-    /// more than one tick's read of it is still unread is not closed after
-    /// that one read: the old file is read up to the length it had when the
-    /// retirement was decided, over as many ticks as that takes, so the
-    /// watched turn's completion past the first MiB is delivered once. Bytes
+    /// Re-audit R3.1: a watched rollout unlinked, or replaced, while more than
+    /// one tick's read of it is still unread is not closed after that one
+    /// read: the old file is read up to the length it had when the retirement
+    /// was decided, over as many ticks as that takes, so the watched turn's
+    /// failure past the first MiB is reported once. Bytes
     /// appended to the old file after that moment are not waited for.
     #[cfg(unix)]
     #[test]
@@ -1698,29 +1550,28 @@ mod tests {
             tailers.apply(arm("b", &rollout, Some("turn-1")));
             assert!(tailers.tick(live).is_empty());
             append(&rollout, &filler(3 * 1024 * 1024 / 2));
-            append(&rollout, completed("turn-1", "Beyond one read.").as_bytes());
+            append(&rollout, failed("turn-1", "Beyond one read.").as_bytes());
             if replace {
                 let other = dir.path().join("replacement.tmp");
-                append(&other, completed("turn-1", "From the new file.").as_bytes());
+                append(&other, failed("turn-1", "From the new file.").as_bytes());
                 std::fs::rename(&other, &rollout).unwrap();
             } else {
                 std::fs::remove_file(&rollout).unwrap();
             }
 
-            assert!(tailers.tick(live).is_empty());
-            assert!(tailers.take_replies().is_empty(), "one MiB read so far");
+            assert!(tailers.tick(live).is_empty(), "one MiB read so far");
             assert!(
                 tailers.holds_file("b"),
                 "replace={replace}: retired after one read, before the completion"
             );
-            assert!(tailers.tick(live).is_empty());
-            let replies = tailers.take_replies();
-            assert_eq!(replies.len(), 1, "replace={replace}: {replies:?}");
-            assert_eq!(replies[0].reply.text, "Beyond one read.");
+            assert_eq!(
+                messages(tailers.tick(live)),
+                ["Beyond one read."],
+                "replace={replace}"
+            );
             assert!(!tailers.holds_file("b"));
             assert!(!tailers.is_armed("b"));
-            assert!(tailers.tick(live).is_empty());
-            assert!(tailers.take_replies().is_empty(), "delivered once");
+            assert!(tailers.tick(live).is_empty(), "reported once");
         }
 
         // A writer that keeps appending to the unlinked file is not waited
@@ -1741,20 +1592,18 @@ mod tests {
         let boundary = tailers.tailers["w"].retiring.expect("retirement decided");
         writer.write_all(&filler(4 * 1024 * 1024)).unwrap();
         writer
-            .write_all(completed("turn-1", "Too late.").as_bytes())
+            .write_all(failed("turn-1", "Too late.").as_bytes())
             .unwrap();
         assert!(tailers.tick(live).is_empty());
         assert!(
             !tailers.holds_file("w"),
             "closed at the boundary ({boundary}) while the writer kept going"
         );
-        assert!(tailers.take_replies().is_empty());
     }
 
-    /// PRD #1497 re-audit R3.1: when the drain after a reply-less `Stop` runs
-    /// out with more of the file still unread than the ticks so far have read,
-    /// the completion already written in that backlog is still read before
-    /// the watch closes.
+    /// Re-audit R3.1: when the drain after a `Stop` runs out with more of the
+    /// file still unread than the ticks so far have read, the completion
+    /// already written in that backlog is still read before the watch closes.
     #[test]
     fn a_drain_that_runs_out_still_reads_the_written_backlog() {
         let dir = tempfile::tempdir().unwrap();
@@ -1766,27 +1615,20 @@ mod tests {
         tailers.apply(stopped("q", "turn-1"));
         let started = tailers.tailers["q"].stopped_at.unwrap();
         append(&rollout, &filler(5 * 1024 * 1024 / 2));
-        append(
-            &rollout,
-            completed("turn-1", "Behind a backlog.").as_bytes(),
-        );
+        append(&rollout, failed("turn-1", "Behind a backlog.").as_bytes());
 
         let mut at = started + DRAIN_AFTER_STOP - POLL_INTERVAL;
         assert!(tailers.tick_at(at, live).is_empty());
         at += POLL_INTERVAL;
         assert!(tailers.tick_at(at, live).is_empty());
         assert!(tailers.tailers["q"].retiring.is_some(), "the drain ran out");
-        assert!(tailers.take_replies().is_empty(), "two MiB read so far");
-        assert!(tailers.holds_file("q"));
+        assert!(tailers.holds_file("q"), "two MiB read so far");
         at += POLL_INTERVAL;
-        assert!(tailers.tick_at(at, live).is_empty());
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "Behind a backlog.");
+        assert_eq!(messages(tailers.tick_at(at, live)), ["Behind a backlog."]);
         assert!(!tailers.holds_file("q"));
     }
 
-    /// PRD #1497 re-audit R3.1: a completion whose line straddles the
+    /// Re-audit R3.1: a completion whose line straddles the
     /// one-read budget — its start read in one tick, its newline in the next
     /// — is still assembled and read when retirement is decided in between.
     #[test]
@@ -1801,7 +1643,7 @@ mod tests {
         let started = tailers.tailers["p"].stopped_at.unwrap();
         let before = offset_of(&tailers, "p");
         append(&rollout, &filler(MAX_READ_PER_TICK as usize - 100));
-        let record = completed("turn-1", "Split across two reads.");
+        let record = failed("turn-1", "Split across two reads.");
         assert!(record.len() > 100);
         append(&rollout, record.as_bytes());
 
@@ -1813,19 +1655,14 @@ mod tests {
             "the record's first 100 bytes wait for its newline"
         );
         assert!(tailers.tailers["p"].retiring.is_some());
-        assert!(tailers.take_replies().is_empty());
-        assert!(
-            tailers
-                .tick_at(started + DRAIN_AFTER_STOP + POLL_INTERVAL, live)
-                .is_empty()
+        assert_eq!(
+            messages(tailers.tick_at(started + DRAIN_AFTER_STOP + POLL_INTERVAL, live)),
+            ["Split across two reads."]
         );
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "Split across two reads.");
         assert!(!tailers.holds_file("p"));
     }
 
-    /// PRD #1497 audit R3.1 follow-up: a held rollout truncated, while its
+    /// Audit R3.1 follow-up: a held rollout truncated, while its
     /// watch is retiring, to a length at or above what was already read but
     /// below the length retirement was decided at, and holding no completion,
     /// is closed on the next tick once what survives is read — not held
@@ -1872,7 +1709,6 @@ mod tests {
                 "past_offset={past_offset}: closed once the file is short of {boundary}"
             );
             assert!(!tailers.is_armed("t"));
-            assert!(tailers.take_replies().is_empty());
 
             // The turn is over: a late arm of it opens nothing.
             tailers.apply(arm("t", &rollout, Some("turn-1")));
@@ -1903,7 +1739,6 @@ mod tests {
             tailers.tailers[agent].retiring.is_some(),
             "the drain ran out"
         );
-        assert!(tailers.take_replies().is_empty());
         (tailers, rollout, at)
     }
 
@@ -1916,16 +1751,16 @@ mod tests {
             .unwrap();
     }
 
-    /// PRD #1497 audit R3.1 follow-up: a retiring rollout truncated to a
-    /// length above what was already read but below its boundary still has
-    /// its surviving completion read. Retirement is decided at about 3 MiB,
-    /// the first MiB is read, and the file is cut to 1.5 MiB with the turn's
-    /// `task_complete` intact at about 1.2 MiB: the next tick delivers it.
+    /// Audit R3.1 follow-up: a retiring rollout truncated to a length above
+    /// what was already read but below its boundary still has its surviving
+    /// completion read. Retirement is decided at about 3 MiB, the first MiB is
+    /// read, and the file is cut to 1.5 MiB with the turn's failed
+    /// `task_complete` intact at about 1.2 MiB: the next tick reports it.
     #[test]
     fn a_completion_surviving_a_truncation_while_retiring_is_delivered() {
         let dir = tempfile::tempdir().unwrap();
         let mut body = filler(MAX_READ_PER_TICK as usize + 200 * 1024);
-        body.extend_from_slice(completed("turn-1", "Survived the cut.").as_bytes());
+        body.extend_from_slice(failed("turn-1", "Survived the cut.").as_bytes());
         let kept = body.len();
         body.extend_from_slice(&filler(3 * 1024 * 1024 - kept));
         let (mut tailers, rollout, at) = retire_over(dir.path(), "s", &body);
@@ -1935,17 +1770,19 @@ mod tests {
         assert!(new_len < tailers.tailers["s"].retiring.unwrap());
         truncate(&rollout, new_len);
 
-        assert!(tailers.tick_at(at + POLL_INTERVAL, live).is_empty());
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "Survived the cut.");
+        assert_eq!(
+            messages(tailers.tick_at(at + POLL_INTERVAL, live)),
+            ["Survived the cut."]
+        );
         assert!(!tailers.holds_file("s"));
         assert!(!tailers.is_armed("s"));
-        assert!(tailers.tick_at(at + 2 * POLL_INTERVAL, live).is_empty());
-        assert!(tailers.take_replies().is_empty(), "delivered once");
+        assert!(
+            tailers.tick_at(at + 2 * POLL_INTERVAL, live).is_empty(),
+            "reported once"
+        );
     }
 
-    /// PRD #1497 audit R3.1 follow-up: what survives a truncation while
+    /// Audit R3.1 follow-up: what survives a truncation while
     /// retiring is drained at the usual per-tick budget, over as many ticks
     /// as it takes, and the watch closes at the new length rather than
     /// after one read. Here 2.5 MiB survive past the read position, with the
@@ -1954,7 +1791,7 @@ mod tests {
     fn a_surviving_prefix_larger_than_one_read_is_drained_over_several_ticks() {
         let dir = tempfile::tempdir().unwrap();
         let mut body = filler(3 * MAX_READ_PER_TICK as usize);
-        body.extend_from_slice(completed("turn-1", "Three reads later.").as_bytes());
+        body.extend_from_slice(failed("turn-1", "Three reads later.").as_bytes());
         let kept = body.len() as u64;
         let total = 5 * 1024 * 1024;
         body.extend_from_slice(&filler(total - body.len()));
@@ -1966,21 +1803,17 @@ mod tests {
 
         for read in 1..=2 {
             at += POLL_INTERVAL;
-            assert!(tailers.tick_at(at, live).is_empty());
-            assert!(tailers.take_replies().is_empty(), "read {read}");
+            assert!(tailers.tick_at(at, live).is_empty(), "read {read}");
             assert!(tailers.holds_file("m"), "read {read}: still draining");
             assert_eq!(tailers.tailers["m"].retiring, Some(new_len));
             assert_eq!(offset_of(&tailers, "m"), offset + read * MAX_READ_PER_TICK);
         }
         at += POLL_INTERVAL;
-        assert!(tailers.tick_at(at, live).is_empty());
-        let replies = tailers.take_replies();
-        assert_eq!(replies.len(), 1, "{replies:?}");
-        assert_eq!(replies[0].reply.text, "Three reads later.");
+        assert_eq!(messages(tailers.tick_at(at, live)), ["Three reads later."]);
         assert!(!tailers.holds_file("m"));
     }
 
-    /// PRD #1497 re-audit R3.2: a reply-less `Stop` that reaches the daemon
+    /// Re-audit R3.2: a `Stop` that reaches the daemon
     /// before its turn's arm — with no watch yet, or while the agent's watch
     /// is for another turn — starts that turn's drain when the arm comes,
     /// counted from the `Stop`, rather than being forgotten and leaving the
@@ -2025,9 +1858,8 @@ mod tests {
         }
     }
 
-    /// PRD #1497 re-audit R3.2: a repeated arm of the turn being watched —
-    /// during its drain, or after the watch was retired, completed or
-    /// disarmed — neither restarts the drain nor opens a fresh watch, while
+    /// Re-audit R3.2: a repeated arm of the turn being watched — during its
+    /// drain, or after the watch was retired or completed — neither restarts the drain nor opens a fresh watch, while
     /// an arm of a genuinely different turn starts a watch with no drain.
     #[test]
     fn a_repeated_arm_of_the_same_turn_keeps_or_stays_ended() {
@@ -2053,9 +1885,8 @@ mod tests {
         // After retirement: no fresh watch, and nothing read for it.
         tailers.apply(arm("m", &rollout, Some("turn-1")));
         assert!(!tailers.is_armed("m"));
-        append(&rollout, completed("turn-1", "Late.").as_bytes());
+        append(&rollout, failed("turn-1", "Late.").as_bytes());
         assert!(tailers.tick(live).is_empty());
-        assert!(tailers.take_replies().is_empty());
         assert!(!tailers.holds_file("m"));
 
         // A different turn starts with no drain, even after a Stop for the
@@ -2067,21 +1898,12 @@ mod tests {
         // After completion: an arm of the completed turn opens no watch.
         append(&rollout, completed("turn-2", "Done.").as_bytes());
         assert!(tailers.tick(live).is_empty());
-        assert_eq!(tailers.take_replies().len(), 1);
+        assert!(!tailers.is_armed("m"), "the completion disarms");
         tailers.apply(arm("m", &rollout, Some("turn-2")));
         assert!(!tailers.is_armed("m"));
-
-        // After a reply-bearing Stop, before or after the arm: likewise.
-        tailers.apply(ArmCommand::Disarm {
-            pane_id: "pane-m".into(),
-            agent_id: "m".into(),
-            turn_id: "turn-3".into(),
-        });
-        tailers.apply(arm("m", &rollout, Some("turn-3")));
-        assert!(!tailers.is_armed("m"), "a Disarm before its arm");
     }
 
-    /// PRD #1497 re-audit R3.2: a reply-less `Stop` for another turn never
+    /// Re-audit R3.2: a `Stop` for another turn never
     /// touches a running watch, which stays armed with no timeout; and the
     /// ended-turn record is bounded per agent and dropped with the agent.
     #[test]
@@ -2135,7 +1957,7 @@ mod tests {
         assert_eq!(arms.queued_bytes(), 0);
 
         // One command larger than the whole bound is not queued at all.
-        arms.push(ArmCommand::Disarm {
+        arms.push(ArmCommand::Stopped {
             pane_id: "pane-a".into(),
             agent_id: "a".into(),
             turn_id: "t".repeat(MAX_PENDING_BYTES + 1),
@@ -2144,7 +1966,7 @@ mod tests {
 
         // The count bound still holds for small commands.
         for i in 0..MAX_PENDING + 10 {
-            arms.push(ArmCommand::Disarm {
+            arms.push(ArmCommand::Stopped {
                 pane_id: String::new(),
                 agent_id: format!("a{i}"),
                 turn_id: "t".into(),

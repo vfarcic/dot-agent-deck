@@ -418,8 +418,8 @@ fn end_reason(shutting_down: bool, registered_at_eof: bool) -> EndReason {
 }
 
 /// The pane writer recorded `bytes` the PTY accepted for `pane_id`. `human` is
-/// whether they came from a person at a client — typed, or a voice answer —
-/// rather than from the deck itself; only those can be an intervention.
+/// whether a person typed them at a client rather than the deck writing them
+/// itself; only those can be an intervention.
 pub fn observe_pane_input(
     telemetry: Option<Arc<Telemetry>>,
     human: bool,
