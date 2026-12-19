@@ -5986,7 +5986,7 @@ pub(crate) mod tests {
     mod nested {
         use super::*;
         use crate::telemetry::accounting::AccountingKey;
-        use crate::telemetry::accounting::run_usage::{NestedDirs, UsageFile};
+        use crate::telemetry::accounting::run_usage::NestedDirs;
         use crate::telemetry::nested::{PARENT_METADATA_KEY, RUN_METADATA_KEY};
         use std::io::Write as _;
 
@@ -6219,6 +6219,7 @@ pub(crate) mod tests {
         #[test]
         fn a_capped_nested_pis_file_is_removed_and_its_pane_reads_incomplete() {
             use crate::telemetry::accounting::locate::{TrustedDir, usage_file_name};
+            use crate::telemetry::accounting::run_usage::UsageFile;
             const LEASE: &str = "0f0e0d0c0b0a09080706050403020100";
             let root = tempfile::tempdir().unwrap();
             let dir = TrustedDir::open(root.path()).unwrap();
