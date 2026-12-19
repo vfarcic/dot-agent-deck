@@ -10112,6 +10112,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording.
 - **Platform coverage:** mac+linux.
 
+##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads the item's page and answers (PRD #2905).
+- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials and the home folder pre-trusted, as `chain-smoke/claude/001`; the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; one test-written entry whose page is the real `whats-new` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
+- **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent with production's seed.
+- **Asserts:** after `W` from the footer hint and `a` on the item, the stream painted after the key shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new`, so the agent ran the item's docs command by name through the build under test; a live agent's folder is HOME.
+- **Does not assert:** what the agent's answer says; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
+- **Platform coverage:** mac+linux.
+
 ### Shared remote registry (issue #1350)
 
 #### remote/registry
