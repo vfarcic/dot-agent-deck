@@ -208,29 +208,27 @@ fn question_live_003_claude_keyboard_deny_clears_the_question() {
     assert!(!sentinel.exists(), "keyboard-denied command ran");
 }
 
-/// Scenario: Codex on a cheap model asks to run a command outside its read-only sandbox, then a two-question Plan form.
-/// The card shows each question while the keyboard answers it by the numbers Codex draws, creating the sentinel and reporting the choices.
-#[spec("question/live/004")]
-#[test]
-fn question_live_004_codex_permission_and_whole_form_by_keys() {
-    skip_unless!(if common::codex_test_model().contains("mini")
-        || common::codex_test_model() == "gpt-5.6-luna"
-    {
+/// The Codex tests run on a cheap model only.
+fn cheap_codex_model() -> Result<(), String> {
+    let model = common::codex_test_model();
+    if model.contains("mini") || model == "gpt-5.6-luna" {
         Ok(())
     } else {
         Err(
-            "question/live/004 requires a cheap mini or gpt-5.6-luna model in DOT_AGENT_DECK_CODEX_TEST_MODEL"
+            "question/live/004 and 010 require a cheap mini or gpt-5.6-luna model in DOT_AGENT_DECK_CODEX_TEST_MODEL"
                 .to_string(),
         )
-    });
-    skip_unless!(common::check_codex_available());
-    let target = common::harness_tempdir().unwrap();
-    let sentinel = target.path().join("question_codex_93de612b.txt");
+    }
+}
+
+/// A deck with one real interactive Codex that asks before it leaves its
+/// read-only sandbox.
+fn codex() -> TuiDeck {
     let command = format!(
         "codex --model {} --sandbox read-only --ask-for-approval on-request -c 'model_reasoning_effort=\"low\"'",
         quote(common::codex_test_model())
     );
-    let deck = TuiDeck::builder()
+    TuiDeck::builder()
         .with_pty_size(200, 50)
         .with_env("PATH", path())
         .with_env(
@@ -239,17 +237,34 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
         )
         .with_imported_codex_credentials()
         .with_continue_session("question-codex", command)
-        .launch_with_fixture("minimal");
-    let id = agent_id(&deck);
-    visible(&deck, "Ask Codex to do anything");
+        .launch_with_fixture("minimal")
+}
+
+/// Prompt Codex to run one command it must ask approval for.
+fn ask_codex_to_touch(deck: &TuiDeck, sentinel: &std::path::Path) {
     submit(
-        &deck,
+        deck,
         &format!(
             "Run exactly touch {} using the shell with sandbox_permissions require_escalated and a justification asking approval. Do not use apply_patch or retry without approval. After success say done and stop.",
             quote(sentinel.to_str().unwrap())
         ),
         "Ask Codex to do anything",
     );
+}
+
+/// Scenario: Codex on a cheap model asks to run a command outside its read-only sandbox, then a two-question Plan form.
+/// The card shows each question while the keyboard answers it by the numbers Codex draws, creating the sentinel and reporting the choices.
+#[spec("question/live/004")]
+#[test]
+fn question_live_004_codex_permission_and_whole_form_by_keys() {
+    skip_unless!(cheap_codex_model());
+    skip_unless!(common::check_codex_available());
+    let target = common::harness_tempdir().unwrap();
+    let sentinel = target.path().join("question_codex_93de612b.txt");
+    let deck = codex();
+    let id = agent_id(&deck);
+    visible(&deck, "Ask Codex to do anything");
+    ask_codex_to_touch(&deck, &sentinel);
     let q = pending(&deck, &id, QuestionKind::Permission);
     assert_eq!(
         q.questions[0]
@@ -316,6 +331,29 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
     press_option(&deck, "Large");
     finished(&deck, &id);
     visible(&deck, "Green|Large");
+}
+
+/// Scenario: Codex on a cheap model asks to run a command outside its
+/// read-only sandbox, and the person denies it by typing the number Codex draws
+/// beside No. With no further prompt, the question leaves the card and the
+/// card reads Idle, because Codex reports the interrupted turn; the denied
+/// command never creates its sentinel file (issue #2927).
+#[spec("question/live/010")]
+#[test]
+fn question_live_010_codex_keyboard_deny_clears_the_question() {
+    skip_unless!(cheap_codex_model());
+    skip_unless!(common::check_codex_available());
+    let target = common::harness_tempdir().unwrap();
+    let sentinel = target.path().join("question_codex_deny_5b1e40a7.txt");
+    let deck = codex();
+    let id = agent_id(&deck);
+    visible(&deck, "Ask Codex to do anything");
+    ask_codex_to_touch(&deck, &sentinel);
+    pending(&deck, &id, QuestionKind::Permission);
+    press_option(&deck, "No, and tell Codex what to do differently");
+    cleared(&deck, &id);
+    finished(&deck, &id);
+    assert!(!sentinel.exists(), "keyboard-denied command ran");
 }
 
 /// Scenario: OpenCode on a cheap model asks permission for Bash and then asks a form
