@@ -1179,6 +1179,38 @@ pub fn mark_event(event: &mut AgentEvent, ids: &DeckPromptIds, fetched: &[String
         .insert(DECK_MESSAGE_IDS_METADATA_KEY.to_string(), all.join(","));
 }
 
+/// Issue #2893: the deck message ids of the deck's own hand-over of a message,
+/// as the OpenCode plugin submits one: a framing the deck writes
+/// ([`crate::inbox_hub::AGENT_FRAMING`], or [`crate::inbox_hub::SESSION_FRAMING`])
+/// followed by a message's block, the shape the plugin's `isDeckHandOver`
+/// reads. `None` for any other prompt, so one that only quotes a block's
+/// opener is not a hand-over.
+///
+/// Only the framed segment, from the first framing followed by a block to the
+/// end, is read: the plugin puts the verbatim messages it joins with framed
+/// ones ahead of the framing, and an opener such text quotes must not choose
+/// the label's subject.
+pub fn framed_hand_over_ids(prompt: &str) -> Option<DeckPromptIds> {
+    const BLOCK: &str = "\n\n[dot-agent-deck message m-";
+    if !prompt.contains(BLOCK) {
+        return None;
+    }
+    let start = [
+        crate::inbox_hub::AGENT_FRAMING,
+        crate::inbox_hub::SESSION_FRAMING,
+    ]
+    .iter()
+    .filter_map(|framing| {
+        prompt
+            .match_indices(framing)
+            .map(|(at, _)| at + framing.len())
+            .find(|end| prompt[*end..].starts_with(BLOCK))
+    })
+    .min()?;
+    let ids = scan(&prompt[start..]);
+    (!ids.is_empty()).then_some(ids)
+}
+
 /// Whether `event`'s prompt is a deck message's label rather than the user's
 /// ([`DECK_MESSAGE_METADATA_KEY`]).
 pub fn is_deck_message(event: &AgentEvent) -> bool {
