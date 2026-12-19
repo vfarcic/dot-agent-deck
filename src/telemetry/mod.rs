@@ -1343,6 +1343,7 @@ mod tests {
         for host in [AgentHost::Remote, AgentHost::Daemon] {
             let mut opts = crate::agent_pty::SpawnOptions {
                 command: Some("claude"),
+                env: crate::test_isolation::pin_unreachable_endpoints(Vec::new()),
                 ..Default::default()
             };
             let run = prepare_spawn(
