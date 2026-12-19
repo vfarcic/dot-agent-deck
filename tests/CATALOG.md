@@ -10018,6 +10018,100 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** external URLs or image links.
 - **Platform coverage:** mac+linux.
 
+#### cli/whats-new
+
+##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, with removals apart (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with the `e2e`-only `DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION` and `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` (the fixture `tests/fixtures/whats-new-entries.toml`) and a per-test `DOT_AGENT_DECK_WHATS_NEW_STATE`.
+- **Agent:** none.
+- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with its new and changed items before a `Removed` section, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0.
+- **Does not assert:** the range a state with no `previous` gives, a build that does not know its version.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/002 — `--since <version>` and `--all` select the range given (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** `--since v1.5.0` (a leading `v` accepted) heads the output "since v1.5.0" and lists only 2.0.0; `--all` lists 2.0.0, 1.5.0 and 1.0.0 in that order and never a release newer than the running version.
+- **Does not assert:** the exact lines of either range (`cli/whats-new/001` pins the format).
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/003 — Listing does not mark anything seen (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** the state file's bytes are unchanged after a run, and a run with no state file creates none.
+- **Does not assert:** the TUI's or the desktop app's dismissal (`whats-new/hint/001`).
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/004 — An empty range says so on one line; an invalid `--since` and `--since` with `--all` fail (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** `--since 2.0.0` as 2.0.0 prints exactly `Nothing new since v2.0.0.` and exits 0; `--since not-a-version` exits 2 with the value in stderr; `--since 1.0.0 --all` exits non-zero.
+- **Does not assert:** the error messages' wording beyond the invalid value.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/005 — `--json` prints the range machine-readably (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
+- **Agent:** none.
+- **Asserts:** one JSON document with `running`, `since` (the start version) and `releases` newest first, each entry in file order with `kind`, `text`, `page` and `instead` (`null` when absent).
+- **Does not assert:** key order or whitespace, `since` for `--all`.
+- **Platform coverage:** mac+linux.
+
+##### cli/whats-new/006 — The entries built into the binary are listed (PRD #2905).
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with no entries override.
+- **Agent:** none.
+- **Asserts:** as 99.0.0, `--since 0.52.4` lists the first embedded entry, the removal from the desktop app, with `dot-agent-deck docs desktop/settings`.
+- **Does not assert:** the exact embedded text, which the release step and later entries change.
+- **Platform coverage:** mac+linux.
+
+### What's new in the TUI (PRD #2905)
+
+#### whats-new/list
+
+##### whats-new/list/001 — The What's new list groups releases newest first, sets removals apart and offers to ask your agent about the selected item.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
+- **Agent:** none.
+- **Asserts:** 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, a removal's row carrying `Instead: <replacement>`; the selected item's row marked `>` and no other; the list says `a ask your agent`; selecting the third item marks the first removal.
+- **Does not assert:** scrolling a list taller than the screen, colours.
+- **Platform coverage:** mac+linux+windows.
+
+#### whats-new/hint
+
+##### whats-new/hint/001 — After an upgrade the footer's hint opens the list, and closing it keeps the list dismissed in the next launch.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`): the real binary as 2.0.0 with the fixture entries and a per-test state recording 1.0.0, read back through `whats_new::WhatsNewState`.
+- **Agent:** none.
+- **Asserts:** the footer shows `What's new in DOT Deck v2.0.0 since v1.0.0.` with `[What's new W]` and `[Dismiss x]`; `W` opens the list with 2.0.0's items, its `Removed` section and 1.5.0's item; Escape closes it and takes the hint down; the state then has `seen_through` and `last_run` 2.0.0 and `previous` 1.0.0; a second launch on that state shows no hint.
+- **Does not assert:** the desktop app's dialog on the same state (the desktop tests), the list's layout (`whats-new/list/001`).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/002 — Dismissing the hint keeps the list reachable from Help.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`).
+- **Agent:** none.
+- **Asserts:** `x` on the hint takes it down without opening the list and records `seen_through` 2.0.0; Help (`?`) lists What's new under `W`; `W` from Help opens the list with 2.0.0's items; closing it leaves `seen_through` at 2.0.0.
+- **Does not assert:** which range a reopened list starts from beyond showing 2.0.0's items.
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/003 — A first install shows no hint and records the running version.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with no state file, star reminder file or saved session.
+- **Agent:** none.
+- **Asserts:** the dashboard shows no What's new hint; the state records `last_run` and `seen_through` 2.0.0. Because the star reminder file starts absent, a TUI that counted its star launch before recording What's new would read as an upgrade and fail here.
+- **Does not assert:** an upgrade from a version before What's new (no record, signs of an earlier run).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/hint/004 — The hint and the footer's upgrade badge show together, and each key still works.
+- **Layer:** L2 PTY (`tests/e2e_self_upgrade.rs`, against its fake release server).
+- **Agent:** none.
+- **Asserts:** the hint, its `[What's new W]` button and the `update available` badge with `u to upgrade` are on screen at once; `u` opens the upgrade dialog; after Escape both are still shown; `W` opens the list.
+- **Does not assert:** a footer too narrow for both.
+- **Platform coverage:** mac+linux.
+
+#### whats-new/ask
+
+##### whats-new/ask/001 — Asking your agent about an item starts a seeded agent in the home folder with the deck's default command.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
+- **Agent:** none (stand-in).
+- **Asserts:** `a` on the list's first item starts a pane whose folder is HOME and whose command is the configured `default_command`; the pane's first inbox message names the item and `dot-agent-deck docs session-management`.
+- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording.
+- **Platform coverage:** mac+linux.
+
 ### Shared remote registry (issue #1350)
 
 #### remote/registry
@@ -11800,7 +11894,7 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 ##### mouse/help/001 — The `?` help overlay documents the canonical post-button-bar shortcut set.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** the overlay documents the global commands the button bar advertises (Ctrl+N / Ctrl+W, `?`, Ctrl+C) and no layout toggle, plus the key dashboard / navigation actions, matched case-insensitively; its Mouse column has a `Drag` row reading `Select & copy` and a `Mouse click` row reading `Focus pane` (PRD #385 M7); the copy-mode row shows `v` by default and `x` once `[dashboard] copy_mode = "x"` is bound.
+- **Asserts:** the overlay documents the global commands the button bar advertises (Ctrl+N / Ctrl+W, `?`, Ctrl+C) and no layout toggle, plus the key dashboard / navigation actions, matched case-insensitively; its Mouse column has a `Drag` row reading `Select & copy` and a `Mouse click` row reading `Focus pane` (PRD #385 M7); the copy-mode row shows `v` by default and `x` once `[dashboard] copy_mode = "x"` is bound; it lists What's new (PRD #2905).
 - **Does not assert:** exact overlay layout / wording.
 - **Platform coverage:** mac+linux+windows.
 
