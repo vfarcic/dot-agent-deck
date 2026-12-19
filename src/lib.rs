@@ -328,6 +328,9 @@ pub mod version;
 pub mod vt_grid;
 pub mod vt_work;
 pub mod watch;
+// PRD #2905: What's new after an upgrade — the embedded entries, the range a
+// client shows and the seen-state the TUI and the desktop app share.
+pub mod whats_new;
 // PRD #385: the deck's ratatui backend, drawing a two-column glyph so its
 // second column is right whichever width the host terminal gives it.
 pub mod wide_glyph_backend;
