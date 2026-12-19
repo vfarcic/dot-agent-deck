@@ -167,6 +167,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "dashboard-hero",
+        description: "The landing page's hero (issue #2924): the desktop Dashboard across three daemons at 1241×1022, this machine's standalone agents above a remote daemon's standalone agents and two on-demand orchestrations listed under their orchestrators with their worker instances (coder-1, coder-2, reviewer-1, …).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "deck-order-menu",
         description: "The desktop Dashboard across two daemons with the second one's ⋯ menu open: Move up, and Move down disabled because it is last, beside the drag handle left of each daemon's name (issue #2801).",
         clients: &[Client::Desktop],

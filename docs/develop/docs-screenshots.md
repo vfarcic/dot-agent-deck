@@ -48,6 +48,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `dashboard-empty` | TUI, desktop | First-run empty state. |
 | `pull-request-badge` | TUI, desktop | One implementation agent with open PR #1234, its CI passing, awaiting review. |
 | `dashboard-fleet` | desktop | Agent dashboard with six agents across two connected daemons. |
+| `dashboard-hero` | desktop | Candidate for the landing page's hero (issue #2924): the Dashboard across three daemons at the hero's 2482×2044 pixels (a 1241×1022 window), from `/?fixture=1&state=docs-hero` (`docsHeroFleet` in `desktop/src/data/fixture.ts`). Local daemon runs two standalone agents; `dev@build-box` runs three standalone dispatched units and two on-demand orchestrations, each under its orchestrator with the worker instances the deck started (coder-1, coder-2, reviewer-1, …); `ci@runner-7`, below the fold, runs a third. Every host is healthy, so no Host warning shows. Desktop-only: the TUI attaches to one daemon at a time. |
 | `new-agent` | TUI, desktop | New Agent form with a project directory chosen. |
 | `orchestration` | TUI, desktop | Activated `demo-loop` with planner and builder roles. |
 | `on-demand-entry` | TUI | PRD #929: the New Agent form on the `on-demand-workers` fixture, its Mode moved to `Orch: on-demand` and its Name typed as `checkout-review`, not yet opened. The sandbox directory in Dir is shown as `/home/dev/storefront`, at the same cell width. |
