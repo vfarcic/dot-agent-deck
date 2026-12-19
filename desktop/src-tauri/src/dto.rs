@@ -3719,6 +3719,28 @@ impl DeckScope {
         })
     }
 
+    /// PRD #2905: this computer's own deck, for an operation that always acts
+    /// on it whatever deck is selected (What's new's Ask your agent). Matched
+    /// against the observed set like [`Self::resolve`], so it is refused when
+    /// the app is not connected to the local deck — a selection of one remote
+    /// deck observes that deck alone.
+    pub(crate) fn local() -> Result<Self, String> {
+        let applied = applied_selection();
+        let endpoint = applied
+            .observed
+            .into_iter()
+            .find(|endpoint| matches!(endpoint, Endpoint::Local(_)))
+            .ok_or_else(|| {
+                "This app is not connected to the daemon on this machine, so no agent was started. \
+                 Choose This machine or All daemons in Settings → Daemons and try again."
+                    .to_string()
+            })?;
+        Ok(Self {
+            endpoint,
+            observed_generation: applied.observed_generation,
+        })
+    }
+
     /// The deck this operation acts on. Every step after the capture reads this
     /// rather than the applied selection.
     pub(crate) fn endpoint(&self) -> &Endpoint {

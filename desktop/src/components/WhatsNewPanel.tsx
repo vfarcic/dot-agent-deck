@@ -1,0 +1,27 @@
+/**
+ * PRD #2905 — the What's new section: **Show what's new** reopens the list of
+ * what changed since the version run before this one, even after it was
+ * dismissed. Reopening records nothing; the list shows again at startup only
+ * after the next upgrade. It stores nothing in the settings document, which is
+ * why it implements `SettingsPanelProps` and reads none of it.
+ */
+import { useContext } from "react";
+import { Sparkles } from "lucide-react";
+import type { SettingsPanelProps } from "../lib/settingsContract";
+import { WhatsNewContext } from "../lib/whatsNew";
+
+export function WhatsNewPanel(_props: SettingsPanelProps) {
+  const { show } = useContext(WhatsNewContext);
+  return (
+    <div className="settings-body">
+      <div className="settings-row">
+        <span className="settings-row-label" id="whats-new-show-label">What changed in this version</span>
+        <button type="button" aria-describedby="whats-new-show-label" className="button secondary" disabled={!show} onClick={() => show?.()}>
+          <Sparkles size={13} aria-hidden="true" />
+          Show what's new
+        </button>
+      </div>
+      <p className="settings-hint">The list shows by itself once after each upgrade. Each item can start an agent that explains it.</p>
+    </div>
+  );
+}

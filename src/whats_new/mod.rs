@@ -15,6 +15,7 @@
 //! know its version ([`running_version`] is `None`) neither shows nor records
 //! anything. `dot-agent-deck whats-new` only reads the record.
 
+mod ask;
 pub mod entries;
 
 use std::cmp::Ordering;
@@ -23,6 +24,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+pub use ask::{ask_command, ask_seed};
 pub use entries::{
     ENTRIES_PATH, EntriesError, EntriesFile, Entry, EntryKind, Release, ReleaseVersion, UNRELEASED,
 };

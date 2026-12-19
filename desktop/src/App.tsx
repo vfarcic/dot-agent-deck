@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CircleArrowUp as FlaskConical,
   ShieldCheck,
+  Sparkles,
   Star as StarIcon,
   X,
   } from "lucide-react";
@@ -51,11 +52,13 @@ import { applyAppearance } from "./lib/appearance";
 import { CleanupWarning } from "./components/CleanupWarning";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
+import { WhatsNewDialog, WhatsNewGate } from "./components/WhatsNewDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
+import { useWhatsNew, WhatsNewContext } from "./lib/whatsNew";
 import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
@@ -611,7 +614,18 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * where to go to star) is shown in the toast of the screen that is up.
    */
   const [starNotice, setStarNotice] = useState<string>();
-  const star = useStarPrompt(runtime, setStarNotice);
+  /**
+   * PRD #2905 — What's new: the list of what changed since the version last
+   * seen, at startup after an upgrade, and from Settings → What's new. Its
+   * launch is asked before the star reminder's, which waits for it (a star
+   * launch counted first makes a first install read as an upgrade). The
+   * launch's problem, and why a dismissal or an Ask your agent failed, go in a
+   * toast slot of their own.
+   */
+  const [whatsNewToast, setWhatsNewToast] = useState<string>();
+  const whatsNew = useWhatsNew(runtime, setWhatsNewToast);
+  const dismissWhatsNewToast = useCallback(() => setWhatsNewToast(undefined), []);
+  const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
   const dismissStarNotice = useCallback(() => setStarNotice(undefined), []);
   /**
    * PRD #211 — the Antigravity experimental notice, shown after a New agent
@@ -1011,7 +1025,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           mounted together, so there is at most one toast. The cleanup
           warnings ride with it but outlive it (issue #1234).
         */}
-        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
+        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
       </>
   );
   /*
@@ -1029,8 +1043,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
      one by one (`StarPromptGate`); and while the connection banner is up,
      which its backdrop would cover. */
   const connectionBanner = runtime.snapshot.connection.status !== "connected" || Boolean(runtime.snapshot.connection.buildStampMismatchOnly) || Boolean(runtime.snapshot.connection.selectionFallback);
+  /* PRD #2905: Settings → What's new closes Settings and opens the list over the app. */
+  const reopenWhatsNew = whatsNew.reopen;
+  const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   const starReady = !connectionBanner && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !overlaysOpen.settings && !prBrowser;
   return (
+    <WhatsNewContext.Provider value={whatsNewContext}>
     <OpenPullRequest.Provider value={openPullRequest}>
     <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
     <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
@@ -1042,7 +1060,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
-        <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due} onChoose={star.choose} />
+        {/* PRD #2905: the startup dialogs in order — the Antigravity notice, then What's new, then the star reminder. What's new waits while the notice is due; the star reminder waits while What's new is due, and both wait behind whichever is on screen (the overlay stack). */}
+        <WhatsNewGate notes={whatsNew.due} ready={starReady && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} />
+        {/* Settings → What's new: asked for, so shown at once. */}
+        {whatsNew.open && <WhatsNewDialog notes={whatsNew.open} onDismiss={whatsNew.dismiss} onAsk={whatsNew.ask} />}
+        <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && whatsNew.due === null} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
         <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} onNotice={setTrustNotice} />
@@ -1067,6 +1089,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     </OpenFleetReference.Provider>
     </OpenCardReference.Provider>
     </OpenPullRequest.Provider>
+    </WhatsNewContext.Provider>
   );
 }
 
@@ -1282,7 +1305,7 @@ interface RestartNoticeEntry { key: string; text: string; dismiss: () => void }
 /** PRD #1790 stage 2 — the restart notices' interrupted work line: its words, and what its Show opens. */
 interface RestartInterrupted { text: string; context: Pick<AppControls, "showInterruptedWork"> }
 
-function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
+function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
   /* The newest entries are at the bottom, so an overflowing stack is kept
      scrolled there whenever something is added or the message changes. */
   const stack = useRef<HTMLDivElement>(null);
@@ -1291,12 +1314,12 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
   const restartText = restart?.map((notice) => notice.text).join("\n");
   useEffect(() => {
     if (stack.current) stack.current.scrollTop = stack.current.scrollHeight;
-  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, trust]);
+  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, trust]);
   /* Issue #2555: the stack is a modal peer, reachable over the agent's pane.
      Show navigates to the dashboard and opens a dialog there, which is the way
      out of a pane but not of a dialog drawn above one, so it waits for those. */
   const showReachable = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !trust) return null;
+  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !trust) return null;
   return (
     <div className="toast-stack" ref={stack} {...NOTICE_PEER_PROPS}>
       {worktrees?.map((kept) => (
@@ -1349,6 +1372,14 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
           <FlaskConical size={15} />
           <div className="toast-body"><span>{antigravity}</span></div>
           <button aria-label="Dismiss Antigravity message" onClick={onDismissAntigravity}><X size={14} /></button>
+        </div>
+      )}
+      {/* PRD #2905: What's new's problems, in a slot of their own so an action's sentence never replaces them. */}
+      {whatsNew && (
+        <div className="toast" data-testid="whats-new-toast" role="status">
+          <Sparkles size={15} />
+          <div className="toast-body"><span>{displayText(whatsNew, DISPLAY_LIMITS.message)}</span></div>
+          <button aria-label="Dismiss What's new message" onClick={onDismissWhatsNew}><X size={14} /></button>
         </div>
       )}
       {/* Issue #2330: what an in-deck approval request's review did, in a slot of its own so an action's sentence never replaces it unseen. */}

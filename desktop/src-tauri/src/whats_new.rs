@@ -1,20 +1,285 @@
 //! PRD #2905: the desktop app's What's new dialog.
 //!
-//! RED tests only (tester, 2026-12-19): the coder implements this module to
-//! them. The interface they pin, beside the Tauri commands that wrap it:
+//! After an upgrade, the app shows what changed since the version last seen:
+//! the crate's entries ([`dot_agent_deck::whats_new`]), selected against the
+//! one seen-state file the TUI reads too, so a list dismissed in either client
+//! stays dismissed in both until the next upgrade. The webview never reads
+//! the file; it asks at startup ([`desktop_whats_new_launch`]), reports the
+//! dismissal ([`desktop_whats_new_dismiss`]), reopens the list from Settings
+//! ([`desktop_whats_new_notes`], which records nothing) and asks for an agent
+//! about one item ([`desktop_whats_new_ask`]).
 //!
-//! - `launch_at(state, running, entries, earlier_version_ran)` records this
-//!   launch in the shared seen-state at `state` and answers the webview's
+//! The testable halves take the state file, the running version and the
+//! entries as arguments:
+//!
+//! - [`launch_at`] records this launch and answers the webview's
 //!   `{"due": notes | null, "problem": string | null}`;
-//! - `notes_at(state, running, entries)` reads the list Settings reopens (the
-//!   CLI's default range), recording nothing;
-//! - `dismiss_at(state, running)` marks the list seen, in the file the TUI
-//!   reads;
-//! - `ask_seed(entry)` is the prompt "Ask your agent" seeds the new agent with.
+//! - [`notes_at`] reads the list Settings reopens (the CLI's default range);
+//! - [`dismiss_at`] marks the list seen;
+//! - [`ask_seed`] is the crate's prompt for Ask your agent, the TUI's too.
 //!
 //! The notes are the shape `dot-agent-deck whats-new --json` prints:
 //! `{"running", "since", "releases": [{"version", "entries": [{"kind",
 //! "text", "page", "instead"}]}]}`, releases newest first.
+//!
+//! **The launch comes before the star reminder's.** A first install with no
+//! What's new record reads the star reminder's launch count as a sign that an
+//! earlier version ran, so the webview asks here first and counts the star
+//! launch only once this has answered.
+
+use std::path::Path;
+
+use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
+use dot_agent_deck::daemon_client::{GatedQuery, StartAgentOptions};
+use dot_agent_deck::event::AgentType;
+pub use dot_agent_deck::whats_new::ask_seed;
+use dot_agent_deck::whats_new::{
+    self as crate_whats_new, EntriesFile, Entry, ReleaseNotes, Since, WhatsNewState,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State, Webview};
+
+use crate::terminal::DesktopState;
+
+/// One item, as the webview shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhatsNewEntryDto {
+    /// `new`, `changed` or `removed`.
+    pub kind: String,
+    pub text: String,
+    /// The docs page that covers it, a `dot-agent-deck docs` topic.
+    pub page: String,
+    /// For a removal, what to use instead, when there is something.
+    pub instead: Option<String>,
+}
+
+impl From<&Entry> for WhatsNewEntryDto {
+    fn from(entry: &Entry) -> Self {
+        Self {
+            kind: entry.kind.as_str().to_string(),
+            text: entry.text.clone(),
+            page: entry.page.clone(),
+            instead: entry.instead.clone(),
+        }
+    }
+}
+
+/// One release's items, in file order.
+#[derive(Debug, Clone, Serialize)]
+pub struct WhatsNewReleaseDto {
+    /// Bare SemVer, `0.53.0`; the dialog adds the `v`.
+    pub version: String,
+    pub entries: Vec<WhatsNewEntryDto>,
+}
+
+/// A list: the CLI's `--json` shape.
+#[derive(Debug, Clone, Serialize)]
+pub struct WhatsNewNotesDto {
+    pub running: String,
+    /// The version the list starts after, or `null` when it covers the
+    /// running version only (or every release).
+    pub since: Option<String>,
+    /// Newest first.
+    pub releases: Vec<WhatsNewReleaseDto>,
+}
+
+/// What the launch found: the list to show, if any, and why the record could
+/// not be read or saved, if it could not.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct WhatsNewLaunchDto {
+    pub due: Option<WhatsNewNotesDto>,
+    pub problem: Option<String>,
+}
+
+fn notes_dto(running: &semver::Version, since: &Since, notes: &[ReleaseNotes]) -> WhatsNewNotesDto {
+    WhatsNewNotesDto {
+        running: running.to_string(),
+        since: match since {
+            Since::After(version) => Some(version.to_string()),
+            Since::RunningOnly | Since::Beginning => None,
+        },
+        releases: notes
+            .iter()
+            .map(|release| WhatsNewReleaseDto {
+                version: release.version.to_string(),
+                entries: release.entries.iter().map(WhatsNewEntryDto::from).collect(),
+            })
+            .collect(),
+    }
+}
+
+/// Record a launch of `running` in the state file at `state` and answer the
+/// list due now, if any. `earlier_version_ran` is the crate's sign that a
+/// version before What's new ran on this machine, read only when the file has
+/// no record. A save that failed is the answer's `problem`; the launch still
+/// answers from what it read.
+pub fn launch_at(
+    state: &Path,
+    running: &semver::Version,
+    entries: &EntriesFile,
+    earlier_version_ran: bool,
+) -> WhatsNewLaunchDto {
+    let mut record = WhatsNewState::load_from(state);
+    let problem = record.record_launch(running, earlier_version_ran).err();
+    let due = record
+        .due(running, entries)
+        .map(|due| notes_dto(running, &due.since, &due.notes));
+    WhatsNewLaunchDto { due, problem }
+}
+
+/// The list Settings reopens: the CLI's default range, after the version run
+/// before this one (or this version's own entries). Reads the state file and
+/// writes nothing, so reopening the list never counts as seeing it.
+pub fn notes_at(
+    state: &Path,
+    running: &semver::Version,
+    entries: &EntriesFile,
+) -> WhatsNewNotesDto {
+    let since = WhatsNewState::load_from(state).default_since();
+    notes_dto(
+        running,
+        &since,
+        &crate_whats_new::select(entries, &since, running),
+    )
+}
+
+/// Dismiss the list in the state file at `state`: it stays dismissed in both
+/// clients until the next upgrade. The error says why it could not be saved.
+pub fn dismiss_at(state: &Path, running: &semver::Version) -> Result<(), String> {
+    WhatsNewState::load_from(state).dismiss(running)
+}
+
+/// This app's launch, as the crate's `whats_new::launch` makes it: record it
+/// in the shared state file (with the signs that an earlier version ran, when
+/// there is no record yet) and answer the list due now. Nothing is recorded or
+/// due for a build that does not know its version. Entries that cannot be
+/// read leave nothing due and are the problem to say, after a failed save.
+fn launch_now() -> WhatsNewLaunchDto {
+    let Some(running) = crate_whats_new::running_version() else {
+        return WhatsNewLaunchDto::default();
+    };
+    let path = crate_whats_new::state_path();
+    let earlier =
+        !WhatsNewState::load_from(&path).has_record() && crate_whats_new::earlier_version_ran();
+    match crate_whats_new::entries() {
+        Ok(entries) => launch_at(&path, &running, &entries, earlier),
+        Err(unreadable) => {
+            let mut launch = launch_at(&path, &running, &EntriesFile::default(), earlier);
+            launch.problem.get_or_insert(unreadable);
+            launch
+        }
+    }
+}
+
+/// Whether a What's new list is due at this launch of the app. Call it before
+/// the star reminder's launch (see the module docs).
+#[tauri::command]
+pub async fn desktop_whats_new_launch(webview: Webview) -> Result<WhatsNewLaunchDto, String> {
+    crate::ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(launch_now)
+        .await
+        .map_err(|error| format!("Could not read the What's new state: {error}"))
+}
+
+/// The list Settings → What's new reopens, or `null` for a build that does not
+/// know its version. Records nothing.
+#[tauri::command]
+pub async fn desktop_whats_new_notes(webview: Webview) -> Result<Option<WhatsNewNotesDto>, String> {
+    crate::ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(|| {
+        let Some(running) = crate_whats_new::running_version() else {
+            return Ok(None);
+        };
+        let entries = crate_whats_new::entries()?;
+        Ok(Some(notes_at(
+            &crate_whats_new::state_path(),
+            &running,
+            &entries,
+        )))
+    })
+    .await
+    .map_err(|error| format!("Could not read the What's new list: {error}"))?
+}
+
+/// The user dismissed the list. The error says why it could not be saved.
+#[tauri::command]
+pub async fn desktop_whats_new_dismiss(webview: Webview) -> Result<(), String> {
+    crate::ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(|| match crate_whats_new::running_version() {
+        Some(running) => dismiss_at(&crate_whats_new::state_path(), &running),
+        None => Ok(()),
+    })
+    .await
+    .map_err(|error| format!("Could not save the What's new dismissal: {error}"))?
+}
+
+/// The entry the webview asked about, if it is one of this build's own: the
+/// seed is built from the build's entry, never from what the webview sent.
+fn known_entry(entries: &EntriesFile, asked: &WhatsNewEntryDto) -> Option<Entry> {
+    entries
+        .releases
+        .iter()
+        .flat_map(|release| &release.entries)
+        .find(|entry| WhatsNewEntryDto::from(*entry) == *asked)
+        .cloned()
+}
+
+/// What Ask your agent answers for an item that is not in this build's list.
+const UNKNOWN_ENTRY: &str =
+    "That item is not in this version's What's new list, so no agent was started.";
+
+/// Ask your agent: start the local deck's default agent in the user's home
+/// folder, seeded to explain `entry` from its docs page ([`ask_seed`]). The
+/// agent shows on the dashboard like any other. The error says why none was
+/// started.
+#[tauri::command]
+pub async fn desktop_whats_new_ask(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    webview: Webview,
+    entry: WhatsNewEntryDto,
+) -> Result<(), String> {
+    crate::ensure_main_webview(&webview)?;
+    let entries = tokio::task::spawn_blocking(crate_whats_new::entries)
+        .await
+        .map_err(|error| format!("Could not read the What's new list: {error}"))??;
+    let entry = known_entry(&entries, &entry).ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
+    // ONE capture, before the first await on the deck (issue #1116).
+    let scope = crate::dto::DeckScope::local()?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    // The deck's configured default agent; a deck too old to say has none.
+    let configured = match daemon.client.new_agent_options().await {
+        Ok(GatedQuery::Answered(options)) => options.default_command,
+        Ok(GatedQuery::Unsupported) | Err(_) => None,
+    };
+    let command = crate_whats_new::ask_command(configured.as_deref());
+    let options = StartAgentOptions {
+        agent_type: AgentType::from_command(Some(&command)),
+        command: Some(command),
+        cwd: Some(
+            dot_agent_deck::platform::paths::home_dir()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        rows: 24,
+        cols: 80,
+        env: vec![(
+            DOT_AGENT_DECK_PANE_ID.into(),
+            crate::dto::mint_desktop_pane_id(),
+        )],
+        seed: Some(ask_seed(&entry)),
+        ..Default::default()
+    };
+    crate::bounded_plain_start(daemon.client.start_agent(options)).await?;
+    // As a New agent start does: show the new agent on its deck now rather
+    // than at the watcher's next emit.
+    if let Some(snapshot) = crate::target_deck_snapshot(&state.daemon, &scope).await {
+        crate::emit_snapshot(&app, &snapshot);
+    }
+    state.request_refetch(&scope.identity());
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

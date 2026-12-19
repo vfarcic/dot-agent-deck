@@ -657,6 +657,21 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "whats-new",
+        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: v0.53.0's new item under New and changed and a sample removal under Removed naming what to use instead, each with Ask your agent, and Dismiss (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-settings",
+        description: "Settings → What's new in the desktop app, with Show what's new, which reopens the list after it was dismissed (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-reopened",
+        description: "The desktop What's new dialog reopened from Settings → What's new with Show what's new, Settings closed behind it (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "agent-permission-prompt",
         description: "The one-time Let agents stop the deck? question an agent's daemon stop raised, in both clients: the pane and folder that asked, the warning, and Keep it to me (focused) beside Let agents stop the deck (PRD #1886).",
         clients: &[Client::Tui, Client::Desktop],
