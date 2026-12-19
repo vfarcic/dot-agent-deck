@@ -163,7 +163,7 @@ If it still cannot run, that surface is **UNVERIFIED**. Never green.
 
 Work through `.claude/skills/verify-pr/checklist.md` against the diff, skipping sections whose buckets `scan.sh` did not report. It covers scope and silent deletions, CLAUDE.md rule 4's test ladder, snapshot review, rule 12's contract question, rule 9's flag gating, rules 10/11 for docs, the exact-pin comments in `Cargo.toml`, code quality, and the security section.
 
-Classify every finding as **blocking**, **follow-up**, or **nit**, and cite `file_path:line`. A finding you cannot state as a concrete failure — inputs or state, and the wrong result — is speculation; drop it or verify it.
+Classify every finding as **blocking**, **excepted**, or **nit**, and cite `file_path:line`. A real finding is **blocking**, however small: you ask the author to fix it in this PR. It is **excepted** only when one of the three exceptions in [`pr-create`](../pr-create/SKILL.md#fix-what-you-found-in-this-pr) applies. Hold the issues the author filed from this work to the same exceptions, with [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check. A finding you cannot state as a concrete failure — inputs or state, and the wrong result — is speculation; drop it or verify it.
 
 ## Phase 4 — Diff-scaled manual validation
 
@@ -221,8 +221,7 @@ Write the report to `target/verify-pr/pr-<n>-report.md` **in the main checkout**
 
 Exactly one verdict, from this vocabulary:
 
-- **MERGE** — every executed gate green, nothing blocking, no unverified surface that matters.
-- **MERGE WITH FOLLOW-UP** — green, with real but non-blocking findings. Name the follow-up issues to file.
+- **MERGE** — every executed gate green, nothing blocking, no unverified surface that matters. Excepted findings do not change it; the report lists them.
 - **REQUEST CHANGES** — specific, fixable defects. List them in the order the contributor should tackle them.
 - **DO NOT MERGE** — wrong approach, unsafe, or against the repo's direction. Say what would have to change for that to become a **REQUEST CHANGES**.
 - **BLOCKED — CANNOT VERIFY** — the merge conflicts, the build fails for environmental reasons, or the PR's whole surface sits behind checks that could not run. Say exactly what is missing.
@@ -232,7 +231,7 @@ Template:
 ```markdown
 # PR #<n> — <title>
 
-**Verdict: <ONE OF THE FIVE>**
+**Verdict: <ONE OF THE FOUR>**
 
 <Two or three sentences: what the PR does, and what drove the verdict.>
 
@@ -257,8 +256,8 @@ UNVERIFIED. Nothing in CI covers it.>
 ## Blocking findings
 <file:line, what breaks, and the inputs/state that trigger it. "None" if none.>
 
-## Follow-up
-<real but non-blocking, each with a proposed issue title.>
+## Left out of this PR
+<each excepted finding: which exception applies, and its issue or a proposed title. "None" if none.>
 
 ## Nits
 <optional, no action needed.>

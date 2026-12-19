@@ -13,9 +13,23 @@ A merge is not done when GitHub says `MERGED`. It is done when `main`'s own CI f
 
 The calling skill decides *whether* to merge: its approval rounds, the stops it applies, its conflict handling. This skill is *how*: the checks right before the merge, the merge itself, and the watch after it. When no skill called this one, the decision is yours, and CLAUDE.md rule 8 still applies in full: never merge your own unapproved PR, and stop for a person when the reviewer's approval says to read the PR first (`needs-human-eye`, a sensitive path in `DENY_PATHS` of `.github/scripts/pr_review_common.py`). A caller running `/issue-queue`'s "Bug-fix units review, fix and merge their own PR" does not stop there: since the maintainer's decision of 2026-12-13 (issue #2793) it merges such an approval and names the sensitive files in its report, as that procedure's steps 2 and 5 say.
 
+## The issues filed from this work
+
+**Before a merge, and before anyone offers a PR to the maintainer for a merge go-ahead**, list the issues filed while the PR was being worked on:
+
+```bash
+.claude/skills/merge-pr/filed-issues.sh <n>
+```
+
+It prints `FILED=` for each issue created since the branch began that the PR names, or that names the PR or an issue it works on. On PR #2929 it lists #2926 and #2927. For each one, read the reason in the PR body and hold it against the three exceptions in [`pr-create`](../pr-create/SKILL.md#fix-what-you-found-in-this-pr). **An issue from this work without a valid exception sends the PR back to be finished**: do not merge it or offer it until the problem is fixed in it. `not-in-body` on an issue from this work means the reason is missing.
+
+- **Not sent back**: an issue that only mentions the same work, and the two kinds CLAUDE.md asks for, a quarantine's expiry issue (rule 6) and a `graduate-<feature>` issue (rule 9).
+- **`ERROR=` is not a pass.** Run it again; if it keeps failing, report that the check did not run.
+- **What it cannot see**: an issue that names neither the PR nor its issue and that the PR does not name, one in another repository, one filed before the branch began (a rebase moves that date forward), and a problem nobody filed. So also read the PR body and the author's report for work described as left for later, and hold it against the same exceptions.
+
 ## 1. Right before the merge
 
-Read the PR at its current head, not from memory:
+Run [the check above](#the-issues-filed-from-this-work) first. Then read the PR at its current head, not from memory:
 
 ```bash
 gh pr view <n> --json headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup
