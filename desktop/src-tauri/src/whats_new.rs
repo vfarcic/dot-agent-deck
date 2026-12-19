@@ -135,7 +135,7 @@ pub fn notes_at(
     running: &semver::Version,
     entries: &EntriesFile,
 ) -> WhatsNewNotesDto {
-    let since = WhatsNewState::load_from(state).default_since();
+    let since = WhatsNewState::load_from(state).default_since(running);
     notes_dto(
         running,
         &since,
@@ -232,8 +232,21 @@ pub(crate) const UNKNOWN_ENTRY: &str =
 pub(crate) struct AskedAgent {
     /// The id this machine's daemon minted for it.
     pub(crate) agent_id: String,
+    /// The command it runs: the deck's default agent.
+    pub(crate) command: String,
     /// This machine's daemon, captured once before the start.
     pub(crate) scope: crate::dto::DeckScope,
+}
+
+/// What Ask your agent answers the webview: the started agent's id, and the
+/// command it runs, which the webview hands the Antigravity notice as a New
+/// agent start does, so an Antigravity default counts toward the notice in
+/// both clients (the TUI's start goes through `SpawnPane`, which counts it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatsNewAskedDto {
+    pub agent_id: String,
+    pub command: String,
 }
 
 /// [`desktop_whats_new_ask`] minus the webview and the emit: refuse an entry
@@ -258,7 +271,7 @@ pub(crate) async fn ask_on_local(
     let command = crate_whats_new::ask_command(configured.as_deref());
     let options = StartAgentOptions {
         agent_type: AgentType::from_command(Some(&command)),
-        command: Some(command),
+        command: Some(command.clone()),
         cwd: Some(home.to_string_lossy().into_owned()),
         rows: 24,
         cols: 80,
@@ -270,25 +283,32 @@ pub(crate) async fn ask_on_local(
         ..Default::default()
     };
     let agent_id = crate::bounded_plain_start(daemon.client.start_agent(options)).await?;
-    Ok(AskedAgent { agent_id, scope })
+    Ok(AskedAgent {
+        agent_id,
+        command,
+        scope,
+    })
 }
 
 /// Ask your agent: start the local deck's default agent in the user's home
 /// folder, seeded to explain `entry` from its docs page ([`ask_seed`]). The
 /// agent shows on the dashboard like any other. Answers the id this
-/// machine's daemon gave it; the error says why none was started.
+/// machine's daemon gave it and the command it runs; the error says why none
+/// was started, among them a home folder that cannot be determined
+/// ([`crate_whats_new::ask_dir`]), which starts nothing rather than an agent
+/// at the filesystem root.
 #[tauri::command]
 pub async fn desktop_whats_new_ask(
     app: AppHandle,
     state: State<'_, DesktopState>,
     webview: Webview,
     entry: WhatsNewEntryDto,
-) -> Result<String, String> {
+) -> Result<WhatsNewAskedDto, String> {
     crate::ensure_main_webview(&webview)?;
     let entries = tokio::task::spawn_blocking(crate_whats_new::entries)
         .await
         .map_err(|error| format!("Could not read the What's new list: {error}"))??;
-    let home = dot_agent_deck::platform::paths::home_dir();
+    let home = crate_whats_new::ask_dir().map_err(str::to_string)?;
     let asked = ask_on_local(&state, &entries, &entry, &home).await?;
     // As a New agent start does: show the new agent on its deck now rather
     // than at the watcher's next emit.
@@ -296,7 +316,10 @@ pub async fn desktop_whats_new_ask(
         crate::emit_snapshot(&app, &snapshot);
     }
     state.request_refetch(&asked.scope.identity());
-    Ok(asked.agent_id)
+    Ok(WhatsNewAskedDto {
+        agent_id: asked.agent_id,
+        command: asked.command,
+    })
 }
 
 /// [`known_entry`]: only the build's own entries are asked about.
