@@ -3418,6 +3418,13 @@ pub enum GitExcludeOutcome {
 /// read, so a `.git` that git refuses only for a malformed `HEAD` still counts
 /// here.
 ///
+/// **A `.git` is walked past only once it is confirmed invalid**: its lookup,
+/// or the lookup of a missing `HEAD`, `objects` or `refs`, answered "not
+/// found", or an entry is there with the wrong type. A lookup that fails any
+/// other way, such as access denied, ends the walk with no repository, so
+/// nothing is written into a repository above a `.git` this could not read
+/// (PRD #164, PR #2908 review).
+///
 /// This is the **non-Unix** arm, and it works by pathname: the walk is over
 /// the path's lexical ancestors. On Unix [`git_common_dir_at`] makes the same
 /// decisions relative to a held project descriptor (issue #1395 item 4).
@@ -3433,16 +3440,35 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
     };
     // Whether `git_dir` (with `common` as its common directory) has the
     // entries git looks for first: see the Unix arm's `is_git_directory_at`.
-    let is_git_directory = |git_dir: &std::path::Path, common: &std::path::Path| {
-        std::fs::symlink_metadata(git_dir.join("HEAD"))
-            .is_ok_and(|m| m.file_type().is_file() || m.file_type().is_symlink())
-            && common.join("objects").is_dir()
-            && common.join("refs").is_dir()
-    };
+    // `Ok(false)` only when that is confirmed; a lookup that failed with
+    // anything but "not found" is `Err`, and the walk stops on it.
+    let is_git_directory =
+        |git_dir: &std::path::Path, common: &std::path::Path| -> std::io::Result<bool> {
+            let head = match std::fs::symlink_metadata(git_dir.join("HEAD")) {
+                Ok(m) => m.file_type().is_file() || m.file_type().is_symlink(),
+                Err(e) if confirmed_missing(&e) => false,
+                Err(e) => return Err(e),
+            };
+            if !head {
+                return Ok(false);
+            }
+            let is_dir = |path: std::path::PathBuf| match std::fs::metadata(path) {
+                Ok(m) => Ok(m.is_dir()),
+                Err(e) if confirmed_missing(&e) => Ok(false),
+                Err(e) => Err(e),
+            };
+            Ok(is_dir(common.join("objects"))? && is_dir(common.join("refs"))?)
+        };
     for dir in project_dir.ancestors().take(MAX_DISCOVERY_DEPTH) {
         let dot_git = dir.join(".git");
-        let Ok(metadata) = std::fs::symlink_metadata(&dot_git) else {
-            continue;
+        let metadata = match std::fs::symlink_metadata(&dot_git) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Access denied, a sharing violation, …: a `.git` this could not
+            // look at is not one confirmed absent, so the walk ends here
+            // rather than climbing to a repository above it (PRD #164, PR
+            // #2908 review).
+            Err(_) => return None,
         };
         let file_type = metadata.file_type();
         if file_type.is_symlink() {
@@ -3477,10 +3503,15 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
                 }
                 absolute(common, &git_dir)
             }
-            Err(_) => git_dir.clone(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+            // A `commondir` that is there but cannot be read: guessing that
+            // the per-worktree directory is the common one would be a guess.
+            Err(_) => return None,
         };
-        if is_git_directory(&git_dir, &common) {
-            return Some(common);
+        match is_git_directory(&git_dir, &common) {
+            Ok(true) => return Some(common),
+            Ok(false) => {}
+            Err(_) => return None,
         }
         if !file_type.is_dir() {
             // Git refuses a `gitdir:` file naming something that is not a
@@ -3593,7 +3624,9 @@ enum DotGit {
     Repository(std::fs::File),
     /// A `.git` this refuses to follow or could not read: a symlink, a FIFO, a
     /// `gitdir:` file that names no usable repository, an unreadable
-    /// `commondir`. The walk ends with no repository.
+    /// `commondir`, or a `.git` (or its `HEAD`, `objects` or `refs`) whose
+    /// lookup failed with anything but "not found". The walk ends with no
+    /// repository.
     Refused,
 }
 
@@ -3601,8 +3634,13 @@ enum DotGit {
 #[cfg(unix)]
 fn dot_git_at(dir: &std::fs::File) -> DotGit {
     let dot_git = c".git";
-    let Ok(st) = fstatat_nofollow(dir, dot_git) else {
-        return DotGit::Absent;
+    let st = match fstatat_nofollow(dir, dot_git) {
+        Ok(st) => st,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DotGit::Absent,
+        // EACCES, EIO, …: a `.git` this could not look at is not one it has
+        // confirmed absent, so the walk ends here rather than climbing to a
+        // repository above it (PRD #164, PR #2908 review).
+        Err(_) => return DotGit::Refused,
     };
     let is_dir = file_type_bits(&st) == libc::S_IFDIR;
     let git_dir = match file_type_bits(&st) {
@@ -3640,9 +3678,14 @@ fn dot_git_at(dir: &std::fs::File) -> DotGit {
     let Some(common) = common_dir_of(&git_dir) else {
         return DotGit::Refused;
     };
-    if is_git_directory_at(&git_dir, &common) {
-        DotGit::Repository(common)
-    } else if is_dir {
+    match is_git_directory_at(&git_dir, &common) {
+        Ok(true) => return DotGit::Repository(common),
+        Ok(false) => {}
+        // An entry that could not be looked at leaves the `.git` unconfirmed
+        // either way: stop rather than walk past it.
+        Err(_) => return DotGit::Refused,
+    }
+    if is_dir {
         DotGit::NotARepository
     } else {
         // Git refuses a `gitdir:` file naming something that is not a
@@ -3693,19 +3736,51 @@ fn common_dir_of(git_dir: &std::fs::File) -> Option<std::fs::File> {
 /// (measured on codex-cli 0.178.0). Taken for a repository, it got an
 /// `info/exclude` written into it, which kept it there after the command
 /// ended.
+///
+/// **`Ok(false)` only when the `.git` is confirmed invalid**: an entry whose
+/// lookup answered "not found" ([`confirmed_missing`]) or that is there with
+/// the wrong type. Any other lookup error (EACCES, EIO, …) is `Err`, and the
+/// caller stops the walk rather than walking past a `.git` it could not
+/// inspect to a repository above it (PRD #164, PR #2908 review).
 #[cfg(unix)]
-fn is_git_directory_at(git_dir: &std::fs::File, common: &std::fs::File) -> bool {
-    let head = fstatat_nofollow(git_dir, c"HEAD")
-        .is_ok_and(|st| matches!(file_type_bits(&st), libc::S_IFREG | libc::S_IFLNK));
-    let is_dir = |name: &std::ffi::CStr| {
+fn is_git_directory_at(git_dir: &std::fs::File, common: &std::fs::File) -> std::io::Result<bool> {
+    let head = match fstatat_nofollow(git_dir, c"HEAD") {
+        Ok(st) => matches!(file_type_bits(&st), libc::S_IFREG | libc::S_IFLNK),
+        Err(e) if confirmed_missing(&e) => false,
+        Err(e) => return Err(e),
+    };
+    if !head {
+        return Ok(false);
+    }
+    let is_dir = |name: &std::ffi::CStr| -> std::io::Result<bool> {
         use std::os::fd::AsRawFd as _;
         let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `st` is written by a successful `fstatat` and read only then.
         let rc = unsafe { libc::fstatat(common.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), 0) };
+        if rc != 0 {
+            let e = std::io::Error::last_os_error();
+            return if confirmed_missing(&e) {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
         // SAFETY: `fstatat` returned 0, so it filled `st`.
-        rc == 0 && file_type_bits(&unsafe { st.assume_init() }) == libc::S_IFDIR
+        Ok(file_type_bits(&unsafe { st.assume_init() }) == libc::S_IFDIR)
     };
-    head && is_dir(c"objects") && is_dir(c"refs")
+    Ok(is_dir(c"objects")? && is_dir(c"refs")?)
+}
+
+/// Whether a lookup error confirms that the entry is not there: "not found",
+/// or "not a directory" for a path running through something that is not
+/// one. Either answers the question structurally; any other error (EACCES,
+/// EIO, …) leaves it unanswered, and git discovery stops on it rather than
+/// walking past a `.git` it could not inspect (PRD #164, PR #2908 review).
+fn confirmed_missing(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// Put `.dot-agent-deck/` in the clone-local `.git/info/exclude` (issue #329 §2).
