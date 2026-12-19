@@ -1611,7 +1611,8 @@ const FLEET_PAGE_VIEW = [
  */
 const FLEET_PAGE_FACTS = {
   "pr:412": FLEET_ITEMS_FACTS.pr,
-  "agent:2": { type: "agent", agent: "Desktop implementation", agent_id: "2", pane_id: "docs-pane-2", status: "working" },
+  // As the desktop's DTO sends an agent fact (`fleet_checked_ref` in desktop/src-tauri/src/dto.rs).
+  "agent:2": { kind: "agent", agent: "Desktop implementation", agentId: "2", paneId: "docs-pane-2", status: "working" },
 };
 
 /** PRD #2737 — what the dispatcher answered from Fleet, as the deck keeps it beside the message box. */

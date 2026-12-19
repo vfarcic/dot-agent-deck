@@ -518,20 +518,22 @@ function fleetPageOpenTitle(target: string): string {
  * (`data-fleet-stage` and its words), the other buttons of a decision while
  * one of its presses is unsettled or taken (`data-deck-held`), a badge the
  * deck filled (`data-deck-badge`), and for a moment a section a new page
- * changed (`data-fleet-changed`).
+ * changed (`data-fleet-changed`). The colours are the frame's `--deck-*`
+ * variables only, which {@link fleetPageTheme} always sets on the page's
+ * `<html>`, so they follow the app's light or dark theme (PRD #743).
  */
 const FLEET_PAGE_MARKS_CSS = [
-  "[data-deck=stage] { display: inline-block; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken, #eee); color: var(--deck-muted, #555); white-space: normal; }",
-  "[data-fleet-stage=sending] > [data-deck=stage], [data-fleet-stage=waiting] > [data-deck=stage] { background: var(--deck-attention-soft, #fff3d6); color: var(--deck-attention, #8a5a00); }",
-  "[data-fleet-stage=delivered] > [data-deck=stage] { background: var(--deck-ok-soft, #def5e5); color: var(--deck-ok, #1d6b3a); }",
-  "[data-fleet-stage=not-sent] > [data-deck=stage], [data-fleet-stage=not-confirmed] > [data-deck=stage] { background: var(--deck-danger-soft, #fde3e3); color: var(--deck-danger, #a32020); }",
+  "[data-deck=stage] { display: inline-block; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
+  "[data-fleet-stage=sending] > [data-deck=stage], [data-fleet-stage=waiting] > [data-deck=stage] { background: var(--deck-attention-soft); color: var(--deck-attention); }",
+  "[data-fleet-stage=delivered] > [data-deck=stage] { background: var(--deck-ok-soft); color: var(--deck-ok); }",
+  "[data-fleet-stage=not-sent] > [data-deck=stage], [data-fleet-stage=not-confirmed] > [data-deck=stage] { background: var(--deck-danger-soft); color: var(--deck-danger); }",
   "[data-deck-held] { opacity: .55; cursor: not-allowed; }",
-  "[data-deck-badge] { display: inline-block; padding: 0 .45em; border: 1px solid var(--deck-line, #ccc); border-radius: 999px; font: 600 .85em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken, #f3f3f3); color: var(--deck-text, #222); }",
-  "[data-deck-badge=ok] { border-color: var(--deck-ok, #1d6b3a); color: var(--deck-ok, #1d6b3a); }",
-  "[data-deck-badge=attention] { border-color: var(--deck-attention, #8a5a00); color: var(--deck-attention, #8a5a00); }",
-  "[data-deck-badge=danger] { border-color: var(--deck-danger, #a32020); color: var(--deck-danger, #a32020); }",
-  "[data-deck-badge=info] { border-color: var(--deck-accent, #0b6e6e); color: var(--deck-accent, #0b6e6e); }",
-  "[data-fleet-changed] { outline: 2px solid var(--deck-accent, #0b6e6e); outline-offset: 2px; border-radius: var(--deck-radius, 4px); }",
+  "[data-deck-badge] { display: inline-block; padding: 0 .45em; border: 1px solid var(--deck-line); border-radius: 999px; font: 600 .85em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-text); }",
+  "[data-deck-badge=ok] { border-color: var(--deck-ok); color: var(--deck-ok); }",
+  "[data-deck-badge=attention] { border-color: var(--deck-attention); color: var(--deck-attention); }",
+  "[data-deck-badge=danger] { border-color: var(--deck-danger); color: var(--deck-danger); }",
+  "[data-deck-badge=info] { border-color: var(--deck-accent); color: var(--deck-accent); }",
+  "[data-fleet-changed] { outline: 2px solid var(--deck-accent); outline-offset: 2px; border-radius: var(--deck-radius, 4px); }",
 ].join("\n");
 
 /**

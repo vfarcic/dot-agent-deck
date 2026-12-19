@@ -20800,8 +20800,8 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/050 — A page press is never sent twice while it is unsettled (issue #2876).
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; the overview's press control is a recording mock.
-- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing.
-- **Does not assert:** the daemon's own refusal of a duplicate request id, a press from another client, or the hold across leaving and reopening the overview.
+- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing; the hold on a waiting button survives leaving and reopening the overview.
+- **Does not assert:** the daemon's own refusal of a duplicate request id, or a press from another client.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/051 — Buttons of one `data-fleet-decision` group hold each other.
