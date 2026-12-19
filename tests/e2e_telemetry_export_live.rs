@@ -1102,6 +1102,18 @@ fn type_into_pane(socket: &std::path::Path, agent_id: &str, input: &str) {
 /// output, cache read, cache write).
 type CostState = (u64, Vec<(String, [u64; 4])>);
 
+/// End the Claude Code in agent `agent_id`'s pane with `/exit`: typed, then
+/// submitted once its command menu offers it, so the Enter is not taken while
+/// the command is still being typed.
+fn exit_claude(socket: &std::path::Path, agent_id: &str) {
+    type_into_pane(socket, agent_id, "/exit");
+    assert!(
+        common::wait_for_pane_text_on(socket, agent_id, "Exit the CLI", Duration::from_secs(15)),
+        "Claude Code never offered /exit"
+    );
+    type_into_pane(socket, agent_id, "\r");
+}
+
 /// Claude Code's own session totals in `transcript`, in order.
 fn cost_states(transcript: &std::path::Path) -> Vec<CostState> {
     std::fs::read_to_string(transcript)
@@ -1271,9 +1283,7 @@ fn telemetry_usage_011_real_claude_resume_counts_only_the_resumed_run() {
         .expect("post the first task");
     idle_after_proof(&first_pane, &events, "first");
     // Claude writes its total on a normal exit; killing its PTY discards it.
-    type_into_pane(&socket, &first.id, "/exit");
-    std::thread::sleep(Duration::from_secs(1));
-    type_into_pane(&socket, &first.id, "\r");
+    exit_claude(&socket, &first.id);
     let first_run = receiver.run(&first_pane);
     let transcript = find_transcript(deck.home_dir(), &session).expect("the session's transcript");
     let baseline = cost_states(&transcript)
@@ -1313,9 +1323,7 @@ fn telemetry_usage_011_real_claude_resume_counts_only_the_resumed_run() {
     common::post_message_on(&socket, &second_pane, &second.id, &directive("second"))
         .expect("post the second task");
     idle_after_proof(&second_pane, &events, "second");
-    type_into_pane(&socket, &second.id, "/exit");
-    std::thread::sleep(Duration::from_secs(1));
-    type_into_pane(&socket, &second.id, "\r");
+    exit_claude(&socket, &second.id);
     let second_run = receiver.run(&second_pane);
     let states = cost_states(&transcript);
     let last = states
@@ -1378,4 +1386,109 @@ fn telemetry_usage_011_real_claude_resume_counts_only_the_resumed_run() {
         int_attribute(&second_run, "gen_ai.usage.output_tokens").is_some_and(|n| n > 0),
         "the resumed run did work of its own"
     );
+}
+
+/// Scenario: A real interactive Claude Code on Haiku is asked to run `claude -p` on Haiku through its Bash tool, writing the nested agent's reply to a proof file, then exits. The deck must export the nested Claude Code as an agent.run of its own, a child of the pane's run in its trace, and the pane's run and the nested run must each carry provider-reported tokens of their own.
+#[spec("telemetry/usage/012")]
+#[test]
+fn telemetry_usage_012_real_claude_started_inside_claude_gets_its_own_run() {
+    skip_unless!(common::check_claude_available());
+    const MODEL: &str = "claude-haiku-4-5-20251001";
+    const PROOF: &str = "nested_1858_proof_7d1a.txt";
+    const ANSWER: &str = "NESTED_1858_OK_7d1a";
+    let receiver = Receiver::start();
+    let deck = TuiDeck::builder()
+        .with_pty_size(180, 50)
+        .with_imported_claude_credentials()
+        .with_claude_trust_workdir()
+        .with_env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint)
+        .with_env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+        .with_continue_session(
+            "usage-nesting",
+            format!("claude --model {MODEL} --allowedTools Bash Read Write"),
+        )
+        .launch_with_fixture("chain-smoke-claude");
+    deck.wait_for_string("Claude Code v");
+    deck.send_bytes(b"\x04");
+    deck.wait_for_string("Dir:");
+    let socket = deck.attach_socket_path().to_path_buf();
+    let agent = common::agent_records_on(&socket)
+        .into_iter()
+        .find(|agent| agent.display_name.as_deref() == Some("usage-nesting"))
+        .expect("interactive Haiku pane");
+    let pane = agent.pane_id_env.clone().unwrap();
+    // Claude Code refuses to start inside another unless CLAUDECODE is unset;
+    // `env` then starts it by name, as a shell tool would.
+    let directive = format!(
+        "Use Bash exactly once to run: env -u CLAUDECODE claude -p --model {MODEL} 'Reply with exactly {ANSWER} and nothing else.' > '{}/{PROOF}'. Do not modify any other file. Then reply NESTING_DONE and end your turn.",
+        deck.workdir().display(),
+    );
+    common::post_message_on(&socket, &pane, &agent.id, &directive).expect("post the nesting task");
+    let proof = deck.workdir().join(PROOF);
+    assert!(
+        common::wait_until(Duration::from_secs(150), || std::fs::read_to_string(&proof)
+            .is_ok_and(|s| s.contains(ANSWER))),
+        "the nested Claude Code must answer into the proof file:\n{}",
+        deck.snapshot_grid()
+    );
+    let events = deck.subscribe_events();
+    events.wait_for(
+        |event| {
+            event.pane_id.as_deref() == Some(pane.as_str())
+                && event.event_type == dot_agent_deck::event::EventType::Idle
+                && !event.metadata.contains_key("deck_nested_run")
+        },
+        Duration::from_secs(120),
+    );
+    exit_claude(&socket, &agent.id);
+    let runs_of_pane = || -> Vec<Value> {
+        receiver
+            .spans()
+            .into_iter()
+            .filter(|span| span["name"] == "agent.run" && attribute(span, "deck.pane.id") == pane)
+            .collect()
+    };
+    assert!(
+        common::wait_until(EXPORT_WAIT, || runs_of_pane().len() >= 2),
+        "the pane's run and the nested run: {:?}",
+        runs_of_pane()
+    );
+    let runs = runs_of_pane();
+    let parent = runs
+        .iter()
+        .find(|run| attribute(run, "deck.run.parent_id").is_empty())
+        .expect("the pane's own run");
+    let child = runs
+        .iter()
+        .find(|run| !attribute(run, "deck.run.parent_id").is_empty())
+        .expect("the nested run");
+    assert_eq!(runs.len(), 2, "one nested run: {runs:?}");
+    assert_eq!(
+        attribute(child, "deck.run.parent_id"),
+        attribute(parent, "deck.run.id")
+    );
+    assert_ne!(
+        attribute(child, "deck.run.id"),
+        attribute(parent, "deck.run.id")
+    );
+    assert_eq!(attribute(child, "deck.agent"), "claude");
+    assert_eq!(child["parentSpanId"], parent["spanId"], "{child}");
+    assert_eq!(child["traceId"], parent["traceId"]);
+    eprintln!(
+        "telemetry/usage/012: nested run tokens {} end {}; pane run tokens {}",
+        attribute(child, "deck.tokens.provenance"),
+        attribute(child, "deck.run.end_reason"),
+        attribute(parent, "deck.tokens.provenance"),
+    );
+    for run in [parent, child] {
+        assert_eq!(
+            attribute(run, "deck.tokens.provenance"),
+            "provider_reported",
+            "each run's own usage: {run}"
+        );
+        assert!(
+            int_attribute(run, "gen_ai.usage.output_tokens").is_some_and(|n| n > 0),
+            "{run}"
+        );
+    }
 }

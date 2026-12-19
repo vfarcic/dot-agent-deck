@@ -1400,12 +1400,31 @@ impl RunTracker {
     /// for a run that already ended, nowhere — rather than the pane run's.
     /// Not when its parent is neither the pane's run nor a nested run open on
     /// the pane, nor past [`MAX_NESTED_RUNS_PER_PANE`]: the pane's run counts
-    /// it then, as before nested runs had runs of their own.
+    /// it then, as before nested runs had runs of their own, except a Pi's or
+    /// OpenCode's replies, which went to the nested run's own usage file
+    /// ([`RunUsage::lose_nested`]).
     ///
     /// The nested run ends with its agent's own end (Claude Code's
     /// `SessionEnd`, not a `/clear`), else with its parent's
     /// ([`Self::finish`]).
     fn observe_nested(
+        &mut self,
+        pane_id: &str,
+        pane_run: &str,
+        nested: &super::nested::Nested,
+        event: &AgentEvent,
+        now: u64,
+    ) -> bool {
+        let counted = self.open_nested(pane_id, pane_run, nested, event, now);
+        if !counted && let Some(usage) = self.runs.get(pane_id).and_then(|run| run.usage.as_ref()) {
+            usage.lose_nested(&event.agent_type, &nested.run_id);
+        }
+        counted
+    }
+
+    /// [`Self::observe_nested`]'s child run: applies `event` to it, opening
+    /// it first if need be; `false` when it cannot be opened.
+    fn open_nested(
         &mut self,
         pane_id: &str,
         pane_run: &str,
@@ -1450,10 +1469,12 @@ impl RunTracker {
                     pane_id: pane_id.to_string(),
                     agent_id: pane.start_info.agent_id.clone(),
                     agent: agent.clone(),
-                    orchestration: None,
+                    // Its spend rolls up with the pane's role and
+                    // orchestration, which it no longer counts in.
+                    orchestration: pane.start_info.orchestration.clone(),
                     model: None,
                     invoking_skill: None,
-                    issue_number: None,
+                    issue_number: pane.start_info.issue_number,
                     work_id: pane.start_info.work_id.clone(),
                 };
                 let dirs = parent
@@ -5965,7 +5986,7 @@ pub(crate) mod tests {
     mod nested {
         use super::*;
         use crate::telemetry::accounting::AccountingKey;
-        use crate::telemetry::accounting::run_usage::NestedDirs;
+        use crate::telemetry::accounting::run_usage::{NestedDirs, UsageFile};
         use crate::telemetry::nested::{PARENT_METADATA_KEY, RUN_METADATA_KEY};
         use std::io::Write as _;
 
@@ -6158,6 +6179,101 @@ pub(crate) mod tests {
         /// The point of a nested run: a Claude Code started inside the
         /// pane's Claude Code has its usage counted in its own run, and no
         /// longer in its parent's.
+        /// A nested run of an orchestration role's pane carries the role and
+        /// the orchestration, so its spend rolls up with theirs.
+        #[test]
+        fn a_nested_run_carries_its_panes_role_and_orchestration() {
+            let mut tracker = RunTracker::new();
+            tracker.begin_run(
+                RunStart {
+                    orchestration: Some(OrchestrationInfo {
+                        role: Some("coder".into()),
+                        name: Some("ship".into()),
+                        id: Some("o-1".into()),
+                        orchestrator: false,
+                    }),
+                    ..parent_start()
+                },
+                10,
+            );
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "codex", "codex-s", CHILD, PARENT),
+                12,
+            );
+            tracker.end_run("p1", EndReason::Closed, None, 20);
+            let spans = tracker.take_finished();
+            let child = run_with_id(&spans, CHILD);
+            assert_eq!(attr(child, AttrKey::Role), text("coder").as_ref());
+            assert_eq!(
+                attr(child, AttrKey::OrchestrationName),
+                text("ship").as_ref()
+            );
+            assert_eq!(attr(child, AttrKey::OrchestrationId), text("o-1").as_ref());
+        }
+
+        /// A nested Pi past the cap was given a usage file of its own, which
+        /// no run reads: it is removed, and the pane's Pi run, which would
+        /// otherwise have counted its replies, reads as incomplete rather than
+        /// complete without them.
+        #[cfg(unix)]
+        #[test]
+        fn a_capped_nested_pis_file_is_removed_and_its_pane_reads_incomplete() {
+            use crate::telemetry::accounting::locate::{TrustedDir, usage_file_name};
+            const LEASE: &str = "0f0e0d0c0b0a09080706050403020100";
+            let root = tempfile::tempdir().unwrap();
+            let dir = TrustedDir::open(root.path()).unwrap();
+            let file = |run: &str| root.path().join(usage_file_name(run, LEASE).unwrap());
+            let reply = r#"{"v":1,"type":"reply","agent":"pi","model":"gpt-5.4-mini","input":10,"output":2,"cache_read":0,"cache_write":0,"stop":"stop"}"#;
+            append(&file(PARENT), &[reply]);
+            let dirs = UsageDirs {
+                usage_file: Some(UsageFile {
+                    dir: dir.clone(),
+                    name: usage_file_name(PARENT, LEASE).unwrap(),
+                }),
+                nested: Some(NestedDirs {
+                    usage: Some((dir, LEASE.into())),
+                    ..NestedDirs::default()
+                }),
+                ..UsageDirs::default()
+            };
+            let mut tracker = RunTracker::new();
+            tracker.prepare_run(
+                RunStart {
+                    agent: AgentType::Pi,
+                    ..parent_start()
+                },
+                1,
+            );
+            tracker.set_usage_dirs(PARENT, dirs);
+            tracker.commit_run(PARENT);
+            for n in 0..MAX_NESTED_RUNS_PER_PANE {
+                let run = format!("{n:032x}");
+                tracker.observe_event(
+                    &nested_event(EventType::Thinking, "pi", &run, &run, PARENT),
+                    2,
+                );
+            }
+            let capped = format!("{:032x}", MAX_NESTED_RUNS_PER_PANE);
+            append(&file(&capped), &[reply]);
+            tracker.observe_event(
+                &nested_event(EventType::Thinking, "pi", &capped, &capped, PARENT),
+                3,
+            );
+            assert!(
+                !file(&capped).exists(),
+                "the capped child's file is removed"
+            );
+            tracker.end_run("p1", EndReason::Exited, None, 10);
+            let spans = tracker.take_finished();
+            assert_eq!(
+                accounting(
+                    run_with_id(&spans, PARENT),
+                    AccountingKey::TokensUnavailableReason
+                ),
+                text("incomplete").as_ref()
+            );
+        }
+
         #[test]
         fn a_nested_claudes_usage_is_its_own_and_not_its_parents() {
             let config = tempfile::tempdir().unwrap();

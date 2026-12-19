@@ -543,6 +543,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** `--continue`, a resume followed by `/clear`, a clock set back, or exact token counts.
 - **Platform coverage:** mac+linux when authenticated.
 
+##### telemetry/usage/012 — A real Claude Code started inside a real Claude Code's terminal gets its own run.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_telemetry_export_live.rs`), developer machine only.
+- **Agent:** real interactive Claude Code on pinned Haiku, imported credentials and seeded trust, which runs `claude -p` on Haiku through its Bash tool (with `CLAUDECODE` unset, which Claude Code requires to start inside another).
+- **Asserts:** the nested agent writes its unique answer to a fixture proof file; two `agent.run` spans arrive for the pane, the nested one with its own `deck.run.id`, `deck.run.parent_id` naming the pane's run, `deck.agent` `claude`, the pane run's span as its parent in the same trace; each carries its own provider-reported tokens.
+- **Does not assert:** exact counts, a nested agent of another kind, or the per-pane cap.
+- **Platform coverage:** mac+linux when authenticated.
+
 ### Project config trust (PRD #1885)
 
 #### config-trust/cli

@@ -255,6 +255,28 @@ impl RunUsage {
         }
     }
 
+    /// PRD #1858: nested run `run_id` of `agent`, started inside this run's
+    /// agent, got no run of its own (past the per-pane cap, or under a parent
+    /// the deck no longer has open). A Claude Code or Codex session is then
+    /// read for this run as its events arrive. A Pi or OpenCode was given a
+    /// usage file of its own, which nothing will read: it is removed, so the
+    /// agent's later lines are skipped, and when this run is the same agent,
+    /// whose replies it would otherwise have counted, its usage is
+    /// incomplete.
+    pub fn lose_nested(&self, agent: &AgentType, run_id: &str) {
+        if usage_source(agent) != UsageSource::UsageFile {
+            return;
+        }
+        if let Some(dirs) = self.nested_dirs(agent, run_id)
+            && let Some(file) = &dirs.usage_file
+        {
+            file.dir.remove(Path::new(&file.name).as_os_str());
+        }
+        if self.inner.agent == *agent {
+            lock(&self.inner.inbox).lost = true;
+        }
+    }
+
     /// PRD #1858: where nested run `run_id` of agent `agent`, started inside
     /// this run's agent, keeps its usage record; `None` when this run was
     /// prepared with no place for one.
