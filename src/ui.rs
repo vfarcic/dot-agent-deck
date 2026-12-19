@@ -410,6 +410,10 @@ pub enum UiMode {
     /// keyboard, so nothing typed reaches the new pane behind it; closing it
     /// returns to `UiState::antigravity_notice_resume`.
     AntigravityNotice,
+    /// PRD #2905: the What's new list, opened by the `whats_new` key (default
+    /// `W`), the footer hint's `[What's new]` button or from Help. Its state
+    /// lives in `UiState::whats_new`.
+    WhatsNew,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -2110,6 +2114,8 @@ struct UiState {
     /// overlay's view of it and the footer row's state
     /// ([`interrupted_work_view`]).
     interrupted: interrupted_work_view::InterruptedWork,
+    /// PRD #2905: the What's new hint and list ([`whats_new_view`]).
+    whats_new: whats_new_view::WhatsNewUi,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -3113,6 +3119,7 @@ impl UiState {
             last_focused_pane_id: None,
             restart_notice: None,
             interrupted: Default::default(),
+            whats_new: Default::default(),
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -6930,6 +6937,10 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// Issue #1540: whether a deck that keeps the last command records this
+    /// start's. True for a New agent form submit; false for PRD #2905's Ask
+    /// your agent, which the user did not type.
+    remember_command: bool,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -7205,6 +7216,19 @@ pub enum Action {
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
+    /// PRD #2905: open the What's new list — its key (default `W`), the
+    /// hint's `[What's new]` button and the key from Help.
+    OpenWhatsNew,
+    /// PRD #2905: dismiss the What's new hint without opening the list — its
+    /// key (default `H`) and the hint's `[Dismiss]` button.
+    DismissWhatsNew,
+    /// PRD #2905: close the What's new list (Escape, `q`, `[Close]`).
+    CloseWhatsNew,
+    /// PRD #2905: move the list's selection down (`true`) or up.
+    WhatsNewMove(bool),
+    /// PRD #2905: Ask your agent about the selected item (`a`, `[Ask your
+    /// agent]`).
+    AskWhatsNew,
     /// Issue #1635: open the upgrade dialog. Shared by the `open_upgrade` key
     /// (default `u`) and a click on the footer's update badge.
     OpenUpgrade,
@@ -11236,6 +11260,14 @@ fn handle_normal_key(
     if interrupted_work_view::holds_saved_task(ui) && kb.matches(KbAction::SendSavedTask, &key) {
         return Action::SendSavedTask;
     }
+    // PRD #2905: the What's new list (default `W`), at any time, and
+    // dismissing its hint (default `H`) while the footer shows it.
+    if kb.matches(KbAction::WhatsNew, &key) {
+        return Action::OpenWhatsNew;
+    }
+    if whats_new_view::hint_shown(ui) && kb.matches(KbAction::DismissWhatsNew, &key) {
+        return Action::DismissWhatsNew;
+    }
     // Issue #1635: open the upgrade dialog the footer badge names (default
     // `u`), shared with a click on the badge.
     if pressed(KbAction::OpenUpgrade) {
@@ -11381,7 +11413,11 @@ fn handle_filter_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
-fn handle_help_key(key: KeyEvent, ui: &mut UiState) -> Action {
+fn handle_help_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig) -> Action {
+    // PRD #2905: Help lists What's new, and its key opens the list from here.
+    if kb.matches(KbAction::WhatsNew, &key) {
+        return Action::OpenWhatsNew;
+    }
     match key.code {
         KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => {
             ui.mode = UiMode::Normal;
@@ -12540,6 +12576,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
+            remember_command: true,
         };
     }
     NewPaneRequest {
@@ -12549,6 +12586,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
+        remember_command: true,
     }
 }
 
@@ -13124,6 +13162,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::RestartNotice
             // PRD #1790 stage 2: and the interrupted work list's.
             | UiMode::InterruptedWork
+            // PRD #2905: and the What's new list's.
+            | UiMode::WhatsNew
             // PRD #127 finding #4: the Schedules dialog is a
             // topmost modal too — its [Add]/[Edit]/[Delete]/[Run now]
             // buttons live in `modal_button_rects` and any miss is
@@ -13183,6 +13223,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::RestartNotice
         // PRD #1790 stage 2: and the interrupted work list.
         | UiMode::InterruptedWork
+        // PRD #2905: and the What's new list.
+        | UiMode::WhatsNew
         // PRD #385 M5: copy mode's pane shows a frozen screen, so the wheel
         // must not scroll the live one behind it (the run loop ignores the
         // mouse in copy mode altogether).
@@ -14658,10 +14700,11 @@ fn dispatch_action(
                             // pane's first inbox message, which the daemon
                             // posts for every agent type at spawn.
                             seed: req.seed_prompt.clone(),
-                            // Issue #1540: this IS a New agent form submit,
-                            // so a deck that keeps the last command records
-                            // it once it has accepted the start.
-                            remember_command: true,
+                            // Issue #1540: a New agent form submit, so a
+                            // deck that keeps the last command records it
+                            // once it has accepted the start; PRD #2905's Ask
+                            // your agent does not.
+                            remember_command: req.remember_command,
                             // Issue #1496: a built-in option's card is an
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
@@ -15113,6 +15156,30 @@ fn dispatch_action(
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
+        Action::OpenWhatsNew => whats_new_view::open(ui),
+        Action::DismissWhatsNew => whats_new_view::dismiss(ui),
+        Action::CloseWhatsNew => whats_new_view::close(ui),
+        Action::WhatsNewMove(forward) => whats_new_view::step(ui, forward),
+        Action::AskWhatsNew => {
+            if let Some(req) = whats_new_view::ask_request(ui) {
+                // Asking about an item is reading the list: it closes, and a
+                // list the hint opened is marked seen, as closing it would.
+                whats_new_view::close(ui);
+                // Not a form submit: nothing to record as the last command.
+                ui.pending_last_command = None;
+                return dispatch_action(
+                    Action::SpawnPane(Box::new(req)),
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -20090,7 +20157,7 @@ fn handle_key_event(
                 dispatch_normal_mode_key(key, ui, total, selected_status, filtered, pane, &kb)
             }
             UiMode::Filter => handle_filter_key(key, ui),
-            UiMode::Help => handle_help_key(key, ui),
+            UiMode::Help => handle_help_key(key, ui, &kb),
             UiMode::Rename => {
                 // Capture commit intent before the handler clears
                 // `rename_text`. M2.11 fixup 5 — the dispatch
@@ -20162,6 +20229,7 @@ fn handle_key_event(
             UiMode::InboxAttention => handle_inbox_attention_key(key, ui, &kb),
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
+            UiMode::WhatsNew => whats_new_view::handle_key(key, ui, &kb),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -20483,6 +20551,10 @@ pub fn run_tui(
     let saved_focus = restored_session.focus;
     let mut tab_manager = TabManager::new(Arc::clone(&pane));
 
+    // PRD #2905: record this launch in the What's new state, and show its hint
+    // when a list is due. Before the star reminder counts the launch, which is
+    // one of the signs that an earlier version ran.
+    whats_new_view::launch(&mut ui);
     let mut star_state = config::StarPromptState::load();
     let should_show_star = star_state.increment_and_check();
     ui.star_prompt_state = star_state;
@@ -25117,6 +25189,10 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
     }
+    // PRD #2905: the What's new list.
+    if ui.mode == UiMode::WhatsNew {
+        ui.modal_button_rects = whats_new_view::render_overlay(frame, area, ui);
+    }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
     {
@@ -26925,7 +27001,9 @@ fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
             )
         })
         // PRD #1790 stage 2: and the interrupted work's row, below it.
-        + interrupted_work_view::footer_rows(ui, interrupted_keys_act(ui.mode), width);
+        + interrupted_work_view::footer_rows(ui, interrupted_keys_act(ui.mode), width)
+        // PRD #2905: and the What's new hint's, below that.
+        + whats_new_view::footer_rows(ui, whats_new_view::keys_act(ui.mode), width);
     // Reserve at most `frame_height - 1` rows so the content region keeps ≥1 row.
     rows.min(frame_height.saturating_sub(1))
 }
@@ -26986,6 +27064,33 @@ fn render_bottom_bar(
         Rect {
             y: area.y + interrupted_rows,
             height: area.height - interrupted_rows,
+            ..area
+        }
+    } else {
+        area
+    };
+    // PRD #2905: the What's new hint's row(s), right above the bar, on the
+    // same terms.
+    let whats_new_keys = whats_new_view::keys_act(ui.mode);
+    let whats_new_rows = whats_new_view::footer_rows(ui, whats_new_keys, area.width);
+    let area = if whats_new_rows > 0 && area.height > whats_new_rows {
+        let rows = Rect {
+            height: whats_new_rows,
+            ..area
+        };
+        notice_rects.extend(whats_new_view::render_footer(
+            frame,
+            ui,
+            whats_new_keys,
+            rows,
+        ));
+        ui.restart_notice_area = Some(match ui.restart_notice_area {
+            Some(notice) => notice.union(rows),
+            None => rows,
+        });
+        Rect {
+            y: area.y + whats_new_rows,
+            height: area.height - whats_new_rows,
             ..area
         }
     } else {
@@ -28968,6 +29073,21 @@ fn render_help_overlay(
         Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
+        // PRD #2905: the What's new list stays reachable after its hint is
+        // dismissed. In this column, which has rows to spare, so the overlay
+        // does not grow taller.
+        Line::from(""),
+        Line::styled("  Updates", cyan),
+        Line::from(""),
+        // This column's key width, as its fixed rows above use.
+        Line::from(format!(
+            "  {:<16}What's new: list / dismiss",
+            format!(
+                "{} / {}",
+                n(KbAction::WhatsNew),
+                n(KbAction::DismissWhatsNew)
+            )
+        )),
     ];
 
     let column_width: u16 = 50;
@@ -32569,6 +32689,22 @@ where
         .draw(render)
         .expect("TestBackend draw should succeed");
     terminal.backend().buffer().clone()
+}
+
+/// L1 test seam (PRD #2905): draw the What's new list for `notes` with the
+/// item at `selected` (in display order) selected, over a `width`×`height`
+/// frame.
+#[doc(hidden)]
+pub fn render_whats_new_list_to_buffer(
+    notes: &[crate::whats_new::ReleaseNotes],
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let area = frame.area();
+        whats_new_view::render_list(frame, area, notes, selected);
+    })
 }
 
 /// L1 test seam: render `render_stats_bar` into a standalone Buffer.
@@ -38336,6 +38472,7 @@ mod tests {
                 orchestration_config: Some(cfg(name)),
                 seed_prompt: None,
                 authoring_kind: None,
+                remember_command: true,
             };
             let _ = dispatch_action(
                 Action::SpawnPane(Box::new(req)),
@@ -44213,7 +44350,11 @@ mod tests {
         assert_eq!(ui.mode, UiMode::Help);
 
         // Help -> Normal
-        handle_help_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        handle_help_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut ui,
+            &KeybindingConfig::default(),
+        );
         assert_eq!(ui.mode, UiMode::Normal);
 
         // Normal -> Rename: PRD #80 M4 routes `r` through `dispatch_action`
@@ -52192,6 +52333,7 @@ mod tests {
             orchestration_config: Some(config),
             seed_prompt: None,
             authoring_kind: None,
+            remember_command: true,
         };
 
         let pc = Arc::new(CapturingPaneController::new());
@@ -53652,6 +53794,7 @@ mod tests {
             orchestration_config: Some(config.clone()),
             seed_prompt: None,
             authoring_kind: None,
+            remember_command: true,
         }))
     }
 
@@ -55477,6 +55620,7 @@ mod tests {
             orchestration_config: None,
             seed_prompt: None,
             authoring_kind: None,
+            remember_command: true,
         }
     }
 
@@ -62752,6 +62896,10 @@ mod panic_teardown_tests;
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
 mod interrupted_work_view;
+
+// PRD #2905: the What's new hint, its list and Ask your agent.
+#[path = "ui_whats_new.rs"]
+mod whats_new_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

@@ -22,14 +22,14 @@ The **What's new in DOT Deck** dialog opens over the Dashboard when the app star
 
 ## In the TUI
 
-When a list is due, a line above the footer buttons reads `What's new in DOT Deck v<version> since v<previous>.` with **[What's new W]** and **[Dismiss x]**. In command mode (`Ctrl+D` switches to it):
+When a list is due, a line above the footer buttons reads `What's new in DOT Deck v<version> since v<previous>.` with **[What's new W]** and **[Dismiss H]**. In command mode (`Ctrl+D` switches to it):
 
 | Key | What it does |
 | --- | --- |
 | `W` | Open the list. It works at any time, including after you dismissed it, and from the Help overlay (`?`), which lists it. |
-| `x` | Dismiss the line without opening the list. |
+| `H` | Dismiss the line without opening the list. |
 
-In the list, `j` and `k` choose an item, `a` asks your agent about it, and `Esc` closes the list. Closing the list you were shown after an upgrade dismisses it. `W` and `x` are the `whats_new` and `dismiss_whats_new` keys, which you can remap ([Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)).
+In the list, `j` and `k` choose an item, `a` asks your agent about it, and `Esc` closes the list. Closing the list you were shown after an upgrade dismisses it. Unlike the desktop app's dialog, the list closes when you press `a`, because the new agent's pane takes the screen; press `W` to open the list again and ask about another item. `W` and `H` are the `whats_new` and `dismiss_whats_new` keys, which you can remap ([Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)).
 
 ## Ask your agent
 

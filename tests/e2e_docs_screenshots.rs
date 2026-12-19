@@ -1767,8 +1767,94 @@ fn docs_screenshot_help() {
     // being drawn is not the one written.
     capture(&deck, "help", |grid| {
         grid.contains("Create new agent")
+            // PRD #2905: Help keeps the What's new list reachable.
+            && grid.contains("What's new: list / dismiss")
             && grid.contains("┌ Help")
             && grid.contains("Press ? or Esc to close")
+    });
+}
+
+/// The What's new scenes' entries: the release, the one it upgraded from, and
+/// the same new item and sample removal the desktop app's `whats-new` shot
+/// shows, so the two clients' images depict one state.
+const WHATS_NEW_RUNNING: &str = "0.53.0";
+const WHATS_NEW_PREVIOUS: &str = "0.52.4";
+const WHATS_NEW_ENTRIES: &str = r#"[[release]]
+version = "0.53.0"
+
+[[release.entry]]
+kind = "new"
+text = "What's new lists what changed after an upgrade, in the TUI and the desktop app."
+page = "upgrading"
+
+[[release.entry]]
+kind = "removed"
+text = "The dashboard's Compact layout is removed."
+instead = "Columns, to choose what the table shows"
+page = "desktop/dashboard"
+"#;
+
+/// Launch the deck as [`WHATS_NEW_RUNNING`] after [`WHATS_NEW_PREVIOUS`] ran,
+/// with a What's new list due. `dir` holds the entries and the seen-state.
+fn launch_whats_new(dir: &Path) -> TuiDeck {
+    let entries = dir.join("whats-new.toml");
+    std::fs::write(&entries, WHATS_NEW_ENTRIES).expect("write the What's new entries");
+    let state = dir.join("whats-new-state.json");
+    std::fs::write(
+        &state,
+        format!(
+            r#"{{"last_run": "{WHATS_NEW_PREVIOUS}", "seen_through": "{WHATS_NEW_PREVIOUS}"}}"#
+        ),
+    )
+    .expect("write the What's new state");
+    launch_with(|builder| {
+        builder
+            .with_env("DOT_AGENT_DECK_WHATS_NEW_STATE", state.to_string_lossy())
+            .with_env("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", WHATS_NEW_RUNNING)
+            .with_env(
+                "DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES",
+                entries.to_string_lossy(),
+            )
+    })
+}
+
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, with a What's new
+/// list due, and capture the empty dashboard with the footer's What's new
+/// hint and its `[What's new W]` and `[Dismiss H]` buttons as
+/// `whats-new-hint-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_hint() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let deck = launch_whats_new(dir.path());
+    capture(&deck, "whats-new-hint", |grid| {
+        grid.contains("No active agents")
+            && grid.contains("What's new in DOT Deck v0.53.0 since v0.52.4.")
+            && grid.contains("[What's new W]")
+            && grid.contains("[Dismiss H]")
+    });
+}
+
+/// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, press `W` on the
+/// footer's What's new hint, and capture the list: 0.53.0's new item, selected
+/// with its docs command, and the removal under Removed naming what to use
+/// instead, with `a ask your agent` below, as `whats-new-list-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_whats_new_list() {
+    html_dir();
+    let dir = common::harness_tempdir().expect("What's new dir");
+    let deck = launch_whats_new(dir.path());
+    deck.wait_for_string("What's new in DOT Deck v0.53.0 since v0.52.4.");
+    deck.send_keys(b"W");
+    capture(&deck, "whats-new-list", |grid| {
+        grid.contains("What's new lists what changed after an upgrade")
+            && grid.contains("dot-agent-deck docs upgrading")
+            && grid.contains("Removed")
+            && grid.contains("Instead: Columns, to choose what the table shows")
+            && grid.contains("a ask your agent")
+            && grid.contains("[Ask your agent]")
     });
 }
 

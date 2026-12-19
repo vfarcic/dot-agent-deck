@@ -372,13 +372,15 @@ fn letters_001_each_default_ctrl_action_has_its_plain_letter() {
 
     // A letter bound to another action is that action's, not an alias.
     let (conflict, warnings) = KeybindingConfig::from_toml_str(
-        "[dashboard]\nhost_metrics = \"d\"\nrename = \"z\"\nmove_down = \"Shift+w\"\n",
+        "[dashboard]\nhost_metrics = \"d\"\nrename = \"z\"\nmove_down = \"Shift+n\"\n",
     )
     .unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(conflict.plain_alias(KbAction::Dashboard), None);
     assert_eq!(conflict.plain_alias(KbAction::ToggleZoom), None);
-    // `W` is not `w`: a shifted letter leaves the plain one free.
+    // `N` is not `n`: a shifted letter leaves the plain one free. (`W` was
+    // the example until PRD #2905 made it the What's new key.)
+    assert_eq!(conflict.plain_alias(KbAction::NewPane), Some('n'));
     assert_eq!(conflict.plain_alias(KbAction::ClosePane), Some('w'));
 }
 
@@ -542,7 +544,7 @@ fn letters_005_each_default_letter_command_has_its_ctrl_form() {
 
 /// Every [`UiMode`]. [`every_ui_mode_is_listed`] stops a new mode from being
 /// left out of it silently.
-const EVERY_UI_MODE: [UiMode; 23] = [
+const EVERY_UI_MODE: [UiMode; 24] = [
     UiMode::Normal,
     UiMode::Filter,
     UiMode::Help,
@@ -566,6 +568,7 @@ const EVERY_UI_MODE: [UiMode; 23] = [
     UiMode::InterruptedWork,
     UiMode::AntigravityNotice,
     UiMode::AgentPermissionPrompt,
+    UiMode::WhatsNew,
 ];
 
 /// Fails to compile when `UiMode` gains a variant, so [`EVERY_UI_MODE`] is
@@ -595,6 +598,7 @@ fn every_ui_mode_is_listed(mode: UiMode) {
         | UiMode::TrustPrompt
         | UiMode::InterruptedWork
         | UiMode::AntigravityNotice
-        | UiMode::AgentPermissionPrompt => {}
+        | UiMode::AgentPermissionPrompt
+        | UiMode::WhatsNew => {}
     }
 }

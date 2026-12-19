@@ -270,6 +270,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `copy_mode` | `v` | Open copy mode |
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |
 | `send_saved_task` | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) |
+| `whats_new` / `dismiss_whats_new` | `W` / `H` | Open the What's new list (what changed since the version you ran before) / dismiss its footer hint |
 
 Not remappable, and working alongside your bindings: `Down` / `Up` for cards, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for Schedules, and `Ctrl+C`, which always opens the quit dialog from command mode.
 

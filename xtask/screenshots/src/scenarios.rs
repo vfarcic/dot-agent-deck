@@ -542,6 +542,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui],
     },
     Scenario {
+        name: "whats-new-hint",
+        description: "The TUI's footer after an upgrade from v0.52.4 to v0.53.0: the What's new hint with its [What's new W] and [Dismiss H] buttons above the button bar (PRD #2905).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "whats-new-list",
+        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: v0.53.0's new item selected with its docs command, a sample removal under Removed naming what to use instead, and a ask your agent (PRD #2905).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "host-metrics",
         description: "The host of a deck: the TUI's Host of this deck overlay and the desktop Dashboard's Host button opened, for one fixed sample.",
         clients: &[Client::Tui, Client::Desktop],
