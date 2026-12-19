@@ -125,12 +125,18 @@ describe("the What's new dialog", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing). It says there is nothing new rather than showing an empty frame. */
-  it("says when there is nothing new", () => {
-    render(<WhatsNewDialog notes={{ running: "0.53.0", since: null, releases: [] }} onDismiss={vi.fn()} onAsk={vi.fn()} />);
-    const dialog = screen.getByTestId("whats-new-dialog");
-    expect(dialog).toHaveTextContent("Nothing new");
-    expect(within(dialog).queryAllByTestId("whats-new-release")).toEqual([]);
+  /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing), once for a range after v0.52.0 and once for the running version only. It says there is nothing new in the CLI's and the TUI's words (`Nothing new since v0.52.0.` / `Nothing new in v0.53.0.`) rather than showing an empty frame. */
+  it("says when there is nothing new, in the CLI's words", () => {
+    for (const [notes, words] of [
+      [{ running: "0.53.0", since: "0.52.0", releases: [] }, "Nothing new since v0.52.0."],
+      [{ running: "0.53.0", since: null, releases: [] }, "Nothing new in v0.53.0."],
+    ] as const) {
+      const { unmount } = render(<WhatsNewDialog notes={structuredClone(notes) as WhatsNewNotes} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+      const dialog = screen.getByTestId("whats-new-dialog");
+      expect(dialog).toHaveTextContent(words);
+      expect(within(dialog).queryAllByTestId("whats-new-release")).toEqual([]);
+      unmount();
+    }
   });
 });
 
@@ -195,6 +201,32 @@ describe("What's new in the app", () => {
     fireEvent.click(within(itemOf(dialog, SCHEDULES.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
     expect(await screen.findByText(why)).toBeVisible();
   });
+  /** Scenario: the user clicks Ask your agent and the start takes a moment. While it is in flight the item's button is disabled, so a second click starts nothing; when the start succeeds, the app confirms that an agent was started. */
+  it("starts one agent per click and confirms it", async () => {
+    let started!: (agentId: string) => void;
+    const whatsNewAsk = vi.fn(() => new Promise<string>((resolve) => { started = resolve; }));
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    const ask = () => within(itemOf(dialog, SCHEDULES.text)).getByRole("button", { name: /Ask your agent/ });
+    fireEvent.click(ask(), { detail: 1 });
+    await waitFor(() => expect(ask()).toBeDisabled());
+    fireEvent.click(ask(), { detail: 1 });
+    expect(whatsNewAsk).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Started an agent/)).toBeNull();
+    await act(async () => { started("agent-7"); });
+    expect(await screen.findByText(/Started an agent/)).toBeVisible();
+    expect(whatsNewAsk).toHaveBeenCalledOnce();
+  });
+
+  /** Scenario: the user clicks Ask your agent on a machine whose home folder cannot be determined, and the runtime refuses rather than start an agent in `/`. The app shows the refusal, and says nothing was started rather than confirming a start. */
+  it("shows the refusal when the home folder is unknown", async () => {
+    const refusal = "Could not find your home folder, so no agent was started.";
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewAsk: vi.fn(async () => { throw new Error(refusal); }) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    expect(await screen.findByText(refusal)).toBeVisible();
+    expect(screen.queryByText(/Started an agent/)).toBeNull();
+  });
 });
 
 describe("What's new among the startup dialogs", () => {
@@ -255,6 +287,21 @@ describe("What's new among the startup dialogs", () => {
     expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
+  /** Scenario: the app starts after an upgrade while its daemon is disconnected, and again while the previous release's daemon is still running (the build-mismatch banner, which stays up for the session after Connect anyway). What's new needs no daemon, so it comes up over the banner either way; the star reminder, also due, still waits behind it. */
+  it("shows while a connection or build-mismatch banner is up", async () => {
+    const connected = runtimeOf({});
+    for (const connection of [
+      { ...connected.snapshot.connection, status: "disconnected" as const },
+      { ...connected.snapshot.connection, status: "connected" as const, buildStampMismatchOnly: true },
+    ]) {
+      const base = runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) });
+      const banner = { ...base, snapshot: { ...base.snapshot, connection } };
+      const { unmount } = render(<DeckShell runtime={banner} initialView={{ kind: "overview" }} />);
+      expect(await screen.findByTestId("whats-new-dialog")).toBeVisible();
+      expect(screen.queryByTestId("star-prompt-dialog")).toBeNull();
+      unmount();
+    }
+  });
 });
 
 describe("What's new in Settings", () => {
@@ -267,10 +314,11 @@ describe("What's new in Settings", () => {
     fireEvent.click(within(await screen.findByTestId("settings-panel-whats-new")).getByRole("button", { name: "Show what's new" }), { detail: 1 });
   }
 
-  /** Scenario: the user dismisses What's new at startup, then opens Settings → What's new and presses Show what's new. The list, which the runtime reads without the launch, comes up again even though it was dismissed, and Dismiss closes it. */
-  it("reopens the list after it was dismissed", async () => {
+  /** Scenario: the user dismisses What's new at startup, then opens Settings → What's new and presses Show what's new. The list, which the runtime reads without the launch, comes up again even though it was dismissed, and Dismiss closes it and reports the dismissal again, as closing any What's new list does in both clients. */
+  it("reopens the list after it was dismissed, and closing it dismisses", async () => {
     const whatsNewNotes = vi.fn(async () => structuredClone(NOTES));
-    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), whatsNewNotes })} initialView={{ kind: "overview" }} />);
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss, whatsNewNotes })} initialView={{ kind: "overview" }} />);
     dismiss(await screen.findByTestId("whats-new-dialog"));
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
     await reopenFromSettings();
@@ -278,8 +326,10 @@ describe("What's new in Settings", () => {
     expect(whatsNewNotes).toHaveBeenCalledOnce();
     expect(dialog).toHaveTextContent(CLASSIC.text);
     expect(within(dialog).getAllByTestId("whats-new-release")).toHaveLength(2);
+    expect(whatsNewDismiss).toHaveBeenCalledOnce();
     dismiss(dialog);
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
+    expect(whatsNewDismiss).toHaveBeenCalledTimes(2);
   });
 
   /** Scenario: nothing was due at startup (no dialog), and the user reopens What's new from Settings on a build whose list is empty or that does not know its version. The dialog opens and says there is nothing new. */
@@ -287,7 +337,7 @@ describe("What's new in Settings", () => {
     for (const notes of [{ running: "0.53.0", since: null, releases: [] }, null]) {
       const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null)), whatsNewNotes: vi.fn(async () => notes) })} initialView={{ kind: "overview" }} />);
       await reopenFromSettings();
-      expect(await screen.findByTestId("whats-new-dialog")).toHaveTextContent("Nothing new");
+      expect(await screen.findByTestId("whats-new-dialog")).toHaveTextContent(notes ? "Nothing new in v0.53.0." : "Nothing new");
       unmount();
     }
   });
