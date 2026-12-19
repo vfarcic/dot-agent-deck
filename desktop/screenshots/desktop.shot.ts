@@ -1783,7 +1783,7 @@ desktopScenario("fleet-view-page-pressed-needs-you", async (page) => {
   await relistPress(page, { status: "idle", delivery: { typedState: "waiting", state: "queued", waitReason: "input_not_empty" } });
   await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
   await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
-  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("you have text in its input box");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("You have text in its input box");
   await previewGone(page);
 });
 
@@ -1825,7 +1825,7 @@ desktopScenario("fleet-view-page-pressed-asking", async (page) => {
   await relistPress(page, { status: "waiting_for_input" });
   await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
   await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
-  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("the dispatcher is asking you something in its pane");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("The dispatcher is asking you something in its pane");
   await previewGone(page);
 });
 

@@ -523,7 +523,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-page-pressed-needs-you",
-        description: "Start a fix pressed while the user has text in the dispatcher's input box: the button shows the alert icon with an amber edge and says \"you have text in its input box\" on itself, because only the user can clear it (PRD #2737).",
+        description: "Start a fix pressed while the user has text in the dispatcher's input box: the button shows the alert icon with an amber edge and says \"You have text in its input box\" on itself, because only the user can clear it (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -538,7 +538,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-page-pressed-asking",
-        description: "Start a fix delivered, then the dispatcher stopped at a question in its pane: the button shows the alert icon with an amber edge and says \"the dispatcher is asking you something in its pane\" (PRD #2737).",
+        description: "Start a fix delivered, then the dispatcher stopped at a question in its pane: the button shows the alert icon with an amber edge and says \"The dispatcher is asking you something in its pane\" (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {

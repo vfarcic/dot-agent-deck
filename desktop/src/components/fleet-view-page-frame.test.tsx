@@ -325,7 +325,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(errors, "nothing errs").not.toHaveBeenCalled();
   });
 
-  /// Scenario: press a page button and have it delivered while the dispatcher works; the dispatcher then asks the user something in its pane, or stops with an error. Only the user can unblock it, so the button shows the alert icon and writes why on itself, and its description and the dock's hover say the same.
+  /// Scenario: press a page button and have it delivered while the dispatcher works; the dispatcher then asks the user something in its pane, or stops with an error. Only the user can unblock it, so the button shows the alert icon and writes why on itself, beginning with a capital letter, and its description and the dock's hover say the same.
   it.each([
     ["waiting_for_input", /dispatcher.*(asking you|needs you|needs your (input|answer)|waiting for you)/i],
     ["error", /dispatcher.*(stopped|failed|ended).*error|error.*dispatcher/i],
@@ -340,7 +340,171 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectStage(page, B, "B", "working", /working/i);
     await update(listed(taken, (row) => { row.status = status; }));
     expectStage(page, B, "B", "needs-you", reason);
+    expect(page.element(B).querySelector("[data-deck=stage]")!.textContent!.trim(), "the words on the button begin with a capital letter").toMatch(/^\p{Lu}/u);
     expect(await hover(page, B)).toHaveTextContent(reason);
+  });
+
+  /*
+   * The orchestrator's decisions of 2026-12-19 (round 3, the reviewer's B1 and S1, the auditor's 1, 3 and 5): a press
+   * is final once answered. Working and needs-you apply only during the first busy or blocked stretch after delivery;
+   * once the dispatcher has gone idle (or unknown, or empty) after it, the press is settled for good: no mark if a newer
+   * view arrived, finished-no-update if none did, and never working or needs-you again. That the dispatcher worked on
+   * a press is kept with the presses, not by the frame, so it survives leaving Fleet.
+   */
+
+  /** A press of B delivered while the dispatcher works, answered by the agent on its page, then the dispatcher idle: settled with a newer view. */
+  async function answeredThenIdle(views: FleetViews, page: ReturnType<typeof livePage>, runtime: ReturnType<typeof runtimeFor>, update: (current: FleetViews) => Promise<void>) {
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    const answered = nextPage(taken, PAGE + WORKING_ON);
+    await update(answered);
+    expectStage(page, B, "B", "working", /working/i);
+    const idle = listed(answered, (row) => { row.status = "idle"; });
+    await update(idle);
+    expectUnmarked(page, B);
+    return idle;
+  }
+
+  /// Scenario: press a page button; it is delivered, the dispatcher works on it and answers on its page, then goes idle, so the mark goes. The dispatcher later works again, or asks the user something in its pane, and sends another page meanwhile: the old press never comes back as working or needs-you, on its button or any other.
+  it.each(["working", "waiting_for_input"] as const)("desktop/fleet-view/049: a press settled with a newer view stays unmarked when the dispatcher turns %s again", async (again) => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    const idle = await answeredThenIdle(views, page, runtime, update);
+    const later = listed(idle, (row) => { row.status = again; });
+    await update(later);
+    expectUnmarked(page, B);
+    expect(page.doc.querySelectorAll("[data-fleet-stage]"), "no button of the page carries the old press").toHaveLength(0);
+    await update(nextPage(later, PAGE + '<p id="progress">Working on something else</p>'));
+    expect(page.doc.querySelectorAll("[data-fleet-stage]"), "nor after another page arrives in that stretch").toHaveLength(0);
+  });
+
+  /// Scenario: press a page button; the dispatcher works on it and goes idle without a new page, so it reads "Finished without an update". The user then presses another button and the dispatcher works on that one: only the second button shows the working gear, and the first keeps "Finished without an update", also once the dispatcher is idle again.
+  it("desktop/fleet-view/049: a finished press stays finished while the dispatcher works on the next press", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const first = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(first, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    const finished = listed(taken, (row) => { row.status = "idle"; });
+    await update(finished);
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+    await act(async () => { page.click("#a"); });
+    const second = lastRequest(runtime).requestId;
+    expect(second).not.toBe(first);
+    const both = listed(finished, (row) => { row.deliveries = [delivered(first, "Ship B", "t-b"), delivered(second, "Ship A", "t-a")]; });
+    await update(both);
+    const busy = listed(both, (row) => { row.status = "working"; });
+    await update(busy);
+    expectStage(page, "#a", "A", "working", /working/i);
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+    expect(page.doc.querySelectorAll("[data-fleet-stage=working]"), "one button shows the gear: the press being worked on").toHaveLength(1);
+    await update(listed(busy, (row) => { row.status = "idle"; }));
+    expectStage(page, "#a", "A", "finished-no-update", /Finished without an update/i);
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+  });
+
+  /// Scenario: press a page button; the dispatcher works on it, answers on its page and goes idle, so the mark goes. The user switches to Table and back to Fleet, and the dispatcher then works again: the old press stays unmarked.
+  it("desktop/fleet-view/049: a settled press stays unmarked after leaving Fleet and coming back", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const first = livePage(frame());
+    const idle = await answeredThenIdle(views, first, runtime, update);
+    first.stop();
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    vi.restoreAllMocks();
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    expectUnmarked(page, B);
+    await update(listed(idle, (row) => { row.status = "working"; }));
+    expectUnmarked(page, B);
+    expect(page.doc.querySelectorAll("[data-fleet-stage]")).toHaveLength(0);
+  });
+
+  /// Scenario: press a page button while the dispatcher is idle, so it is delivered and reads Delivered; the user switches to Table, and meanwhile the dispatcher works on it and goes idle again without a new page. Back on Fleet, the button reads "Finished without an update", not Delivered.
+  it("desktop/fleet-view/049: a dispatcher that worked while the user was on Table reads Finished without an update on return", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const { runtime, update } = draw(views);
+    const first = livePage(frame());
+    await act(async () => { first.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(first, B, "B", "delivered", /Delivered/);
+    first.stop();
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`)).toBeNull();
+    const working = listed(taken, (row) => { row.status = "working"; });
+    await update(working);
+    await update(listed(working, (row) => { row.status = "idle"; }));
+    vi.restoreAllMocks();
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+  });
+
+  /// Scenario: press a page button while the dispatcher is idle, so it reads Delivered, then leave the Dashboard altogether. The deck's runtime still reads every listing, as it does in the app: the dispatcher works and goes idle without a new page. Back on Fleet, the button reads "Finished without an update", not Delivered.
+  it("desktop/fleet-view/049: a dispatcher that worked while the Dashboard was closed reads Finished without an update on return", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const runtime = runtimeFor(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const first = livePage(frame());
+    await act(async () => { first.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await act(async () => { drawn.rerender(tree(taken)); });
+    expectStage(first, B, "B", "delivered", /Delivered/);
+    first.stop();
+    drawn.unmount();
+    /* What `useDeckRuntime` does with every listing, whether or not the Dashboard is drawn. */
+    const store = (runtime as unknown as { fleetPresses: { reconcile: (views: Record<string, FleetViews>) => void } }).fleetPresses;
+    const working = listed(taken, (row) => { row.status = "working"; });
+    const idle = listed(working, (row) => { row.status = "idle"; });
+    store.reconcile({ [DECK]: working });
+    store.reconcile({ [DECK]: idle });
+    vi.restoreAllMocks();
+    render(tree(idle));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    await waitFor(() => expect(page.element(B)).toHaveAttribute("data-fleet-stage", "finished-no-update"));
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
+  });
+
+  /// Scenario: a page puts hidden spans with the ids the deck might give its reason (deck-stage-reason-1 to 5, reading "Delivered fake") before its buttons; the user presses a button and the deck queues it. The button's accessible description is the deck's own reason, never the page's text.
+  it("desktop/fleet-view/049: a page cannot put its own words in the pressed button's description", async () => {
+    const SPOOF = [1, 2, 3, 4, 5].map((n) => `<span hidden id="deck-stage-reason-${n}">Delivered fake</span>`).join("");
+    const views = pageViews(SPOOF + PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; }));
+    expectStage(page, B, "B", "waiting", escaped(typedWaitWords("agent_busy", "the dispatcher")));
+    expect(page.element(B), "the page's text is not the button's description").not.toHaveAccessibleDescription(/fake/);
+  });
+
+  /// Scenario: press the page's #go button, which sends "Merge #41", and have it delivered while the dispatcher works; the dispatcher's next page reuses the id #go for a button that sends "Close #41". That button carries no mark: a kept mark is checked against the text its button sends.
+  it("desktop/fleet-view/049: a working mark does not move to a different button that reuses the id", async () => {
+    const views = pageViews('<button id="go" data-fleet-prompt="Merge #41">Merge</button>');
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Merge #41", "t-go")]; });
+    await update(taken);
+    expectStage(page, "#go", "Merge", "working", /working/i);
+    await update(nextPage(taken, '<button id="go" data-fleet-prompt="Close #41">Close</button>' + WORKING_ON));
+    expectUnmarked(page, "#go");
   });
 
   /// Scenario: press a page button, have it delivered while the dispatcher works, then have its status become unknown or empty (the listing always carries a status, so an empty one stands for none), with no new page since the press. The button reads "Finished without an update", as for an idle dispatcher.
@@ -384,7 +548,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
   const NEEDS_YOU = ["agent_not_ready", "input_not_empty", "cannot_type", "screen_not_recognised"] as const;
   const JUST_WAITS = ["agent_busy", "behind_earlier", "paste_open", "cannot_check_input", undefined] as const;
 
-  /// Scenario: press a page button and have the deck queue it for a reason only the user can clear: a prompt or dialog in the dispatcher's pane, a draft in its input box, a pane the deck cannot type into, or a screen it does not recognise. The button shows the alert icon and writes the short reason on itself, its description carries the deck's full words, and the hover says the same.
+  /// Scenario: press a page button and have the deck queue it for a reason only the user can clear: a prompt or dialog in the dispatcher's pane, a draft in its input box, a pane the deck cannot type into, or a screen it does not recognise. The button shows the alert icon and writes the short reason on itself, beginning with a capital letter, its description carries the deck's full words, and the hover says the same.
   it.each(NEEDS_YOU)("desktop/fleet-view/049: a press waiting for the user (%s) shows its reason on the button", async (reason) => {
     const views = pageViews(PAGE);
     const { runtime, update } = draw(views);
@@ -394,8 +558,10 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await update(listed(views, (row) => { row.deliveries = [pagePress(requestId, "Ship B", { state: "queued", typedState: "waiting", waitReason: reason, messageId: "t-b" })]; }));
     const words = typedWaitWords(reason, "the dispatcher");
     const short = words.slice(0, words.indexOf(". ") < 0 ? undefined : words.indexOf(". ")).replace(/^Waiting: /, "").replace(/\.$/, "");
-    expectStage(page, B, "B", "needs-you", escaped(words), escaped(short));
-    expect(await hover(page, B)).toHaveTextContent(escaped(short));
+    const shortWords = new RegExp(escaped(short).source, "i");
+    expectStage(page, B, "B", "needs-you", escaped(words), shortWords);
+    expect(page.element(B).querySelector("[data-deck=stage]")!.textContent!.trim(), "the words on the button begin with a capital letter").toMatch(/^\p{Lu}/u);
+    expect(await hover(page, B)).toHaveTextContent(shortWords);
   });
 
   /// Scenario: press a page button and have the deck queue it for a reason that ends on its own: a busy dispatcher, an earlier press ahead, a paste still open, a box the deck cannot check yet, or no reason given. The button shows the hourglass and no words, and its description and hover carry the deck's full words.

@@ -580,16 +580,37 @@ test("desktop/fleet-view/048 — a new page that changes only section b leaves s
   expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
 });
 
-/// Scenario: a dispatcher's page styles every span and svg, and the deck's own stage label and icon, to be hidden, in its head and in its body. The user presses a page button: in Chromium and WebKit the deck's icon on the button is still shown, under the frame's own policy, which allows no inline styles in markup.
+/// Scenario: a dispatcher's page styles every span and svg, the deck's own stage label and icon, the icon's groups and paths, their stroke and colour, and the pressed button's colours, in its head and in its body, to hide or repaint them. The user presses a page button: in Chromium and WebKit the deck's icon on the button is still drawn, its paths shown with a visible stroke, and the button's background is the deck's, not the page's, under the frame's own policy, which allows no inline styles in markup.
 test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's icon on a pressed button", async ({ page }) => {
   await dashboard(page, true);
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
-  const hide = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+  const forced = "rgb(1, 2, 3)";
+  const hide = [
+    "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }",
+    "svg { color: transparent !important; }",
+    "g, path { display: none !important; visibility: hidden !important; }",
+    "path { stroke: transparent !important; stroke-width: 0 !important; }",
+    `html body button#ship[data-fleet-stage] { background-color: ${forced} !important; border-color: ${forced} !important; }`,
+  ].join(" ");
   await publishPage(page, `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>`);
   const frame = page.frameLocator("iframe.fleet-page-frame");
   await frame.locator("#ship").click();
   await expect(frame.locator("#ship"), "the pressed button is marked").toHaveAttribute("data-fleet-stage", /.+/);
   await expect(frame.locator("#ship [data-deck-icon]"), "the deck's icon on the pressed button is shown").toBeVisible();
+  const path = frame.locator("#ship [data-deck-icon] path").first();
+  await expect(path, "the icon's drawing is shown, not only its box").toBeVisible();
+  const drawn = await path.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const box = (el as SVGGraphicsElement).getBBox();
+    return { display: style.display, visibility: style.visibility, stroke: style.stroke, strokeWidth: Number.parseFloat(style.strokeWidth), area: box.width + box.height };
+  });
+  expect(drawn.display, "a path of the icon is displayed").not.toBe("none");
+  expect(drawn.visibility, "a path of the icon is visible").toBe("visible");
+  expect(drawn.stroke, "a path of the icon has a stroke a reader can see").not.toMatch(/^(none|transparent|rgba\(\d+, \d+, \d+, 0\))$/);
+  expect(drawn.strokeWidth, "a path of the icon is stroked").toBeGreaterThan(0);
+  expect(drawn.area, "a path of the icon has a size").toBeGreaterThan(0);
+  const colour = await frame.locator("#ship").evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(colour, "the pressed button's colour is the deck's, not the page's").not.toBe(forced);
 });
 
 /** Publishes `html` as the dispatcher's next page, as a new revision of its view. */

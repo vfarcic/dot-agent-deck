@@ -50,16 +50,16 @@ A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispat
 | The button shows | What it means | What you do |
 | --- | --- | --- |
 | A turning circle, teal | Sending: the deck has not answered yet, or is typing it | Nothing |
-| An hourglass, amber | Waiting until the dispatcher is idle, an earlier press has gone, a paste has finished, or the deck can check its input box | Nothing, or **Cancel** it under the page |
-| A warning triangle and the reason, such as **you have text in its input box**, with an amber edge | Waiting for you: a prompt or dialog in the dispatcher's pane, your text in its input box, a pane the deck can't type into, or a screen it doesn't recognise | Sort it out in the dispatcher's pane, or **Cancel** |
-| A warning triangle and **the dispatcher is asking you something in its pane** or **the dispatcher stopped with an error**, with an amber edge | Delivered, and the dispatcher now waits on you, even if it has updated its page since | Answer it, or check its pane |
+| An hourglass, with a dashed amber edge | Waiting until the dispatcher is idle, an earlier press has gone, a paste has finished, or the deck can check its input box | Nothing, or **Cancel** it under the page |
+| A warning triangle and the reason, such as **You have text in its input box**, with an amber edge | Waiting for you: a prompt or dialog in the dispatcher's pane, your text in its input box, a pane the deck can't type into, or a screen it doesn't recognise | Sort it out in the dispatcher's pane, or **Cancel** |
+| A warning triangle and **The dispatcher is asking you something in its pane** or **The dispatcher stopped with an error**, with an amber edge | Delivered, and the dispatcher now waits on you, even if it has updated its page since | Answer it, or check its pane |
 | A turning gear, teal, and the dispatcher's own line beside the button, such as **Working on …** | Delivered, and the dispatcher is working on it. The gear stays while it works, also after it updates its page | Nothing |
-| A check, green | Delivered; the dispatcher has not started on it yet | Nothing |
-| A check in circling arrows and **Finished without an update: press Refresh**, grey | The dispatcher stopped working without updating its page | Press **Refresh** |
+| A check, green | Delivered, and the deck has not seen the dispatcher work on it | Nothing |
+| A check in circling arrows and **Finished without an update: press Refresh**, with a grey edge | The dispatcher stopped working without updating its page | Press **Refresh** |
 | A cross and **Not sent**, red | Not sent; the line under the page says why | Press again if you still want it |
 | A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
 
-When the dispatcher stops working after updating its page, the mark goes and its own line beside the button says how it went. A not-sent button's mark goes with the next page. If your system asks for reduced motion, the icons pulse slowly instead of turning.
+The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page. If your system asks for reduced motion, the icons pulse slowly instead of turning.
 
 Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
 

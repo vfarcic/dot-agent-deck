@@ -446,7 +446,7 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     }
   });
 
-  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones, and the label and the icon the deck draws on a pressed button carry their own important display and visibility, so the page cannot hide either.
+  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones; the label, the icon, the icon's svg, groups and paths, and the pressed button's colours carry their own important styles, which go again with the mark, so no page rule hides the label or blanks the drawing.
   it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word or icon on a pressed button", () => {
     const HIDE = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
     const html = `<!doctype html><html><head><style>${HIDE}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it">Ship</button></body></html>`;
@@ -469,6 +469,32 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
       expect(icon!.style.getPropertyPriority("display"), "the icon's display is important").toBe("important");
       expect(icon!.style.getPropertyValue("visibility")).toBe("visible");
       expect(icon!.style.getPropertyPriority("visibility"), "the icon's visibility is important").toBe("important");
+      /* Round 3 (the reviewer's S2, the auditor's 2): the drawing inside the icon and the stage's colour are the deck's too, set on the elements themselves and important, so no page rule blanks the paths or repaints the button. */
+      const important = (el: Element, property: string, why: string) => {
+        const style = (el as SVGElement).style;
+        expect(style.getPropertyValue(property), `${why}: ${property} is set on the element`).not.toBe("");
+        expect(style.getPropertyPriority(property), `${why}: ${property} is important`).toBe("important");
+        return style.getPropertyValue(property);
+      };
+      const svg = icon!.querySelector("svg")!;
+      expect(important(svg, "color", "the svg"), "the svg's colour is not transparent").not.toMatch(/transparent/);
+      const drawing = Array.from(icon!.querySelectorAll("g, path"));
+      expect(icon!.querySelectorAll("path").length, "the icon draws paths").toBeGreaterThan(0);
+      for (const part of drawing) {
+        expect(important(part, "display", `<${part.localName}>`)).not.toBe("none");
+        expect(important(part, "visibility", `<${part.localName}>`)).toBe("visible");
+      }
+      for (const path of Array.from(icon!.querySelectorAll("path"))) {
+        expect(important(path, "stroke", "<path>")).not.toMatch(/^(none|transparent)$/);
+        expect(Number.parseFloat(important(path, "stroke-width", "<path>")), "a path's stroke is drawn").toBeGreaterThan(0);
+      }
+      const button = page.doc.querySelector<HTMLElement>("#go")!;
+      important(button, "background-color", "the pressed button");
+      important(button, "border-color", "the pressed button");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs: {} });
+      expect(button.style.getPropertyValue("background-color"), "the button's own colour comes back once the mark goes").toBe("");
+      expect(button.style.getPropertyValue("border-color")).toBe("");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent" }], holds: [], refs: {} });
       page.send(fleetPageUpdate(html.replace("</head>", "<style>button { color: red; }</style></head>"), "page", THEME));
       expect(lastInHead(page.doc).getAttribute("data-deck"), "a merged page's styles go before the deck's marks").toBe("marks");
       expect(page.doc.querySelectorAll("head style:not([data-deck])")).toHaveLength(2);

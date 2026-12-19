@@ -2,6 +2,7 @@ import type { FleetDelivery, FleetViews } from "../types";
 import { FLEET_MESSAGE_SOURCE_ID } from "../components/FleetView";
 import { FLEET_LIMITS } from "./fleetLimits";
 import { createFleetMessageStore, type FleetMessageStore } from "./fleetMessages";
+import { fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 type Values = Record<string, string | string[]>;
@@ -404,6 +405,27 @@ export function createFleetPressStore(): FleetPressStore {
           }
         }
         waiting.set(deckId, { incarnation: views.incarnation, open });
+      }
+      /*
+       * PRD #2737 (PR #2918, round 3) — what each listing says the dispatcher did with a page press it took: seen busy
+       * or waiting on the user after the delivery, then answered for good once it stops, whether or not Fleet is drawn.
+       */
+      for (const [page, value] of [...pageButtons]) {
+        if (!(value instanceof Map)) continue;
+        let parsed: unknown;
+        try { parsed = JSON.parse(page); } catch { continue; }
+        if (!Array.isArray(parsed)) continue;
+        const [deckId, pane, agentId, incarnation] = parsed as unknown[];
+        const views = typeof deckId === "string" ? fleetViews?.[deckId] : undefined;
+        const row = views?.dispatchers.find((entry) => entry.dispatcherPaneId === pane && entry.agentId === agentId);
+        if (!row) continue;
+        const listedIncarnation = row.incarnation ?? views?.incarnation ?? "";
+        if (typeof incarnation === "string" && incarnation !== "" && listedIncarnation !== "" && incarnation !== listedIncarnation) continue;
+        const view = row.view ? `${row.view.viewId}\u0000${row.view.revision}` : "";
+        const next = fleetPageAnswers(value as ReadonlyMap<string, FleetPageAnswerable>, row.deliveries, row.status, view);
+        if (next === value) continue;
+        pageButtons.set(page, next);
+        dirty = true;
       }
       if (dirty) changed();
       messages.reconcile(fleetViews, decks);

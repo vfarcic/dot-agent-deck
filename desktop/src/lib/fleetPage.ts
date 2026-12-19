@@ -233,14 +233,18 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   window.addEventListener("blur", function () { show(null); });
   /* The deck's own marks on the page: the stage of each pressed button, drawn on that button as an icon and a colour (with words where the user must act, and why in its description), the buttons of a decision held, and each badge filled with the deck's checked fact. */
   var badges = new Map();
-  /* What keeps a stage label or icon shown and readable whatever the page's own rules say: set on the element itself, important. */
+  /*
+   * What keeps a stage label or icon shown and readable under the page's own rules, set on the element itself and
+   * important: an inline important declaration wins over any rule of the page's, important or not, for the properties
+   * listed here. What these lists leave out a page's rule can still change.
+   */
   var LABEL_STYLE = [
     ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
     ["width", "auto"], ["height", "auto"], ["max-width", "none"], ["max-height", "none"], ["overflow", "visible"],
     ["clip-path", "none"], ["transform", "none"], ["text-indent", "0"], ["font-size", "max(0.8em, 11px)"],
     ["content-visibility", "visible"], ["filter", "none"]
   ];
-  /* The icon's box and its drawing. Not the shape that moves (the <g> inside), whose transform and opacity the marks' animations need. */
+  /* The icon's box, its drawing, the shape that moves and its strokes. The moving shape (the <g>) keeps only its display and visibility here: its transform and opacity are the marks' animations', so a page's important rule on those two can still freeze or hide it. */
   var ICON_STYLE = [
     ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
     ["width", "max(1.1em, 13px)"], ["height", "max(1.1em, 13px)"], ["max-width", "none"], ["max-height", "none"], ["min-width", "0"], ["min-height", "0"],
@@ -248,6 +252,17 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     ["vertical-align", "-0.2em"], ["margin", "0 .4em 0 0"], ["padding", "0"], ["border", "0"], ["background", "none"]
   ];
   var DRAWING_STYLE = [["display", "block"], ["visibility", "visible"], ["opacity", "1"], ["width", "100%"], ["height", "100%"], ["overflow", "visible"], ["position", "static"], ["transform", "none"], ["filter", "none"], ["clip-path", "none"]];
+  var SHAPE_STYLE = [["display", "inline"], ["visibility", "visible"]];
+  var STROKE_STYLE = [
+    ["display", "inline"], ["visibility", "visible"], ["opacity", "1"], ["fill", "none"], ["stroke", "currentColor"],
+    ["stroke-width", "2.25"], ["stroke-opacity", "1"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["stroke-dasharray", "none"]
+  ];
+  /* Each stage's colours on the pressed button, background and edge: set on the button itself, important, and the page's own given back when the mark goes. */
+  var FILL = {
+    sending: ["accent-soft", "accent"], working: ["accent-soft", "accent"], waiting: ["attention-soft", "attention"],
+    "needs-you": ["attention-soft", "attention"], "not-confirmed": ["attention-soft", "attention"], delivered: ["ok-soft", "ok"],
+    "finished-no-update": ["sunken", "muted"], "not-sent": ["danger-soft", "danger"]
+  };
   var LABEL_TONE = { "needs-you": "attention", "finished-no-update": "muted", "not-sent": "danger", "not-confirmed": "attention" };
   /*
    * Each stage's icon, by the name the page reads it as, and its tone: the shape says the stage without its colour.
@@ -288,10 +303,15 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     svg.setAttribute("stroke-linejoin", "round");
     svg.setAttribute("focusable", "false");
     important(svg, DRAWING_STYLE);
+    svg.style.setProperty("color", "var(--deck-" + tone + ")", "important");
     var shape = document.createElementNS(SVG, "g");
+    important(shape, SHAPE_STYLE);
     (own(SHAPES, stage) || []).forEach(function (d) {
       var path = document.createElementNS(SVG, "path");
       path.setAttribute("d", d);
+      important(path, STROKE_STYLE);
+      /* Where the engine reads a path's shape as a style (Chromium), the page cannot empty it either; an engine that does not ignores this. */
+      path.style.setProperty("d", "path('" + d + "')", "important");
       shape.appendChild(path);
     });
     svg.appendChild(shape);
@@ -302,18 +322,49 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   function own(record, key) { return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined; }
   /* Each marked button's own aria-describedby, given back when its mark goes. */
   var described = new Map();
-  var reasons = 0;
+  /* Each marked button's own inline colours, given back when its mark goes, unless the page changed them since. */
+  var painted = new Map();
+  var PAINT = ["background-color", "border-color"];
+  function paint(el, fill) {
+    var was = PAINT.map(function (name) { return [el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]; });
+    var set = fill.map(function (tone) { return "var(--deck-" + tone + ")"; });
+    PAINT.forEach(function (name, at) { el.style.setProperty(name, set[at], "important"); });
+    painted.set(el, { was: was, set: PAINT.map(function (name) { return el.style.getPropertyValue(name); }) });
+  }
+  function unpaint() {
+    painted.forEach(function (entry, el) {
+      PAINT.forEach(function (name, at) {
+        if (el.style.getPropertyValue(name) !== entry.set[at]) return;
+        if (entry.was[at][0] === "") el.style.removeProperty(name);
+        else el.style.setProperty(name, entry.was[at][0], entry.was[at][1]);
+      });
+      if (el.getAttribute("style") === "") el.removeAttribute("style");
+    });
+    painted.clear();
+  }
+  /* A reason's id: random, so a page cannot name an element of its own with it ahead of the deck's. */
+  function reasonId() {
+    var bytes = new Uint32Array(2);
+    crypto.getRandomValues(bytes);
+    return "deck-stage-reason-" + bytes[0].toString(36) + bytes[1].toString(36);
+  }
   function mark() {
     var known = unnamed();
     each("[data-deck=stage], [data-deck=icon], [data-deck=stage-reason]", function (drawn) { if (drawn.parentNode) drawn.parentNode.removeChild(drawn); });
     each("[data-fleet-stage]", function (el) { el.removeAttribute("data-fleet-stage"); });
+    unpaint();
     described.forEach(function (was, el) { if (was === null) el.removeAttribute("aria-describedby"); else el.setAttribute("aria-describedby", was); });
     described.clear();
     marks.stages.forEach(function (stage) {
       if (!stage || typeof stage.key !== "string" || typeof stage.stage !== "string") return;
       var el = byKey(stage.key, known);
       if (!el) return;
+      /* A mark kept across pages lands only on a button that still sends what was pressed: a page may give its id to another button. */
+      var prompt = el.getAttribute("data-fleet-prompt");
+      if (typeof stage.text === "string" && stage.text !== "" && prompt !== null && prompt !== stage.text) return;
       el.setAttribute("data-fleet-stage", stage.stage);
+      var fill = own(FILL, stage.stage);
+      if (fill) paint(el, fill);
       var beside = el.localName === "area" || el.localName === "input" || el.localName === "img";
       var put = function (drawn, first) {
         if (beside) el.parentNode.insertBefore(drawn, first ? el : el.nextSibling);
@@ -329,7 +380,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
         /* The button keeps its own name; its description, and the dock's status line, say why to a screen reader. */
         label.setAttribute("aria-hidden", "true");
         label.textContent = words;
-        /* On the element itself and important: no rule of the page's, in its head or its body, can hide the deck's word about a press. Set through the style object, which the frame's policy allows. */
+        /* On the element itself and important, so the page's rules, in its head or its body, cannot override the properties LABEL_STYLE lists. Set through the style object, which the frame's policy allows. */
         important(label, LABEL_STYLE);
         var tone = own(LABEL_TONE, stage.stage) || "muted";
         label.style.setProperty("color", "var(--deck-" + tone + ")", "important");
@@ -341,11 +392,15 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (reason !== "") {
         var why = document.createElement("span");
         why.setAttribute("data-deck", "stage-reason");
-        why.id = "deck-stage-reason-" + (++reasons);
         why.hidden = true;
         why.style.setProperty("display", "none", "important");
         why.textContent = reason;
         put(why, false);
+        /* The first element with an id is the one a description names: the deck's must be it. */
+        for (var tries = 0; tries < 8; tries++) {
+          why.id = reasonId();
+          if (document.getElementById(why.id) === why) break;
+        }
         var was = el.getAttribute("aria-describedby");
         described.set(el, was);
         el.setAttribute("aria-describedby", was ? why.id + " " + was : why.id);
@@ -542,7 +597,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-hDfP/S0Wp272bghvR3mHMjPp6f35OleaC3uCd04J3BY='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-3UTe2WVJipf2SE1CytwwpUyKBd9hc3YrP25FqsOppl8='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -718,12 +773,10 @@ const FLEET_PAGE_MARKS_CSS = [
   "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
   /* The pressed button itself takes its stage's colour, so the state reads at a glance beside its icon. */
   "[data-fleet-stage] { border-style: solid !important; border-width: max(1px, .1em) !important; color: var(--deck-text) !important; }",
-  "[data-fleet-stage=sending], [data-fleet-stage=working] { background-color: var(--deck-accent-soft) !important; border-color: var(--deck-accent) !important; }",
-  "[data-fleet-stage=waiting] { background-color: var(--deck-attention-soft) !important; border-color: var(--deck-attention-soft) !important; }",
-  "[data-fleet-stage=needs-you], [data-fleet-stage=not-confirmed] { background-color: var(--deck-attention-soft) !important; border-color: var(--deck-attention) !important; box-shadow: 0 0 0 1px var(--deck-attention) !important; }",
-  "[data-fleet-stage=delivered] { background-color: var(--deck-ok-soft) !important; border-color: var(--deck-ok) !important; }",
-  "[data-fleet-stage=finished-no-update] { background-color: var(--deck-sunken) !important; border-color: var(--deck-muted) !important; }",
-  "[data-fleet-stage=not-sent] { background-color: var(--deck-danger-soft) !important; border-color: var(--deck-danger) !important; }",
+  /* Its background and edge colours are set on the button itself by the bridge's `mark` (`FILL`); the edge's style is here: waiting's dashed, so it reads lighter than needs-you's solid edge and ring, and finished's ringed, so it stands apart from a button never pressed. */
+  "[data-fleet-stage=waiting] { border-style: dashed !important; }",
+  "[data-fleet-stage=needs-you], [data-fleet-stage=not-confirmed] { box-shadow: 0 0 0 1px var(--deck-attention) !important; }",
+  "[data-fleet-stage=finished-no-update] { box-shadow: 0 0 0 1px var(--deck-muted) !important; }",
   "[data-deck-icon] g { transform-box: fill-box; transform-origin: center; }",
   "[data-deck-icon=spinner] g { animation: deck-spin 1s linear infinite; }",
   "[data-deck-icon=gear] g { animation: deck-spin 4s linear infinite; }",
