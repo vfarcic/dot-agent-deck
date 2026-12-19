@@ -1531,6 +1531,30 @@ pub fn dispatch_waiting(case: u8) {
     inbox::status(&deck, &child, "waiting_for_input", "codex");
     no_new_notice(&deck, &caller, 3, "the card's wait reported again");
 
+    // The user answers (a new turn deals with the card); a prompt is reported
+    // again; a card published while at that prompt is the same wait; when the
+    // prompt ends with the card still waiting, the card's wait goes on and is
+    // reported (Qodo on PR #2910).
+    inbox::status(&deck, &child, "thinking", "codex");
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    waiting_notice(&deck, &caller, &unit, 4, "own hook reported it waiting");
+    cli(
+        &deck,
+        &child,
+        &worktree,
+        &[
+            "card",
+            "publish",
+            "--status",
+            "waiting",
+            "--summary",
+            "CARD-AFTER-PROMPT-91b2: and the tag?",
+        ],
+    );
+    inbox::status(&deck, &child, "idle", "codex");
+    let block = waiting_notice(&deck, &caller, &unit, 5, "CARD-AFTER-PROMPT-91b2");
+    assert!(block.contains("published its card as waiting"), "{block}");
+
     // Once the unit has reported, a wait is the user's own business with it.
     inbox::status(&deck, &child, "thinking", "codex");
     cli(
@@ -1539,7 +1563,7 @@ pub fn dispatch_waiting(case: u8) {
         &worktree,
         &["work-done", "--done", "--task", "ROUTE-WAITING-REPORT-c41a"],
     );
-    count(&deck, &caller, 4);
+    count(&deck, &caller, 6);
     inbox::status(&deck, &child, "waiting_for_input", "codex");
-    no_new_notice(&deck, &caller, 4, "a wait after the unit reported");
+    no_new_notice(&deck, &caller, 6, "a wait after the unit reported");
 }

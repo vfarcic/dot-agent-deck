@@ -3146,7 +3146,11 @@ fn work_done_footer(role: &str, task_id: Option<&str>) -> String {
          the signal still reports success. `--task-file` is read from disk verbatim.\n\n\
          If your summary cannot go in a file and cannot be reduced to that one plain line, still \
          signal: send a short plain-text `--task` saying what you did and stating that the detail \
-         could not be delivered. Do not improvise a way around the allowlist."
+         could not be delivered. Do not improvise a way around the allowlist.\n\n\
+         If you stop to ask the user something in your pane, first publish your agent card with \
+         `{bin} card publish --status waiting --summary '<your question>'`, so the deck can show \
+         that you are waiting for the user and, when your orchestration was dispatched, tell the \
+         agent that dispatched it."
     )
 }
 

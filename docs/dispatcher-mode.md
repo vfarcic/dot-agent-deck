@@ -143,7 +143,7 @@ When a unit stops to ask you something before it has reported, the dispatcher is
 The deck counts a unit as waiting for you when:
 
 - its agent shows **Needs Input**: a permission prompt, a question tool or a form ([Which agents report which status](session-management.md#which-agents-report-which-status)), or
-- it publishes its card with status `waiting`. A unit that asks you in plain text does this: the deck adds that instruction to every unit's task, because a question written as plain text ends the turn like finished work and the deck cannot tell the two apart.
+- it publishes its card with status `waiting`, which every unit is told to do before asking you a question in plain text.
 
 A unit that is **Idle**, or **Waiting** on a command it started, is not waiting for you. The deck tells the dispatcher once per wait, and only after the wait has lasted 30 seconds, so a prompt you answer at once sends nothing; `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` changes that delay for this report and the orchestrator's waiting reports alike, and `0` turns them off ([Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports)). Once a unit has reported, a later wait sends nothing: you are already working with it in its pane.
 

@@ -12678,6 +12678,21 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Issue #2896: remove the unit waiting episode `seq` of `pane_id`, when it
+    /// is still that episode, without settling it: its notice was refused, and
+    /// a later signal of the same wait may open the episode again. Leaves the
+    /// cooldown as it was.
+    pub fn drop_unit_waiting_notice(&self, pane_id: &str, seq: u64) {
+        let mut tracker = self.delegations.lock();
+        if tracker
+            .unit_waiting_notices
+            .get(pane_id)
+            .is_some_and(|open| open.seq == seq)
+        {
+            tracker.unit_waiting_notices.remove(pane_id);
+        }
+    }
+
     /// Issue #2896: the live dispatched unit the generation `agent_id` in
     /// `pane_id` belongs to (the single agent, or any role of the
     /// orchestration instance its record carries), as a waiting notice needs

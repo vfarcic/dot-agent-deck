@@ -92,6 +92,20 @@ pub(crate) fn watch_hook_status(
             pane_id,
             "unit waiting notice: the unit's agent left WaitingForInput; episode closed"
         );
+        // A card published as `waiting` during the prompt was folded into
+        // its episode as the same wait. The prompt is over but the card still
+        // waits, so its wait goes on in an episode of its own (Qodo on PR
+        // #2910).
+        if let Some(card) = registry.agent_cards().outstanding_waiting(pane_id, live) {
+            open_wait(
+                registry,
+                pane_id,
+                live,
+                UnitWait::Card {
+                    publish: card.publish,
+                },
+            );
+        }
     }
 }
 
@@ -152,13 +166,32 @@ fn open_wait(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str, wa
             _ = cancel => return,
             _ = tokio::time::sleep_until(deadline) => {}
         }
-        let posted = fire(&registry, &pane_id, &agent_id, &unit, wait, opened, seq).await;
-        registry.settle_unit_waiting_notice(&pane_id, seq, posted);
+        match fire(&registry, &pane_id, &agent_id, &unit, wait, opened, seq).await {
+            Fired::Posted => registry.settle_unit_waiting_notice(&pane_id, seq, true),
+            Fired::Over => registry.settle_unit_waiting_notice(&pane_id, seq, false),
+            // The dispatcher's inbox refused it: the episode is dropped rather
+            // than settled, so a later signal of the same wait (the hook
+            // reporting the prompt again, the card republished) may try once
+            // more. Nothing retries on a timer: a refusal can mean the
+            // dispatcher left its pane, and the inbox's binding already stops
+            // a retry from reaching whoever holds it now (Qodo on PR #2910).
+            Fired::Refused => registry.drop_unit_waiting_notice(&pane_id, seq),
+        }
     });
 }
 
+/// How an episode's notice ended.
+enum Fired {
+    Posted,
+    /// The wait, the unit's debt or the agent ended first: nothing to say.
+    Over,
+    /// The dispatcher's inbox refused the notice.
+    Refused,
+}
+
 /// The episode's notice, once its debounce has run out: re-check everything
-/// immediately before the post, and answer whether a notice was posted.
+/// before reading the evidence and again after it, immediately before the
+/// post.
 async fn fire(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
@@ -167,11 +200,13 @@ async fn fire(
     wait: UnitWait,
     opened: tokio::time::Instant,
     seq: u64,
-) -> bool {
-    if !registry.unit_waiting_notice_is_current(pane_id, seq)
-        || registry.pane_current_agent_id(pane_id).as_deref() != Some(agent_id)
-    {
-        return false;
+) -> Fired {
+    let still_waiting = || {
+        registry.unit_waiting_notice_is_current(pane_id, seq)
+            && registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id)
+    };
+    if !still_waiting() {
+        return Fired::Over;
     }
     // The unit is read again: one that reported meanwhile, ended, or changed
     // dispatcher gets no notice, and a restored dispatcher gets it at its new
@@ -180,7 +215,7 @@ async fn fire(
         .unreported_unit_of_member(pane_id, agent_id)
         .filter(|unit| unit.unit_id == armed_unit.unit_id)
     else {
-        return false;
+        return Fired::Over;
     };
     let evidence = match wait {
         UnitWait::Card { .. } => {
@@ -193,7 +228,7 @@ async fn fire(
             else {
                 // The agent started working again, the user opened it, or it
                 // published something else: this wait is over.
-                return false;
+                return Fired::Over;
             };
             if card.text.trim().is_empty() {
                 Evidence::Pane(crate::state::pane_tail_text(registry, agent_id).await)
@@ -205,6 +240,15 @@ async fn fire(
             Evidence::Pane(crate::state::pane_tail_text(registry, agent_id).await)
         }
     };
+    // Reading the pane awaits a snapshot, in which the user may have answered
+    // or the unit reported (Greptile on PR #2910): check both again.
+    if !still_waiting()
+        || registry
+            .unreported_unit_of_member(pane_id, agent_id)
+            .is_none_or(|now| now != unit)
+    {
+        return Fired::Over;
+    }
     let message = compose_unit_waiting_message(
         &unit.unit_name,
         unit.role.as_deref(),
@@ -232,7 +276,11 @@ async fn fire(
             "unit waiting notice: the dispatcher's inbox refused the notice; not retried"
         ),
     }
-    posted.is_ok()
+    if posted.is_ok() {
+        Fired::Posted
+    } else {
+        Fired::Refused
+    }
 }
 
 /// What the notice quotes of the wait: the agent's own words, unframed. The
