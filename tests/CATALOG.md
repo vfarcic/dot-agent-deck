@@ -17630,6 +17630,13 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** the desktop's own projection or rendering (`question/desktop/*`), the TUI's rendering (`question/escalate/*`), or a real agent (`question/live/003`, `question/live/006`).
 - **Platform coverage:** mac+linux.
 
+##### question/hold/027 — Every Claude Code permission question from a deck pane is held, whatever its channel (issue #2901).
+- **Layer:** L1/fast unit (`src/hook.rs`, `question_hold_027_every_claude_permission_question_from_a_pane_is_held`, the hook's hold decision on events built from captured and edited Claude Code payloads).
+- **Agent:** none (captured Claude Code `PermissionRequest` payloads: a Bash prompt, an `AskUserQuestion` form, a plan approval).
+- **Asserts:** a Bash permission from a pane, on the held channel, is held; an `AskUserQuestion` form the deck cannot list whole, its channel `Unsupported`, is held too from a pane and not held without one, for each of a question with more than `MAX_OPTIONS` options, an option with no label and more than `MAX_QUESTIONS` questions; a plan approval is not held on the keys channel or on `Unsupported`.
+- **Does not assert:** the hook's main path calling the hold (`question/hold/002`, `question/hold/025` drive the hold itself), the daemon clearing the question when the held connection closes (`question/hold/003`), or a real agent's oversized form.
+- **Platform coverage:** mac+linux.
+
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
