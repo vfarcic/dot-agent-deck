@@ -459,6 +459,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### telemetry/otlp/020 — Authenticated real Devin exports metadata joined to the deck run.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_telemetry_export_live.rs`); authentication preflight becomes failure with DOT_AGENT_DECK_REQUIRE_REAL_E2E=1.
 - **Agent:** real Devin on its account-default model.
+- **Quarantined** (owner vfarcic, #2641, Devin support's planned removal on 2027-01-01): on Devin CLI 3000.11.3 it fails on 2026-12-19. Under `--permission-mode auto`, which approves read-only tools only, the write waits at Devin's approval prompt; under `dangerous` the typed prompt was not submitted by Enter in two runs.
 - **Asserts:** a real exec writes a proof file, the pane visibly completes and native telemetry resources carry the deck run id without prompt/output sentinels.
 - **Does not assert:** delivery on a logged-out host; that outcome is unverified, not a successful delivery check.
 - **Platform coverage:** mac+linux when authenticated.

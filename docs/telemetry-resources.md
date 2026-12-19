@@ -98,7 +98,7 @@ Everything it sends has `service.name`, `service.version`, `host.name`, `deck.co
 
 | `deck.attribution` | Which processes | Attributes |
 | --- | --- | --- |
-| `run` | One run: the agent and everything it started, including detached processes. | `deck.run.id`, and the run's `deck.pane.id`, `deck.agent`, `deck.role`, `deck.orchestration.name` and `deck.orchestration.id`; `deck.worktree.id` when in a git worktree; `deck.run.uid` with `--all-users`. |
+| `run` | One run: the agent and everything it started, including detached processes, except an agent started inside it, which is [a run of its own](telemetry-reference.md#agents-started-inside-another-agent) with its processes. | `deck.run.id`, and the run's `deck.pane.id`, `deck.agent`, `deck.role`, `deck.orchestration.name` and `deck.orchestration.id`; `deck.worktree.id` when in a git worktree; `deck.run.uid` with `--all-users`. |
 | `unattributed` | Your other processes: the daemon, shells, editors, work that cleared its environment. Sent every sample, even empty. | none beyond the above |
 | (none) | One worktree's disk space. | `deck.worktree.id` |
 
@@ -107,8 +107,8 @@ Everything it sends has `service.name`, `service.version`, `host.name`, `deck.co
 | `deck.run.cpu.time` | seconds | CPU time the run's processes used, finished ones included. A running total; its rate is how many cores the run keeps busy. |
 | `deck.run.memory.pss` | bytes | The run's proportional memory, as `deck.memory.kind` = `anon`, `file` and `shmem`; their sum is the whole. |
 | `deck.run.processes` | processes | Processes the run has now. |
-| `deck.run.cgroup.cpu.time` | seconds | Only for a run in its own cgroup ([Count detached work exactly](#count-detached-work-exactly-linux)): CPU of everything the run started. A running total. |
-| `deck.run.cgroup.memory` | bytes | Only for a run in its own cgroup: memory charged to it, as `deck.memory.kind` = `current` (page cache included) and `anon`. |
+| `deck.run.cgroup.cpu.time` | seconds | Only for a run in its own cgroup ([Count detached work exactly](#count-detached-work-exactly-linux)): CPU of everything the run started, agents started inside it included. A running total. |
+| `deck.run.cgroup.memory` | bytes | Only for a run in its own cgroup: memory charged to it, agents started inside it included, as `deck.memory.kind` = `current` (page cache included) and `anon`. |
 | `deck.worktree.disk.usage` | bytes | Disk space under the worktree, every `--disk-interval`. An early-stopped measurement carries `deck.worktree.disk.complete` = `false`. |
 
 **Proportional memory** splits each shared page among the processes sharing it, so a run's sum counts each page once; resident memory, which most monitors show, often overstates a run two to four times. `anon` (heap and stacks) is closest to what the run costs the machine.

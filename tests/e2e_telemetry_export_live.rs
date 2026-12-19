@@ -1022,6 +1022,7 @@ fn telemetry_otlp_019_real_pi_metadata_joins_deck_run() {
 /// Scenario: When Devin is authenticated, start its real interactive pane, ask it to write a unique proof file and visibly complete, then close it. Its own metadata export must carry the deck's resource run id and omit the directive and output markers; missing authentication is reported as unverified by the required-real gate.
 #[spec("telemetry/otlp/020")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2641"]
 fn telemetry_otlp_020_real_devin_telemetry_join_when_authenticated() {
     skip_unless!(common::check_devin_available());
     let receiver = Receiver::start();
@@ -1293,6 +1294,10 @@ fn telemetry_usage_011_real_claude_resume_counts_only_the_resumed_run() {
                     cwd: Some(workdir.to_string_lossy().into_owned()),
                     display_name: Some("usage-resume-second".into()),
                     agent_type: Some(dot_agent_deck::event::AgentType::ClaudeCode),
+                    env: vec![(
+                        "DOT_AGENT_DECK_PANE_ID".into(),
+                        "usage-resume-second".into(),
+                    )],
                     ..Default::default()
                 },
             ),
