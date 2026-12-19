@@ -106,6 +106,8 @@ fn new_pane_011_seed_from_last_command() {
 
     // (2) Mode → Name → Command, type `cat`, submit. `cat` is a real binary that
     // blocks on stdin, so the spawn succeeds and the pane stays running.
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name → Command
     deck.send_keys(b"cat");
@@ -173,6 +175,8 @@ fn new_pane_012_default_command_precedence() {
     // recording last_command = `cat`. (The form has no clear-line key, so the
     // field is cleared with a run of Backspace (0x7f) bytes; extra pops on an
     // empty field are no-ops.)
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name → Command
     deck.send_keys(&[0x7fu8; 32]); // Backspace ×32 → clear `configured-default-cmd`
@@ -231,11 +235,10 @@ fn new_pane_013_authoring_spawn_records_last_command() {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // Space → confirm dir → new-pane form
-    deck.wait_for_string("No mode"); // Mode cycler is up at "No mode"
-    // PRD #220: "dispatcher" graduated and is now the LAST cycler slot, so
-    // saturating lands there; step back one to reach "schedule".
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → dispatcher (cap)
-    deck.send_keys(b"\x1b[D"); // Left ×1 → schedule
+    deck.wait_for_string("No mode"); // Mode cycler is up
+    // Issue #2895: "dispatcher" leads the row and "schedule" is the LAST
+    // cycler slot, so saturating lands on it.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → schedule (cap)
     deck.wait_for_string("schedule mode"); // selection landed on the schedule authoring mode
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name → Command
@@ -248,8 +251,8 @@ fn new_pane_013_authoring_spawn_records_last_command() {
     deck.send_keys(b"\r"); // submit the authoring spawn
     deck.wait_for_string("[Command Mode Ctrl+D]"); // authoring card spawned & auto-focused
 
-    // (2) Reopen a FRESH regular form — do NOT cycle Mode, so it is the ordinary
-    // "No mode" form whose Command field seeds from `default_command` (empty) →
+    // (2) Reopen a FRESH regular form — do NOT cycle Mode; whichever Mode it
+    // opens on, its Command field seeds from `default_command` (empty) →
     // recorded last command → `cat`.
     deck.send_keys(b"\x04"); // Ctrl+d → Normal mode
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
@@ -307,6 +310,8 @@ fn new_pane_014_last_command_survives_restart() {
         deck.wait_for_string("Select Directory");
         deck.send_keys(b" "); // Space → confirm dir → new-pane form
         deck.wait_for_string("Tab: switch"); // form fully painted
+        // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+        deck.send_keys(b"\x1b[C");
         deck.send_keys(b"\r"); // Mode → Name
         deck.send_keys(b"\r"); // Name → Command
         deck.send_keys(b"cat");
@@ -429,6 +434,8 @@ fn new_pane_020_last_command_shared_with_independent_client() {
     let mut first = client(&first_session);
     let initial = open_new_pane_form(&first);
     assert_eq!(command_field_value(&initial), "", "Grid:\n{initial}");
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    first.send_keys(b"\x1b[C");
     first.send_keys(b"\r"); // Mode → Name
     first.send_keys(PANE_NAME.as_bytes());
     first.send_keys(b"\r"); // Name → Command

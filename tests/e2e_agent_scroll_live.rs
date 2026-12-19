@@ -299,6 +299,7 @@ fn launch_from_dialog(
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t");
     deck.send_keys(name.as_bytes());
     deck.send_keys(b"\t");

@@ -1395,11 +1395,12 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
   const modeLabels = () => within(screen.getByTestId("new-agent-modes")).getAllByRole("button").map((chip) => chip.textContent);
 
   /**
-   * Scenario: reach the form on a daemon that lists both authoring kinds.
-   * The Mode row offers No mode, schedule and dispatcher, in the TUI's order.
+   * Scenario: reach the form, in a directory outside any git repository, on a
+   * daemon that lists both authoring kinds. The Mode row offers dispatcher,
+   * No mode and schedule, in the TUI's order, with No mode selected.
    */
   it("offers every authoring chip the daemon lists", async () => {
-    const expected = ["No mode", "schedule", "dispatcher"];
+    const expected = ["dispatcher", "No mode", "schedule"];
     renderDialog(fakeRuntime({ newAgentOptions: optionsOf() }));
     await reachForm();
 
@@ -1580,11 +1581,11 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
 
   /**
    * Scenario: choose schedule, type Pi's command, then go up in the browser
-   * and use that directory instead. The Mode goes back to No mode, as every
-   * fresh TUI form does, and the Name follows the new directory — while
-   * Command, which hangs off the daemon rather than the directory, stays.
+   * and use that directory instead. The Mode chosen by hand stays schedule
+   * (issue #2895), and the Name follows the new directory — while Command,
+   * which hangs off the daemon rather than the directory, stays.
    */
-  it("re-derives Mode and Name from a newly confirmed directory, keeping Command", async () => {
+  it("keeps a hand-chosen Mode and re-derives the Name for a newly confirmed directory, keeping Command", async () => {
     renderDialog(fakeRuntime({ newAgentOptions: optionsOf() }));
     await reachForm();
     fireEvent.click(await screen.findByTestId("new-agent-mode-schedule"));
@@ -1594,11 +1595,153 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
     await currentPath("/home/dev/beta");
     fireEvent.click(screen.getByTestId("new-agent-use-directory"));
 
-    await waitFor(() => expect(screen.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "true"));
-    expect(screen.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta");
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta"));
+    expect(screen.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("new-agent-name")).toHaveValue("beta");
     expect(screen.getByTestId("new-agent-command")).toHaveValue("pi --thinking");
+  });
+
+  /** A deck whose listings report `gitPaths` inside a git working tree (issue #2895). */
+  const gitRuntime = (gitPaths: readonly string[], overrides: Partial<NewAgentRuntime> = {}) =>
+    fakeRuntime({
+      newAgentOptions: optionsOf(),
+      listDirectories: vi.fn(async (_deckId: string, path?: string): Promise<DeckDirectoryListing> => {
+        const listing = TREE[path ?? ""];
+        if (!listing) throw new Error("daemon returned error: unresolved: that path did not resolve to a readable directory on this daemon");
+        return { ...structuredClone(listing), inGitRepo: gitPaths.includes(listing.path) };
+      }),
+      ...overrides,
+    });
+  const pressed = () => screen.getByTestId("new-agent-modes").querySelector("[aria-pressed='true']")?.getAttribute("data-mode");
+
+  /**
+   * Scenario (issue #2895): reach the form in a directory the deck reports
+   * inside a git repository. Dispatcher is the first chip and is selected;
+   * one click on No mode, or one Right arrow from dispatcher, makes it a plain
+   * agent, and the Start then sends no authoring kind.
+   */
+  it("preselects dispatcher, first in the row, in a git repository; a plain agent is one click or key away", async () => {
+    const runtime = gitRuntime(["/home/dev/beta/leaf"]);
+    renderDialog(runtime);
+    await reachForm();
+
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+    expect(modeLabels()).toEqual(["dispatcher", "No mode", "schedule"]);
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("leaf");
+
+    fireEvent.keyDown(screen.getByTestId("new-agent-modes"), { key: "ArrowRight" });
+    expect(pressed()).toBe("none");
+    fireEvent.click(screen.getByTestId("new-agent-mode-dispatcher"));
+    expect(pressed()).toBe("dispatcher");
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): with Mode untouched, moving into a git repository
+   * selects dispatcher and moving out selects No mode again; once No mode is
+   * chosen by hand, moving into a repository keeps it.
+   */
+  it("follows the directory until a Mode is chosen by hand, then keeps the choice", async () => {
+    renderDialog(gitRuntime(["/home/dev/beta"]));
+    await reachForm();
+    await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
+    expect(pressed()).toBe("none");
+
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+
+    fireEvent.keyDown(directoryList(), { key: "Enter" });
+    await currentPath("/home/dev/beta/leaf");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta/leaf"));
+    expect(pressed()).toBe("none");
+
+    fireEvent.click(screen.getByTestId("new-agent-mode-none"));
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(/\/home\/dev\/beta$/));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): a deck that cannot compose a dispatcher offers no
+   * dispatcher chip, so even in a git repository the row starts at No mode,
+   * selected.
+   */
+  it("keeps No mode the default in a git repository when the deck cannot start a dispatcher", async () => {
+    renderDialog(gitRuntime(["/home/dev/beta/leaf"], { newAgentOptions: optionsOf({ authoringKinds: ["schedule"] }) }));
+    await reachForm();
+
+    await waitFor(() => expect(modeLabels()).toEqual(["No mode", "schedule"]));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895): reopen the dialog with a draft saved on No mode
+   * for a directory in a git repository. The restored draft keeps No mode
+   * over the dispatcher default.
+   */
+  it("restores a draft's No mode over the dispatcher default", async () => {
+    const leaf = { path: "/home/dev/beta/leaf", displayPath: "/home/dev/beta/leaf" };
+    const draft: NewAgentDraft = { deckId: LOCAL, deckName: "Local daemon", browsing: leaf.path, directory: leaf, mode: "none", modeTouched: true, name: "mine", nameTouched: true, command: "", commandTouched: false };
+    renderDialog(gitRuntime([leaf.path]), { draft });
+
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(leaf.path));
+    await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (issue #2895, Qodo on PR #2909): in a git repository, leave Mode
+   * on its dispatcher default, type a Name and close. The draft marks the Mode
+   * as not chosen; reopened, the form is on dispatcher again, and browsing to
+   * a directory outside a repository moves it to No mode, as an untouched form
+   * does, rather than pinning dispatcher as a choice.
+   */
+  it("keeps following the directory after reopening a draft whose Mode was the default", async () => {
+    const { onClose } = renderDialog(gitRuntime(["/home/dev/beta/leaf"]));
+    await reachForm();
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+    fireEvent.change(screen.getByTestId("new-agent-name"), { target: { value: "mine" } });
+    fireEvent.keyDown(screen.getByTestId("new-agent-dialog"), { key: "Escape" });
+    const draft = onClose.mock.calls[0][0] as NewAgentDraft;
+    expect(draft).toMatchObject({ mode: "dispatcher", modeTouched: false });
+
+    cleanup();
+    renderDialog(gitRuntime(["/home/dev/beta/leaf"]), { draft });
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent("/home/dev/beta/leaf"));
+    await waitFor(() => expect(pressed()).toBe("dispatcher"));
+
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(/\/home\/dev\/beta$/));
+    expect(pressed()).toBe("none");
+  });
+
+  /**
+   * Scenario (Greptile on PR #2909): choose `add a deck`, then use another
+   * directory. The chosen Mode stays, and so does the untouched Name it gave,
+   * `add a deck`, rather than the new directory's name.
+   */
+  it("keeps add a deck's Name when its Mode is kept across a change of directory", async () => {
+    renderDialog(fakeRuntime({ newAgentOptions: optionsOf({ authoringKinds: ["schedule", "dispatcher", "add-deck"] }) }));
+    await reachForm();
+    fireEvent.click(await screen.findByTestId("new-agent-mode-add-deck"));
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("add a deck");
+
+    fireEvent.keyDown(directoryList(), { key: "h" });
+    await currentPath("/home/dev/beta");
+    fireEvent.click(screen.getByTestId("new-agent-use-directory"));
+
+    await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(/\/home\/dev\/beta$/));
+    expect(pressed()).toBe("add-deck");
+    expect(screen.getByTestId("new-agent-name")).toHaveValue("add a deck");
   });
 });
 
@@ -2019,6 +2162,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
     browsing: LEAF.path,
     directory: LEAF,
     mode: "none",
+    modeTouched: false,
     name: "mine",
     nameTouched: true,
     command: "pi --fast",
@@ -2146,7 +2290,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
    */
   it("names a saved Mode dropped along with its directory", async () => {
     const runtime = fakeRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), authoringKinds: ["dispatcher"] })) });
-    renderDialog(runtime, { draft: saved({ browsing: "/gone", directory: { path: "/gone", displayPath: "/gone" }, mode: "dispatcher" }) });
+    renderDialog(runtime, { draft: saved({ browsing: "/gone", directory: { path: "/gone", displayPath: "/gone" }, mode: "dispatcher", modeTouched: true }) });
 
     await currentPath("/home/dev");
     expect(await screen.findByText(DRAFT_DIRECTORY_GONE)).toBeInTheDocument();
@@ -2162,7 +2306,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
    */
   it("names the dropped directory when the deck can no longer list", async () => {
     const runtime = fakeRuntime({ listDirectories: vi.fn(async (): Promise<DeckDirectoryListing> => ({ kind: "unsupported" })) });
-    renderDialog(runtime, { draft: saved({ mode: "dispatcher" }) });
+    renderDialog(runtime, { draft: saved({ mode: "dispatcher", modeTouched: true }) });
 
     expect(await screen.findByText(DRAFT_DIRECTORY_GONE)).toBeInTheDocument();
     expect(screen.getByText(DRAFT_MODE_GONE)).toBeInTheDocument();
@@ -2226,7 +2370,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
       fleet: [deck(LOCAL, { deckKind: "local" }, [live]), deck(REMOTE, { status: "disconnected" })],
       newAgentOrchestrations: vi.fn(async (): Promise<NewAgentOrchestrations> => ({ kind: "project", path: PROJECT, displayPath: PROJECT, displayName: "Alpha-project", orchestrations: [{ name: "loop", displayName: "loop", default: true, roles: [{ name: "planner", displayName: "planner", start: true }] }] })),
     });
-    renderDialog(runtime, { draft: saved({ browsing: PROJECT, directory: { path: PROJECT, displayPath: PROJECT }, mode: "orch:loop", name: "Alpha-project-orchestrator-1", nameTouched: false }) });
+    renderDialog(runtime, { draft: saved({ browsing: PROJECT, directory: { path: PROJECT, displayPath: PROJECT }, mode: "orch:loop", modeTouched: true, name: "Alpha-project-orchestrator-1", nameTouched: false }) });
 
     await waitFor(() => expect(pressedMode()).toBe("orch:loop"));
     expect(screen.getByTestId("new-agent-name")).toHaveValue("Alpha-project-orchestrator-2");
@@ -2239,7 +2383,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
    * the saved Mode is not offered, rather than holding a chip nobody can see.
    */
   it("drops a saved Mode chip the fresh answers do not offer", async () => {
-    renderDialog(fakeRuntime(), { draft: saved({ mode: "dispatcher" }) });
+    renderDialog(fakeRuntime(), { draft: saved({ mode: "dispatcher", modeTouched: true }) });
 
     expect(await screen.findByText(DRAFT_MODE_GONE)).toBeInTheDocument();
     expect(pressedMode()).toBe("none");
@@ -2252,7 +2396,7 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
    */
   it("chooses a saved authoring chip again while the deck offers it", async () => {
     const runtime = fakeRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), authoringKinds: ["dispatcher"] })) });
-    renderDialog(runtime, { draft: saved({ mode: "dispatcher" }) });
+    renderDialog(runtime, { draft: saved({ mode: "dispatcher", modeTouched: true }) });
 
     await waitFor(() => expect(pressedMode()).toBe("dispatcher"));
     expect(screen.queryByText(DRAFT_MODE_GONE)).toBeNull();
@@ -2265,12 +2409,12 @@ describe("New agent dialog — a draft that survives a close (issue 1247)", () =
    */
   it("keeps a restore still in flight when closed again", async () => {
     const runtime = fakeRuntime({ listDirectories: vi.fn(() => new Promise<DeckDirectoryListing>(() => undefined)) });
-    const { onClose } = renderDialog(runtime, { draft: saved({ mode: "dispatcher" }) });
+    const { onClose } = renderDialog(runtime, { draft: saved({ mode: "dispatcher", modeTouched: true }) });
     await waitFor(() => expect(runtime.listDirectories).toHaveBeenCalledWith(LOCAL, LEAF.path));
 
     fireEvent.keyDown(screen.getByTestId("new-agent-dialog"), { key: "Escape" });
 
-    expect(onClose.mock.calls[0][0]).toEqual(saved({ mode: "dispatcher" }));
+    expect(onClose.mock.calls[0][0]).toEqual(saved({ mode: "dispatcher", modeTouched: true }));
   });
 
   /**

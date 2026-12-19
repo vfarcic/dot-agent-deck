@@ -12,14 +12,14 @@ Before you start: the project directory is a git repository with at least one co
 
 1. Open **New agent** from the Dashboard (or press `Ctrl+N` / `⌘N`) and choose the daemon.
 2. Browse to the project directory and press **Use this directory**.
-3. Pick the **dispatcher** chip under **Mode**, and check that **Command** names the agent you want (empty starts your `default_command`, or `claude`).
+3. Check that **Mode** shows **dispatcher**, the first chip, which is selected for you in a git repository, and that **Command** names the agent you want (empty starts your `default_command`, or `claude`).
 4. Press **Create agent**.
 
 **TUI:**
 
 1. Press `Ctrl+n`.
 2. Navigate to the project directory and select it (`Enter` steps in, `Space` selects).
-3. Cycle the **Mode** field to `dispatcher`, and check that **Command** names the agent you want (empty starts your [`default_command`](configuration.md), or `claude`).
+3. Check that the **Mode** field shows `dispatcher`, the first option, which is selected for you in a git repository, and that **Command** names the agent you want (empty starts your [`default_command`](configuration.md), or `claude`).
 4. Press `Enter`.
 
 **Check:** ask it *"what can you dispatch here?"*; it runs `dot-agent-deck dispatch --list-targets` and lists `single` plus any orchestrations your project defines.

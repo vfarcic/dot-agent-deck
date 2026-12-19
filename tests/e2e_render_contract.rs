@@ -39,7 +39,9 @@ fn open_orchestration_tab(deck: &TuiDeck) {
     deck.wait_for_string("Select Directory");
     deck.send_bytes(b" "); // Space: choose current dir → new-pane form
     deck.wait_for_string("Mode:"); // form ready (Mode field present)
-    deck.send_bytes(b"\x1b[C"); // Right: select the first orchestration
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the first orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C"); // Right ×2: select the first orchestration
     deck.wait_for_string("demo-orch");
     deck.send_bytes(b"\r\r"); // Mode → Name → submit
     deck.wait_for_string("Dashboard"); // tab strip appears only with ≥2 tabs

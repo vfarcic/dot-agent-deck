@@ -48,15 +48,17 @@ use spec::spec;
 
 /// Drive the new-pane dialog to open the (single) orchestration in the
 /// `pane-spawn-live` fixture. The Mode chip row
-/// is `[No mode] [Orch: spawn-orch] [schedule]`, so ONE Right selects the
-/// orchestration; selecting an orchestration HIDES the Command field, so a
+/// is `[dispatcher] [No mode] [Orch: spawn-orch] [schedule]`, opening on
+/// dispatcher in the git work dir, so TWO Rights select the orchestration; selecting an orchestration HIDES the Command field, so a
 /// second Enter submits the form. Mirrors `e2e_dashboard_selection.rs`'s own
 /// `open_orchestration` helper.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> confirm current dir -> new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: spawn-orch]
+    deck.wait_for_string("No mode"); // form up, Mode field focused
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: spawn-orch]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit (Command hidden for an orchestration)
 }
@@ -75,7 +77,8 @@ fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.send_keys(b"\x0e"); // Ctrl+N -> directory picker
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // Space -> confirm current dir -> new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
+    deck.wait_for_string("No mode"); // form up, Mode field focused
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // Name (default) -> Command
     deck.send_keys(command.as_bytes());

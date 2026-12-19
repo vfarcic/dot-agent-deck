@@ -293,6 +293,7 @@ fn codex_live_001_real_interactive_new_pane_runs_and_reports_status() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");

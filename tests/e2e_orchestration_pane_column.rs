@@ -83,14 +83,15 @@ fn write_beta_agent(deck: &TuiDeck) {
 
 /// Drive the new-pane dialog to open the (single) orchestration in the
 /// `orch-focus-lifecycle` fixture. The Mode chip
-/// row is `[No mode] [Orch: focus-lifecycle] [schedule]`, so ONE Right
-/// selects the orchestration; selecting an orchestration hides the Command
+/// row is `[dispatcher] [No mode] [Orch: focus-lifecycle] [schedule]` and the
+/// form opens on `dispatcher` in the harness's git work dir (issue #2895), so
+/// TWO Rights select the orchestration; selecting an orchestration hides the Command
 /// field, so a second Enter submits the form.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_bytes(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_bytes(b" "); // Space -> confirm current dir -> new-pane form
     deck.wait_for_string("No mode");
-    deck.send_bytes(b"\x1b[C"); // Right -> [Orch: focus-lifecycle]
+    deck.send_bytes(b"\x1b[C\x1b[C"); // Right x2 -> [Orch: focus-lifecycle]
     deck.send_bytes(b"\r"); // Mode -> Name
     deck.send_bytes(b"\r"); // submit (Command hidden for an orchestration)
 }
@@ -213,7 +214,7 @@ fn orchestration_007_ctrl_l_toggles_pane_column_split() {
         .launch_with_fixture("orch-deck");
     deck.wait_for_string("No active agents");
 
-    // Same keystrokes as the `orch-focus-lifecycle` opener above: ONE Right
+    // Same keystrokes as the `orch-focus-lifecycle` opener above: TWO Rights
     // selects `[Orch: demo-orch]`, and
     // selecting an orchestration hides the Command field so a second Enter
     // submits the form.

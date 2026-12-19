@@ -127,6 +127,8 @@ fn form_001_click_submit_creates_pane() {
         let initial_name = deck.capture_screen_when("initial Name value", |screen| {
             form_field_value(&screen.contents(), "Name:")
         });
+        // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+        deck.send_bytes(b"\x1b[C");
         deck.send_bytes(b"\t"); // Mode → Name
         deck.send_bytes(&vec![0x7f; initial_name.chars().count()]);
         deck.send_bytes(b"subm5");
