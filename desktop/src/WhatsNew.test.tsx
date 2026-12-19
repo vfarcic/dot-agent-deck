@@ -31,6 +31,8 @@ const FILTERS: WhatsNewEntry = { kind: "removed", text: "The old filter syntax i
 const NOTES: WhatsNewNotes = {
   running: "0.53.0",
   since: "0.51.0",
+  range: "since",
+  empty: "Nothing new since v0.51.0.",
   releases: [
     { version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] },
     { version: "0.52.0", entries: [FILTERS] },
@@ -125,11 +127,12 @@ describe("the What's new dialog", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 
-  /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing), once for a range after v0.52.0 and once for the running version only. It says there is nothing new in the CLI's and the TUI's words (`Nothing new since v0.52.0.` / `Nothing new in v0.53.0.`) rather than showing an empty frame. */
-  it("says when there is nothing new, in the CLI's words", () => {
+  /** Scenario: the dialog is opened on a list with no releases (reopened from Settings on a version that changed nothing), for a range after v0.52.0, for the running version only, and for every release. It says the crate's empty line for that range (`Nothing new since v0.52.0.` / `Nothing new in v0.53.0.` / `No What's new entries yet.`), the CLI's and the TUI's words, rather than showing an empty frame. */
+  it("says when there is nothing new, in the crate's words", () => {
     for (const [notes, words] of [
-      [{ running: "0.53.0", since: "0.52.0", releases: [] }, "Nothing new since v0.52.0."],
-      [{ running: "0.53.0", since: null, releases: [] }, "Nothing new in v0.53.0."],
+      [{ running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [] }, "Nothing new since v0.52.0."],
+      [{ running: "0.53.0", since: null, range: "running", empty: "Nothing new in v0.53.0.", releases: [] }, "Nothing new in v0.53.0."],
+      [{ running: "0.53.0", since: null, range: "all", empty: "No What's new entries yet.", releases: [] }, "No What's new entries yet."],
     ] as const) {
       const { unmount } = render(<WhatsNewDialog notes={structuredClone(notes) as WhatsNewNotes} onDismiss={vi.fn()} onAsk={vi.fn()} />);
       const dialog = screen.getByTestId("whats-new-dialog");
@@ -347,7 +350,7 @@ describe("What's new in Settings", () => {
 
   /** Scenario: nothing was due at startup (no dialog), and the user reopens What's new from Settings on a build whose list is empty or that does not know its version. The dialog opens and says there is nothing new. */
   it("says nothing is new when there is nothing to list", async () => {
-    for (const notes of [{ running: "0.53.0", since: null, releases: [] }, null]) {
+    for (const notes of [{ running: "0.53.0", since: null, range: "running", empty: "Nothing new in v0.53.0.", releases: [] } satisfies WhatsNewNotes, null]) {
       const { unmount } = render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due(null)), whatsNewNotes: vi.fn(async () => notes) })} initialView={{ kind: "overview" }} />);
       await reopenFromSettings();
       expect(await screen.findByTestId("whats-new-dialog")).toHaveTextContent(notes ? "Nothing new in v0.53.0." : "Nothing new");

@@ -613,6 +613,8 @@ page = "dashboard"
             json!({
                 "running": "0.53.0",
                 "since": "0.51.0",
+                "range": "since",
+                "empty": "Nothing new since v0.51.0.",
                 "releases": [
                     {"version": "0.53.0", "entries": [
                         {"kind": "new", "text": "Schedules run on any deck.", "page": "scheduling", "instead": null},
@@ -634,6 +636,8 @@ page = "dashboard"
         let due = launch(&path, "0.53.0", true)["due"].clone();
         assert_eq!(versions(&due), ["0.53.0"]);
         assert_eq!(due["since"], json!(null));
+        assert_eq!(due["range"], json!("running"));
+        assert_eq!(due["empty"], json!("Nothing new in v0.53.0."));
     }
 
     #[test]
@@ -692,6 +696,8 @@ page = "dashboard"
         let notes = serde_json::to_value(notes_at(&path, &v("0.53.0"), &file())).unwrap();
         assert_eq!(notes["running"], json!("0.53.0"));
         assert_eq!(notes["since"], json!("0.52.0"));
+        assert_eq!(notes["range"], json!("since"));
+        assert_eq!(notes["empty"], json!("Nothing new since v0.52.0."));
         assert_eq!(versions(&notes), ["0.53.0"]);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
