@@ -62,11 +62,20 @@ on:
 
 permissions: {}
 
-# Not release.yml's `release` group: a called workflow in its caller's group
-# would wait on the run that is waiting on it. Serialised on its own, so a
-# dispatch cannot publish while a release run's own publish is under way.
+# Two groups, chosen by how this run started. In a called workflow the
+# `github` context is the caller's, so `github.workflow` reads `Release` when
+# release.yml's `publish` job calls this, and `Release Publish` only for a
+# direct dispatch.
+#
+# - Called from release.yml: its own group, `release-publish`. In the caller's
+#   `release` group it would wait on the very run that is waiting on it.
+# - Dispatched by a person: release.yml's `release` group, so it queues behind
+#   a release run still in progress instead of running beside it. Otherwise
+#   the gate could pass an attested asset that `desktop-publish` then replaces
+#   with `--clobber`, and this run would publish those new bytes before
+#   `attest` covered them (Greptile's P1 on PR #2912).
 concurrency:
-  group: release-publish
+  group: ${{ github.workflow == 'Release Publish' && 'release' || 'release-publish' }}
   cancel-in-progress: false
 
 jobs:

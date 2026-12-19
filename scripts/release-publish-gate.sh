@@ -224,8 +224,11 @@ done <<<"$left_out"
 # carried. Markers on lines of their own, like desktop-publish's note.
 START="<!-- left-out -->"
 END="<!-- /left-out -->"
+# An opening marker with no closing one after it is refused rather than
+# guessed at: skipping to the end would publish the notes cut short there.
 jq -r '.body // ""' <<<"$release" \
   | awk -v s="$START" -v e="$END" '
+      END { if (skip) exit 3 }
       $0 == s { skip = 1; next }
       skip && $0 == e { skip = 0; dropblank = 1; next }
       skip { next }
@@ -235,7 +238,8 @@ jq -r '.body // ""' <<<"$release" \
       # dropped: `jq -r` adds a newline, and each rerun would add another.
       $0 == "" { blanks++; next }
       { while (blanks > 0) { print ""; blanks-- } print }
-    ' > "$BODY_OUT.rest"
+    ' > "$BODY_OUT.rest" \
+  || refuse "the release body has a '$START' line with no '$END' line after it; fix the body by hand so no notes are lost"
 {
   if [ "${#not_carried[@]}" -gt 0 ]; then
     list=""

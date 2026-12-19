@@ -464,6 +464,25 @@ fn release_gate_006_the_note_is_rewritten_on_every_run() {
     assert_eq!(fake.body().trim_end(), BODY.trim_end());
 }
 
+/// Scenario: a body with an opening note marker and no closing one is
+/// refused, so publishing cannot drop the notes after the marker.
+#[test]
+fn release_gate_011_an_unmatched_note_marker_is_refused() {
+    tools_present();
+    let fake = Fake::new();
+    let assets = full_release();
+    let body = format!("<!-- left-out -->\n{BODY}");
+    fake.release("v1.2.3", true, &body, &assets)
+        .attest(&assets, &[]);
+    let out = fake.run(&["1.2.3", ""], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        verdict(&out).contains("no '<!-- /left-out -->' line"),
+        "{}",
+        verdict(&out)
+    );
+}
+
 /// Scenario: no release for the tag, two releases for it, and a listing that
 /// cannot be read all refuse; an already published release passes again, so
 /// rerunning the job after a later step failed is safe.
@@ -801,9 +820,20 @@ fn release_gate_010_release_publish_runs_the_gate_before_anything_goes_out() {
             .any(|l| l.contains("secrets: inherit")),
         "release-publish.yml inherits secrets (#514)"
     );
-    assert_ne!(
+    // Called: never the caller's group, or it waits on its own caller.
+    // Dispatched: release.yml's group, so it cannot publish while a release
+    // run is still replacing assets (Greptile's P1 on PR #2912).
+    let release_group = s(&workflow(".github/workflows/release.yml")["concurrency"]["group"]);
+    assert_eq!(release_group, "release");
+    assert_eq!(
         s(&wf["concurrency"]["group"]),
-        s(&workflow(".github/workflows/release.yml")["concurrency"]["group"]),
-        "a called workflow in its caller's concurrency group waits on its own caller"
+        "${{ github.workflow == 'Release Publish' && 'release' || 'release-publish' }}",
+        "release-publish.yml must queue behind release.yml when dispatched, and stay out of \
+         its group when called from it"
+    );
+    assert_eq!(
+        s(&wf["name"]),
+        "Release Publish",
+        "the concurrency expression names it"
     );
 }
