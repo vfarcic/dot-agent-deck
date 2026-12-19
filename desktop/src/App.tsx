@@ -337,13 +337,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     openAgentView(railContext, { ...target, from: "overview" });
   }, [railContext, setOverlay]);
   /**
-   * `Escape` closes Settings over the overview.
+   * `Escape` closes Settings over the overview — but only while Settings is
+   * the topmost layer. An agent's pane, the pull request browser or a dialog
+   * opened over Settings takes that Escape itself, and one press closes one
+   * layer (issue #2894).
    */
   const overviewSettingsOpen = Boolean(overlaysOpen.settings);
   useEffect(() => {
     if (!overviewSettingsOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOverlay("settings", false);
+      if (event.key === "Escape" && !overlayAbove(document.querySelector(".settings-sheet"))) setOverlay("settings", false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
