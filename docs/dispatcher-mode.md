@@ -117,6 +117,7 @@ Ask the user which they want before dispatching, then pass the matching flag.
 | A turn beginning `dispatch: a unit you dispatched has completed` | The unit is reporting back, finished or stuck. Read the report. |
 | `Dispatched unit <name> ended (it exited / it was closed / it could not be restarted) without reporting.` | The unit stopped before reporting. Its branch and directory are as it left them. |
 | A turn beginning `dispatch: a unit you dispatched sent an update to its report` | A [report update](#send-an-update-to-a-report). |
+| A turn beginning `dispatch: a unit you dispatched is waiting for the user` | The unit is [waiting for you](#when-a-unit-waits-for-you) in its own pane. |
 | `work-done --done` prints `Error: nothing was reported: this dispatched unit already ended …` | The unit ended before its report was taken. |
 
 A `dispatch:` turn that says why a unit could not start is a failure, so read each turn rather than judging it by its prefix. A non-zero exit from `dispatch` means no daemon was reachable, the daemon refused (the reason is printed), or the command line was unusable. Each unit also appears on your deck: a card for a single agent, an **ORCHESTRATION** group (desktop app) or a tab (TUI) for a team.
@@ -135,9 +136,20 @@ dispatch: a unit you dispatched has completed (dot-agent-deck daemon report, not
 
 A report longer than 4000 characters is cut, and the turn names a file in the unit's worktree with the whole report. A unit reports with `dot-agent-deck work-done --done` (an orchestration through its orchestrator); repeating the same report is not delivered twice.
 
+### When a unit waits for you
+
+When a unit stops to ask you something before it has reported, the dispatcher is told, so it can mention it to you and show it in its overview of the units. The turn begins `dispatch: a unit you dispatched is waiting for the user`, names the unit (and the waiting role, for a team), and quotes the question as data: what the unit's card says, or the last lines of its pane. It arrives the same way in the TUI and the desktop app. You answer in the unit's own pane, or from its card (TUI) or tile (desktop app); the dispatcher is told, not asked to answer.
+
+The deck counts a unit as waiting for you when:
+
+- its agent shows **Needs Input**: a permission prompt, a question tool or a form ([Which agents report which status](session-management.md#which-agents-report-which-status)), or
+- it publishes its card with status `waiting`, which every unit is told to do before asking you a question in plain text.
+
+A unit that is **Idle**, or **Waiting** on a command it started, is not waiting for you. The deck tells the dispatcher once per wait, and only after the wait has lasted 30 seconds, so a prompt you answer at once sends nothing; `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` changes that delay for this report and the orchestrator's waiting reports alike, and `0` turns them off ([Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports)). Once a unit has reported, a later wait sends nothing: you are already working with it in its pane.
+
 ### Send an update to a report
 
-A unit whose report turns out wrong can run `work-done --done` again with a different report. It arrives as its own turn (`dispatch: a unit you dispatched sent an update to its report`) and adds to the first report. A unit can send up to 20 updates; from the fourth the dispatcher is told it may be looping, and a 21st is refused with `report_updates_exhausted`.
+A unit whose report turns out wrong can run `work-done --done` again with a different report. The deck's instructions to every unit also ask it to send an update when you change or drop its work in its pane after it reported, so the dispatcher stops planning around the old report. It arrives as its own turn (`dispatch: a unit you dispatched sent an update to its report`) and adds to the first report. A unit can send up to 20 updates; from the fourth the dispatcher is told it may be looping, and a 21st is refused with `report_updates_exhausted`.
 
 ### When a report does not arrive
 

@@ -1336,3 +1336,234 @@ pub fn successor_worker_report() {
         !String::from_utf8_lossy(&inbox::bytes(&orch)).contains("SUCCESSOR-UNCOMMISSIONED-REPORT")
     );
 }
+
+/// Issue #2896: the caller's inbox holds exactly `n` messages, and the newest
+/// is a `unit waiting for the user` notice from the dispatch of `unit`, which
+/// the caller's in-pane CLI fetches and its attached pane renders. Answers the
+/// fetched block.
+fn waiting_notice(
+    deck: &common::TuiDeck,
+    caller: &Pane,
+    unit: &str,
+    n: usize,
+    needle: &str,
+) -> String {
+    let listed = count(deck, caller, n);
+    let newest = &listed[n - 1];
+    assert_eq!(
+        newest["subject"], "unit waiting for the user",
+        "the newest message is the waiting notice: {listed:?}"
+    );
+    let id = newest["id"].as_str().unwrap();
+    let block = fetched(
+        deck,
+        caller,
+        id,
+        needle,
+        &format!("the dispatch of \"{unit}\""),
+    );
+    assert!(
+        block.contains("dispatch: a unit you dispatched is waiting for the user")
+            && block.contains("not a request to answer or approve"),
+        "waiting notice: {block}"
+    );
+    assert!(
+        deck.wait_for_grid_string_within("is waiting for the user", WAIT),
+        "the notice must render in the caller's attached pane: {}",
+        deck.snapshot_grid()
+    );
+    block
+}
+
+/// Issue #2896: no further message reaches the caller while `pane`'s agent
+/// goes on as `act` makes it. The window covers several debounces and the
+/// cooldown, so a notice that was going to fire has.
+fn no_new_notice(deck: &common::TuiDeck, caller: &Pane, n: usize, what: &str) {
+    assert!(
+        !common::wait_until(Duration::from_millis(2_500), || messages(deck, caller)
+            .len()
+            != n),
+        "{what}: no further message may reach the dispatcher: {:?}",
+        messages(deck, caller)
+    );
+}
+
+/// Issue #2896: dispatch a unit (case 1 a single stand-in, case 2 a
+/// one-role orchestration) from an attached synthetic caller, make it wait
+/// for the user through its hook and through its card, and read what reaches
+/// the caller. The debounce is shortened to 300 ms (cooldown 1.2 s).
+pub fn dispatch_waiting(case: u8) {
+    let scratch = common::harness_tempdir().unwrap();
+    let cmd = command(scratch.path());
+    let config = scratch.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_command = {}\n",
+            serde_json::to_string(&cmd).unwrap()
+        ),
+    )
+    .unwrap();
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 55)
+        .with_env("DOT_AGENT_DECK_CONFIG", config.to_string_lossy())
+        .with_env("DOT_AGENT_DECK_DOORBELL_TICK_MS", "25")
+        .with_env("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")
+        .with_env("DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS", "300")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let orchestration = case == 2;
+    if orchestration {
+        std::fs::write(deck.workdir().join(".dot-agent-deck.toml"), format!(
+            "[[orchestrations]]\nname = 'waiting-team'\n[[orchestrations.roles]]\nname = 'lead'\nstart = true\ncommand = {}\n", serde_json::to_string(&cmd).unwrap())).unwrap();
+        deck.approve_project_trust(deck.workdir());
+    }
+    common::commit_fixture_repo(deck.workdir());
+    let caller = start(&deck, "dispatch-caller", json!({}));
+    inbox::status(&deck, &caller, "session_start", "codex");
+    inbox::status(&deck, &caller, "thinking", "codex");
+    deck.wait_for_absence("No active agents");
+    deck.send_keys(b"1");
+    deck.wait_for_string("ROUTE-AGENT-READY");
+    let unit = format!("waiting-unit-{case}");
+    let worktree = deck.workdir().parent().unwrap().join(format!(
+        "{}-dispatch-{unit}",
+        deck.workdir().file_name().unwrap().to_string_lossy()
+    ));
+    let _guard = WorktreeGuard(worktree.clone());
+    let shape = if orchestration {
+        "--orchestration=waiting-team"
+    } else {
+        "--single"
+    };
+    cli(
+        &deck,
+        &caller,
+        deck.workdir(),
+        &["dispatch", &unit, "--task", "ROUTE-DISPATCH-TASK", shape],
+    );
+    let ack = count(&deck, &caller, 1);
+    fetched(
+        &deck,
+        &caller,
+        ack[0]["id"].as_str().unwrap(),
+        "spawned isolated",
+        &format!("the dispatch of \"{unit}\""),
+    );
+    let target = RefCell::new(None);
+    assert!(
+        common::wait_until(WAIT, || {
+            *target.borrow_mut() = common::agent_records_on(deck.attach_socket_path())
+                .into_iter()
+                .find(|r| {
+                    r.cwd
+                        .as_deref()
+                        .is_some_and(|cwd| Path::new(cwd) == worktree)
+                })
+                .map(|r| r.id);
+            target.borrow().is_some()
+        }),
+        "dispatch must spawn its isolated stand-in"
+    );
+    let child = observe(&deck, &target.into_inner().unwrap());
+    inbox::status(&deck, &child, "session_start", "codex");
+    inbox::status(&deck, &child, "thinking", "codex");
+
+    // A wait answered inside the debounce wakes nobody.
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    inbox::status(&deck, &child, "thinking", "codex");
+    no_new_notice(&deck, &caller, 1, "a wait answered within the debounce");
+    // A turn that ends, with or without a command still running, is not a
+    // wait for the user.
+    inbox::status(&deck, &child, "idle", "codex");
+    no_new_notice(&deck, &caller, 1, "an ended turn");
+
+    // The agent's hook reports a prompt and it stays: one notice.
+    inbox::status(&deck, &child, "thinking", "codex");
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    let block = waiting_notice(&deck, &caller, &unit, 2, "own hook reported it waiting");
+    if orchestration {
+        assert!(
+            block.contains("[UNTRUSTED-ROLE-LABEL: lead :END-UNTRUSTED-ROLE-LABEL]"),
+            "an orchestration unit's notice names the waiting role: {block}"
+        );
+    } else {
+        assert!(!block.contains("its role named"), "{block}");
+    }
+    // The same wait, reported again, is not reported twice.
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    no_new_notice(&deck, &caller, 2, "the same wait reported again");
+
+    // The user answers; the agent then asks in plain text and says so on its
+    // card: one notice, quoting the card.
+    inbox::status(&deck, &child, "thinking", "codex");
+    cli(
+        &deck,
+        &child,
+        &worktree,
+        &[
+            "card",
+            "publish",
+            "--status",
+            "waiting",
+            "--summary",
+            "CARD-QUESTION-7e1c: which base branch?",
+        ],
+    );
+    inbox::status(&deck, &child, "idle", "codex");
+    let block = waiting_notice(&deck, &caller, &unit, 3, "CARD-QUESTION-7e1c");
+    assert!(block.contains("published its card as waiting"), "{block}");
+    // Republishing the same wait, and a prompt the hook reports while the
+    // card still waits, are that wait.
+    cli(
+        &deck,
+        &child,
+        &worktree,
+        &[
+            "card",
+            "publish",
+            "--status",
+            "waiting",
+            "--summary",
+            "CARD-QUESTION-7e1c: still waiting",
+        ],
+    );
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    no_new_notice(&deck, &caller, 3, "the card's wait reported again");
+
+    // The user answers (a new turn deals with the card); a prompt is reported
+    // again; a card published while at that prompt is the same wait; when the
+    // prompt ends with the card still waiting, the card's wait goes on and is
+    // reported (Qodo on PR #2910).
+    inbox::status(&deck, &child, "thinking", "codex");
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    waiting_notice(&deck, &caller, &unit, 4, "own hook reported it waiting");
+    cli(
+        &deck,
+        &child,
+        &worktree,
+        &[
+            "card",
+            "publish",
+            "--status",
+            "waiting",
+            "--summary",
+            "CARD-AFTER-PROMPT-91b2: and the tag?",
+        ],
+    );
+    inbox::status(&deck, &child, "idle", "codex");
+    let block = waiting_notice(&deck, &caller, &unit, 5, "CARD-AFTER-PROMPT-91b2");
+    assert!(block.contains("published its card as waiting"), "{block}");
+
+    // Once the unit has reported, a wait is the user's own business with it.
+    inbox::status(&deck, &child, "thinking", "codex");
+    cli(
+        &deck,
+        &child,
+        &worktree,
+        &["work-done", "--done", "--task", "ROUTE-WAITING-REPORT-c41a"],
+    );
+    count(&deck, &caller, 6);
+    inbox::status(&deck, &child, "waiting_for_input", "codex");
+    no_new_notice(&deck, &caller, 6, "a wait after the unit reported");
+}

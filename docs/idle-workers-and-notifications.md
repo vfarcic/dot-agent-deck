@@ -2,7 +2,7 @@
 
 When a worker in an [orchestration](orchestration.md) gets stuck (it stops responding, sits at a prompt, stops on an error, runs out of provider credits, or exits without finishing its task), DOT Deck (`dot-agent-deck`) sends a report to the orchestrator. There is nothing to turn on: every orchestration gets the reports, and `worker_response_timeout_minutes` in `.dot-agent-deck.toml` sets how long a worker may take. What the orchestrator does next depends on the instructions you give it.
 
-Reports go only to orchestrators, whether the orchestration is on the desktop app's Dashboard, in a TUI tab, or started by a dispatcher or a schedule; a standalone agent gets none. Apart from a notification for a question an agent left waiting ([When a question waits](session-management.md#when-a-question-waits)), the deck does not message you itself; see [Get notified when a run needs you](#get-notified-when-a-run-needs-you).
+Reports go only to orchestrators, whether the orchestration is on the desktop app's Dashboard, in a TUI tab, or started by a dispatcher or a schedule; a standalone agent gets none. A dispatcher is told separately when a unit it started waits for you ([Dispatcher Mode](dispatcher-mode.md#when-a-unit-waits-for-you)). Apart from a notification for a question an agent left waiting ([When a question waits](session-management.md#when-a-question-waits)), the deck does not message you itself; see [Get notified when a run needs you](#get-notified-when-a-run-needs-you).
 
 ## The reports
 
@@ -57,11 +57,11 @@ start = true
 
 ## Tune or turn off the other reports
 
-The waiting-for-input and stopped-on-an-error reports share one daemon setting. Set it in the environment that starts the daemon, and restart a running daemon ([Setting the delivery variables](orchestration-delivery.md#setting-the-delivery-variables)).
+The waiting-for-input and stopped-on-an-error reports share one daemon setting, and so does a dispatcher's report that a unit is waiting for the user ([Dispatcher Mode](dispatcher-mode.md#when-a-unit-waits-for-you)). Set it in the environment that starts the daemon, and restart a running daemon ([Setting the delivery variables](orchestration-delivery.md#setting-the-delivery-variables)).
 
 | Variable | Default | Values |
 |---|---|---|
-| `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` | `30000` | Milliseconds a worker must stay waiting, or stopped on an error, before it is reported, at most `600000`. `0` turns both reports off. |
+| `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` | `30000` | Milliseconds a worker must stay waiting, or stopped on an error, before it is reported, at most `600000`. `0` turns these reports off. |
 
 ```bash
 DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS=0 dot-agent-deck

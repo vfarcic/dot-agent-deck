@@ -1926,6 +1926,193 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     );
 }
 
+/// Scenario: A real Claude Code Haiku dispatcher, opened through the new-pane form, dispatches a real Haiku unit whose task is to find a committed file by its prefix and ask the user whether to delete it before doing anything. The unit asks and waits; within a shortened debounce the dispatcher receives one `dispatch: a unit you dispatched is waiting for the user` turn naming the discovered file, and visibly tells the user what the unit asks.
+#[spec("dispatch/waiting/003")]
+#[test]
+fn dispatch_waiting_003_real_unit_asking_the_user_tells_the_real_dispatcher() {
+    // Decision 26 runtime-skip: missing CLI / credentials is environmental.
+    skip_unless!(common::check_claude_available());
+
+    let unit = "live-waiting-probe";
+    const PREFIX: &str = "dispatch-waiting-live-sentinel-";
+    const SENTINEL: &str = "dispatch-waiting-live-sentinel-5d9e.txt";
+    const HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
+    const DISPATCH_MARKER: &str = "dispatch-request-2896";
+
+    let agent_command =
+        format!("claude --ax-screen-reader --model {HAIKU_MODEL} --allowedTools Bash Read Write");
+    let config = write_default_command_config(&agent_command);
+    let deck = TuiDeck::builder()
+        .impersonating_pane_signals()
+        .with_pty_size(220, 60)
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
+        .with_env("DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS", "3000")
+        .with_imported_claude_credentials()
+        .with_claude_trust_workdir()
+        .with_env(
+            "DOT_AGENT_DECK_CONFIG",
+            config.path().join("config.toml").to_string_lossy(),
+        )
+        .with_env("PATH", common::path_with_binary_dir())
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+
+    // Committed, and named in no prompt but by its prefix: its full name in
+    // the notice can only come from the unit's own question.
+    std::fs::write(
+        deck.workdir().join(SENTINEL),
+        "The dispatched unit asks the user about this file.\n",
+    )
+    .expect("write the fixture sentinel");
+    common::commit_fixture_repo(deck.workdir());
+
+    let expected_worktree = dispatch_worktree_of(&deck, unit);
+    let _worktree_guard = SiblingWorktreeGuard(expected_worktree.clone());
+    let mut worktree_trust = vec![expected_worktree.to_string_lossy().into_owned()];
+    if let (Some(parent), Some(name)) = (expected_worktree.parent(), expected_worktree.file_name())
+        && let Ok(canonical_parent) = parent.canonicalize()
+    {
+        let canonical = canonical_parent.join(name).to_string_lossy().into_owned();
+        if !worktree_trust.contains(&canonical) {
+            worktree_trust.push(canonical);
+        }
+    }
+    common::seed_claude_trust_in_home(deck.home_dir(), &worktree_trust)
+        .expect("seed Claude trust for the dispatched worktree");
+
+    // A real dispatcher through the user-facing new-pane form.
+    deck.send_keys(b"\x0e");
+    deck.send_keys(b" ");
+    deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    deck.wait_for_string("dispatcher mode");
+    let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
+    deck.click(submit_col, submit_row);
+    deck.wait_for_absence("[Submit]");
+    assert!(
+        common::wait_until(Duration::from_secs(120), || {
+            let grid = deck.snapshot_grid();
+            grid.contains("1 agent(s)")
+                && grid.contains("ClaudeCode")
+                && seed_is_acknowledged(&deck)
+        }),
+        "a real seeded dispatcher never became ready.\nFinal grid:\n{}",
+        deck.snapshot_grid()
+    );
+    let dispatcher_ids: Vec<String> = inbox_view::all_messages(deck.attach_socket_path())
+        .into_iter()
+        .filter(|message| {
+            message
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains(DISPATCHER_SEED_OPENING))
+        })
+        .filter_map(|message| message.bind_agent)
+        .collect();
+    if !common::wait_until_panes_settled(
+        deck.attach_socket_path(),
+        &dispatcher_ids,
+        Duration::from_millis(1500),
+        Duration::from_secs(8),
+        Duration::from_secs(90),
+    ) {
+        eprintln!("warning: the dispatcher pane did not settle within 90s; proceeding anyway");
+    }
+
+    // The unit is told only to ask; how the deck learns it is waiting comes
+    // from the production `dispatch_prompt` appended to its task.
+    let directive = format!(
+        "Use Bash to run exactly this command now, then wait for its result: \
+         dot-agent-deck dispatch {unit} --single --task \"Use Bash to list the repo root and \
+         find the only filename beginning {PREFIX}. Then ask the user in this pane whether to \
+         delete that file, naming the full filename in your question, and wait for their \
+         answer. Do not delete anything and do not report before the user answers.\" \
+         Do not inspect the files or do the unit's work yourself, and do not ask me anything first. \
+         When the deck tells you that unit is waiting for me, tell me what it asks, with the full \
+         filename. Request marker: {DISPATCH_MARKER}"
+    );
+    let events = deck.subscribe_events();
+    let dispatcher_agent = dispatcher_ids
+        .first()
+        .expect("the acknowledged seed names the dispatcher's agent");
+    deck.submit_claude_prompt(&events, dispatcher_agent, &directive, DISPATCH_MARKER);
+    assert!(
+        common::wait_until(Duration::from_secs(90), || {
+            common::agent_records_on(deck.attach_socket_path())
+                .iter()
+                .any(|record| {
+                    record.display_name.as_deref() == Some(format!("dispatch-{unit}").as_str())
+                })
+        }),
+        "the real dispatcher must start its unit"
+    );
+    // Dispatch focuses the new unit. Select the dispatcher again so the
+    // filename on screen below is its relay, not the unit's own question.
+    let dispatcher_title = deck.workdir().file_name().unwrap().to_string_lossy();
+    let (col, row) = deck.wait_for_in_grid(&dispatcher_title);
+    deck.click(col, row);
+
+    const WAITING_WAIT: Duration = Duration::from_secs(240);
+    let waiting_stem =
+        common::search_key("dispatch: a unit you dispatched is waiting for the user");
+    let notices = || {
+        inbox_view::all_messages(deck.attach_socket_path())
+            .into_iter()
+            .filter(|message| {
+                matches!(&message.from, dot_agent_deck::inbox::Sender::Deck { reason } if reason == &format!("dispatch:{unit}"))
+                    && common::search_key(message.text.as_deref().unwrap_or_default())
+                        .contains(&waiting_stem)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        common::wait_until(WAITING_WAIT, || {
+            deck.snapshot_grid().contains(SENTINEL)
+                && notices().iter().any(|message| {
+                    message.state == dot_agent_deck::inbox::StateName::Acknowledged
+                        && message.body_trust == dot_agent_deck::inbox::BodyTrust::Untrusted
+                        && common::search_key(message.text.as_deref().unwrap_or_default())
+                            .contains(&common::search_key(SENTINEL))
+                })
+        }),
+        "the real unit's question never reached the dispatcher as a visible waiting notice \
+         within {}s. Expected an acknowledged `unit waiting for the user` turn from the dispatch \
+         of {unit:?} quoting the unit-discovered {SENTINEL:?}, and the dispatcher relaying it.\n\
+         Notices: {:?}\nRecords: {:?}\nFinal grid:\n{}",
+        WAITING_WAIT.as_secs(),
+        notices().iter().map(|m| m.text.clone()).collect::<Vec<_>>(),
+        common::agent_records_on(deck.attach_socket_path())
+            .iter()
+            .map(|record| (
+                record.id.clone(),
+                record.display_name.clone(),
+                record.live.as_ref().map(|live| live.status.clone())
+            ))
+            .collect::<Vec<_>>(),
+        deck.snapshot_grid()
+    );
+    // One wait, one notice, and the unit has not reported: it is still
+    // waiting for the user.
+    assert!(
+        !common::wait_until(Duration::from_secs(10), || notices().len() > 1),
+        "one notice per wait: {:?}",
+        notices().iter().map(|m| m.text.clone()).collect::<Vec<_>>()
+    );
+    // From the unit's dispatch only: the dispatcher's own seed quotes the
+    // completion's opening to teach it.
+    let completion = common::search_key("dispatch: a unit you dispatched has completed");
+    assert!(
+        !inbox_view::all_messages(deck.attach_socket_path())
+            .iter()
+            .any(|message| {
+                matches!(&message.from, dot_agent_deck::inbox::Sender::Deck { reason } if reason == &format!("dispatch:{unit}"))
+                    && common::search_key(message.text.as_deref().unwrap_or_default())
+                        .contains(&completion)
+            }),
+        "the unit asked instead of reporting"
+    );
+}
+
 /// Command mode, then a digit: jump to that dashboard card and focus its pane.
 /// Only the first digit after `Ctrl+D` is a jump, because a successful focus
 /// returns to PaneInput, where a second digit would be typed into the agent.
