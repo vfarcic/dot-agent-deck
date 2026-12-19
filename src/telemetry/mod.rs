@@ -69,6 +69,7 @@ pub mod health;
 pub mod input;
 pub mod launch;
 pub mod logs;
+pub mod nested;
 pub mod operation;
 pub mod otlp;
 pub mod propagation;
@@ -268,6 +269,13 @@ pub fn prepare_spawn(
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
             String::new(),
         ));
+        opts.env
+            .push((nested::USAGE_LEASE_ENV.to_string(), String::new()));
+    }
+    // PRD #1858: the agent of this spawn is the pane's own, not nested in
+    // the agent of a run the daemon or the spawn inherited these from.
+    for key in [nested::INSIDE_RUN_ENV, nested::PARENT_RUN_ID_ENV] {
+        opts.env.push((key.to_string(), String::new()));
     }
     // PRD #1790 PR C: the shim goes first on this spawn's `PATH` whatever
     // telemetry says, so a launch by the agent's name passes it and leaves
@@ -481,7 +489,7 @@ pub fn observe_attach(telemetry: Option<Arc<Telemetry>>, took: std::time::Durati
 
 /// `deck.telemetry.schema_version`: bumped whenever the attribute set changes
 /// in a way that makes data recorded before and after it incomparable.
-pub const SCHEMA_VERSION: &str = "5";
+pub const SCHEMA_VERSION: &str = "6";
 
 /// The service name a span batch carries when `OTEL_SERVICE_NAME` is unset.
 pub const DEFAULT_SERVICE_NAME: &str = "dot-agent-deck";
@@ -539,6 +547,9 @@ pub enum AttrKey {
     HostName,
     SchemaVersion,
     RunId,
+    /// PRD #1858: `deck.run.parent_id`, the run an agent started inside
+    /// another agent's terminal was started from ([`nested`]).
+    ParentRunId,
     PaneId,
     Agent,
     Model,
@@ -633,6 +644,7 @@ impl AttrKey {
         AttrKey::HostName,
         AttrKey::SchemaVersion,
         AttrKey::RunId,
+        AttrKey::ParentRunId,
         AttrKey::PaneId,
         AttrKey::Agent,
         AttrKey::Model,
@@ -707,6 +719,7 @@ impl AttrKey {
             AttrKey::HostName => "host.name",
             AttrKey::SchemaVersion => "deck.telemetry.schema_version",
             AttrKey::RunId => "deck.run.id",
+            AttrKey::ParentRunId => "deck.run.parent_id",
             AttrKey::PaneId => "deck.pane.id",
             AttrKey::Agent => "deck.agent",
             AttrKey::Model => "deck.model",
@@ -1215,6 +1228,14 @@ mod tests {
             accounting::usage_file::USAGE_FILE_ENV.to_string(),
             String::new(),
         );
+        // A run nested in an inherited one, and the lease a nested usage file
+        // is named with, are blanked with it.
+        let blank = |key: &str| (key.to_string(), String::new());
+        let nested_blanks = [
+            blank(nested::USAGE_LEASE_ENV),
+            blank(nested::INSIDE_RUN_ENV),
+            blank(nested::PARENT_RUN_ID_ENV),
+        ];
         // PRD #1790 PR C: with no run the spawn also carries the shim's
         // pass-through switch and, on Unix with the shim installed, a `PATH`
         // with the shim first; neither is an id, so they are read apart.
@@ -1234,9 +1255,14 @@ mod tests {
         assert_eq!(
             ids(&opts.env),
             [
-                (shim::RUN_ID_ENV.to_string(), String::new()),
-                usage_file.clone()
+                [
+                    (shim::RUN_ID_ENV.to_string(), String::new()),
+                    usage_file.clone()
+                ]
+                .as_slice(),
+                &nested_blanks
             ]
+            .concat()
         );
         let own = [(shim::RUN_ID_ENV.to_string(), "mine".to_string())];
         let mut opts = crate::agent_pty::SpawnOptions {
@@ -1244,7 +1270,10 @@ mod tests {
             ..Default::default()
         };
         assert!(prepare_spawn(registry.telemetry(), Some("p1"), "a1", &mut opts, None).is_none());
-        assert_eq!(ids(&opts.env), [own[0].clone(), usage_file]);
+        assert_eq!(
+            ids(&opts.env),
+            [[own[0].clone(), usage_file].as_slice(), &nested_blanks].concat()
+        );
         telemetry
             .shutdown(std::time::Duration::from_millis(100))
             .await;
