@@ -55,8 +55,9 @@ fn row(screen: &str, needle: &str) -> String {
 /// item selected. The 2.0.0 group comes before the 1.5.0 group; inside it the
 /// new and changed items come first and the removals follow under their own
 /// "Removed" heading, the tiled layout's removal naming its replacement. The
-/// selected item is marked with `>` and the list says `a` asks your agent
-/// about it; selecting the first removal moves the mark there.
+/// selected item is marked with `>`, the list says `a` asks your agent about
+/// it and its close button reads `Dismiss`; selecting the first removal moves
+/// the mark there.
 #[spec("whats-new/list/001")]
 #[test]
 fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
@@ -106,6 +107,10 @@ fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
     assert!(
         screen.contains("a ask your agent"),
         "the list offers to ask your agent about the selected item:\n{screen}"
+    );
+    assert!(
+        screen.contains("[Dismiss]") && !screen.contains("[Close]"),
+        "the list's close button is `Dismiss`, the desktop's word for it:\n{screen}"
     );
 
     // The third item in display order is the first removal.

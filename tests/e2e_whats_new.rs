@@ -223,6 +223,90 @@ fn whats_new_hint_003_a_first_install_shows_nothing_and_records_the_version() {
     );
 }
 
+/// Scenario: There is no What's new record, but the star reminder's file says
+/// the deck has launched before, so an earlier version ran. The TUI, as 2.0.0,
+/// shows the hint for 2.0.0 alone, without a "since", and `W` lists 2.0.0's
+/// items but nothing from 1.5.0.
+#[spec("whats-new/hint/005")]
+#[test]
+fn whats_new_hint_005_no_record_after_an_earlier_version_shows_the_running_release() {
+    let dir = common::harness_tempdir().expect("tempdir");
+    let state = dir.path().join("whats-new-state.json");
+    std::fs::write(
+        dir.path().join("star-prompt-state.json"),
+        r#"{"launch_count": 3, "permanently_dismissed": true, "last_prompt_at_launch": 0}"#,
+    )
+    .expect("stage the star reminder's launches");
+
+    let deck = tui(dir.path(), &state, &[]);
+    deck.wait_for_string("What's new in DOT Deck v2.0.0.");
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("since v"),
+        "with no record the hint names no earlier version:\n{grid}"
+    );
+
+    deck.send_keys(b"W");
+    deck.wait_for_string(FIRST_ITEM);
+    deck.wait_for_string("Removed");
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Schedules can run on a cron expression."),
+        "with no record the list holds the running release only, not 1.5.0's items:\n{grid}"
+    );
+}
+
+/// Scenario: As 2.5.0, a release with no entries, the state says 2.0.0 ran
+/// before and was seen, so no hint shows. `W` opens a list that says "Nothing
+/// new since v2.0.0." with a `Dismiss` button, and Escape records it seen
+/// through 2.5.0; with no earlier version recorded, the list says "Nothing new
+/// in v2.5.0.".
+#[spec("whats-new/list/002")]
+#[test]
+fn whats_new_list_002_a_list_opened_with_w_is_dismissed_by_closing_it() {
+    const NEWER: &str = "2.5.0";
+    let version = || [("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", NEWER.to_string())];
+    let dir = common::harness_tempdir().expect("tempdir");
+    let state = dir.path().join("whats-new-state.json");
+    std::fs::write(
+        &state,
+        r#"{"last_run": "2.5.0", "previous": "2.0.0", "seen_through": "2.0.0"}"#,
+    )
+    .expect("write the whats-new state");
+
+    let deck = tui(dir.path(), &state, &version());
+    let grid = first_frame(&deck);
+    assert!(
+        !grid.contains("What's new in DOT Deck"),
+        "nothing is due, so no hint shows:\n{grid}"
+    );
+    deck.send_keys(b"W");
+    deck.wait_for_string("Nothing new since v2.0.0.");
+    let grid = deck.snapshot_grid();
+    assert!(
+        grid.contains("[Dismiss]") && !grid.contains("[Close]"),
+        "the list's close button is `Dismiss`:\n{grid}"
+    );
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence("Nothing new since v2.0.0.");
+    let dismissed = common::wait_until(STATE_WAIT, || {
+        WhatsNewState::load_from(&state).seen_through() == Some(v(NEWER))
+    });
+    assert!(
+        dismissed,
+        "closing a list opened with W did not record it seen through {NEWER}: {}",
+        std::fs::read_to_string(&state).unwrap_or_else(|e| format!("<unreadable: {e}>"))
+    );
+    drop(deck);
+
+    std::fs::write(&state, r#"{"last_run": "2.5.0", "seen_through": "2.5.0"}"#)
+        .expect("write the whats-new state");
+    let deck = tui(dir.path(), &state, &version());
+    first_frame(&deck);
+    deck.send_keys(b"W");
+    deck.wait_for_string("Nothing new in v2.5.0.");
+}
+
 /// The pane id of the agent whose folder is `home`, when one runs: `Some(None)`
 /// for an agent there that carries no pane id.
 fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
@@ -328,4 +412,40 @@ fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
         "the seed is the new agent's first inbox message; the first is: {first}"
     );
     wait_for_seen_through_running(&state);
+}
+
+/// Scenario: The deck runs with `HOME` set to a relative path, so the user's
+/// home folder cannot be determined. After an upgrade the user opens the list
+/// with `W` and presses `a`: the deck says Ask your agent did not start and
+/// why, and no agent starts.
+#[spec("whats-new/ask/003")]
+#[test]
+fn whats_new_ask_003_without_a_home_folder_nothing_starts() {
+    let dir = common::harness_tempdir().expect("tempdir");
+    let state = upgraded_state(dir.path());
+
+    // Relative, so the deck refuses it as a home folder; the harness and the
+    // deck resolve it under the test's own folder, so nothing leaves it.
+    let deck = tui(
+        dir.path(),
+        &state,
+        &[("HOME", "no-home-folder".to_string())],
+    );
+    deck.wait_for_string(HINT);
+    deck.send_keys(b"W");
+    deck.wait_for_string(FIRST_ITEM);
+    deck.send_keys(b"a");
+    deck.wait_for_string("Ask your agent did not start");
+
+    let socket = deck.attach_socket_path();
+    let agents = common::agent_records_on(socket);
+    assert!(
+        agents.is_empty(),
+        "Ask your agent started an agent with no home folder: {:?}\n{}",
+        agents
+            .iter()
+            .map(|r| (r.id.clone(), r.cwd.clone()))
+            .collect::<Vec<_>>(),
+        deck.snapshot_grid()
+    );
 }

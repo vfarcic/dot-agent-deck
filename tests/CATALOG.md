@@ -10023,8 +10023,8 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, with removals apart (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with the `e2e`-only `DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION` and `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` (the fixture `tests/fixtures/whats-new-entries.toml`) and a per-test `DOT_AGENT_DECK_WHATS_NEW_STATE`.
 - **Agent:** none.
-- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with its new and changed items before a `Removed` section, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0.
-- **Does not assert:** the range a state with no `previous` gives, a build that does not know its version.
+- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with its new and changed items before a `Removed` section, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
+- **Does not assert:** a build that does not know its version.
 - **Platform coverage:** mac+linux.
 
 ##### cli/whats-new/002 — `--since <version>` and `--all` select the range given (PRD #2905).
@@ -10044,15 +10044,15 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/whats-new/004 — An empty range says so on one line; an invalid `--since` and `--since` with `--all` fail (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
 - **Agent:** none.
-- **Asserts:** `--since 2.0.0` as 2.0.0 prints exactly `Nothing new since v2.0.0.` and exits 0; `--since not-a-version` exits 2 with the value in stderr; `--since 1.0.0 --all` exits non-zero.
+- **Asserts:** `--since 2.0.0` as 2.0.0 prints exactly `Nothing new since v2.0.0.` and exits 0; with no record, as 2.5.0 (no entries), the default prints exactly `Nothing new in v2.5.0.`; `--all` over an entries file with no releases prints exactly `No What's new entries yet.`; `--since not-a-version` exits 2 with the value in stderr; `--since 1.0.0 --all` exits non-zero.
 - **Does not assert:** the error messages' wording beyond the invalid value.
 - **Platform coverage:** mac+linux.
 
 ##### cli/whats-new/005 — `--json` prints the range machine-readably (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
 - **Agent:** none.
-- **Asserts:** one JSON document with `running`, `since` (the start version) and `releases` newest first, each entry in file order with `kind`, `text`, `page` and `instead` (`null` when absent).
-- **Does not assert:** key order or whitespace, `since` for `--all`.
+- **Asserts:** one JSON document with `running`, `range`, `since` (the start version) and `releases` newest first, each entry in file order with `kind`, `text`, `page` and `instead` (`null` when absent); `range` is `since` for the default after a version and for `--since 1.5.0` (`since` 1.5.0), `all` for `--all` (`since` null), and `running` with no record (`since` null, releases [2.0.0]).
+- **Does not assert:** key order or whitespace.
 - **Platform coverage:** mac+linux.
 
 ##### cli/whats-new/006 — The entries built into the binary are listed (PRD #2905).
@@ -10069,9 +10069,16 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/list/001 — The What's new list groups releases newest first, sets removals apart and offers to ask your agent about the selected item.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
 - **Agent:** none.
-- **Asserts:** 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, a removal's row carrying `Instead: <replacement>`; the selected item's row marked `>` and no other; the list says `a ask your agent`; selecting the third item marks the first removal.
+- **Asserts:** 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, a removal's row carrying `Instead: <replacement>`; the selected item's row marked `>` and no other; the list says `a ask your agent`; its close button reads `[Dismiss]`, never `[Close]`; selecting the third item marks the first removal.
 - **Does not assert:** scrolling a list taller than the screen, colours.
 - **Platform coverage:** mac+linux+windows.
+
+##### whats-new/list/002 — A list opened with `W` says when nothing is new, offers Dismiss, and closing it records it seen.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), as 2.5.0, a release with no fixture entries.
+- **Agent:** none.
+- **Asserts:** with a state of `last_run` 2.5.0, `previous` 2.0.0 and `seen_through` 2.0.0 no hint shows; `W` opens a list reading `Nothing new since v2.0.0.` with a `[Dismiss]` button and no `[Close]`; Escape records `seen_through` 2.5.0; with a state of `last_run` and `seen_through` 2.5.0 and no `previous`, `W` reads `Nothing new in v2.5.0.`.
+- **Does not assert:** a non-empty list opened with `W` (the closing is the same path), the desktop app's Settings list (the desktop tests).
+- **Platform coverage:** mac+linux.
 
 #### whats-new/hint
 
@@ -10103,6 +10110,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a footer too narrow for both.
 - **Platform coverage:** mac+linux.
 
+##### whats-new/hint/005 — With no record but an earlier version run, the hint shows the running release only.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`): no state file, and a staged `star-prompt-state.json` with `launch_count` 3 in the test's own directory.
+- **Agent:** none.
+- **Asserts:** the footer reads `What's new in DOT Deck v2.0.0.` with no `since v`; `W` lists 2.0.0's items and its `Removed` section but not 1.5.0's item.
+- **Does not assert:** the other signs of an earlier run (`desktop.toml`, `session.toml`; the unit tests cover them).
+- **Platform coverage:** mac+linux.
+
 #### whats-new/ask
 
 ##### whats-new/ask/001 — Asking your agent about an item starts a seeded agent in the home folder with the deck's default command.
@@ -10117,6 +10131,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent with production's seed.
 - **Asserts:** after `W` from the footer hint and `a` on the item, the stream painted after the key shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new`, so the agent ran the item's docs command by name through the build under test; a live agent's folder is HOME.
 - **Does not assert:** what the agent's answer says; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/ask/003 — With no home folder, Ask your agent starts nothing and says why.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), the deck launched with a relative `HOME` (resolved under the test's own folder), which the deck refuses as a home folder.
+- **Agent:** none.
+- **Asserts:** after `W` from the hint and `a` on the first item, the deck shows `Ask your agent did not start`; the daemon has no agent.
+- **Does not assert:** an unset or empty `HOME` (the unit tests cover them), the message's full wording, the desktop app's refusal (the desktop tests).
 - **Platform coverage:** mac+linux.
 
 ### Shared remote registry (issue #1350)

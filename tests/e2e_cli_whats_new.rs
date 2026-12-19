@@ -99,7 +99,9 @@ fn release_headers(text: &str) -> Vec<String> {
 /// 2.0.0 and 1.5.0 entries — new and changed items first, then a Removed
 /// section with each removal's replacement — each with the
 /// `dot-agent-deck docs <page>` command that explains it, and nothing from
-/// 1.0.0 or from the newer 3.0.0.
+/// 1.0.0 or from the newer 3.0.0. When the state's last run is older than the
+/// running version, as after an upgrade no client has launched yet, the
+/// default range starts after that last run instead.
 #[spec("cli/whats-new/001")]
 #[test]
 fn whats_new_001_default_range_prints_releases_since_the_previous_version() {
@@ -129,6 +131,36 @@ v1.5.0
         stdout(&output).trim_end(),
         expected,
         "the default range's text; {}",
+        output_text(&output)
+    );
+
+    // The CLI never records a launch, so right after an upgrade the record
+    // still names the version run before: 1.5.0 ran last, and the list starts
+    // after it, not after the 1.0.0 that ran before 1.5.0.
+    let behind = dir.path().join("behind-whats-new-state.json");
+    std::fs::write(
+        &behind,
+        r#"{"last_run": "1.5.0", "previous": "1.0.0", "seen_through": "1.0.0"}"#,
+    )
+    .expect("write the whats-new state");
+    let output = run_whats_new(&[], RUNNING, &behind, Some(&fixture_entries()));
+    assert!(
+        output.status.success(),
+        "`whats-new` failed; {}",
+        output_text(&output)
+    );
+    let text = stdout(&output);
+    assert!(
+        text.lines()
+            .next()
+            .is_some_and(|line| line == "What's new in DOT Deck (dot-agent-deck) since v1.5.0"),
+        "a record whose last run is older than the running version starts the range after that last run; {}",
+        output_text(&output)
+    );
+    assert_eq!(
+        release_headers(&text),
+        ["v2.0.0"],
+        "the release that ran last is not listed again; {}",
         output_text(&output)
     );
 }
@@ -236,9 +268,11 @@ fn whats_new_003_listing_does_not_mark_anything_seen() {
 }
 
 /// Scenario: Run `whats-new --since 2.0.0` as 2.0.0, where nothing is newer:
-/// it prints the one line "Nothing new since v2.0.0." and exits 0. Then run
-/// `--since not-a-version`, which fails with exit 2 and names the bad value,
-/// and `--since 1.0.0 --all`, which fails because the two flags conflict.
+/// it prints the one line "Nothing new since v2.0.0." and exits 0; with no
+/// record a release with no entries prints "Nothing new in v2.5.0.", and
+/// `--all` over an entries file with none prints "No What's new entries yet.".
+/// `--since not-a-version` fails with exit 2 naming the value, and
+/// `--since 1.0.0 --all` fails because the two flags conflict.
 #[spec("cli/whats-new/004")]
 #[test]
 fn whats_new_004_empty_range_says_so_and_a_bad_range_fails() {
@@ -261,6 +295,35 @@ fn whats_new_004_empty_range_says_so_and_a_bad_range_fails() {
         "Nothing new since v2.0.0.",
         "an empty range prints one line; {}",
         output_text(&empty)
+    );
+
+    let absent = dir.path().join("absent-whats-new-state.json");
+    let running_only = run_whats_new(&[], "2.5.0", &absent, Some(&fixture_entries()));
+    assert!(
+        running_only.status.success(),
+        "an empty running-version range is not an error; {}",
+        output_text(&running_only)
+    );
+    assert_eq!(
+        stdout(&running_only).trim_end(),
+        "Nothing new in v2.5.0.",
+        "with no record the range is the running version's, and its empty state names it; {}",
+        output_text(&running_only)
+    );
+
+    let no_entries = dir.path().join("no-entries.toml");
+    std::fs::write(&no_entries, "# no [[release]] sections yet\n").expect("write empty entries");
+    let none_at_all = run_whats_new(&["--all"], RUNNING, &state, Some(&no_entries));
+    assert!(
+        none_at_all.status.success(),
+        "`--all` with no entries is not an error; {}",
+        output_text(&none_at_all)
+    );
+    assert_eq!(
+        stdout(&none_at_all).trim_end(),
+        "No What's new entries yet.",
+        "`--all` over a file with no entries says so; {}",
+        output_text(&none_at_all)
     );
 
     let bad = run_whats_new(
@@ -295,9 +358,9 @@ fn whats_new_004_empty_range_says_so_and_a_bad_range_fails() {
 }
 
 /// Scenario: Run `whats-new --json` against the recorded state. The output is
-/// one JSON document naming the running version, the version the range starts
-/// after, and each release newest first with its entries' kind, text, page
-/// and replacement, in file order.
+/// one JSON document naming the running version, the range's kind and the
+/// version it starts after, and each release newest first with its entries in
+/// file order; `--since`, `--all` and a run with no record name their ranges.
 #[spec("cli/whats-new/005")]
 #[test]
 fn whats_new_005_json_output_is_machine_readable() {
@@ -313,6 +376,10 @@ fn whats_new_005_json_output_is_machine_readable() {
         .unwrap_or_else(|error| panic!("not JSON ({error}); {}", output_text(&output)));
     assert_eq!(json["running"], "2.0.0", "{json:#}");
     assert_eq!(json["since"], "1.0.0", "{json:#}");
+    assert_eq!(
+        json["range"], "since",
+        "the default range after a version; {json:#}"
+    );
     let versions: Vec<_> = json["releases"]
         .as_array()
         .unwrap_or_else(|| panic!("`releases` is an array: {json:#}"))
@@ -335,6 +402,39 @@ fn whats_new_005_json_output_is_machine_readable() {
         serde_json::Value::Null,
         "an entry with no replacement says null; {json:#}"
     );
+
+    let json_of = |args: &[&str], state: &Path| -> serde_json::Value {
+        let output = run_whats_new(args, RUNNING, state, Some(&fixture_entries()));
+        assert!(
+            output.status.success(),
+            "`whats-new {}` failed; {}",
+            args.join(" "),
+            output_text(&output)
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("not JSON ({error}); {}", output_text(&output)))
+    };
+    let since = json_of(&["--json", "--since", "1.5.0"], &state);
+    assert_eq!(since["range"], "since", "{since:#}");
+    assert_eq!(since["since"], "1.5.0", "{since:#}");
+
+    let all = json_of(&["--json", "--all"], &state);
+    assert_eq!(all["range"], "all", "{all:#}");
+    assert_eq!(all["since"], serde_json::Value::Null, "{all:#}");
+
+    let running = json_of(&["--json"], &dir.path().join("absent-whats-new-state.json"));
+    assert_eq!(
+        running["range"], "running",
+        "with no record the range is the running version's alone; {running:#}"
+    );
+    assert_eq!(running["since"], serde_json::Value::Null, "{running:#}");
+    let versions: Vec<_> = running["releases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`releases` is an array: {running:#}"))
+        .iter()
+        .map(|release| release["version"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(versions, ["2.0.0"], "{running:#}");
 }
 
 /// Scenario: Run `whats-new --since 0.52.4` as a far newer version against the
