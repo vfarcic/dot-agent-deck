@@ -238,7 +238,7 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
         "the TUI starts the port-forward again"
     );
 
-    // Typing and a deck command under way, and the pod deleted.
+    // A line typed and a deck command started, then the pod deleted at once.
     let actors = actor_identities(&install);
     assert_eq!(actors.len(), 1, "the agent has one actor: {actors:?}");
     let old_pod = install.pod_uid();
@@ -746,59 +746,125 @@ fn fake_cluster(fail_reads: bool, policy_races: u32) -> serde_json::Value {
     })
 }
 
-/// Run the install's cleanup script, as [`Install`] writes it, against the
-/// stand-in cluster `state`; its output and what the cluster holds after.
-fn run_cleanup(state: &serde_json::Value) -> (std::process::Output, serde_json::Value) {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let dir = common::harness_tempdir().unwrap();
-    let bin = dir.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let fake = dir.path().join("fake.py");
-    std::fs::write(&fake, include_str!("support/cluster_install_fake.py")).unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for tool in ["kubectl", "kubectl-ate", "helm"] {
-        symlink(&fake, bin.join(tool)).unwrap();
-    }
-    let state_file = dir.path().join("state.json");
-    std::fs::write(&state_file, state.to_string()).unwrap();
-    let lock = dir.path().join("grants.lock");
-    let script = cleanup_script(&[
-        ("BIN", bin.to_str().unwrap()),
-        ("KC", "fixture-kubeconfig"),
-        ("CTX", "fixture"),
-        ("NS", "dad-fixture"),
-        ("NAME", "deck"),
-        ("ATESPACE", "dot-agent-deck-fixture"),
-        ("SPIFFE", "spiffe://fixture/deck"),
-        ("LOCK", lock.to_str().unwrap()),
-    ]);
-    let out = std::process::Command::new("bash")
-        .args(["-c", &script])
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", dir.path())
-        .env("FAKE_STATE", &state_file)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let after = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
-    (out, after)
+/// A stand-in cluster for the install's cleanup script, in a directory of
+/// its own that also keeps what the script records between runs, as the
+/// script's own directory does.
+struct FakeCluster {
+    dir: tempfile::TempDir,
+    bin: std::path::PathBuf,
 }
 
-/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm. With every read failing, it exits non-zero naming what it could not read, and the atespace, the router's allow-list entry and the policy entry are left in place. With another writer changing the shared policy after each of the script's first two reads, it removes only its own entry and keeps theirs; with every read raced, it exits non-zero; and with nothing in the way it removes everything and a second run finds nothing to do.
-#[spec("substrate/kind/034")]
-#[test]
-fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {
+impl FakeCluster {
+    fn new() -> Self {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = common::harness_tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let fake = dir.path().join("fake.py");
+        std::fs::write(&fake, include_str!("support/cluster_install_fake.py")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for tool in ["kubectl", "kubectl-ate", "helm"] {
+            symlink(&fake, bin.join(tool)).unwrap();
+        }
+        Self { dir, bin }
+    }
+
+    /// Run the cleanup script, as [`Install`] writes it, against `state`;
+    /// its output and what the cluster holds after.
+    fn run(&self, state: &serde_json::Value) -> (std::process::Output, serde_json::Value) {
+        self.run_locked(state, &self.dir.path().join("locks").join("grants.lock"))
+    }
+
+    /// [`Self::run`], with the grant lock at `lock`.
+    fn run_locked(
+        &self,
+        state: &serde_json::Value,
+        lock: &Path,
+    ) -> (std::process::Output, serde_json::Value) {
+        let state_file = self.dir.path().join("state.json");
+        std::fs::write(&state_file, state.to_string()).unwrap();
+        let script = cleanup_script(&[
+            ("BIN", self.bin.to_str().unwrap()),
+            ("KC", "fixture-kubeconfig"),
+            ("CTX", "fixture"),
+            ("NS", "dad-fixture"),
+            ("NAME", "deck"),
+            ("ATESPACE", "dot-agent-deck-fixture"),
+            ("SPIFFE", "spiffe://fixture/deck"),
+            ("LOCK", lock.to_str().unwrap()),
+            (
+                "PENDING",
+                self.dir.path().join("cleanup.sh").to_str().unwrap(),
+            ),
+        ]);
+        let out = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", self.dir.path())
+            .env("FAKE_STATE", &state_file)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let after = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        (out, after)
+    }
+}
+
+/// [`FakeCluster::run`] in a fresh stand-in cluster.
+fn run_cleanup(state: &serde_json::Value) -> (std::process::Output, serde_json::Value) {
+    FakeCluster::new().run(state)
+}
+
+/// The first of the tools the cleanup script needs that this machine lacks.
+fn missing_cleanup_tool() -> Option<&'static str> {
     let has = |tool: &str| {
         std::process::Command::new("bash")
             .args(["-c", &format!("command -v {tool}")])
             .output()
             .is_ok_and(|out| out.status.success())
     };
-    if let Some(missing) = ["flock", "timeout", "python3"]
+    ["flock", "timeout", "python3"]
         .into_iter()
         .find(|t| !has(t))
-    {
+}
+
+/// The deck's policy grants in the forms YAML allows, around two that are
+/// not its own: quoted, with its fields the other way round, in flow style,
+/// and more than once.
+const POLICY_FORMS: &str = "# One grant per atespace.
+policies:
+- atespace: \"dot-agent-deck-fixture\"
+  allowedNamespaces:
+  - dad-secrets
+- allowedNamespaces: [elsewhere]
+  atespace: other-deck
+- allowedNamespaces:
+  - dad-secrets
+  atespace: 'dot-agent-deck-fixture'
+- {atespace: dot-agent-deck-fixture, allowedNamespaces: [dad-secrets]}
+- atespace: dad-kind  # the cluster's own
+  allowedNamespaces:
+  - dad-secrets
+-   atespace: dot-agent-deck-fixture
+    allowedNamespaces: [dad-secrets]
+";
+
+/// [`POLICY_FORMS`] after the cleanup: the others' entries as they were.
+const POLICY_FORMS_KEPT: &str = "# One grant per atespace.
+policies:
+- allowedNamespaces: [elsewhere]
+  atespace: other-deck
+- atespace: dad-kind  # the cluster's own
+  allowedNamespaces:
+  - dad-secrets
+";
+
+/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm. A failed read fails it with everything kept, a policy another writer changes after each of two reads keeps their entries and one changed under every read fails it, and every grant of the deck's goes, quoted, reordered, in flow style, duplicated or in a comma-separated router value, while a reference it cannot remove fails it. A run whose provider restart and router rollout failed after its changes fails, the next run finishes both, and with nothing in the way it removes everything and a second run finds nothing to do.
+#[spec("substrate/kind/034")]
+#[test]
+fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {
+    if let Some(missing) = missing_cleanup_tool() {
         // The KinD tooling runs on Linux, which has all three.
         return skip(&format!("{missing} is not installed here"));
     }
@@ -862,6 +928,101 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
             .contains("dot-agent-deck-fixture")
     );
 
+    // Every grant of the deck's, in each form; the others' as they were.
+    let mut state = fake_cluster(false, 0);
+    state["router_args"] = serde_json::json!([
+        "--listen=:8443",
+        "--ingress-allowed-spiffe-ids=spiffe://fixture/deck",
+        "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/dad-kind/sa/router,spiffe://fixture/deck",
+        "--ingress-allowed-spiffe-ids=spiffe://fixture/deck",
+        "--ingress-allowed-spiffe-ids=spiffe://fixture/deck-two",
+    ]);
+    state["policy"] = POLICY_FORMS.into();
+    let (out, after) = run_cleanup(&state);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        after["router_args"],
+        serde_json::json!([
+            "--listen=:8443",
+            "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/dad-kind/sa/router",
+            "--ingress-allowed-spiffe-ids=spiffe://fixture/deck-two",
+        ])
+    );
+    assert_eq!(after["policy"], POLICY_FORMS_KEPT);
+    // A policy in flow style, and one indented under `policies:`.
+    for (policy, kept) in [
+        (
+            "policies: [{atespace: dot-agent-deck-fixture, allowedNamespaces: [dad-secrets]}, {atespace: dad-kind, allowedNamespaces: [dad-secrets]}]",
+            "policies:\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets",
+        ),
+        (
+            "policies:\n  - atespace: dot-agent-deck-fixture\n    allowedNamespaces:\n      - dad-secrets\n  - atespace: dad-kind\n    allowedNamespaces:\n      - dad-secrets\n",
+            "policies:\n  - atespace: dad-kind\n    allowedNamespaces:\n      - dad-secrets\n",
+        ),
+    ] {
+        let mut state = fake_cluster(false, 0);
+        state["policy"] = policy.into();
+        let (out, after) = run_cleanup(&state);
+        assert!(out.status.success(), "{policy}: {}", text(&out));
+        assert_eq!(after["policy"], kept, "{policy}");
+    }
+    // A reference the script does not take out fails it.
+    let mut state = fake_cluster(false, 0);
+    state["router_args"] = serde_json::json!([
+        "--listen=:8443",
+        "--ingress-allowed-spiffe-ids",
+        "spiffe://fixture/deck",
+    ]);
+    state["policy"] = "policies:\n# was dot-agent-deck-fixture\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets".into();
+    let (out, _) = run_cleanup(&state);
+    let said = text(&out);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("the router's arguments still name spiffe://fixture/deck"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "the credential provider's policy still names atespace dot-agent-deck-fixture"
+        ),
+        "{said}"
+    );
+
+    // A change made whose restart and rollout then failed: the run fails,
+    // and the next one, finding the grants gone, still finishes them.
+    let cluster = FakeCluster::new();
+    let mut state = fake_cluster(false, 0);
+    state["fail_restarts"] = 1.into();
+    state["fail_router_status"] = 1.into();
+    state["provider_loaded"] = state["policy"].clone();
+    let (out, after) = cluster.run(&state);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        !after["policy"]
+            .as_str()
+            .unwrap()
+            .contains("dot-agent-deck-fixture"),
+        "{after}"
+    );
+    assert!(
+        after["provider_loaded"]
+            .as_str()
+            .unwrap()
+            .contains("dot-agent-deck-fixture"),
+        "the provider still runs with the grant: {after}"
+    );
+    assert_eq!(after["router_confirmed"], false, "{after}");
+    let (out, after) = cluster.run(&after);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        after["provider_loaded"], after["policy"],
+        "the run after restarts the provider: {after}"
+    );
+    assert_eq!(
+        after["router_confirmed"], true,
+        "the run after waits for the router: {after}"
+    );
+
     let (out, after) = run_cleanup(&fake_cluster(false, 0));
     assert!(out.status.success(), "{}", text(&out));
     for gone in ["release", "atespace", "roles", "namespace"] {
@@ -886,6 +1047,65 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
         "a second run finds nothing to do: {}",
         text(&again)
     );
+}
+
+/// Scenario: Take the KinD tests' grant lock from the test and from the cleanup script. A missing directory is created private to this user and the lock is taken; a directory others can write to, a directory that is a symbolic link and a lock file that is one are each refused, and the cleanup script then exits non-zero with the router's and the policy's entries left as they were.
+#[spec("substrate/kind/035")]
+#[test]
+fn kind_035_the_grant_lock_is_taken_only_in_a_private_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    if let Some(missing) = missing_cleanup_tool() {
+        return skip(&format!("{missing} is not installed here"));
+    }
+    let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+    let root = common::harness_tempdir().unwrap();
+
+    let fresh = root.path().join("fresh").join("context.lock");
+    let held = GrantLock::try_take(&fresh).expect("a missing directory is made");
+    assert_eq!(mode(&root.path().join("fresh")), 0o700);
+    drop(held);
+    let fresh = root.path().join("shell-fresh").join("context.lock");
+    let (out, _) = FakeCluster::new().run_locked(&fake_cluster(false, 0), &fresh);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(mode(&root.path().join("shell-fresh")), 0o700);
+
+    let open = root.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let private = root.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&private, root.path().join("linked")).unwrap();
+    std::fs::write(root.path().join("elsewhere"), "").unwrap();
+    symlink(root.path().join("elsewhere"), private.join("context.lock")).unwrap();
+    for lock in [
+        open.join("context.lock"),
+        root.path().join("linked").join("other.lock"),
+        private.join("context.lock"),
+    ] {
+        assert!(
+            GrantLock::try_take(&lock).is_err(),
+            "{} is refused",
+            lock.display()
+        );
+        let (out, after) = FakeCluster::new().run_locked(&fake_cluster(false, 0), &lock);
+        let said = text(&out);
+        assert!(!out.status.success(), "{}: {said}", lock.display());
+        assert!(said.contains("was not taken"), "{said}");
+        assert!(
+            after["router_args"]
+                .to_string()
+                .contains("spiffe://fixture/deck"),
+            "{after}"
+        );
+        assert!(
+            after["policy"]
+                .as_str()
+                .unwrap()
+                .contains("dot-agent-deck-fixture"),
+            "{after}"
+        );
+    }
 }
 
 /// Scenario: Build a loopback capture in memory, with a connection whose data arrives out of order, retransmitted and split mid-word, and check what `substrate/kind/042` relies on. The reassembled stream holds the word the raw file does not; a stream of TLS records parses and plaintext does not; and the private scalar read from a freshly made P-256 PKCS#8 key is found when split across two segments, while it is not the key's last 32 bytes.

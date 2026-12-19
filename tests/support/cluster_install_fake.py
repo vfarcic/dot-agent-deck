@@ -12,6 +12,11 @@
 #   fail_reads: every get or list fails, as an API that cannot be reached
 #   policy_races: how many policy reads are followed, before the patch, by
 #       another writer adding an entry of its own
+#   fail_restarts: how many provider restarts fail before changing anything
+#   fail_router_status: how many router rollout waits fail
+#   provider_loaded: the policy the running provider read when it started
+#   router_confirmed: whether a rollout wait has succeeded since the router's
+#       arguments last changed
 import json
 import os
 import sys
@@ -117,12 +122,12 @@ elif name == "kubectl":
     elif verb == "patch":
         patch = json.loads(option("--patch"))
         if w[1] == "deployment":
-            document = {"args": list(state["router_args"])}
-            patch = [dict(op, path="/args/" + op["path"].rsplit("/", 1)[1]) for op in patch]
+            document = {"spec": {"template": {"spec": {"containers": [{"args": list(state["router_args"])}]}}}}
             if not apply_patch(document, patch):
                 print("fake: the test operation failed", file=sys.stderr)
                 sys.exit(1)
-            state["router_args"] = document["args"]
+            state["router_args"] = document["spec"]["template"]["spec"]["containers"][0]["args"]
+            state["router_confirmed"] = False
         elif w[1] == "configmap":
             document = {"data": {"namespace-policy.yaml": state["policy"]}}
             if not apply_patch(document, patch):
@@ -135,5 +140,18 @@ elif name == "kubectl":
         elif w[1] == "role,rolebinding":
             state["roles"] = False
     elif verb == "rollout":
-        pass
+        if w[1] == "restart" and w[2] == "deployment/k8s-credential-provider":
+            if state.get("fail_restarts", 0) > 0:
+                state["fail_restarts"] -= 1
+                save()
+                print("fake: the restart failed", file=sys.stderr)
+                sys.exit(1)
+            state["provider_loaded"] = state["policy"]
+        elif w[1] == "status" and w[2] == "deployment/atenet-router":
+            if state.get("fail_router_status", 0) > 0:
+                state["fail_router_status"] -= 1
+                save()
+                print("fake: the rollout did not finish in time", file=sys.stderr)
+                sys.exit(1)
+            state["router_confirmed"] = True
 save()

@@ -174,11 +174,9 @@ fn answering(ready: &str) -> String {
     reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
 )]
 fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _selection = runtime.block_on(crate::dto::SELECTION_LOCK.lock());
+    // The process environment is set before the runtime below starts its
+    // threads: by the install, and for the registry here.
+    let _selection = crate::dto::SELECTION_LOCK.blocking_lock();
     let _decks = crate::cluster_decks::tests::LIST
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -202,6 +200,13 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
     let Some(install) = Install::first("kind032", None) else {
         return;
     };
+    // SAFETY: set before this test starts a thread of its own (the runtime
+    // is built after it), in a test nextest runs alone in its process.
+    unsafe { std::env::set_var("DOT_AGENT_DECK_REMOTES", install.remotes()) };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let added = install.remote_add();
     assert!(
         added.status.success(),
@@ -211,9 +216,6 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
     );
 
     // The app's own reading of the registry, and its selection.
-    // SAFETY: set before the test starts a thread of its own, in a test
-    // nextest runs alone in its process.
-    unsafe { std::env::set_var("DOT_AGENT_DECK_REMOTES", install.remotes()) };
     crate::cluster_decks::load_at_start();
     let deck = crate::cluster_decks::current()
         .into_iter()

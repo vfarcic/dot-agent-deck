@@ -519,6 +519,7 @@ impl Install {
             ("ATESPACE", &atespace),
             ("SPIFFE", &spiffe),
             ("LOCK", self.lock.to_str().unwrap()),
+            ("PENDING", self.script.to_str().unwrap()),
         ]);
         std::fs::write(&self.script, body).unwrap();
     }
@@ -571,7 +572,8 @@ pub fn quote(s: &str) -> String {
 /// The lock every KinD install test on this machine takes to change the
 /// objects all decks on the cluster with `context` share: one per user and
 /// cluster, so runs from different worktrees, each with its own KinD state
-/// directory, take the same one.
+/// directory, take the same one. Its directory is private to the user
+/// ([`GrantLock::try_take`] refuses one that is not).
 pub fn grant_lock_path(context: &str) -> PathBuf {
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
@@ -579,29 +581,70 @@ pub fn grant_lock_path(context: &str) -> PathBuf {
 }
 
 /// [`grant_lock_path`]'s lock, held until dropped. The cleanup script takes
-/// the same lock with `flock(1)`.
+/// the same lock with `flock(1)`, after the same checks.
 pub struct GrantLock(#[allow(dead_code)] std::fs::File);
 
 impl GrantLock {
     /// Wait up to fifteen minutes for the lock.
     pub fn take(path: &Path) -> Self {
+        Self::try_take(path).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`Self::take`], or why the lock was not taken. The lock's directory
+    /// is made private to this user when it is missing, and refused when it
+    /// is a symbolic link, not this user's, or writable by others; the lock
+    /// file is never opened through a symbolic link.
+    pub fn try_take(path: &Path) -> Result<Self, String> {
         use std::os::fd::AsRawFd;
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let refused =
+            |why: String| format!("the grant lock {} was not taken: {why}", path.display());
+        let dir = path.parent().unwrap();
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(refused(format!("{} could not be made: {e}", dir.display()))),
+        }
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| refused(format!("{} could not be read: {e}", dir.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(refused(format!("{} is a symbolic link", dir.display())));
+        }
+        if !meta.is_dir() || meta.uid() != uid {
+            return Err(refused(format!(
+                "{} is not a directory of this user's",
+                dir.display()
+            )));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(refused(format!("others can write to {}", dir.display())));
+        }
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(path)
-            .unwrap();
+            .map_err(|e| refused(format!("it could not be opened: {e}")))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| refused(format!("it could not be read: {e}")))?;
+        if !meta.is_file() || meta.uid() != uid {
+            return Err(refused("it is not a file of this user's".into()));
+        }
         // SAFETY: flock on a descriptor this process owns.
         let taken = common::wait_until(Duration::from_secs(900), || unsafe {
             libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
         });
-        assert!(
-            taken,
-            "another KinD run held {} for fifteen minutes",
-            path.display()
-        );
-        Self(file)
+        if !taken {
+            return Err(format!(
+                "another KinD run held {} for fifteen minutes",
+                path.display()
+            ));
+        }
+        Ok(Self(file))
     }
 }
 
@@ -649,8 +692,9 @@ open(path, "w").write("\n".join(out))
 const CLEANUP: &str = include_str!("cluster_install_cleanup.sh");
 
 /// The whole cleanup script for `vars` (`BIN`, `KC`, `CTX`, `NS`, `NAME`,
-/// `ATESPACE`, `SPIFFE` and `LOCK`; `ATESPACE` and `SPIFFE` empty while the
-/// deck's id is not known).
+/// `ATESPACE`, `SPIFFE`, `LOCK` and `PENDING`, the path its records of
+/// unfinished rollouts are named from; `ATESPACE` and `SPIFFE` empty while
+/// the deck's id is not known).
 pub fn cleanup_script(vars: &[(&str, &str)]) -> String {
     let mut script = String::from(
         "#!/usr/bin/env bash\n# Undo a KinD install of a deck (PRD #2662 M9b tests).\nset -u\n",
