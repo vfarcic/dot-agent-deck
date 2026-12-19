@@ -445,10 +445,12 @@ opt-level = 3
 opt-level = 3
 
 # crossterm 0.29.0 with its Unix event source fixed to handle a whole readiness
-# batch: upstream stranded keys typed right after a terminal resize until the
-# next keystroke. Replaces the registry crate for every dependent, ratatui's
-# included. vendor/crossterm/VENDORED.md has the change, why no release or
-# feature avoids it, when to drop it, and what keeps it applied and audited
-# (`tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh`).
+# batch and to read on while the terminal holds input: upstream stranded keys
+# typed right after a terminal resize, and the end of a burst longer than one
+# 1,024-byte read, until the next keystroke. Replaces the registry crate for
+# every dependent, ratatui's included. vendor/crossterm/VENDORED.md has the
+# change, why no release or feature avoids it, when to drop it, and what keeps
+# it applied and audited (`tests/vendored_crossterm.rs`,
+# `scripts/audit-vendored-upstream.sh`).
 [patch.crates-io]
 crossterm = { path = "vendor/crossterm" }

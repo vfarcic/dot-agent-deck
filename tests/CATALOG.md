@@ -21946,6 +21946,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a host never reached before the first attach, which since PRD #2662 M9a reads `Substrate · start failed` (`substrate/start/*`); the `Substrate · starting` card (`substrate/pane/001`); real Substrate; the desktop app driven live.
 - **Platform coverage:** linux (the restart reads the host's command line from `/proc`).
 
+##### substrate/pane/003 — A command longer than one terminal read, sent with the rest of the New agent form and Enter in one burst, starts the agent whole (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in that writes the argument it got to a file.
+- **Asserts:** on a deck whose agents run in Substrate, with the New agent form open, one write of the repository, the branch, a name, a command carrying 2,300 countable characters and Enter starts the agent with no further byte sent, and the argument it got equals the typed one. Without the vendored crossterm's read-on (`vendor/crossterm/VENDORED.md`) the form stayed open with the command cut short for the test's whole 60 seconds, and one more byte did not start the agent either.
+- **Does not assert:** a bracketed paste (the form takes its first line, `ui_repository_form` unit tests); the desktop's form, whose input comes from the webview rather than a terminal read; a remote deck reached through `connect` (`substrate/kind/031`, `substrate/kind/033`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/sleep
 
 The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, `substrate/sleep/015`, `substrate/sleep/023`, `substrate/live/003` and the `substrate-team-asleep` screenshot) are compiled on Linux only: the host reads the table from `/proc`, which macOS does not have, so a stand-in host there never reads idle and its agent stays awake. The agent host in a real actor runs on Linux.
