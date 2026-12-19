@@ -1144,13 +1144,39 @@ enum FleetAction {
         #[arg(long, value_name = "N")]
         catalog_version: Option<u32>,
     },
-    /// Send this dispatcher's fleet view to the deck, replacing its last one.
-    /// Runs inside a dispatcher's pane. The deck checks the view and prints
-    /// every reason it refuses one.
+    /// Send this dispatcher's fleet view to the deck, replacing its last one;
+    /// or only some sections of its page; or a reply to the user. Runs inside
+    /// a dispatcher's pane. The deck checks what it is sent and prints every
+    /// reason it refuses it.
+    #[command(group(
+        clap::ArgGroup::new("what")
+            .required(true)
+            .args(["file", "sections", "reply"])
+    ))]
     Send {
-        /// The view: a JSON array of A2UI v1.0 messages (`-` for stdin).
+        /// The whole view: a JSON array of A2UI v1.0 messages (`-` for stdin).
         #[arg(long, value_name = "PATH")]
-        file: String,
+        file: Option<String>,
+        /// Sections of the page the deck holds (`-` for stdin): HTML
+        /// elements, each replacing the page's element with the same `id`.
+        /// The rest of the page is kept as it is.
+        #[arg(long, value_name = "PATH")]
+        sections: Option<String>,
+        /// A reply to the user, shown beside the view (to a press or a
+        /// message from the Fleet view).
+        #[arg(long, value_name = "TEXT")]
+        reply: Option<String>,
+        /// With --reply: the request id of the press or message it answers.
+        #[arg(long, value_name = "REQUEST_ID", requires = "reply")]
+        answers: Option<String>,
+    },
+    /// Print the fleet view the deck holds for this dispatcher, with its
+    /// revision: each HTML page as it is, then the view's messages. Read it
+    /// before sending section updates. Runs inside a dispatcher's pane.
+    Get {
+        /// Print the held view as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -5507,7 +5533,19 @@ fn run_fleet_cli(action: FleetAction) -> ExitCode {
             json,
             catalog_version,
         } => cli::run_catalog(json, catalog_version),
-        FleetAction::Send { file } => cli::run_send(&file, std::io::stdin()),
+        FleetAction::Send {
+            file,
+            sections,
+            reply,
+            answers,
+        } => match (file, sections, reply) {
+            (Some(file), _, _) => cli::run_send(&file, std::io::stdin()),
+            (_, Some(sections), _) => cli::run_send_sections(&sections, std::io::stdin()),
+            (_, _, Some(reply)) => cli::run_reply(&reply, answers.as_deref()),
+            // clap requires one of the three.
+            (None, None, None) => unreachable!("clap requires --file, --sections or --reply"),
+        },
+        FleetAction::Get { json } => cli::run_get(json),
     };
     print_cli_output(output)
 }

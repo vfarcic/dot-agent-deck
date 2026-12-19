@@ -165,7 +165,7 @@ fn typed_007_user_written_commands_keep_their_exact_text() {
         assert_eq!(
             typed_text(&message(shown), shown),
             format!(
-                "{shown}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+                "{shown}\nAnswer in your fleet view: acknowledge this at once in the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), then report progress there; answer a message with dot-agent-deck fleet send --reply <text> as well."
             )
         );
     }

@@ -21,8 +21,7 @@ use std::process::Output;
 use std::time::Duration;
 
 const PANE: &str = "live-segments";
-const UPDATE: &str =
-    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+const UPDATE: &str = "Answer in your fleet view: acknowledge this at once in the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), then report progress there; answer a message with dot-agent-deck fleet send --reply <text> as well.";
 const ENV: &[(&str, &str)] = &[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")];
 
 fn fixture() -> Fixture {

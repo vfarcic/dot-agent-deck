@@ -2733,11 +2733,41 @@ pub struct FleetDispatcherDto {
     /// bounded; the webview shows it on the dispatcher's line.
     pub refused: Option<String>,
     /// The deck's facts for every DeckRef and AgentRef the view names, keyed
-    /// by component id ([`fleet_checked_ref`]).
+    /// by component id, and (PRD #2737) for every deck target its pages'
+    /// `data-fleet-open` and `data-fleet-ref` name, keyed by the target as
+    /// the page wrote it ([`fleet_checked_ref`]).
     pub checked_refs: std::collections::BTreeMap<String, serde_json::Value>,
     pub asked_at: Option<String>,
     pub not_answering: bool,
     pub deliveries: Vec<FleetDeliveryDto>,
+    /// PRD #2737: what the dispatcher answered the user with
+    /// `fleet send --reply`, oldest first (newest last), at most
+    /// [`dot_agent_deck::fleet_view_store::MAX_REPLIES`]. Absent when it has
+    /// posted none, or from a daemon that keeps none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<FleetReplyDto>,
+}
+
+/// Issue #2620: the longest typed text passed on: the longest text a press
+/// or a message sends, the message marker before it and the updated-view
+/// line after it (PRD #2737 lengthened that line).
+const FLEET_MAX_TYPED_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
+    + dot_agent_deck::fleet_view_store::MESSAGE_MARKER.len()
+    + 1
+    + dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE.len();
+
+/// PRD #2737: one reply a dispatcher posted beside its view.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetReplyDto {
+    /// Exactly the text the dispatcher sent, clamped.
+    pub text: String,
+    /// When the deck accepted it, RFC 3339.
+    pub at: String,
+    /// The request id of the press or message it answers, when the
+    /// dispatcher named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
 }
 
 /// PRD #2557: a stored view: its revision, when the deck accepted it, and the
@@ -3294,13 +3324,31 @@ impl FleetDispatcherDto {
             row.checked_refs
                 .into_iter()
                 .filter(|(id, _)| valid_id(id))
-                .take(MAX_COMPONENTS)
+                // PRD #2737: a page's deck targets are listed beside the
+                // components' facts.
+                .take(MAX_COMPONENTS + dot_agent_deck::fleet_view_store::MAX_PAGE_TARGETS)
                 .map(|(id, fact)| (id, fleet_bound_fact(fleet_checked_ref(fact), 0)))
                 .collect()
         } else {
             std::collections::BTreeMap::new()
         };
         let skip = row.deliveries.len().saturating_sub(MAX_DELIVERIES);
+        let skip_replies = row
+            .replies
+            .len()
+            .saturating_sub(dot_agent_deck::fleet_view_store::MAX_REPLIES);
+        let replies = row
+            .replies
+            .into_iter()
+            .skip(skip_replies)
+            .map(|reply| FleetReplyDto {
+                text: fleet_clamp(&reply.text, MAX_SENT_TEXT_CHARS),
+                at: rfc3339(&reply.at),
+                answers: reply
+                    .answers
+                    .filter(|id| fleet_token(id, MAX_REQUEST_ID_BYTES)),
+            })
+            .collect();
         Some(Self {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
@@ -3351,9 +3399,10 @@ impl FleetDispatcherDto {
                         .typed
                         .typed_text
                         .as_deref()
-                        .map(|text| fleet_clamp(text, MAX_SENT_TEXT_CHARS + 200)),
+                        .map(|text| fleet_clamp(text, FLEET_MAX_TYPED_TEXT_CHARS)),
                 })
                 .collect(),
+            replies,
         })
     }
 }

@@ -20191,6 +20191,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop rendering or a real agent designing a page.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/cli/004 — Catalog three names section updates, reading the page, replies and every page attribute.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes`).
+- **Agent:** none.
+- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name fleet send --sections, fleet get, --reply, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
+- **Does not assert:** the guidance's wording beyond those keywords, desktop rendering or a real agent following it.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/send
 
 ##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
@@ -20235,6 +20242,27 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** iframe isolation, page actions or real-agent delivery.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/send/007 — fleet get prints the page the deck holds and its revision.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_007_fleet_get_prints_the_held_page_and_revision`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** with no view held, fleet get exits non-zero and says no view is held; after one and then a second catalog-three send, it exits 0 and prints the held HtmlPage verbatim with revision 1, then revision 2.
+- **Does not assert:** fleet get from an ordinary pane, its exact layout, or the desktop.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/008 — A section update replaces only its section, at a new revision.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_008_a_section_update_replaces_only_its_section`).
+- **Agent:** recording stand-in dispatchers; failing stand-in gh prevents network access.
+- **Asserts:** after a page with sections a and b, fleet send --sections carrying b alone is accepted as revision 2; ListFleetViews' merged HtmlPage keeps a verbatim, holds the new b once and not the old b; an update naming an id the page lacks is refused naming that id and leaves the view unchanged; an update from a dispatcher with no stored page is refused and stores nothing.
+- **Does not assert:** desktop drawing of the merged page, the user's place in it, or several sections in one update.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/009 — Replies reach the dispatcher's fleet row newest last, bounded.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_009_replies_reach_the_view_newest_last_and_bounded`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** before any reply the row's replies are absent or empty; fleet send --reply stores its exact Unicode text with an RFC 3339 at; after forty replies the list is shorter than forty, holds the most recent in order, newest last, and the first has dropped off.
+- **Does not assert:** the answers field, desktop drawing, or replies captured without the CLI (none are).
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/refs
 
 ##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
@@ -20242,6 +20270,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
 - **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
 - **Does not assert:** Cards/Fleet wanted-set union, reference failures/backoff, real GitHub access or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/refs/002 — A page's deck targets are checked like DeckRef and AgentRef components.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher and worker; stand-in gh answers one PR and one issue lookup without credentials.
+- **Asserts:** a catalog-three page's `data-fleet-ref` and `data-fleet-open` deck targets (`pr:41`, `issue:7`, `agent:<agent id>`, an absent agent) each get exactly one checked fact keyed by the target string, resolved against the dispatcher folder's origin (PR and issue state, review, the worker's pane, agent id and status, `not_found`); a web address and an unparseable target get none; the stored page is unchanged.
+- **Does not assert:** the per-page target cap (unit test in `src/fleet_page_html.rs`), refresh or retirement of page targets (shared with fleet-view/refs/001's DeckRef path), or desktop rendering.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/cost
@@ -20288,6 +20323,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** one request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
 - **Does not assert:** an agent obeying the design instruction.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/006 — An aged page gets a catch-up request; Refresh still asks for a rebuild.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming fleet send --file and not fleet get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming fleet get, fleet send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates.
+- **Does not assert:** the production 600-second default in wall-clock time, or an agent obeying the catch-up.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/typed

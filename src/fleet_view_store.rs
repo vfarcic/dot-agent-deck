@@ -79,8 +79,12 @@ pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 /// control press or a message delivers, so the dispatcher sends a newer view
 /// once it has acted and the desktop's pressed mark clears. The ledger keeps
 /// the user's text without it.
-pub const UPDATED_VIEW_LINE: &str =
-    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+///
+/// PRD #2737: it asks for a section update rather than a whole page, an
+/// acknowledgement at once and progress in the same section, and, for a
+/// message, a reply as well. One literal on one line: the desktop's
+/// `typedDelivery.test.ts` reads it from this file.
+pub const UPDATED_VIEW_LINE: &str = "Answer in your fleet view: acknowledge this at once in the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), then report progress there; answer a message with dot-agent-deck fleet send --reply <text> as well.";
 
 /// The body a press or a message delivers: `shown` and [`UPDATED_VIEW_LINE`].
 pub(crate) fn with_updated_view_line(shown: &str) -> String {
@@ -150,6 +154,21 @@ pub fn request_text(version: u32) -> String {
     )
 }
 
+/// PRD #2737: what the deck asks a dispatcher whose page has aged past
+/// [`max_age`] when the user opens the fleet view again: not a new page, but
+/// the sections that changed. Short on purpose, as [`request_text`] is; a
+/// forced Refresh still sends [`request_text`].
+pub fn catch_up_text() -> String {
+    let bin = crate::platform::paths::binary_name();
+    format!(
+        "The user opened the fleet view again and your page is out of date. Catch it up: run \
+         \"{bin} fleet get\" to read the page the deck holds, then send only the sections \
+         that changed with \"{bin} fleet send --sections <path>\" (each element keeps its \
+         id). If nothing changed, send the page's first section as it is. Act on nothing \
+         while catching up."
+    )
+}
+
 fn env_secs(name: &str, default: Duration) -> Duration {
     std::env::var(name)
         .ok()
@@ -211,10 +230,37 @@ pub struct FleetDispatcher {
     /// The panes of its live dispatched units' agents.
     #[serde(default)]
     pub unit_panes: Vec<String>,
+    /// PRD #2737: what the dispatcher answered the user with
+    /// `fleet send --reply`, oldest first, at most [`MAX_REPLIES`]. Absent
+    /// when it has posted none: additive, so no `PROTOCOL_VERSION` bump.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<FleetReply>,
 }
 
+/// PRD #2737: one reply a dispatcher posted with `fleet send --reply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetReply {
+    /// Exactly the text the dispatcher sent.
+    pub text: String,
+    /// When the deck accepted it.
+    pub at: DateTime<Utc>,
+    /// The `request_id` of the press or message it answers, when the
+    /// dispatcher named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
+}
+
+/// PRD #2737: the replies a dispatcher's row keeps, newest last.
+pub const MAX_REPLIES: usize = 20;
+
+/// PRD #2737: the most deck targets of a view's pages the deck checks, each
+/// listed in [`FleetDispatcher::checked_refs`] beside the components' facts.
+/// Re-exported for the desktop, which reads the fleet view's wire from this
+/// module only.
+pub use crate::fleet_page_html::MAX_PAGE_TARGETS;
+
 /// A stored view, as the listing carries it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetViewSnapshot {
     /// 1 for the dispatcher generation's first view, one more for each after.
     pub revision: u64,
@@ -357,6 +403,52 @@ struct StoredView {
     accepted: Instant,
     /// Shared, so a control is checked against it outside the store's lock.
     view: Arc<ValidatedView>,
+    /// PRD #2737: the deck targets its pages' `data-fleet-open` and
+    /// `data-fleet-ref` attributes name, read once when it is stored.
+    page_targets: Vec<(String, crate::fleet_page_html::PageTarget)>,
+}
+
+impl StoredView {
+    fn snapshot(&self) -> FleetViewSnapshot {
+        FleetViewSnapshot {
+            revision: self.revision,
+            view_id: self.view_id.clone(),
+            composed_at: self.accepted_at,
+            messages: self.view.messages.clone(),
+            catalog_version: self.view.catalog_version,
+        }
+    }
+}
+
+/// The `html` of every `HtmlPage` in `messages`.
+fn page_htmls(messages: &Value) -> Vec<&str> {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.pointer("/updateComponents/components"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|c| c.get("component").and_then(Value::as_str) == Some("HtmlPage"))
+        .filter_map(|c| c.get("html").and_then(Value::as_str))
+        .collect()
+}
+
+/// The deck targets the pages of `messages` name, each once, at most
+/// [`crate::fleet_page_html::MAX_PAGE_TARGETS`] in all.
+fn view_page_targets(messages: &Value) -> Vec<(String, crate::fleet_page_html::PageTarget)> {
+    let mut out: Vec<(String, crate::fleet_page_html::PageTarget)> = Vec::new();
+    for html in page_htmls(messages) {
+        for (key, target) in crate::fleet_page_html::page_targets(html) {
+            if out.len() >= crate::fleet_page_html::MAX_PAGE_TARGETS {
+                return out;
+            }
+            if !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, target));
+            }
+        }
+    }
+    out
 }
 
 /// A [`FleetViewSnapshot::view_id`]: the composing agent, the revision, and
@@ -409,6 +501,9 @@ struct Slot {
     /// any.
     catalog_version: u32,
     deliveries: VecDeque<Delivery>,
+    /// PRD #2737: the replies it posted, oldest first, at most
+    /// [`MAX_REPLIES`].
+    replies: VecDeque<FleetReply>,
 }
 
 impl Slot {
@@ -420,6 +515,7 @@ impl Slot {
             asked: None,
             catalog_version: crate::fleet_view::CATALOG_VERSION_FIRST,
             deliveries: VecDeque::new(),
+            replies: VecDeque::new(),
         }
     }
 
@@ -553,6 +649,7 @@ impl Inner {
             view_id: new_view_id(agent_id, revision),
             accepted_at: Utc::now(),
             accepted: Instant::now(),
+            page_targets: view_page_targets(&view.messages),
             view: Arc::new(view),
         });
         // Answered: the dispatcher is no longer not answering.
@@ -892,6 +989,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
 /// monitor must resolve or look up for them.
 fn checked_refs(
     view: &ValidatedView,
+    page_targets: &[(String, crate::fleet_page_html::PageTarget)],
     cwd: Option<&str>,
     agents: &[LiveAgent],
     refs: &crate::reference_check::ReferenceView,
@@ -946,35 +1044,76 @@ fn checked_refs(
         out.insert(deck_ref.component_id.clone(), checked);
     }
     for agent_ref in &view.agent_refs {
-        let wanted_name = agent_ref.agent.trim();
-        let found = agents
-            .iter()
-            .find(|a| a.name == wanted_name)
-            .or_else(|| agents.iter().find(|a| a.pane_id == wanted_name))
-            .or_else(|| {
-                agents
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case(wanted_name))
-            });
+        let found = find_agent(agents, &agent_ref.agent);
         out.insert(
             agent_ref.component_id.clone(),
-            match found {
-                Some(a) => FleetCheckedRef::Agent {
-                    agent: agent_ref.agent.clone(),
-                    pane_id: Some(a.pane_id.clone()),
-                    agent_id: Some(a.agent_id.clone()),
-                    status: a.status.clone(),
-                },
-                None => FleetCheckedRef::Agent {
-                    agent: agent_ref.agent.clone(),
-                    pane_id: None,
-                    agent_id: None,
-                    status: AGENT_NOT_FOUND.to_string(),
-                },
-            },
+            agent_fact(&agent_ref.agent, found),
         );
     }
+    // PRD #2737: the page's own deck targets, keyed by the target as the
+    // page wrote it, checked exactly as a DeckRef or an AgentRef is. A
+    // component whose id is the same string keeps its own fact.
+    for (key, target) in page_targets {
+        if out.contains_key(key) {
+            continue;
+        }
+        use crate::fleet_page_html::PageTarget;
+        let checked = match target {
+            PageTarget::PullRequest(number) | PageTarget::Issue(number) => {
+                let kind = if matches!(target, PageTarget::PullRequest(_)) {
+                    ReferenceKind::PullRequest
+                } else {
+                    ReferenceKind::Issue
+                };
+                FleetCheckedRef::Reference(crate::reference_check::check_reference(
+                    key,
+                    &format!("#{number}"),
+                    kind,
+                    cwd,
+                    refs,
+                    wanted,
+                ))
+            }
+            PageTarget::Agent(agent) => {
+                let found = agents
+                    .iter()
+                    .find(|a| a.agent_id == *agent)
+                    .or_else(|| find_agent(agents, agent));
+                agent_fact(agent, found)
+            }
+        };
+        out.insert(key.clone(), checked);
+    }
     out
+}
+
+/// The live agent an AgentRef's `agent` names: by name, then pane id, then
+/// name in any case.
+fn find_agent<'a>(agents: &'a [LiveAgent], wanted: &str) -> Option<&'a LiveAgent> {
+    let wanted = wanted.trim();
+    agents
+        .iter()
+        .find(|a| a.name == wanted)
+        .or_else(|| agents.iter().find(|a| a.pane_id == wanted))
+        .or_else(|| agents.iter().find(|a| a.name.eq_ignore_ascii_case(wanted)))
+}
+
+/// The fact an AgentRef (or a page's `agent:` target) naming `agent` gets.
+fn agent_fact(agent: &str, found: Option<&LiveAgent>) -> FleetCheckedRef {
+    match found {
+        Some(a) => FleetCheckedRef::Agent {
+            agent: agent.to_string(),
+            pane_id: Some(a.pane_id.clone()),
+            agent_id: Some(a.agent_id.clone()),
+            status: a.status.clone(),
+        },
+        None => FleetCheckedRef::Agent {
+            agent: agent.to_string(),
+            pane_id: None,
+            agent_id: None,
+            status: AGENT_NOT_FOUND.to_string(),
+        },
+    }
 }
 
 /// Drop the slots of dispatchers that are gone, compute every live
@@ -1013,18 +1152,15 @@ fn compute(
             not_answering: false,
             deliveries: Vec::new(),
             unit_panes: unit_panes(deck, agent),
+            replies: Vec::new(),
         };
         if let Some(slot) = slot {
+            row.replies = slot.replies.iter().cloned().collect();
             if let Some(stored) = &slot.view {
-                row.view = Some(FleetViewSnapshot {
-                    revision: stored.revision,
-                    view_id: stored.view_id.clone(),
-                    composed_at: stored.accepted_at,
-                    messages: stored.view.messages.clone(),
-                    catalog_version: stored.view.catalog_version,
-                });
+                row.view = Some(stored.snapshot());
                 row.checked_refs = checked_refs(
                     &stored.view,
+                    &stored.page_targets,
                     agent.cwd.as_deref(),
                     &deck.agents,
                     &refs,
@@ -1339,19 +1475,34 @@ pub async fn request(
                 asked_at: slot.asked.map(|a| a.at),
             });
         }
-        if slot.asked.is_some() {
+        let version = if slot.asked.is_some() {
             slot.catalog_version
         } else {
             requested
-        }
+        };
+        // PRD #2737: an aged page on an ordinary open is caught up section
+        // by section; Refresh, a view with no page, or an app that cannot
+        // draw a page gets the whole compose request.
+        let catch_up = !force
+            && version >= crate::fleet_view::CATALOG_VERSION_HTML
+            && slot
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.view.html_pages.is_empty());
+        (version, catch_up)
     };
+    let (version, catch_up) = version;
     crate::agent_cards::post_card_message(
         registry,
         pane_id,
         &agent_id,
         REQUEST_POST_REASON,
         "fleet view request".to_string(),
-        request_text(version),
+        if catch_up {
+            catch_up_text()
+        } else {
+            request_text(version)
+        },
     )?;
     let asked = Asked {
         at: Utc::now(),
@@ -2049,6 +2200,344 @@ pub async fn store(
                 ..Default::default()
             }
         }
+        Err(reply) => reply,
+    }
+}
+
+/// PRD #2737: the refusal code of a section update the deck could not apply.
+pub const CODE_SECTIONS_INVALID: &str = "sections_invalid";
+
+/// PRD #2737: the refusal code of a section update, or a read, with no page
+/// or view stored for the dispatcher.
+pub const CODE_NO_VIEW: &str = "no_view";
+
+/// PRD #2737: the refusal code of a reply the deck would not keep.
+pub const CODE_REPLY_INVALID: &str = "reply_invalid";
+
+fn not_dispatcher_reply() -> crate::event::FleetViewSendReply {
+    crate::event::FleetViewSendReply::refused(
+        CODE_NOT_DISPATCHER,
+        NOT_DISPATCHER_MESSAGE,
+        Vec::new(),
+    )
+}
+
+fn busy_reply(stalled: DeckReadStalled) -> crate::event::FleetViewSendReply {
+    crate::event::FleetViewSendReply::refused(CODE_DECK_BUSY, &stalled.to_string(), Vec::new())
+}
+
+/// PRD #2737: a `fleet_view_send` from `agent_id`, whom the hook socket
+/// attested in `request.pane_id`, by its kind: a whole view ([`store`]),
+/// sections ([`store_sections`]), a reply ([`reply`]) or a read of the held
+/// view ([`get`]).
+pub async fn handle_send(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    request: &crate::event::FleetViewSendRequest,
+    agent_id: &str,
+) -> crate::event::FleetViewSendReply {
+    use crate::event::FleetViewSendKind;
+    let pane_id = request.pane_id.as_str();
+    match request.kind {
+        FleetViewSendKind::View => {
+            store(registry, state, pane_id, agent_id, &request.fleet_view).await
+        }
+        FleetViewSendKind::Sections => {
+            store_sections(registry, state, pane_id, agent_id, &request.fleet_view).await
+        }
+        FleetViewSendKind::Reply => {
+            reply(
+                registry,
+                state,
+                pane_id,
+                agent_id,
+                &request.fleet_view,
+                request.answers.as_deref(),
+            )
+            .await
+        }
+        FleetViewSendKind::Get => get(registry, state, pane_id, agent_id).await,
+    }
+}
+
+/// PRD #2737: `messages` with each of `sections` replacing the element of
+/// its `HtmlPage` that has its `id`, as a string splice
+/// ([`crate::fleet_page_html::splice`]); every reason it cannot, otherwise.
+/// An id must name exactly one element across the view's pages.
+fn merge_sections(
+    messages: &Value,
+    sections: &[crate::fleet_page_html::Section],
+) -> Result<Value, Vec<String>> {
+    use crate::fleet_page_html::{SpliceRefusal, id_count, splice};
+    let mut merged = messages.clone();
+    let mut pointers = Vec::new();
+    for (i, message) in messages.as_array().into_iter().flatten().enumerate() {
+        let components = message
+            .pointer("/updateComponents/components")
+            .and_then(Value::as_array);
+        for (j, component) in components.into_iter().flatten().enumerate() {
+            if component.get("component").and_then(Value::as_str) == Some("HtmlPage")
+                && component.get("html").is_some_and(Value::is_string)
+            {
+                pointers.push(format!("/{i}/updateComponents/components/{j}/html"));
+            }
+        }
+    }
+    let html_at = |merged: &Value, pointer: &str| {
+        merged
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut problems = Vec::new();
+    for section in sections {
+        let id = &section.id;
+        let hits: Vec<(&String, usize)> = pointers
+            .iter()
+            .map(|p| (p, id_count(&html_at(&merged, p), id)))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let total: usize = hits.iter().map(|(_, n)| n).sum();
+        if total == 0 {
+            problems.push(format!(
+                "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
+            ));
+            continue;
+        }
+        if total > 1 {
+            problems.push(format!(
+                "section `{id}` names {total} elements of the page; an id names one element"
+            ));
+            continue;
+        }
+        let pointer = hits[0].0;
+        match splice(&html_at(&merged, pointer), section) {
+            Ok(html) => {
+                if let Some(slot) = merged.pointer_mut(pointer) {
+                    *slot = Value::String(html);
+                }
+            }
+            Err(SpliceRefusal::Unclosed) => problems.push(format!(
+                "the page's element `{id}` has no end tag, so it cannot be replaced: send the whole view with `fleet send --file`"
+            )),
+            Err(SpliceRefusal::Missing | SpliceRefusal::Ambiguous(_)) => problems.push(format!(
+                "section `{id}` could not be found once in the page"
+            )),
+        }
+    }
+    if problems.is_empty() {
+        Ok(merged)
+    } else {
+        Err(problems)
+    }
+}
+
+/// PRD #2737: `fleet send --sections`: replace each section of `fragment`
+/// in the `HtmlPage` the deck holds for `agent_id` in `pane_id`, validate
+/// the merged view against the dispatcher's catalog version, and keep it as
+/// a new revision, exactly as [`store`] keeps a whole view. Refused, with
+/// nothing changed, when the deck holds no page for it, when an id is not
+/// in the page (the reason names it), or when the merged view fails the
+/// validator.
+pub async fn store_sections(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+    fragment: &str,
+) -> crate::event::FleetViewSendReply {
+    use crate::event::FleetViewSendReply;
+    if fragment.len() > crate::fleet_view::MAX_HTML_BYTES {
+        return FleetViewSendReply::refused(
+            CODE_SECTIONS_INVALID,
+            &format!(
+                "the sections are {} KiB; at most {} KiB is accepted",
+                fragment.len().div_ceil(1024),
+                crate::fleet_view::MAX_HTML_BYTES / 1024
+            ),
+            Vec::new(),
+        );
+    }
+    let sections = match crate::fleet_page_html::sections(fragment) {
+        Ok(sections) => sections,
+        Err(reasons) => {
+            return FleetViewSendReply::refused(
+                CODE_SECTIONS_INVALID,
+                "the section update was not accepted; fix every reason and send it again",
+                reasons,
+            );
+        }
+    };
+    let store = registry.fleet_views();
+    let outcome = store
+        .turn(
+            gather_with_deliveries(registry, state),
+            |(deck, states), inner| {
+                if !deck.is_live_dispatcher(pane_id, agent_id) {
+                    return Err(not_dispatcher_reply());
+                }
+                let slot = inner
+                    .slots
+                    .get(pane_id)
+                    .filter(|s| s.agent_id == agent_id);
+                let held = slot
+                    .and_then(|s| s.view.as_ref())
+                    .filter(|v| !v.view.html_pages.is_empty());
+                let Some(held) = held else {
+                    return Err(FleetViewSendReply::refused(
+                        CODE_NO_VIEW,
+                        "the deck holds no page for this dispatcher to update; send the whole view with `fleet send --file` first",
+                        Vec::new(),
+                    ));
+                };
+                let version = slot.map_or(crate::fleet_view::CATALOG_VERSION_FIRST, |s| {
+                    s.catalog_version
+                });
+                let merged = merge_sections(&held.view.messages, &sections).map_err(|reasons| {
+                    FleetViewSendReply::refused(
+                        CODE_SECTIONS_INVALID,
+                        "the section update was not accepted; nothing was changed",
+                        reasons,
+                    )
+                })?;
+                let text = serde_json::to_string(&merged).unwrap_or_default();
+                let validated = crate::fleet_view::validate_view_at(text.as_bytes(), version)
+                    .map_err(|refusals| {
+                        FleetViewSendReply::refused(
+                            CODE_VIEW_INVALID,
+                            "the page with these sections was not accepted; nothing was changed",
+                            refusals.iter().map(ToString::to_string).collect(),
+                        )
+                    })?;
+                let revision = inner
+                    .publish(&deck, pane_id, agent_id, validated)
+                    .ok_or_else(not_dispatcher_reply)?;
+                compute(registry, &deck, inner, &states);
+                Ok(revision)
+            },
+        )
+        .await
+        .unwrap_or_else(|stalled| Err(busy_reply(stalled)));
+    match outcome {
+        Ok(revision) => {
+            ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
+            FleetViewSendReply {
+                accepted: true,
+                revision: Some(revision),
+                ..Default::default()
+            }
+        }
+        Err(reply) => reply,
+    }
+}
+
+/// PRD #2737: `fleet send --reply`: keep `text` as the newest of the
+/// replies the dispatcher's row carries ([`FleetDispatcher::replies`]),
+/// dropping the oldest past [`MAX_REPLIES`]. Sends nothing to any agent.
+/// The text follows a press's rules ([`sendable`]); `answers`, when
+/// given, is a request id.
+pub async fn reply(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+    text: &str,
+    answers: Option<&str>,
+) -> crate::event::FleetViewSendReply {
+    use crate::event::FleetViewSendReply;
+    if !sendable(text) {
+        let why = crate::fleet_view::first_forbidden_char(text)
+            .map(|c| format!(" (it has U+{:04X})", c as u32))
+            .unwrap_or_default();
+        return FleetViewSendReply::refused(
+            CODE_REPLY_INVALID,
+            &format!(
+                "a reply must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was kept",
+                crate::fleet_view::MAX_SENT_TEXT_CHARS
+            ),
+            Vec::new(),
+        );
+    }
+    if let Some(answers) = answers
+        && !valid_request_id(answers)
+    {
+        return FleetViewSendReply::refused(
+            CODE_REPLY_INVALID,
+            "`--answers` names a press or message by its request id: letters, digits, `-`, `_`, `.` and `:`",
+            Vec::new(),
+        );
+    }
+    let store = registry.fleet_views();
+    let outcome = store
+        .turn(gather(registry, state), |deck, inner| {
+            if !deck.is_live_dispatcher(pane_id, agent_id) {
+                return Err(not_dispatcher_reply());
+            }
+            let slot = inner.slot(pane_id, agent_id);
+            slot.replies.push_back(FleetReply {
+                text: text.to_string(),
+                at: Utc::now(),
+                answers: answers.map(str::to_string),
+            });
+            while slot.replies.len() > MAX_REPLIES {
+                slot.replies.pop_front();
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|stalled| Err(busy_reply(stalled)));
+    match outcome {
+        Ok(()) => {
+            ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
+            FleetViewSendReply {
+                accepted: true,
+                ..Default::default()
+            }
+        }
+        Err(reply) => reply,
+    }
+}
+
+/// PRD #2737: `fleet get`: the view the deck holds for `agent_id` in
+/// `pane_id`, the dispatcher the hook socket attested, and no other's.
+/// Refused [`CODE_NO_VIEW`] while it holds none. Sends nothing.
+pub async fn get(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+) -> crate::event::FleetViewSendReply {
+    use crate::event::FleetViewSendReply;
+    let store = registry.fleet_views();
+    let outcome = store
+        .turn(gather(registry, state), |deck, inner| {
+            if !deck.is_live_dispatcher(pane_id, agent_id) {
+                return Err(not_dispatcher_reply());
+            }
+            inner
+                .slots
+                .get(pane_id)
+                .filter(|s| s.agent_id == agent_id)
+                .and_then(|s| s.view.as_ref())
+                .map(StoredView::snapshot)
+                .ok_or_else(|| {
+                    FleetViewSendReply::refused(
+                        CODE_NO_VIEW,
+                        "the deck holds no fleet view for this dispatcher yet; send one with `fleet send --file`",
+                        Vec::new(),
+                    )
+                })
+        })
+        .await
+        .unwrap_or_else(|stalled| Err(busy_reply(stalled)));
+    match outcome {
+        Ok(snapshot) => FleetViewSendReply {
+            accepted: true,
+            revision: Some(snapshot.revision),
+            view: Some(Box::new(snapshot)),
+            ..Default::default()
+        },
         Err(reply) => reply,
     }
 }
@@ -2913,7 +3402,7 @@ mod tests {
         let agents = vec![agent("p1", "dispatcher", "thinking", true)];
         let mut refs = crate::reference_check::ReferenceView::default();
         let mut wanted = WantedRefs::default();
-        let out = checked_refs(&v, Some("/w"), &agents, &refs, &mut wanted);
+        let out = checked_refs(&v, &[], Some("/w"), &agents, &refs, &mut wanted);
         for r in &v.deck_refs {
             assert!(out.contains_key(&r.component_id), "{}", r.component_id);
         }
@@ -2927,7 +3416,7 @@ mod tests {
         // Once the origin is known, the references and main CI are wanted.
         refs.origins.insert("/w".into(), Some("o/r".into()));
         let mut wanted = WantedRefs::default();
-        let out = checked_refs(&v, Some("/w"), &agents, &refs, &mut wanted);
+        let out = checked_refs(&v, &[], Some("/w"), &agents, &refs, &mut wanted);
         for r in &v.deck_refs {
             match (&out[&r.component_id], r.kind) {
                 (FleetCheckedRef::Reference(c), DeckRefKind::PullRequest | DeckRefKind::Issue) => {
@@ -2971,7 +3460,7 @@ mod tests {
         ];
         let mut refs = crate::reference_check::ReferenceView::default();
         let mut wanted = WantedRefs::default();
-        let out = checked_refs(&v, Some("/w"), &agents, &refs, &mut wanted);
+        let out = checked_refs(&v, &[], Some("/w"), &agents, &refs, &mut wanted);
         assert_eq!(
             out["main"],
             FleetCheckedRef::MainCi {
@@ -2991,7 +3480,7 @@ mod tests {
         );
         refs.origins.insert("/w".into(), Some("O/R".into()));
         let mut wanted = WantedRefs::default();
-        let out = checked_refs(&v, Some("/w"), &[], &refs, &mut wanted);
+        let out = checked_refs(&v, &[], Some("/w"), &[], &refs, &mut wanted);
         assert!(
             matches!(&out["main"], FleetCheckedRef::MainCi { repo: Some(r), result: MainCiResult::Pending } if r == "O/R")
         );
@@ -3002,7 +3491,7 @@ mod tests {
         // No origin: unavailable, and nothing to look up.
         refs.origins.insert("/w".into(), None);
         let mut wanted = WantedRefs::default();
-        let out = checked_refs(&v, Some("/w"), &[], &refs, &mut wanted);
+        let out = checked_refs(&v, &[], Some("/w"), &[], &refs, &mut wanted);
         assert!(matches!(
             &out["main"],
             FleetCheckedRef::MainCi {
@@ -3044,6 +3533,11 @@ mod tests {
                 not_answering: false,
                 deliveries: vec![],
                 unit_panes: vec![],
+                replies: vec![FleetReply {
+                    text: "Held #2616.".into(),
+                    at: "2026-12-19T10:00:00Z".parse().unwrap(),
+                    answers: Some("r-1".into()),
+                }],
             }],
             unowned_agents: vec!["p9".into()],
         };
@@ -3058,8 +3552,86 @@ mod tests {
             json["dispatchers"][0]["checked_refs"]["main"]["type"],
             "main_ci"
         );
+        // PRD #2737: replies ride on the row, and a row without any carries
+        // no `replies` key, as an older daemon's does.
+        assert_eq!(json["dispatchers"][0]["replies"][0]["text"], "Held #2616.");
+        assert_eq!(json["dispatchers"][0]["replies"][0]["answers"], "r-1");
         let back: FleetViewList = serde_json::from_value(json).unwrap();
         assert_eq!(back, list);
+        let mut bare = list.clone();
+        bare.dispatchers[0].replies.clear();
+        let bare = serde_json::to_value(&bare).unwrap();
+        assert!(bare["dispatchers"][0].get("replies").is_none());
+    }
+
+    /// PRD #2737: the catch-up names the read and the section update, is
+    /// short, and is not the compose request; the compose request never
+    /// mentions `fleet get`.
+    #[test]
+    fn the_catch_up_is_short_and_names_get_and_sections() {
+        let text = catch_up_text();
+        assert!(text.len() < 1024, "{}", text.len());
+        for words in ["fleet get", "fleet send --sections", "changed"] {
+            assert!(text.contains(words), "{words}");
+        }
+        for version in 1..=crate::fleet_view::CATALOG_VERSION_LATEST {
+            assert!(!request_text(version).contains("fleet get"));
+        }
+    }
+
+    /// PRD #2737: a section update replaces its element in whichever page
+    /// holds it and leaves everything else as sent; an id that no page has,
+    /// or that two pages share, is refused with the id named.
+    #[test]
+    fn sections_merge_into_the_page_that_holds_them() {
+        let messages = serde_json::json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "fleet"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "root", "component": "Column", "children": ["one", "two"]},
+                {"id": "one", "component": "HtmlPage", "html": "<section id=\"a\">A</section><section id=\"shared\">1</section>"},
+                {"id": "two", "component": "HtmlPage", "html": "<section id=\"b\">B</section><section id=\"shared\">2</section>"}
+            ]}}
+        ]);
+        let update = crate::fleet_page_html::sections("<section id=\"b\">new B</section>").unwrap();
+        let merged = merge_sections(&messages, &update).unwrap();
+        let pages = page_htmls(&merged);
+        assert_eq!(
+            pages,
+            [
+                "<section id=\"a\">A</section><section id=\"shared\">1</section>",
+                "<section id=\"b\">new B</section><section id=\"shared\">2</section>"
+            ]
+        );
+        assert_eq!(merged[0], messages[0]);
+        for (fragment, named) in [
+            ("<p id=\"zz\">x</p>", "`zz`"),
+            ("<p id=\"shared\">x</p>", "`shared`"),
+        ] {
+            let update = crate::fleet_page_html::sections(fragment).unwrap();
+            let reasons = merge_sections(&messages, &update).unwrap_err();
+            assert!(reasons.iter().any(|r| r.contains(named)), "{reasons:?}");
+        }
+    }
+
+    /// PRD #2737: the targets of every page of a view, each once, are what a
+    /// stored view keeps for the deck to check.
+    #[test]
+    fn a_view_keeps_the_targets_of_its_pages() {
+        let messages = serde_json::json!([
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "one", "component": "HtmlPage", "html": "<i data-fleet-ref=\"pr:4\"></i>"},
+                {"id": "two", "component": "HtmlPage", "html": "<b data-fleet-open=\"pr:4\"></b><b data-fleet-open=\"agent:x\"></b>"},
+                {"id": "t", "component": "Text", "text": "data-fleet-ref=\"pr:9\""}
+            ]}}
+        ]);
+        use crate::fleet_page_html::PageTarget;
+        assert_eq!(
+            view_page_targets(&messages),
+            vec![
+                ("pr:4".to_string(), PageTarget::PullRequest(4)),
+                ("agent:x".to_string(), PageTarget::Agent("x".to_string())),
+            ]
+        );
     }
 
     #[test]

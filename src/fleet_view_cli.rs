@@ -1,5 +1,5 @@
-//! PRD #2557: the `dot-agent-deck fleet` command group — `catalog` and
-//! `send`.
+//! PRD #2557: the `dot-agent-deck fleet` command group — `catalog`, `send`
+//! and (PRD #2737) `get`.
 //!
 //! `catalog` prints the fleet view's component catalog from this binary
 //! ([`crate::fleet_view::catalog_text`]) and needs no daemon. `send` runs
@@ -7,6 +7,12 @@
 //! authenticated by the pane's hook capability token, and only after the
 //! daemon confirms on the same connection that it stores fleet views
 //! ([`crate::event::FLEET_VIEW`]), as `card publish` does.
+//!
+//! PRD #2737: `send --sections` (sections of the stored page, by id),
+//! `send --reply` (a reply kept beside the view) and `get` (the view the
+//! deck holds for this dispatcher) go the same way, and only to a daemon
+//! that also confirmed [`crate::event::FLEET_VIEW_UPDATES`]: an older one
+//! is sent nothing and the command exits 2.
 //!
 //! Exit codes, as `card publish`'s: 0 done; 1 refused, invalid input or
 //! failed (the message names a stable `[code]`, and a refused view lists
@@ -168,6 +174,16 @@ pub fn run_catalog_in(
 
 /// What `fleet send` prints and exits with for the gated send's outcome.
 pub fn send_output(sent: crate::hook::Gated) -> CliOutput {
+    send_output_for(crate::event::FleetViewSendKind::View, false, sent)
+}
+
+/// [`send_output`] for a send of `kind`; `json` prints a read view as JSON.
+pub fn send_output_for(
+    kind: crate::event::FleetViewSendKind,
+    json: bool,
+    sent: crate::hook::Gated,
+) -> CliOutput {
+    use crate::event::FleetViewSendKind;
     use crate::hook::Gated;
     let line = match sent {
         Gated::NotConfirmed {
@@ -187,9 +203,16 @@ pub fn send_output(sent: crate::hook::Gated) -> CliOutput {
                 EXIT_UNREACHABLE,
             );
         }
-        Gated::NotConfirmed { .. } => {
+        Gated::NotConfirmed { .. } if kind.is_view() => {
             return error(
                 "the running deck daemon does not support fleet views; upgrade it to send one.",
+                CODE_UNSUPPORTED,
+                EXIT_DAEMON_TOO_OLD,
+            );
+        }
+        Gated::NotConfirmed { .. } => {
+            return error(
+                "the running deck daemon does not support fleet view section updates, replies or `fleet get`; upgrade it, or send the whole view with `fleet send --file`.",
                 CODE_UNSUPPORTED,
                 EXIT_DAEMON_TOO_OLD,
             );
@@ -219,44 +242,159 @@ pub fn send_output(sent: crate::hook::Gated) -> CliOutput {
         }
         return out;
     }
-    ok(format!(
-        "Fleet view accepted (revision {}).\n",
-        reply.revision.unwrap_or_default()
-    ))
+    match kind {
+        FleetViewSendKind::View | FleetViewSendKind::Sections => ok(format!(
+            "Fleet view accepted (revision {}).\n",
+            reply.revision.unwrap_or_default()
+        )),
+        FleetViewSendKind::Reply => ok("Reply posted beside your fleet view.\n".to_string()),
+        FleetViewSendKind::Get => match reply.view {
+            Some(view) if json => match serde_json::to_string_pretty(&view) {
+                Ok(text) => ok(format!("{text}\n")),
+                Err(e) => error(
+                    format!("the view could not be printed: {e}"),
+                    "failed",
+                    EXIT_REFUSED,
+                ),
+            },
+            Some(view) => ok(held_view_text(&view)),
+            None => error(
+                "the deck's answer carried no view",
+                CODE_UNCONFIRMED,
+                EXIT_REFUSED,
+            ),
+        },
+    }
+}
+
+/// PRD #2737: `fleet get`'s text: the revision, each `HtmlPage`'s HTML
+/// exactly as held, then the view's messages with each page's HTML pointing
+/// at where it was printed.
+pub fn held_view_text(view: &crate::fleet_view_store::FleetViewSnapshot) -> String {
+    let mut out = format!(
+        "Fleet view revision {} (catalog version {}), accepted {}.\n",
+        view.revision,
+        view.catalog_version,
+        view.composed_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    );
+    let mut messages = view.messages.clone();
+    for message in messages.as_array_mut().into_iter().flatten() {
+        let Some(components) = message
+            .pointer_mut("/updateComponents/components")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            continue;
+        };
+        for component in components {
+            if component
+                .get("component")
+                .and_then(serde_json::Value::as_str)
+                != Some("HtmlPage")
+            {
+                continue;
+            }
+            let id = component
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let Some(html) = component.get_mut("html") else {
+                continue;
+            };
+            if let Some(text) = html.as_str() {
+                out.push_str(&format!("\n## HtmlPage `{id}`\n\n{text}\n"));
+                *html = serde_json::Value::String(format!("<the HtmlPage `{id}` printed above>"));
+            }
+        }
+    }
+    out.push_str("\n## The view's messages\n\n");
+    out.push_str(&serde_json::to_string_pretty(&messages).unwrap_or_default());
+    out.push('\n');
+    out
 }
 
 /// `fleet send --file <path|->`: read the view and send it from this pane.
 pub fn run_send(file: &str, stdin: impl Read) -> CliOutput {
-    let Some(identity) = pane_identity() else {
-        return error(
-            "fleet send runs inside a dot-agent-deck pane; DOT_AGENT_DECK_PANE_ID is not set.",
-            CODE_NOT_IN_PANE,
-            EXIT_REFUSED,
-        );
+    run_send_kind(crate::event::FleetViewSendKind::View, file, stdin)
+}
+
+/// PRD #2737: `fleet send --sections <path|->`: read the sections (HTML
+/// elements, each with the `id` of the element of the stored page it
+/// replaces) and send them from this pane.
+pub fn run_send_sections(file: &str, stdin: impl Read) -> CliOutput {
+    run_send_kind(crate::event::FleetViewSendKind::Sections, file, stdin)
+}
+
+fn run_send_kind(kind: crate::event::FleetViewSendKind, file: &str, stdin: impl Read) -> CliOutput {
+    let (what, max) = if kind.is_view() {
+        ("the view is", crate::fleet_view::MAX_VIEW_BYTES)
+    } else {
+        ("the sections are", crate::fleet_view::MAX_HTML_BYTES)
     };
-    let view = match crate::bounded_read::read_task_input(file, stdin) {
-        Ok(view) => view,
+    let content = match crate::bounded_read::read_task_input(file, stdin) {
+        Ok(content) => content,
         Err(e) => return error(e, CODE_VIEW_UNREADABLE, EXIT_REFUSED),
     };
-    if view.len() > crate::fleet_view::MAX_VIEW_BYTES {
+    if content.len() > max {
         return error(
             format!(
-                "the view is {} KiB; at most {} KiB is accepted",
-                view.len().div_ceil(1024),
-                crate::fleet_view::MAX_VIEW_BYTES / 1024
+                "{what} {} KiB; at most {} KiB is accepted",
+                content.len().div_ceil(1024),
+                max / 1024
             ),
             crate::fleet_view_store::CODE_VIEW_INVALID,
             EXIT_REFUSED,
         );
     }
+    send_from_pane(kind, content, None, false)
+}
+
+/// PRD #2737: `fleet send --reply <text> [--answers <request id>]`: post a
+/// reply beside this dispatcher's fleet view.
+pub fn run_reply(text: &str, answers: Option<&str>) -> CliOutput {
+    send_from_pane(
+        crate::event::FleetViewSendKind::Reply,
+        text.to_string(),
+        answers.map(str::to_string),
+        false,
+    )
+}
+
+/// PRD #2737: `fleet get [--json]`: print the view the deck holds for this
+/// dispatcher, with its revision.
+pub fn run_get(json: bool) -> CliOutput {
+    send_from_pane(
+        crate::event::FleetViewSendKind::Get,
+        String::new(),
+        None,
+        json,
+    )
+}
+
+fn send_from_pane(
+    kind: crate::event::FleetViewSendKind,
+    content: String,
+    answers: Option<String>,
+    json: bool,
+) -> CliOutput {
+    let Some(identity) = pane_identity() else {
+        return error(
+            "this fleet command runs inside a dot-agent-deck pane; DOT_AGENT_DECK_PANE_ID is not set.",
+            CODE_NOT_IN_PANE,
+            EXIT_REFUSED,
+        );
+    };
     let request = crate::event::FleetViewSendRequest {
         pane_id: identity.pane_id,
         agent_id: identity.agent_id,
         token: identity.token,
-        fleet_view: view,
+        fleet_view: content,
         timestamp: chrono::Utc::now(),
+        kind,
+        answers,
     };
-    send_output(crate::hook::send_fleet_view(&request))
+    send_output_for(kind, json, crate::hook::send_fleet_view(&request))
 }
 
 #[cfg(test)]
