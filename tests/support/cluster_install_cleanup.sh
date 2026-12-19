@@ -12,18 +12,28 @@
 # in files named from PENDING: <PENDING>.router-entry (the router argument) and
 # <PENDING>.policy-entry (the policy entry's bytes). This script takes out
 # exactly that, never anything else: when the recorded bytes are not in the
-# object as they were written, it changes nothing and fails, saying what to
+# object as they were written, or are not a whole policy entry there (one
+# extended since the install), it changes nothing and fails, saying what to
 # check by hand. Each change carries a JSON-patch test of the exact value it
 # read, so a change someone else made since is never overwritten, and is made
 # under a lock that every KinD install test on this machine takes, in a
 # directory private to this user. A record is deleted once its change is made;
 # a change is also recorded in <PENDING>.router-pending or .policy-pending
 # until the router has rolled out, or the provider has restarted, with it, so
-# a run after one that failed there finishes it. Whether the policy's other
-# entries are unchanged and no grant for the atespace is left is checked with a
-# YAML decoder by the test, after this script (<PENDING>.policy-patched holds
-# the policy before and after the change); a run by hand does not check it.
+# a run after one that failed there finishes it.
+#
+# The test runs this script with CLEANUP_ASK=1, and then checks each change to
+# the policy with a YAML decoder before it is made: the script writes the
+# policy before and after the change to <PENDING>.policy-plan, prints
+# "cleanup-check <that file>" on its standard output and makes the change only
+# when the test answers "ok" on its standard input. A run by hand does not
+# check it.
 export PATH="${BIN}:${PATH}"
+# Asked and answered on descriptors of their own, so no other command reads
+# the test's answers or holds its end of the question open.
+if [[ "${CLEANUP_ASK:-}" == 1 ]]; then
+  exec {asks}>&1 {answers}<&0 >/dev/null </dev/null
+fi
 k() { kubectl --request-timeout=60s --kubeconfig "${KC}" --context "${CTX}" "$@"; }
 ate() { timeout 120 kubectl-ate --kubeconfig "${KC}" --context "${CTX}" "$@"; }
 hm() { timeout 600 helm --kubeconfig "${KC}" --kube-context "${CTX}" --namespace "${NS}" "$@"; }
@@ -52,19 +62,21 @@ atespace_state() {
 
 # The recorded changes' removal and the lock's checks:
 #   grants router RECORD SPIFFE   < Deployment JSON
-#   grants policy RECORD STAGED   < ConfigMap JSON
+#   grants policy RECORD PLAN     < ConfigMap JSON
 #       print the JSON patch that takes out exactly what RECORD holds, or
 #       nothing when it is not there; exit 3 when the object holds it in any
-#       other form (the router), or does not hold it byte for byte (the
-#       policy, whose STAGED file then gets the policy before and after).
-#   grants lock PATH       make PATH's directory, private to this user, or
-#                          refuse one that is not; open PATH without following
-#                          a symbolic link or waiting on a FIFO, and refuse
-#                          anything but a file of this user's.
-#   grants lock-held PATH  check that descriptor 9 is PATH, opened.
+#       other form (the router), or does not hold it byte for byte as a whole
+#       entry (the policy, whose PLAN file then gets the policy before and
+#       after).
+#   grants lock PATH
+#       make PATH's directory, private to this user, or refuse one that is
+#       not; open PATH without following a symbolic link or waiting on a FIFO,
+#       refuse anything but a file of this user's, and lock that descriptor,
+#       waiting up to fifteen minutes. Then print "taken" and hold the lock
+#       until no one reads its output any more.
 GRANTS_PY="$(
   cat <<'PY'
-import json, os, re, stat, sys
+import fcntl, json, os, re, select, stat, sys, time
 
 ARGS = "/spec/template/spec/containers/0/args"
 POLICY = "/data/namespace-policy.yaml"
@@ -81,14 +93,21 @@ def router(document, record, spiffe):
     return None
 
 
-def policy(document, record, staged):
+def policy(document, record, plan):
     entry = open(record).read()
     text = (document.get("data") or {}).get("namespace-policy.yaml") or ""
-    found = [m.start() for m in re.finditer(re.escape(entry) + r"(?=\n|\Z)", text)]
+    # The entry starts a line ("\n- ..."); it is whole when the document ends
+    # after it or the next line starts another entry at the same indent.
+    first = entry.lstrip("\n").split("\n")[0]
+    indent = first[: len(first) - len(first.lstrip(" "))]
+    if not entry.startswith("\n") or not first[len(indent) :].startswith("- "):
+        sys.exit(3)
+    end = r"(?=\n?\Z|\n" + re.escape(indent) + r"- )"
+    found = [m.start() for m in re.finditer(re.escape(entry) + end, text)]
     if len(found) != 1:
         sys.exit(3)
     new = text[: found[0]] + text[found[0] + len(entry) :]
-    with open(staged, "w") as f:
+    with open(plan, "w") as f:
         json.dump({"before": text, "after": new}, f)
     return [{"op": "test", "path": POLICY, "value": text}, {"op": "replace", "path": POLICY, "value": new}]
 
@@ -121,22 +140,26 @@ def lock(path):
     except OSError as e:
         refuse("%s could not be opened: %s" % (path, e.strerror))
     own_file(os.fstat(fd), path)
-
-
-def lock_held(path):
-    st = os.fstat(9)
-    own_file(st, path)
-    now = os.lstat(path)
-    if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
-        refuse("%s changed while it was opened" % path)
+    deadline = time.monotonic() + 900
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                refuse("another KinD run held %s for 15 minutes" % path)
+            time.sleep(1)
+    print("taken", flush=True)
+    # A pipe whose reader is gone reports an error to poll.
+    watch = select.poll()
+    watch.register(1, 0)
+    watch.poll()
 
 
 command = sys.argv[1]
 try:
     if command == "lock":
         lock(sys.argv[2])
-    elif command == "lock-held":
-        lock_held(sys.argv[2])
     else:
         edit = router if command == "router" else policy
         patch = edit(json.load(sys.stdin), sys.argv[2], sys.argv[3])
@@ -192,19 +215,34 @@ remove_router_entry() {
   return 1
 }
 
+# With CLEANUP_ASK=1: whether the test accepts the change to the policy that
+# $1 holds (the policy before and after it).
+accepted() {
+  local answer
+  [[ "${CLEANUP_ASK:-}" == 1 ]] || return 0
+  echo "cleanup-check ${1}" >&"${asks}"
+  if ! IFS= read -r -t 300 answer <&"${answers}"; then
+    fail "the test did not answer whether the change to the credential provider's policy may be made, so it was not made"
+    return 1
+  fi
+  [[ "${answer}" == ok ]] && return 0
+  fail "the change to the credential provider's policy was refused before it was made, so the policy was left as it is (${answer}): take atespace ${ATESPACE}'s entries out of namespace-policy.yaml in configmap k8s-credential-provider-namespace-policy in ate-system by hand, restart deployment/k8s-credential-provider, then delete ${PENDING}.policy-entry and run this script again"
+  return 1
+}
+
 # Take the recorded entry out of the credential provider's policy, byte for
 # byte, or change nothing.
 remove_policy_entry() {
-  local record="${PENDING}.policy-entry" staged="${PENDING}.policy-staged" attempt current patch rc
+  local record="${PENDING}.policy-entry" plan="${PENDING}.policy-plan" attempt current patch rc
   [[ -e "${record}" ]] || return 0
   for attempt in 1 2 3 4 5; do
     current="$(read_policy)" || { fail "the credential provider's namespace policy could not be read"; return 1; }
-    patch="$(grants policy "${record}" "${staged}" <<<"${current}")"
+    patch="$(grants policy "${record}" "${plan}" <<<"${current}")"
     rc=$?
     case "${rc}" in
       0) ;;
       3)
-        fail "the credential provider's policy does not hold the entry this install added (${record}) byte for byte, so it was left as it is: take atespace ${ATESPACE}'s entry out of namespace-policy.yaml in configmap k8s-credential-provider-namespace-policy in ate-system by hand, restart deployment/k8s-credential-provider, then delete ${record} and run this script again"
+        fail "the credential provider's policy does not hold the entry this install added (${record}) byte for byte as a whole entry, so it was left as it is: take atespace ${ATESPACE}'s entry out of namespace-policy.yaml in configmap k8s-credential-provider-namespace-policy in ate-system by hand, restart deployment/k8s-credential-provider, then delete ${record} and run this script again"
         return 1
         ;;
       *)
@@ -212,15 +250,15 @@ remove_policy_entry() {
         return 1
         ;;
     esac
+    accepted "${plan}" || { rm -f "${plan}"; return 1; }
     : >"${PENDING}.policy-pending" || { fail "${PENDING}.policy-pending could not be written"; return 1; }
     if patch_policy "${patch}"; then
-      mv -f "${staged}" "${PENDING}.policy-patched" && rm -f "${record}" ||
-        fail "the records in ${PENDING}.policy-* could not be updated"
+      rm -f "${plan}" "${record}" || fail "the records in ${PENDING}.policy-* could not be updated"
       return 0
     fi
     echo "cleanup: the credential provider's policy changed while it was edited (attempt ${attempt}); reading it again" >&2
   done
-  rm -f "${staged}"
+  rm -f "${plan}"
   fail "the credential provider's policy still holds atespace ${ATESPACE}'s entry: it changed under each of 5 attempts"
   return 1
 }
@@ -245,21 +283,18 @@ finish_provider() {
   unmark policy
 }
 
-# The lock on descriptor 9, in a directory private to this user.
+# The lock, in a directory private to this user, held by `grants lock` on the
+# descriptor it checked, for as long as this shell reads from it (descriptor
+# held): closing that lets go of the lock, and so does this shell's end.
 take_lock() {
-  local why
-  why="$(grants lock "${LOCK}" 2>&1)" || { fail "the grant lock ${LOCK} was not taken: ${why}"; return 1; }
-  exec 9>>"${LOCK}" || { fail "the grant lock ${LOCK} was not taken: it could not be opened"; return 1; }
-  if ! why="$(grants lock-held "${LOCK}" 2>&1)"; then
-    exec 9>&-
-    fail "the grant lock ${LOCK} was not taken: ${why}"
-    return 1
+  local said
+  exec {held}< <(grants lock "${LOCK}" 2>&1)
+  if IFS= read -r -t 960 said <&"${held}" && [[ "${said}" == taken ]]; then
+    return 0
   fi
-  if ! flock -w 900 9; then
-    exec 9>&-
-    fail "another KinD run held ${LOCK} for 15 minutes"
-    return 1
-  fi
+  exec {held}<&-
+  fail "the grant lock ${LOCK} was not taken: ${said:-no answer}"
+  return 1
 }
 
 # The deck first, so nothing starts another actor; its agents keep running.
@@ -320,8 +355,7 @@ if [[ -n "${ATESPACE}" ]]; then
     finish_router
     remove_policy_entry
     finish_provider
-    flock -u 9
-    exec 9>&-
+    exec {held}<&-
   else
     fail "the router's allow-list and the credential provider's policy were not cleaned: the grant lock was not taken"
   fi

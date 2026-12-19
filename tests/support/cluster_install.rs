@@ -16,8 +16,10 @@
 //! `cluster_install_cleanup.sh`): `helm uninstall`, the deck's actors and
 //! atespace, its SPIFFE ID in the router's allow-list, its entry in the
 //! credential provider's namespace policy, the roles in `ate-system`, and the
-//! namespace. [`Install`]'s drop runs it and deletes it once it succeeded; a
-//! cleanup that failed fails the test, and a run that failed or that nextest
+//! namespace. [`Install`]'s drop runs it ([`run_cleanup`], which checks the
+//! script's change to the credential provider's policy with a YAML decoder
+//! before the script makes it) and deletes it once it succeeded; a cleanup
+//! that failed fails the test, and a run that failed or that nextest
 //! killed leaves the script in `.substrate-kind/cleanup/`, beside the
 //! cluster's kubeconfig, to run by hand.
 //!
@@ -32,9 +34,10 @@
 //! The module is shared with the desktop crate's KinD test, which includes
 //! it by path beside `common` and `substrate_kind` modules of its own.
 
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dot_agent_deck::cluster_deck_cli::owner;
 
@@ -432,29 +435,28 @@ impl Install {
             .unwrap()
     }
 
-    /// `kubectl` against the KinD cluster as its admin.
+    /// `kubectl` against the KinD cluster as its admin ([`kubectl_in`]).
     pub fn kubectl(&self, args: &[&str]) -> Output {
-        Command::new(self.bin.join("kubectl"))
-            .arg("--kubeconfig")
-            .arg(&self.cluster.kubeconfig)
-            .args(["--context", &self.cluster.context])
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        kubectl_in(
+            &self.bin,
+            &self.cluster.kubeconfig,
+            &self.cluster.context,
+            args,
+            KUBECTL_BUDGET,
+        )
     }
 
-    /// `kubectl ate` against the KinD cluster, which must succeed; its
-    /// stdout.
+    /// `kubectl ate` against the KinD cluster, which must succeed within
+    /// [`KUBECTL_BUDGET`]; its stdout.
     pub fn ate(&self, args: &[&str]) -> String {
-        let out = Command::new(self.bin.join("kubectl-ate"))
-            .arg("--kubeconfig")
-            .arg(&self.cluster.kubeconfig)
-            .args(["--context", &self.cluster.context])
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = output_within(
+            Command::new(self.bin.join("kubectl-ate"))
+                .arg("--kubeconfig")
+                .arg(&self.cluster.kubeconfig)
+                .args(["--context", &self.cluster.context])
+                .args(args),
+            KUBECTL_BUDGET,
+        );
         assert!(out.status.success(), "kubectl ate {args:?}: {}", text(&out));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
@@ -547,60 +549,200 @@ impl Install {
     }
 
     /// The cleanup's record `what` (`router-entry`, `policy-entry`,
-    /// `policy-patched`, `router-pending`, `policy-pending`), beside its
-    /// script.
+    /// `router-pending`, `policy-pending`), beside its script.
     fn record(&self, what: &str) -> PathBuf {
         PathBuf::from(format!("{}.{what}", self.script.display()))
     }
+}
 
-    /// After the cleanup script succeeded: with a YAML decoder, the
-    /// credential provider's policy grants the deck's atespace nothing and
-    /// the router does not name its SPIFFE ID, and the script's change to the
-    /// policy took out only the deck's entries.
-    fn verify_cleanup(&self) -> Result<(), String> {
-        if self.id.is_empty() {
-            return Ok(());
+/// How long one `kubectl` or `kubectl ate` call from this code may take in
+/// all: longer than the longest `--timeout` it passes ([`ROLLOUT`]).
+pub const KUBECTL_BUDGET: Duration = Duration::from_secs(360);
+
+/// The deadline of each request, as the cleanup script's `k` sets it.
+pub const REQUEST_TIMEOUT: &str = "--request-timeout=60s";
+
+/// `kubectl` from `bin` against `kubeconfig`'s `context`, each request
+/// bounded by [`REQUEST_TIMEOUT`] and the whole call by `budget`
+/// ([`output_within`]).
+pub fn kubectl_in(
+    bin: &Path,
+    kubeconfig: &Path,
+    context: &str,
+    args: &[&str],
+    budget: Duration,
+) -> Output {
+    output_within(
+        Command::new(bin.join("kubectl"))
+            .arg(REQUEST_TIMEOUT)
+            .arg("--kubeconfig")
+            .arg(kubeconfig)
+            .args(["--context", context])
+            .args(args),
+        budget,
+    )
+}
+
+/// Run `command` with no input, in a process group of its own, which is
+/// killed once `budget` has passed: its output, the kill said at the end of
+/// its stderr.
+pub fn output_within(command: &mut Command, budget: Duration) -> Output {
+    use std::os::unix::process::CommandExt;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
+    let deadline = Instant::now() + budget;
+    let mut killed = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
         }
-        let read = |jsonpath: &str, what: &str| {
-            let out = self.kubectl(&[
-                "-n",
-                owner::SUBSTRATE_NAMESPACE,
-                "get",
-                what,
-                "-o",
-                &format!("jsonpath={jsonpath}"),
-            ]);
-            if out.status.success() {
-                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-            } else {
-                Err(format!("{what} could not be read: {}", text(&out)))
-            }
-        };
-        let policy = read(
-            "{.data.namespace-policy\\.yaml}",
-            &format!("configmap/{}", owner::NAMESPACE_POLICY),
-        )?;
-        policy_grants_nothing(&policy, &self.atespace())?;
-        let args = read(
-            "{.spec.template.spec.containers[0].args}",
-            &format!("deployment/{}", owner::ROUTER),
-        )?;
-        let spiffe = dot_agent_deck::cluster_deck_cli::spiffe_id(&self.namespace, &self.id);
-        router_names_nothing(&args, &spiffe)?;
-        let patched = self.record("policy-patched");
-        if patched.exists() {
-            let edit: serde_json::Value = std::fs::read_to_string(&patched)
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .ok_or_else(|| format!("{} could not be read", patched.display()))?;
-            policy_edit_took_out_only(
-                edit["before"].as_str().unwrap_or_default(),
-                edit["after"].as_str().unwrap_or_default(),
-                &self.atespace(),
-            )?;
+        if Instant::now() >= deadline {
+            // SAFETY: the child leads its own process group, made above.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            killed = true;
+            break child.wait().unwrap();
         }
-        Ok(())
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stdout = stdout.join().unwrap();
+    let mut stderr = stderr.join().unwrap();
+    if killed {
+        stderr.extend_from_slice(format!("\nkilled after {budget:?}").as_bytes());
     }
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+/// After the cleanup script succeeded: read through `kubectl` (its
+/// arguments; [`kubectl_in`]'s bounds), with a YAML decoder the credential
+/// provider's policy grants `atespace` nothing, and the router's arguments
+/// do not name `spiffe`.
+pub fn verify_cleanup(
+    kubectl: impl Fn(&[&str]) -> Output,
+    atespace: &str,
+    spiffe: &str,
+) -> Result<(), String> {
+    let read = |jsonpath: &str, what: &str| {
+        let out = kubectl(&[
+            "-n",
+            owner::SUBSTRATE_NAMESPACE,
+            "get",
+            what,
+            "-o",
+            &format!("jsonpath={jsonpath}"),
+        ]);
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!("{what} could not be read: {}", text(&out)))
+        }
+    };
+    let policy = read(
+        "{.data.namespace-policy\\.yaml}",
+        &format!("configmap/{}", owner::NAMESPACE_POLICY),
+    )?;
+    policy_grants_nothing(&policy, atespace)?;
+    let args = read(
+        "{.spec.template.spec.containers[0].args}",
+        &format!("deployment/{}", owner::ROUTER),
+    )?;
+    router_names_nothing(&args, spiffe)
+}
+
+/// Run the cleanup script at `script` (with `envs`, killed after
+/// `budget`), answering each change to the credential provider's policy it
+/// asks about ([`check_policy_plan`]) before it makes it; then `verify`. The
+/// script is deleted once both passed, and kept, to run by hand, otherwise.
+pub fn run_cleanup(
+    script: &Path,
+    envs: &[(&str, &str)],
+    atespace: &str,
+    budget: Duration,
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let kept = |what: String| format!("{what}; run {} again", script.display());
+    let mut child = Command::new("timeout")
+        .arg(budget.as_secs().to_string())
+        .arg("bash")
+        .arg(script)
+        .envs(envs.iter().copied())
+        .env("CLEANUP_ASK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| kept(format!("cluster install cleanup did not run ({e})")))?;
+    let mut stderr = child.stderr.take().unwrap();
+    let said = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = stderr.read_to_string(&mut said);
+        said
+    });
+    let mut answers = child.stdin.take().unwrap();
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(line) = line else { break };
+        let Some(plan) = line.strip_prefix("cleanup-check ") else {
+            continue;
+        };
+        let answer = match check_policy_plan(Path::new(plan), atespace) {
+            Ok(()) => "ok".to_string(),
+            Err(e) => e.replace('\n', " "),
+        };
+        let _ = writeln!(answers, "{answer}");
+    }
+    drop(answers);
+    let status = child
+        .wait()
+        .map_err(|e| kept(format!("cluster install cleanup was lost ({e})")))?;
+    let said = said.join().unwrap_or_default();
+    if !status.success() {
+        return Err(kept(format!(
+            "cluster install cleanup failed ({status}):\n{said}"
+        )));
+    }
+    verify().map_err(|e| {
+        format!(
+            "cluster install cleanup ran, but {e}; check by hand, then delete {}",
+            script.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(script);
+    Ok(())
+}
+
+/// `Ok` when the change the cleanup script would make to the credential
+/// provider's policy (`plan` holds the policy before and after it, as JSON)
+/// takes out only `atespace`'s entries and leaves it no grant.
+pub fn check_policy_plan(plan: &Path, atespace: &str) -> Result<(), String> {
+    let edit: serde_json::Value = std::fs::read_to_string(plan)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .ok_or_else(|| format!("{} could not be read", plan.display()))?;
+    let (Some(before), Some(after)) = (edit["before"].as_str(), edit["after"].as_str()) else {
+        return Err(format!(
+            "{} holds no policy before and after",
+            plan.display()
+        ));
+    };
+    policy_edit_took_out_only(before, after, atespace)?;
+    policy_grants_nothing(after, atespace)
 }
 
 /// `Ok` when the credential provider's `policy` grants `atespace` no
@@ -655,30 +797,25 @@ pub fn policy_edit_took_out_only(before: &str, after: &str, atespace: &str) -> R
 
 impl Drop for Install {
     fn drop(&mut self) {
-        let out = Command::new("bash")
-            .arg(&self.script)
-            .stdin(Stdio::null())
-            .output();
-        match out {
-            Ok(out) if out.status.success() => match self.verify_cleanup() {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(self.record("policy-patched"));
-                    let _ = std::fs::remove_file(&self.script);
-                }
-                Err(e) => fail_or_warn(format!(
-                    "cluster install cleanup ran, but {e}; check by hand, then delete {}",
-                    self.script.display()
-                )),
-            },
-            Ok(out) => fail_or_warn(format!(
-                "cluster install cleanup failed; run {} again: {}",
-                self.script.display(),
-                text(&out)
-            )),
-            Err(e) => fail_or_warn(format!(
-                "cluster install cleanup did not run ({e}); run {}",
-                self.script.display()
-            )),
+        let (atespace, spiffe) = if self.id.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (
+                self.atespace(),
+                dot_agent_deck::cluster_deck_cli::spiffe_id(&self.namespace, &self.id),
+            )
+        };
+        let verify = || {
+            if atespace.is_empty() {
+                Ok(())
+            } else {
+                verify_cleanup(|args| self.kubectl(args), &atespace, &spiffe)
+            }
+        };
+        // Longer than the script's own bounded steps take together.
+        let budget = Duration::from_secs(3600);
+        if let Err(e) = run_cleanup(&self.script, &[], &atespace, budget, verify) {
+            fail_or_warn(e);
         }
     }
 }
@@ -710,7 +847,7 @@ pub fn grant_lock_path(context: &str) -> PathBuf {
 }
 
 /// [`grant_lock_path`]'s lock, held until dropped. The cleanup script takes
-/// the same lock with `flock(1)`, after the same checks.
+/// the same lock, after the same checks, on the descriptor it checked.
 pub struct GrantLock(#[allow(dead_code)] std::fs::File);
 
 impl GrantLock {

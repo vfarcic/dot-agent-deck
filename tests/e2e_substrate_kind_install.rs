@@ -102,8 +102,10 @@ fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     let command = format!("env sh -c {}", shlex::try_quote(script).unwrap());
     tui.send(&command);
     tui.wait_unwrapped("hooks included", SHOWN);
-    // The field shows the end of what it holds: Enter only once all of it
-    // arrived (kind/033's long command once did not, on a loaded machine).
+    // The field shows the end of what it holds: Enter only once the
+    // command's last 16 characters show. That says those arrived, not that
+    // none before them was lost (kind/033's long command once stopped short
+    // of its end on a loaded machine, cause not known).
     let tail = &command[command.len() - 16..];
     tui.wait(tail, SHOWN);
     tui.send("\r");
@@ -751,6 +753,11 @@ fn fake_cluster(fail_reads: bool, policy_races: u32) -> serde_json::Value {
     })
 }
 
+/// A policy in which the deck's recorded entry was extended after the
+/// install with one more namespace: its recorded bytes are only the start of
+/// the entry, and taking them out would leave that namespace under `dad-kind`.
+const EXTENDED_POLICY: &str = "policies:\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets\n- atespace: dot-agent-deck-fixture\n  allowedNamespaces:\n  - dad-secrets\n  - added-later";
+
 /// A stand-in cluster for the install's cleanup script, in a directory of
 /// its own that also keeps what the script records between runs, as the
 /// script's own directory does.
@@ -804,20 +811,7 @@ impl FakeCluster {
     ) -> (std::process::Output, serde_json::Value) {
         let state_file = self.dir.path().join("state.json");
         std::fs::write(&state_file, state.to_string()).unwrap();
-        let script = cleanup_script(&[
-            ("BIN", self.bin.to_str().unwrap()),
-            ("KC", "fixture-kubeconfig"),
-            ("CTX", "fixture"),
-            ("NS", "dad-fixture"),
-            ("NAME", "deck"),
-            ("ATESPACE", "dot-agent-deck-fixture"),
-            ("SPIFFE", "spiffe://fixture/deck"),
-            ("LOCK", lock.to_str().unwrap()),
-            (
-                "PENDING",
-                self.dir.path().join("cleanup.sh").to_str().unwrap(),
-            ),
-        ]);
+        let script = self.script(lock);
         // Bounded, so a script that blocks fails the test instead.
         let out = std::process::Command::new("timeout")
             .args(["120", "bash", "-c", &script])
@@ -830,6 +824,50 @@ impl FakeCluster {
             .unwrap();
         let after = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
         (out, after)
+    }
+
+    /// Run the cleanup script against `state` as [`Install`]'s drop runs it
+    /// ([`run_cleanup`]: the policy change checked before it is made), with
+    /// `verify` after it; what it returned, whether the script is kept, and
+    /// what the cluster holds after.
+    fn run_checked(
+        &self,
+        state: &serde_json::Value,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> (Result<(), String>, bool, serde_json::Value) {
+        let state_file = self.dir.path().join("state.json");
+        std::fs::write(&state_file, state.to_string()).unwrap();
+        let path = self.dir.path().join("cleanup.sh");
+        let lock = self.dir.path().join("locks").join("grants.lock");
+        std::fs::write(&path, self.script(&lock)).unwrap();
+        let home = self.dir.path().to_str().unwrap();
+        let result = cluster_install::run_cleanup(
+            &path,
+            &[("HOME", home), ("FAKE_STATE", state_file.to_str().unwrap())],
+            "dot-agent-deck-fixture",
+            Duration::from_secs(120),
+            verify,
+        );
+        let after = serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        (result, path.exists(), after)
+    }
+
+    /// The cleanup script, as [`Install`] writes it, for this stand-in.
+    fn script(&self, lock: &Path) -> String {
+        cleanup_script(&[
+            ("BIN", self.bin.to_str().unwrap()),
+            ("KC", "fixture-kubeconfig"),
+            ("CTX", "fixture"),
+            ("NS", "dad-fixture"),
+            ("NAME", "deck"),
+            ("ATESPACE", "dot-agent-deck-fixture"),
+            ("SPIFFE", "spiffe://fixture/deck"),
+            ("LOCK", lock.to_str().unwrap()),
+            (
+                "PENDING",
+                self.dir.path().join("cleanup.sh").to_str().unwrap(),
+            ),
+        ])
     }
 }
 
@@ -846,12 +884,10 @@ fn missing_cleanup_tool() -> Option<&'static str> {
             .output()
             .is_ok_and(|out| out.status.success())
     };
-    ["flock", "timeout", "python3"]
-        .into_iter()
-        .find(|t| !has(t))
+    ["timeout", "python3"].into_iter().find(|t| !has(t))
 }
 
-/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm. A failed read fails it with everything kept, another writer's policy changes are kept and one changed under every read fails it, every copy of the router argument the install recorded goes, and the recorded policy entry goes byte for byte, which the test's YAML check confirms took out nothing else. Anything but the recorded bytes (the ID in a comma-separated list, the entry reformatted, in flow style beside `[010]`, or behind an anchored key with an escaped name) is left unchanged and fails the run; a run whose provider restart and router rollout failed fails and the next finishes both, and with nothing in the way a second run finds nothing to do.
+/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm, by hand and as the test runs it, checking each policy change with a YAML decoder before the script makes it. A failed read fails it with everything kept, other writers' changes are kept, every copy of the recorded router argument goes and the recorded policy entry goes byte for byte, while anything but those bytes as a whole entry (a comma list, a reformatted, flow-style, anchored or extended entry) and a change the check refuses (a second entry for the deck) leave the object unchanged and fail the run. A stalled read after the script fails within its budget with the script kept, a run whose restart and rollout failed is finished by the next, and a second run finds nothing to do.
 #[spec("substrate/kind/034")]
 #[test]
 fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {
@@ -1000,6 +1036,7 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
         "policies:\n- atespace: dot-agent-deck-fixture\n  allowedNamespaces: [dad-secrets]\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets",
         "policies: [{atespace: dot-agent-deck-fixture, allowedNamespaces: [dad-secrets]}, {atespace: kept, allowedNamespaces: [010]}]",
         "&anchor policies:\n- atespace: \"dot-agent-deck-\\u0066ixture\"\n  allowedNamespaces: [dad-secrets]\n",
+        EXTENDED_POLICY,
     ] {
         let mut state = fake_cluster(false, 0);
         state["policy"] = policy.into();
@@ -1013,6 +1050,89 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
             "the decoder reads the deck's grant in {policy}"
         );
     }
+
+    // Run as the test runs it, the extended entry fails the same way, before
+    // anything is asked.
+    let mut state = fake_cluster(false, 0);
+    state["policy"] = EXTENDED_POLICY.into();
+    let (result, kept, after) = FakeCluster::new().run_checked(&state, || Ok(()));
+    let said = result.unwrap_err();
+    assert!(said.contains("as a whole entry"), "{said}");
+    assert!(kept, "the script is kept");
+    assert_eq!(after["policy"], EXTENDED_POLICY);
+
+    // A second entry for the deck's atespace, added by hand: the recorded
+    // entry is whole, so a run by hand takes it out and leaves the other,
+    // and the test's check refuses that change before it is made.
+    let doubled = "policies:\n- atespace: dot-agent-deck-fixture\n  allowedNamespaces:\n  - dad-secrets\n- atespace: dot-agent-deck-fixture\n  allowedNamespaces:\n  - elsewhere";
+    let mut state = fake_cluster(false, 0);
+    state["policy"] = doubled.into();
+    let (result, kept, after) = FakeCluster::new().run_checked(&state, || Ok(()));
+    let said = result.unwrap_err();
+    assert!(said.contains("refused before it was made"), "{said}");
+    assert!(said.contains("did more than take out"), "{said}");
+    assert!(kept, "the script is kept");
+    assert_eq!(after["policy"], doubled, "the policy is left as it is");
+    let (out, after) = run_cleanup(&state);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        policy_grants_nothing(after["policy"].as_str().unwrap(), "dot-agent-deck-fixture").is_err(),
+        "by hand, only the recorded entry goes: {after}"
+    );
+
+    // A read after the script that stalls fails within its budget, with
+    // the request deadline the script's own reads have, and keeps the
+    // script.
+    let stall = common::harness_tempdir().unwrap();
+    let bin = stall.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(
+        bin.join("kubectl"),
+        format!(
+            "#!/bin/sh\necho \"$@\" > {}\nexec sleep 600\n",
+            stall.path().join("args").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("kubectl"),
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+    )
+    .unwrap();
+    let script = stall.path().join("cleanup.sh");
+    std::fs::write(&script, "exit 0\n").unwrap();
+    let started = std::time::Instant::now();
+    let said = cluster_install::run_cleanup(
+        &script,
+        &[],
+        "dot-agent-deck-fixture",
+        Duration::from_secs(60),
+        || {
+            verify_cleanup(
+                |args| {
+                    kubectl_in(
+                        &bin,
+                        Path::new("kubeconfig"),
+                        "fixture",
+                        args,
+                        Duration::from_secs(3),
+                    )
+                },
+                "dot-agent-deck-fixture",
+                "spiffe://fixture/deck",
+            )
+        },
+    )
+    .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "a stalled read ends with its budget"
+    );
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(said.contains("killed after"), "{said}");
+    assert!(script.exists(), "the script is kept");
+    let args = std::fs::read_to_string(stall.path().join("args")).unwrap();
+    assert!(args.contains(REQUEST_TIMEOUT), "{args}");
 
     // A change made whose restart and rollout then failed: the run fails,
     // and the next one, finding the grants gone, still finishes them.
@@ -1050,8 +1170,9 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
     );
 
     let cluster = FakeCluster::new();
-    let (out, after) = cluster.run(&fake_cluster(false, 0));
-    assert!(out.status.success(), "{}", text(&out));
+    let (result, kept, after) = cluster.run_checked(&fake_cluster(false, 0), || Ok(()));
+    result.unwrap();
+    assert!(!kept, "the script is deleted once it succeeded");
     for gone in ["release", "atespace", "roles", "namespace"] {
         assert_eq!(after[gone], false, "{gone} is removed: {after}");
     }
@@ -1068,21 +1189,22 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
         after["policy"],
         "policies:\n- atespace: dad-kind\n  allowedNamespaces:\n  - dad-secrets"
     );
-    // The test's check after the script: no grant left, and the change
-    // took out only the deck's entry; a change to another entry is caught.
     assert_eq!(cluster.record("policy-entry"), None, "its record is done");
-    let edit: serde_json::Value =
-        serde_json::from_str(&cluster.record("policy-patched").unwrap()).unwrap();
-    let (before, edited) = (
-        edit["before"].as_str().unwrap(),
-        edit["after"].as_str().unwrap(),
-    );
-    assert_eq!(edited, after["policy"]);
-    policy_grants_nothing(edited, "dot-agent-deck-fixture").unwrap();
-    policy_edit_took_out_only(before, edited, "dot-agent-deck-fixture").unwrap();
+    assert_eq!(cluster.record("policy-plan"), None, "its plan is gone");
+    // The test's checks: a change to another entry is caught.
+    let before = fake_cluster(false, 0)["policy"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    policy_edit_took_out_only(
+        &before,
+        after["policy"].as_str().unwrap(),
+        "dot-agent-deck-fixture",
+    )
+    .unwrap();
     assert!(
         policy_edit_took_out_only(
-            before,
+            &before,
             "policies:
 - atespace: dad-kind
   allowedNamespaces:
@@ -1103,7 +1225,28 @@ fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes(
     );
 }
 
-/// Scenario: Take the KinD tests' grant lock from the test and from the cleanup script. A missing directory is created private to this user and the lock is taken; a directory others can write to, a directory that is a symbolic link, a lock file that is one and a FIFO with no reader in its place are each refused at once, and the cleanup script then exits non-zero with the router's and the policy's entries left as they were.
+/// A `python3` for kind/035: as the real one (REAL), except that the
+/// cleanup script's `grants lock TARGET` finds TARGET replaced by a FIFO
+/// right after it opened it.
+const LOCK_SWAPPING_PYTHON: &str = r#"#!/bin/bash
+if [[ "$1" == -c && "$3" == lock ]]; then
+  SWAP_CODE="$2" exec REAL -c 'import os
+code = os.environ.pop("SWAP_CODE")
+real_open = os.open
+def swapping_open(path, *args, **kwargs):
+    fd = real_open(path, *args, **kwargs)
+    if path == "TARGET" and not os.path.exists(path + ".swapped"):
+        os.remove(path)
+        os.mkfifo(path, 0o600)
+        open(path + ".swapped", "w").close()
+    return fd
+os.open = swapping_open
+exec(compile(code, "grants", "exec"))' "${@:3}"
+fi
+exec REAL "$@"
+"#;
+
+/// Scenario: Take the KinD tests' grant lock from the test and from the cleanup script. A missing directory is created private to this user and the lock is taken, and a lock file replaced by a FIFO right after the script checked it does not stop the script, which holds the lock on what it checked; a directory others can write to, a directory that is a symbolic link, a lock file that is one and a FIFO with no reader in its place are each refused at once, and the cleanup script then exits non-zero with the router's and the policy's entries left as they were.
 #[spec("substrate/kind/035")]
 #[test]
 fn kind_035_the_grant_lock_is_taken_only_in_a_private_directory() {
@@ -1138,6 +1281,45 @@ fn kind_035_the_grant_lock_is_taken_only_in_a_private_directory() {
         .status()
         .unwrap();
     assert!(made.success());
+    // The lock file replaced by a FIFO once the script's check has opened
+    // it: the lock is held on what was checked, so the run neither opens the
+    // FIFO nor waits, and cleans up.
+    let cluster = FakeCluster::new();
+    let swapped = root.path().join("swapped").join("context.lock");
+    let python = std::process::Command::new("bash")
+        .args(["-c", "command -v python3"])
+        .output()
+        .unwrap();
+    let python = String::from_utf8(python.stdout).unwrap();
+    let wrapper = cluster.bin.join("python3");
+    std::fs::write(
+        &wrapper,
+        LOCK_SWAPPING_PYTHON
+            .replace("REAL", python.trim())
+            .replace("TARGET", swapped.to_str().unwrap()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let (out, after) = cluster.run_locked(&fake_cluster(false, 0), &swapped);
+    let said = text(&out);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the script does not open the lock's path again: {said}"
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(
+        std::fs::symlink_metadata(&swapped)
+            .is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())),
+        "the lock's path was replaced"
+    );
+    assert!(
+        !after["router_args"]
+            .to_string()
+            .contains("spiffe://fixture/deck"),
+        "{after}"
+    );
+
     for lock in [
         open.join("context.lock"),
         root.path().join("linked").join("other.lock"),
