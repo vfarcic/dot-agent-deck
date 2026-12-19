@@ -1,5 +1,5 @@
 //! PRD #2905: the TUI's What's new — the footer hint after an upgrade, the
-//! list overlay, and Ask your agent on one of its items.
+//! list overlay, and Ask your agent about the whole list.
 //!
 //! The entries, the range and the seen-state are `crate::whats_new`'s, which
 //! the desktop app reads too, so dismissing the list in either client keeps it
@@ -16,10 +16,16 @@
 //!   the running version, as the desktop app's does;
 //! - `H` ([`KbAction::DismissWhatsNew`]) dismisses the hint without opening
 //!   the list;
-//! - `a` in the list starts the deck's default agent in the home folder,
-//!   seeded with [`whats_new::ask_seed`] for the selected item, and closes the
-//!   list as closing it would. With no home folder it starts nothing and says
-//!   so ([`whats_new::ASK_NO_HOME`]).
+//! - `a` in the list ([`ask`]) closes it as closing it would and opens the New
+//!   Agent form locked to a plain agent (`NewPaneFormState::new_whats_new`):
+//!   no Mode row, the directory pre-filled with the home folder
+//!   ([`whats_new::ask_dir`], or the picker's usual start when there is
+//!   none), the name with [`whats_new::ASK_AGENT_NAME`] and the command with
+//!   the deck's default agent ([`whats_new::ask_command`]), all editable.
+//!   Submitting it starts that agent seeded with
+//!   [`whats_new::ask_seed_for_notes`] of the whole list; Escape starts
+//!   nothing. The list has no selection: it shows every item in full and
+//!   scrolls when it is taller than its popup.
 
 use super::*;
 use crate::whats_new::{self, Entry, ReleaseNotes, Since, WhatsNewState};
@@ -41,8 +47,11 @@ pub(super) struct WhatsNewUi {
 #[derive(Debug)]
 struct List {
     notes: Vec<ReleaseNotes>,
-    selected: usize,
-    /// The range the list covers, for its empty state.
+    /// How many of the list's rows are scrolled off the top. The overlay
+    /// clamps it to the last screenful when it draws, so a press past the end
+    /// is not owed back.
+    scroll: std::cell::Cell<usize>,
+    /// The range the list covers, for its first line and its empty state.
     since: Since,
 }
 
@@ -191,7 +200,7 @@ pub(super) fn open(ui: &mut UiState) {
     };
     ui.whats_new.list = Some(List {
         notes: whats_new::select(&file, &since, &running),
-        selected: 0,
+        scroll: Default::default(),
         since,
     });
     ui.mode = UiMode::WhatsNew;
@@ -222,51 +231,51 @@ pub(super) fn dismiss(ui: &mut UiState) {
     }
 }
 
-/// Move the list's selection one item down (`forward`) or up, wrapping.
-pub(super) fn step(ui: &mut UiState, forward: bool) {
+/// How far PageUp/PageDown move the list.
+const PAGE: isize = 10;
+
+/// Scroll the list by this many rows; the next draw clamps it.
+pub(super) fn scroll(ui: &mut UiState, by: isize) {
     if let Some(list) = ui.whats_new.list.as_mut() {
-        let len = items(&list.notes).len();
-        list.selected = step_scheduled_selection(list.selected, len, forward);
+        let scroll = list.scroll.get_mut();
+        *scroll = scroll.saturating_add_signed(by);
     }
 }
 
-/// The start of Ask your agent on the selected item: the deck's default agent
-/// (`whats_new::ask_command`), in the home folder (`whats_new::ask_dir`),
-/// seeded with `whats_new::ask_seed`. `None` when the list is closed or
-/// empty, and when the home folder cannot be determined, which the status
-/// line then says, leaving the list open.
-pub(super) fn ask_request(ui: &mut UiState) -> Option<NewPaneRequest> {
-    ask_request_in(ui, whats_new::ask_dir())
+/// Ask your agent about the whole open list: close it (which dismisses it, as
+/// any close does) and open the What's new New Agent form, seeded with
+/// `whats_new::ask_seed_for_notes` of every entry the list showed. Nothing
+/// happens while the list is closed or empty, where Ask your agent is not
+/// offered.
+pub(super) fn ask(ui: &mut UiState) {
+    ask_in(ui, whats_new::ask_dir())
 }
 
-/// [`ask_request`] with the home folder `ask_dir` answered.
-fn ask_request_in(
-    ui: &mut UiState,
-    home: Result<std::path::PathBuf, &'static str>,
-) -> Option<NewPaneRequest> {
-    let list = ui.whats_new.list.as_ref()?;
-    let seed = whats_new::ask_seed(items(&list.notes).get(list.selected)?);
-    let dir = match home {
-        Ok(dir) => dir,
-        Err(message) => {
-            ui.status_message = Some((message.to_string(), std::time::Instant::now()));
-            return None;
-        }
+/// [`ask`] with the home folder `ask_dir` answered. With none, the form opens
+/// on the directory picker's usual start (`picker_start_dir`) instead.
+fn ask_in(ui: &mut UiState, home: Result<std::path::PathBuf, &'static str>) {
+    let Some(list) = ui.whats_new.list.as_ref() else {
+        return;
     };
-    Some(NewPaneRequest {
+    let seed = whats_new::ask_seed_for_notes(&list.notes);
+    if seed.is_empty() {
+        return;
+    }
+    let dir = home.unwrap_or_else(|_| picker_start_dir(&ui.config));
+    let command = whats_new::ask_command(Some(&ui.config.default_command));
+    close(ui);
+    ui.new_pane_form = Some(NewPaneFormState::new_whats_new(
         dir,
-        name: String::new(),
-        command: whats_new::ask_command(Some(&ui.config.default_command)),
-        orchestration_config: None,
-        seed_prompt: Some(seed),
-        authoring_kind: None,
-        remember_command: false,
-    })
+        whats_new::ASK_AGENT_NAME.to_string(),
+        command,
+        seed,
+    ));
+    ui.mode = UiMode::NewPaneForm;
 }
 
-/// Keys while the list is open: `j`/`k` (or the arrows) select, `a` asks your
-/// agent about the selected item, and Escape, `q`, the dismiss key or the
-/// list's own key close it; Ctrl+C keeps its PRD #40 safety net.
+/// Keys while the list is open: `j`/`k`, the arrows and PageUp/PageDown
+/// scroll, `a` asks your agent about the whole list, and Escape, `q`, the dismiss key or the list's
+/// own key close it; Ctrl+C keeps its PRD #40 safety net.
 pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig) -> Action {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         ui.whats_new.list = None;
@@ -275,8 +284,10 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
     }
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => Action::CloseWhatsNew,
-        KeyCode::Down | KeyCode::Char('j') => Action::WhatsNewMove(true),
-        KeyCode::Up | KeyCode::Char('k') => Action::WhatsNewMove(false),
+        KeyCode::Down | KeyCode::Char('j') => Action::WhatsNewScroll(1),
+        KeyCode::Up | KeyCode::Char('k') => Action::WhatsNewScroll(-1),
+        KeyCode::PageDown => Action::WhatsNewScroll(PAGE),
+        KeyCode::PageUp => Action::WhatsNewScroll(-PAGE),
         KeyCode::Char('a') => Action::AskWhatsNew,
         _ if kb.matches(KbAction::WhatsNew, &key)
             || kb.matches(KbAction::DismissWhatsNew, &key) =>
@@ -291,49 +302,41 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
 pub(super) fn render_overlay(frame: &mut Frame, area: Rect, ui: &UiState) -> Vec<(Action, Rect)> {
     match (ui.whats_new.list.as_ref(), ui.whats_new.running.as_ref()) {
         (Some(list), Some(running)) => {
-            let empty = whats_new::empty_message(&list.since, running);
-            render_list(frame, area, &list.notes, &empty, list.selected)
+            let dismiss = button_shortcut_label(&ui.keybindings, KbAction::DismissWhatsNew);
+            let (targets, scroll) = render_list(
+                frame,
+                area,
+                &list.notes,
+                &list.since,
+                running,
+                list.scroll.get(),
+                &dismiss,
+            );
+            list.scroll.set(scroll);
+            targets
         }
         _ => Vec::new(),
     }
-}
-
-/// Every item in display order: per release, newest first, the new and
-/// changed entries, then the removals. The list's selection indexes this.
-fn items(notes: &[ReleaseNotes]) -> Vec<&Entry> {
-    notes
-        .iter()
-        .flat_map(|release| release.new_and_changed().chain(release.removals()))
-        .collect()
 }
 
 fn clean(text: &str) -> String {
     crate::untrusted_text::strip_control_and_bidi(text, false)
 }
 
-/// The list: each release as a heading, its new and changed items, then its
-/// removals under a "Removed" heading, each removal naming what to use
-/// instead. The selected item is marked `>`, shown whole and followed by the
-/// docs command that explains it. With no releases it says `empty`
-/// (`whats_new::empty_message`, the words every client uses).
-pub(super) fn render_list(
-    frame: &mut Frame,
-    area: Rect,
-    notes: &[ReleaseNotes],
-    empty: &str,
-    selected: usize,
-) -> Vec<(Action, Rect)> {
-    let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(4));
-    let inner_width = usize::from(popup_width.saturating_sub(2));
+/// The list's rows at `width` columns: each release as a heading, its new and
+/// changed items, then its removals under a "Removed" heading. Every item is
+/// wrapped whole, then what to use instead when there is something, then the
+/// docs command that explains it, as the desktop app's dialog shows them.
+fn list_rows(notes: &[ReleaseNotes], width: usize) -> Vec<Line<'static>> {
+    const INDENT: &str = "     ";
     let heading = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
     let section = Style::default().fg(Color::Yellow);
     let dim = Style::default().fg(Color::DarkGray);
+    let text_width = width.saturating_sub(INDENT.len() + 1).max(1);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut selected_rows = (0, 0);
-    let mut index = 0;
     for (n, release) in notes.iter().enumerate() {
         if n > 0 {
             lines.push(Line::from(""));
@@ -349,94 +352,153 @@ pub(super) fn render_list(
             }
             lines.push(Line::styled(format!("  {title}"), section));
             for entry in entries {
-                let mut text = clean(&entry.text);
-                if let Some(instead) = &entry.instead {
-                    text.push_str(&format!("  Instead: {}", clean(instead)));
-                }
-                if index == selected {
-                    let first = lines.len();
-                    let rows =
-                        crate::upgrade_dialog::wrap(&text, inner_width.saturating_sub(6).max(1));
+                let mut push = |text: &str, first: &str, style: Style| {
+                    let rows = crate::upgrade_dialog::wrap(text, text_width);
                     for (row, part) in rows.into_iter().enumerate() {
-                        let lead = if row == 0 { "  >  " } else { "     " };
-                        lines.push(Line::styled(format!("{lead}{part}"), heading));
+                        let lead = if row == 0 { first } else { INDENT };
+                        lines.push(Line::styled(format!("{lead}{part}"), style));
                     }
-                    lines.push(Line::styled(
-                        format!("       dot-agent-deck docs {}", clean(&entry.page)),
-                        dim,
-                    ));
-                    selected_rows = (first, lines.len());
-                } else {
-                    lines.push(Line::from(truncate_with_ellipsis(
-                        &format!("     {text}"),
-                        inner_width,
-                    )));
+                };
+                push(&clean(&entry.text), "   \u{2022} ", Style::default());
+                if let Some(instead) = &entry.instead {
+                    let instead = format!("Instead: {}", clean(instead));
+                    push(&instead, INDENT, Style::default());
                 }
-                index += 1;
+                let docs = format!("Docs: dot-agent-deck docs {}", clean(&entry.page));
+                push(&docs, INDENT, dim);
             }
         }
     }
-    if notes.is_empty() {
-        lines.push(Line::from(format!("  {}", clean(empty))));
-    }
+    lines
+}
+
+/// The list in its popup, titled as the desktop app's dialog is, with the
+/// same `Since v<from>` line under the title for a range after a version. It
+/// shows `scroll` rows further down, clamped to the last screenful; while
+/// rows are hidden the bottom border says how many there are above and below
+/// and the key line offers `j/k scroll`. With no releases it says what
+/// `whats_new::empty_message` says, the words every client uses. Its buttons
+/// are `[Ask your agent a]`, offered while there is something to ask about,
+/// and `[Dismiss <dismiss>]`, `dismiss` being the dismiss key's label.
+/// Answers the buttons' click targets and the clamped scroll.
+pub(super) fn render_list(
+    frame: &mut Frame,
+    area: Rect,
+    notes: &[ReleaseNotes],
+    since: &Since,
+    running: &semver::Version,
+    scroll: usize,
+    dismiss: &str,
+) -> (Vec<(Action, Rect)>, usize) {
+    let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(4));
+    let inner_width = usize::from(popup_width.saturating_sub(2));
+    let dim = Style::default().fg(Color::DarkGray);
+
+    let (since_line, lines) = if notes.is_empty() {
+        let empty = whats_new::empty_message(since, running);
+        (None, vec![Line::from(format!("  {}", clean(&empty)))])
+    } else {
+        let since_line = match since {
+            Since::After(from) => Some(format!(" Since v{from}")),
+            Since::RunningOnly | Since::Beginning => None,
+        };
+        (since_line, list_rows(notes, inner_width))
+    };
 
     // Two rows below the list: the keys, then the buttons.
     const FOOTER: u16 = 2;
-    let wanted = u16::try_from(lines.len()).unwrap_or(u16::MAX) + FOOTER + 2;
+    let header = u16::from(since_line.is_some());
+    let wanted = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(header + FOOTER + 2);
     let popup_height = wanted.min(area.height.saturating_sub(2));
     let x = area.x + area.width.saturating_sub(popup_width) / 2;
     let y = area.y + area.height.saturating_sub(popup_height) / 2;
     let popup = Rect::new(x, y, popup_width, popup_height);
+
+    let list_height = popup_height.saturating_sub(header + FOOTER + 2);
+    let visible = usize::from(list_height);
+    let scroll = scroll.min(lines.len().saturating_sub(visible));
+    let below = lines.len().saturating_sub(scroll + visible);
+    let scrolls = scroll > 0 || below > 0;
+
     frame.render_widget(Clear, popup);
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
-        .title(" What's new ")
+        .title(" What's new in DOT Deck ")
         .border_style(Style::default().fg(Color::Cyan));
+    if scrolls {
+        let cue = match (scroll, below) {
+            (above, 0) => format!(" \u{2191} {above} more "),
+            (0, below) => format!(" \u{2193} {below} more "),
+            (above, below) => format!(" \u{2191} {above} more \u{00b7} \u{2193} {below} more "),
+        };
+        block = block.title_bottom(Line::styled(
+            cue,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    if inner.height == 0 || inner.width == 0 {
-        return Vec::new();
+    if inner.height < FOOTER || inner.width == 0 {
+        return (Vec::new(), scroll);
     }
 
-    let list_height = usize::from(inner.height.saturating_sub(FOOTER));
-    // Keep the selected item in view.
-    let offset = selected_rows
-        .1
-        .saturating_sub(list_height)
-        .min(selected_rows.0);
-    let shown: Vec<Line<'static>> = lines.into_iter().skip(offset).take(list_height).collect();
-    frame.render_widget(
-        Paragraph::new(shown),
-        Rect {
-            height: inner.height.saturating_sub(FOOTER),
+    if let Some(since_line) = since_line
+        && inner.height > FOOTER
+    {
+        let row = Rect { height: 1, ..inner };
+        frame.render_widget(Paragraph::new(Line::styled(since_line, dim)), row);
+    }
+    if visible > 0 {
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(visible).collect();
+        let rows = Rect {
+            y: inner.y + header,
+            height: list_height,
             ..inner
-        },
-    );
-    if inner.height < FOOTER {
-        return Vec::new();
+        };
+        frame.render_widget(Paragraph::new(shown), rows);
     }
     let keys_row = Rect {
         y: inner.y + inner.height - FOOTER,
         height: 1,
         ..inner
     };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            " j/k select · a ask your agent · Esc dismiss",
-            dim,
-        )),
-        keys_row,
-    );
+    let mut keys = Vec::new();
+    if scrolls {
+        keys.push("j/k scroll");
+    }
+    if !notes.is_empty() {
+        keys.push("a ask your agent");
+    }
+    keys.push("Esc dismiss");
+    let keys = format!(" {}", keys.join(" \u{00b7} "));
+    frame.render_widget(Paragraph::new(Line::styled(keys, dim)), keys_row);
     let buttons = [
-        Button::new("Ask your agent", "", Action::AskWhatsNew, !notes.is_empty()),
-        Button::new(whats_new::DISMISS_LABEL, "", Action::CloseWhatsNew, true),
+        Button::new(
+            "Ask your agent",
+            "a",
+            Action::AskWhatsNew,
+            !notes.is_empty(),
+        ),
+        Button::new(
+            whats_new::DISMISS_LABEL,
+            dismiss,
+            Action::CloseWhatsNew,
+            true,
+        ),
     ];
     let button_row = Rect {
         y: inner.y + inner.height - 1,
         height: 1,
         ..inner
     };
-    render_modal_button_row(frame, &buttons, button_row, 1)
+    (
+        render_modal_button_row(frame, &buttons, button_row, 1),
+        scroll,
+    )
 }
 
 #[cfg(test)]
@@ -470,56 +532,177 @@ mod tests {
                     instead: None,
                 }],
             }],
-            selected: 0,
+            scroll: Default::default(),
             since: Since::After(v("1.0.0")),
         }
     }
 
     /// Scenario: an empty list names its range in the words the CLI and the
-    /// desktop app use, and its close button reads Dismiss.
+    /// desktop app use, its close button reads Dismiss, and it offers no Ask
+    /// your agent to press.
     #[test]
     fn whats_new_tui_001_an_empty_list_names_its_range_and_offers_dismiss() {
         for (since, want) in [
             (Since::After(v("1.0.0")), "Nothing new since v1.0.0."),
             (Since::RunningOnly, "Nothing new in v2.0.0."),
         ] {
-            let empty = whats_new::empty_message(&since, &v("2.0.0"));
             let text = screen(&draw_to_buffer(80, 12, |frame| {
                 let area = frame.area();
-                render_list(frame, area, &[], &empty, 0);
+                render_list(frame, area, &[], &since, &v("2.0.0"), 0, "H");
             }));
             assert!(text.contains(want), "{want:?} missing:\n{text}");
-            assert!(text.contains("[Dismiss]"), "{text}");
+            assert!(text.contains("[Dismiss H]"), "{text}");
             assert!(!text.contains("[Close]"), "{text}");
             assert!(text.contains("Esc dismiss"), "{text}");
         }
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.whats_new.list = Some(List {
+            notes: Vec::new(),
+            scroll: Default::default(),
+            since: Since::RunningOnly,
+        });
+        ui.mode = UiMode::WhatsNew;
+        ask_in(&mut ui, Ok(std::env::temp_dir()));
+        assert!(
+            ui.new_pane_form.is_none(),
+            "an empty list has nothing to ask"
+        );
+        assert_eq!(ui.mode, UiMode::WhatsNew);
     }
 
-    /// Scenario: Ask your agent with no home folder starts nothing, says why
-    /// on the status line and leaves the list open; with one it starts in it.
+    /// Scenario: `a` on the list closes it and opens the What's new form
+    /// pre-filled with the home folder, `whats-new` and the deck's default
+    /// command, seeded with every entry of every release; with no
+    /// home folder it opens on the picker's usual start instead of refusing.
     #[test]
-    fn whats_new_tui_002_ask_without_a_home_folder_starts_nothing() {
+    fn whats_new_tui_002_ask_opens_the_locked_form_for_the_whole_list() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
-        ui.whats_new.list = Some(one_item_list());
+        let mut list = one_item_list();
+        list.notes.push(ReleaseNotes {
+            version: v("1.5.0"),
+            entries: vec![Entry {
+                kind: whats_new::EntryKind::Removed,
+                text: "The old view is removed.".into(),
+                page: "dashboard".into(),
+                instead: Some("the new view".into()),
+            }],
+        });
+        ui.whats_new.list = Some(list);
         ui.mode = UiMode::WhatsNew;
 
-        assert!(ask_request_in(&mut ui, Err(whats_new::ASK_NO_HOME)).is_none());
-        assert_eq!(
-            ui.status_message.as_ref().map(|(m, _)| m.as_str()),
-            Some(whats_new::ASK_NO_HOME)
-        );
-        assert!(ui.whats_new.list.is_some(), "the list stays open");
-        assert_eq!(ui.mode, UiMode::WhatsNew);
-
         let home = std::env::temp_dir();
-        let req = ask_request_in(&mut ui, Ok(home.clone())).expect("a request");
-        assert_eq!(req.dir, home);
+        ask_in(&mut ui, Ok(home.clone()));
+        assert!(ui.whats_new.list.is_none(), "the list closed");
+        assert_eq!(ui.mode, UiMode::NewPaneForm);
+        let form = ui.new_pane_form.as_ref().expect("the form opened");
+        assert!(form.is_whats_new() && !form.has_mode_field);
+        assert_eq!(form.dir, home);
+        assert_eq!(form.name, whats_new::ASK_AGENT_NAME);
+        assert_eq!(form.command, "claude");
+        let req = build_new_pane_request(form, "");
+        let seed = req.seed_prompt.expect("seeded");
+        assert!(seed.contains("A new view.") && seed.contains("The old view is removed."));
+        assert!(req.orchestration_config.is_none() && req.authoring_kind.is_none());
+
+        ui.whats_new.list = Some(one_item_list());
+        ui.mode = UiMode::WhatsNew;
+        ui.new_pane_form = None;
+        ask_in(&mut ui, Err(whats_new::ASK_NO_HOME));
+        let form = ui.new_pane_form.as_ref().expect("the form opened");
+        assert_eq!(form.dir, picker_start_dir(&ui.config));
+    }
+
+    /// Scenario: on the What's new form Tab moves Dir → Name → Command, typing
+    /// edits the focused one, a blank Command still starts the default agent,
+    /// and a directory that is not a folder keeps the form open and says so.
+    #[test]
+    fn whats_new_tui_003_the_locked_form_edits_every_field() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let home = std::env::temp_dir();
+        ui.new_pane_form = Some(NewPaneFormState::new_whats_new(
+            home.clone(),
+            "whats-new".into(),
+            "claude".into(),
+            "seed".into(),
+        ));
+        ui.mode = UiMode::NewPaneForm;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let focused = |ui: &UiState| ui.new_pane_form.as_ref().unwrap().focused;
+        assert_eq!(focused(&ui), FormField::Command);
+        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
+        assert_eq!(focused(&ui), FormField::Dir);
+        handle_new_pane_form_key(key(KeyCode::Char('x')), &mut ui);
+        let form = ui.new_pane_form.as_ref().unwrap();
+        assert_eq!(form.dir, PathBuf::from(format!("{}x", home.display())));
+        let action = handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
+        assert!(matches!(action, Action::Continue));
+        assert_eq!(focused(&ui), FormField::Name);
+        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
+        for _ in 0.."claude".len() {
+            handle_new_pane_form_key(key(KeyCode::Backspace), &mut ui);
+        }
+        let action = handle_new_pane_form_key(key(KeyCode::Enter), &mut ui);
+        assert!(matches!(action, Action::Continue), "refused");
+        assert_eq!(focused(&ui), FormField::Dir);
         assert!(
-            req.seed_prompt
-                .as_deref()
-                .is_some_and(|seed| seed.contains("A new view.")),
+            ui.status_message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("is not a folder")),
             "{:?}",
-            req.seed_prompt
+            ui.status_message
         );
+        handle_new_pane_form_key(key(KeyCode::Backspace), &mut ui);
+        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
+        handle_new_pane_form_key(key(KeyCode::Tab), &mut ui);
+        let Action::SpawnPane(req) = handle_new_pane_form_key(key(KeyCode::Enter), &mut ui) else {
+            panic!("Enter on Command starts the agent");
+        };
+        assert_eq!(req.dir, home);
+        assert_eq!(
+            req.command, "claude",
+            "a blank Command starts the default agent"
+        );
+        assert_eq!(req.seed_prompt.as_deref(), Some("seed"));
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Scenario: in a list taller than its popup `j` and PageDown scroll down
+    /// and `k` back up, and presses past the end are clamped by the next draw,
+    /// so a single `k` then moves the list again.
+    #[test]
+    fn whats_new_tui_004_scrolling_past_the_end_is_not_owed_back() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut list = one_item_list();
+        let entry = list.notes[0].entries[0].clone();
+        list.notes[0].entries = vec![entry; 20];
+        ui.whats_new.list = Some(list);
+        ui.whats_new.running = Some(v("2.0.0"));
+        ui.mode = UiMode::WhatsNew;
+        let kb = KeybindingConfig::default();
+        let press = |ui: &mut UiState, code| {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            let Action::WhatsNewScroll(by) = handle_key(key, ui, &kb) else {
+                panic!("{code:?} scrolls");
+            };
+            scroll(ui, by);
+            let text = screen(&draw_to_buffer(80, 20, |frame| {
+                let area = frame.area();
+                render_overlay(frame, area, ui);
+            }));
+            (ui.whats_new.list.as_ref().unwrap().scroll.get(), text)
+        };
+        let (at, text) = press(&mut ui, KeyCode::Char('j'));
+        assert_eq!(at, 1);
+        assert!(
+            text.contains("\u{2191} 1 more \u{00b7} \u{2193} "),
+            "{text}"
+        );
+        assert_eq!(press(&mut ui, KeyCode::PageDown).0, 11);
+        for _ in 0..9 {
+            press(&mut ui, KeyCode::PageDown);
+        }
+        let (end, text) = press(&mut ui, KeyCode::PageDown);
+        assert!(!text.contains('\u{2193}'), "nothing below the end:\n{text}");
+        assert_eq!(press(&mut ui, KeyCode::Up).0, end - 1);
     }
 }

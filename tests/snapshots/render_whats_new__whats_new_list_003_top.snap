@@ -1,0 +1,27 @@
+---
+source: tests/render_whats_new.rs
+expression: top
+---
+                                                                                          
+  ┌ What's new in DOT Deck ────────────────────────────────────────────────────────────┐  
+  │ Since v1.0.0                                                                       │  
+  │ v2.0.0                                                                             │  
+  │  New and changed                                                                   │  
+  │   • Item two-1 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-1-end.                   │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
+  │   • Item two-2 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-2-end.                   │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
+  │   • Item two-3 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-3-end.                   │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
+  │   • Item two-4 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-4-end.                   │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
+  │  Removed                                                                           │  
+  │   • Item two-5 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-5-end.                   │  
+  │ j/k scroll · a ask your agent · Esc dismiss                                        │  
+  │ [Ask your agent a] [Dismiss H]                                                     │  
+  └ ↓ 22 more ─────────────────────────────────────────────────────────────────────────┘

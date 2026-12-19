@@ -548,7 +548,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "whats-new-list",
-        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: v0.53.0's new item selected with its docs command, a sample removal under Removed naming what to use instead, and a ask your agent (PRD #2905).",
+        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: v0.53.0's new item with its docs command, a sample removal under Removed naming what to use instead, and [Ask your agent a] for the whole list beside [Dismiss H] (PRD #2905).",
         clients: &[Client::Tui],
     },
     Scenario {
@@ -673,7 +673,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "whats-new-ask",
-        description: "The New agent form What's new's Ask your agent opens, titled Ask your agent about what's new: no Mode row, the directory the home folder, Name whats-new and Command the daemon's default agent, ready to create (PRD #2905).",
+        description: "The New agent form What's new's Ask your agent opens, titled Ask your agent about what's new: only Command, filled in with the daemon's default agent, ready to create (PRD #2905).",
         clients: &[Client::Desktop],
     },
     Scenario {

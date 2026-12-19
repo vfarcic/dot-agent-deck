@@ -540,7 +540,7 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // entries embedded in the build (`EntriesFile`, `Entry`, `ReleaseNotes`,
     // `Since`, `entries::parse`, `parse_version`), the one seen-state record
     // both clients share (`WhatsNewState`), and Ask your agent's seed and
-    // folder (`ask_seed`, `ask_dir`), so both clients show the same items,
+    // folder (`ask_seed_for_notes`, `ask_dir`), so both show the same items,
     // keep one dismissal and ask the same question in the same words
     // (CLAUDE.md rule 22). A desktop-side copy of any of them would be a
     // second list to keep in step. None of it asks a daemon, and it need not:

@@ -4,9 +4,12 @@
 //! selected as a 2.0.0 that last saw 1.0.0.
 //!
 //! The spawned-binary path — the hint after an upgrade, its key, dismissing
-//! it and reopening the list from Help — is `tests/e2e_whats_new.rs`.
+//! it, reopening the list from Help and Ask your agent — is
+//! `tests/e2e_whats_new.rs`.
 
-use dot_agent_deck::ui::render_whats_new_list_to_buffer;
+use dot_agent_deck::ui::{
+    render_new_pane_form_whats_new_to_buffer, render_whats_new_list_to_buffer,
+};
 use dot_agent_deck::whats_new::{ReleaseNotes, Since, entries, select};
 use spec::spec;
 
@@ -51,21 +54,38 @@ fn row(screen: &str, needle: &str) -> String {
         .to_string()
 }
 
-/// Scenario: Draw the What's new list for 2.0.0 after 1.0.0 with the first
-/// item selected. The 2.0.0 group comes before the 1.5.0 group; inside it the
-/// new and changed items come first and the removals follow under their own
-/// "Removed" heading, the tiled layout's removal naming its replacement. The
-/// selected item is marked with `>`, the list says `a` asks your agent about
-/// it and its close button reads `Dismiss`; selecting the first removal moves
-/// the mark there.
+/// The list of `notes` as a 2.0.0 that last saw 1.0.0 draws it.
+fn list(notes: &[ReleaseNotes], scroll: usize, width: u16, height: u16) -> String {
+    text(&render_whats_new_list_to_buffer(
+        notes,
+        &Since::After(v("1.0.0")),
+        &v("2.0.0"),
+        scroll,
+        width,
+        height,
+    ))
+}
+
+/// Scenario: Draw the What's new list for 2.0.0 after 1.0.0 on a screen it
+/// fits. It is titled `What's new in DOT Deck` with `Since v1.0.0` below, the
+/// desktop dialog's words. The 2.0.0 group comes before the 1.5.0 group;
+/// inside it the new and changed items come first and the removals follow
+/// under "Removed", and every item shows its docs command and a removal what
+/// to use instead. The button row reads `[Ask your agent a] [Dismiss H]`, and
+/// nothing offers to scroll.
 #[spec("whats-new/list/001")]
 #[test]
 fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
     let notes = notes();
-    let screen = text(&render_whats_new_list_to_buffer(&notes, 0, 110, 30));
+    let screen = list(&notes, 0, 110, 36);
     insta::assert_snapshot!(screen);
 
-    assert!(screen.contains("What's new"), "the list's title:\n{screen}");
+    let title = row_of(&screen, "What's new in DOT Deck");
+    assert_eq!(
+        row_of(&screen, "Since v1.0.0"),
+        title + 1,
+        "the title and, below it, the version the list starts after:\n{screen}"
+    );
     let newer = row_of(&screen, "v2.0.0");
     let older = row_of(&screen, "v1.5.0");
     assert!(newer < older, "the newest release comes first:\n{screen}");
@@ -86,41 +106,155 @@ fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
         removed < tiled && tiled < legacy && legacy < older,
         "the 2.0.0 removals follow the Removed heading, before 1.5.0:\n{screen}"
     );
-    assert!(
-        row(&screen, "The tiled layout is removed.")
-            .contains("Instead: Zoom the focused pane with z."),
-        "a removal names its replacement on its row:\n{screen}"
+    assert_eq!(
+        row_of(&screen, "Instead: Zoom the focused pane with z."),
+        tiled + 1,
+        "a removal names its replacement below it:\n{screen}"
     );
     assert!(
         row_of(&screen, "Schedules can run on a cron expression.") > older,
         "the 1.5.0 item is in its own group:\n{screen}"
     );
 
-    assert!(
-        row(&screen, "Agents can be renamed").contains('>'),
-        "the selected item is marked:\n{screen}"
+    assert_eq!(
+        screen.matches("Docs: dot-agent-deck docs ").count(),
+        5,
+        "every item shows its docs command:\n{screen}"
     );
     assert!(
-        !row(&screen, "The tiled layout is removed.").contains('>'),
-        "only the selected item is marked:\n{screen}"
+        screen.contains("a ask your agent \u{b7} Esc dismiss")
+            && !screen.contains("scroll")
+            && !screen.contains(" more "),
+        "a list that fits offers no scrolling:\n{screen}"
     );
+    let buttons = row(&screen, "[Ask your agent a]");
     assert!(
-        screen.contains("a ask your agent"),
-        "the list offers to ask your agent about the selected item:\n{screen}"
+        buttons.contains("[Ask your agent a] [Dismiss H]") && !screen.contains("[Close]"),
+        "one Ask your agent beside `Dismiss`, the desktop's word for it, each with its key:\n{screen}"
     );
-    assert!(
-        screen.contains("[Dismiss]") && !screen.contains("[Close]"),
-        "the list's close button is `Dismiss`, the desktop's word for it:\n{screen}"
+    assert_eq!(
+        screen.matches("Ask your agent").count(),
+        1,
+        "one Ask your agent for the whole list, none per item:\n{screen}"
     );
+}
 
-    // The third item in display order is the first removal.
-    let screen = text(&render_whats_new_list_to_buffer(&notes, 2, 110, 30));
+/// A range taller than a small screen: two releases of items too long for one
+/// row, the last a removal.
+fn long_notes() -> Vec<ReleaseNotes> {
+    let item = |release: &str, n: usize, kind: &str| {
+        format!(
+            "[[release.entry]]\nkind = \"{kind}\"\ntext = \"Item {release}-{n} says at some length what is different \
+             for the user after the upgrade, and where in the deck to find it, ending {release}-{n}-end.\"\npage = \"dashboard\"\n"
+        )
+    };
+    let release = |version: &str, name: &str| {
+        let items: String = (1..=4).map(|n| item(name, n, "new")).collect();
+        format!(
+            "[[release]]\nversion = \"{version}\"\n{items}{}instead = \"The other view.\"\n",
+            item(name, 5, "removed")
+        )
+    };
+    let source = format!("{}{}", release("2.0.0", "two"), release("1.5.0", "one"));
+    let file = entries::parse(&source).expect("the long entries parse");
+    select(&file, &Since::After(v("1.0.0")), &v("2.0.0"))
+}
+
+/// Scenario: Draw a two-release list of long items on a screen too short for
+/// it. Every item on screen is wrapped whole, with no ellipsis; the bottom
+/// border says how many rows are below, and the key line offers `j/k scroll`.
+/// Scrolled down, it says how many are above too; scrolled past the end, it
+/// stops at the last item and says only how many are above. Between them the
+/// rows show every item to its last word.
+#[spec("whats-new/list/003")]
+#[test]
+fn whats_new_list_003_a_long_list_wraps_every_item_and_scrolls() {
+    let notes = long_notes();
+    let top = list(&notes, 0, 90, 24);
+    insta::assert_snapshot!("whats_new_list_003_top", top);
+    let down = list(&notes, 12, 90, 24);
+    insta::assert_snapshot!("whats_new_list_003_scrolled", down);
+    let end = list(&notes, 10_000, 90, 24);
+
+    for screen in [&top, &down, &end] {
+        assert!(
+            !screen.contains('\u{2026}'),
+            "no item is cut short:\n{screen}"
+        );
+        assert!(
+            screen.contains("j/k scroll \u{b7} a ask your agent"),
+            "{screen}"
+        );
+        assert!(
+            screen.contains("Since v1.0.0"),
+            "the header stays:\n{screen}"
+        );
+    }
     assert!(
-        row(&screen, "The tiled layout is removed.").contains('>'),
-        "selecting the first removal marks it:\n{screen}"
+        top.contains('\u{2193}') && !top.contains('\u{2191}'),
+        "{top}"
     );
     assert!(
-        !row(&screen, "Agents can be renamed").contains('>'),
-        "the mark moved off the first item:\n{screen}"
+        down.contains("\u{2191} 12 more \u{b7} \u{2193} "),
+        "rows hidden both ways:\n{down}"
+    );
+    assert!(
+        end.contains('\u{2191}') && !end.contains('\u{2193}'),
+        "{end}"
+    );
+    assert!(end.contains("one-5-end."), "the last item:\n{end}");
+
+    let seen: String = (0..80).map(|scroll| list(&notes, scroll, 90, 24)).collect();
+    for name in ["two", "one"] {
+        for n in 1..=5 {
+            let last = format!("{name}-{n}-end.");
+            assert!(seen.contains(&last), "{last} is never on screen");
+        }
+    }
+}
+
+/// Scenario: Draw the New Agent form What's new's Ask your agent opens. It is
+/// titled `Ask your agent about what's new`, has no Mode row (no dispatcher,
+/// orchestration or schedule chip), and shows the directory, `whats-new` as
+/// the name and the default command as editable fields, with Submit and
+/// Cancel.
+#[spec("whats-new/ask/004")]
+#[test]
+fn whats_new_ask_004_the_form_is_locked_to_a_plain_agent() {
+    let screen = text(&render_new_pane_form_whats_new_to_buffer(
+        "/home/user",
+        "claude",
+        90,
+        24,
+    ));
+    insta::assert_snapshot!(screen);
+
+    assert!(
+        screen.contains("Ask your agent about what's new"),
+        "the title says what the form is for:\n{screen}"
+    );
+    for absent in ["Mode:", "dispatcher", "No mode", "schedule", "Tip:"] {
+        assert!(
+            !screen.contains(absent),
+            "the form offers no mode choice ({absent:?}):\n{screen}"
+        );
+    }
+    let dir = row_of(&screen, "Dir:");
+    let name = row_of(&screen, "Name:");
+    let command = row_of(&screen, "Command:");
+    assert!(
+        dir < name && name < command,
+        "Dir, Name, Command:\n{screen}"
+    );
+    assert!(row(&screen, "Dir:").contains("/home/user"), "{screen}");
+    assert!(row(&screen, "Name:").contains("whats-new"), "{screen}");
+    assert!(row(&screen, "Command:").contains("claude"), "{screen}");
+    assert!(
+        screen.contains("[Submit]") && screen.contains("[Cancel]"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Tab: switch field") && !screen.contains("mode"),
+        "the footer names no mode key:\n{screen}"
     );
 }

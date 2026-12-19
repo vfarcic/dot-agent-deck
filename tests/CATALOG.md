@@ -10080,18 +10080,32 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### whats-new/list
 
-##### whats-new/list/001 — The What's new list groups releases newest first, sets removals apart and offers to ask your agent about the selected item.
+##### whats-new/list/001 — The What's new list groups releases newest first, sets removals apart and offers one Ask your agent for the whole list.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
 - **Agent:** none.
-- **Asserts:** 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, a removal's row carrying `Instead: <replacement>`; the selected item's row marked `>` and no other; the list says `a ask your agent`; its close button reads `[Dismiss]`, never `[Close]`; selecting the third item marks the first removal.
-- **Does not assert:** scrolling a list taller than the screen, colours.
+- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, `Instead: <replacement>` on the row below the removal that names one; a `Docs: dot-agent-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
+- **Does not assert:** a list taller than the screen (`whats-new/list/003`), colours.
 - **Platform coverage:** mac+linux+windows.
 
 ##### whats-new/list/002 — A list opened with `W` says when nothing is new, offers Dismiss, and closing it records it seen.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), as 2.5.0, a release with no fixture entries.
 - **Agent:** none.
-- **Asserts:** with a state of `last_run` 2.5.0, `previous` 2.0.0 and `seen_through` 2.0.0 no hint shows; `W` opens a list reading `Nothing new since v2.0.0.` with a `[Dismiss]` button and no `[Close]`; Escape records `seen_through` 2.5.0; with a state of `last_run` and `seen_through` 2.5.0 and no `previous`, `W` reads `Nothing new in v2.5.0.`.
+- **Asserts:** with a state of `last_run` 2.5.0, `previous` 2.0.0 and `seen_through` 2.0.0 no hint shows; `W` opens a list reading `Nothing new since v2.0.0.` with a `[Dismiss H]` button and no `[Close]`; Escape records `seen_through` 2.5.0; with a state of `last_run` and `seen_through` 2.5.0 and no `previous`, `W` reads `Nothing new in v2.5.0.`.
 - **Does not assert:** a non-empty list opened with `W` (the closing is the same path), the desktop app's Settings list (the desktop tests).
+- **Platform coverage:** mac+linux.
+
+##### whats-new/list/003 — A list taller than the screen shows every item in full and says how many rows are hidden.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), two releases of five items each too long for one row, on a 90x24 screen; snapshots at the top and 12 rows down.
+- **Agent:** none.
+- **Asserts:** no ellipsis; the key line offers `j/k scroll`; the bottom border counts the rows below at the top, the rows above and below in the middle, and only the rows above when scrolled past the end, where the last item is on screen; across the scroll positions every item's last word is shown.
+- **Does not assert:** the keys (`whats-new/list/004`, and `whats_new_tui_004` in `src/ui_whats_new.rs`), the mouse wheel.
+- **Platform coverage:** mac+linux+windows.
+
+##### whats-new/list/004 — In a list taller than the terminal, PageDown, `k` and PageUp scroll.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), the fixture entries as 2.0.0 after 1.0.0 on a 120x20 terminal.
+- **Agent:** none.
+- **Asserts:** the list opens with its first item, `j/k scroll` and a count of the rows below, 1.5.0's item off the screen; PageDown shows that item and a count of the rows above only; `k` then leaves one row below; PageUp returns to the first item.
+- **Does not assert:** the mouse wheel, `j` and the arrows (`whats_new_tui_004` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 #### whats-new/hint
@@ -10133,26 +10147,33 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### whats-new/ask
 
-##### whats-new/ask/001 — Asking your agent about an item starts a seeded agent in the home folder with the deck's default command.
+##### whats-new/ask/001 — Ask your agent opens the locked New Agent form, and Enter starts a seeded agent in the home folder with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list's first item starts a pane whose folder is HOME and whose command is the configured `default_command`; the pane's first inbox message names the item and `dot-agent-deck docs session-management`; the state then records the hint-opened list seen through 2.0.0.
-- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording.
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Mode:` row, no `No mode`, `[dispatcher]` or `[schedule]` chip, Dir the deck's HOME, Name `whats-new` and Command the configured `default_command`; Enter starts a pane whose folder is HOME running that command; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it shows no hint.
+- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing the form's fields (`whats_new_tui_003` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
-##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads the item's page and answers (PRD #2905).
-- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials and the home folder pre-trusted, as `chain-smoke/claude/001`; the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; one test-written entry whose page is the real `whats-new` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
-- **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent with production's seed.
-- **Asserts:** after `W` from the footer hint and `a` on the item, the stream painted after the key shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new`, so the agent ran the item's docs command by name through the build under test; a live agent's folder is HOME.
+##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
+- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials and the home folder pre-trusted, as `chain-smoke/claude/001`; the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page and a 1.5.0 removal on the real `keyboard-shortcuts` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
+- **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent form with production's seed.
+- **Asserts:** after `W` from the footer hint, `a`, and the form showing its title and the Haiku command, the stream painted after Enter shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new` and `docs keyboard-shortcuts`, so the agent ran both items' docs commands by name through the build under test; a live agent's folder is HOME.
 - **Does not assert:** what the agent's answer says; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
 - **Platform coverage:** mac+linux.
 
-##### whats-new/ask/003 — With no home folder, Ask your agent starts nothing and says why.
-- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), the deck launched with a relative `HOME` (resolved under the test's own folder), which the deck refuses as a home folder.
-- **Agent:** none.
-- **Asserts:** after `W` from the hint and `a` on the first item, the deck shows `Ask your agent did not start`; the daemon has no agent.
-- **Does not assert:** an unset or empty `HOME` (the unit tests cover them), the message's full wording, the desktop app's refusal (the desktop tests).
+##### whats-new/ask/003 — Escape on the Ask your agent form starts nothing, and the list stays dismissed.
+- **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with the stand-in `default_command` of `whats-new/ask/001`.
+- **Agent:** none (stand-in).
+- **Asserts:** after `W` from the hint, `a`, and Escape on the form, the form's title is gone and the dashboard shows no hint; the state records `seen_through` 2.0.0; the daemon has no agent and the stand-in never ran.
+- **Does not assert:** the form with no home folder (it opens on the picker's usual start: `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
 - **Platform coverage:** mac+linux.
+
+##### whats-new/ask/004 — The Ask your agent form is the New Agent form locked to a plain agent.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_new_pane_form_whats_new_to_buffer` seam.
+- **Agent:** none.
+- **Asserts:** the modal is titled `Ask your agent about what's new`; it has no `Mode:` row, `dispatcher`, `No mode`, `schedule` or `Tip:` text; Dir, Name and Command rows in that order carry `/home/user`, `whats-new` and `claude`; `[Submit]` and `[Cancel]`; the footer says `Tab: switch field` and names no mode key.
+- **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a directory or command wider than the terminal.
+- **Platform coverage:** mac+linux+windows.
 
 ### Shared remote registry (issue #1350)
 

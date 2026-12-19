@@ -1807,14 +1807,14 @@ page = "desktop/dashboard"
 /// PRD #2905 — a preview seam: shoot the What's new scenes with another
 /// entries file, such as a release's drafted entries, without changing the
 /// fixture above. `…_ENTRIES` names the file, and `…_RUNNING` and
-/// `…_PREVIOUS` the versions (default: the fixture's); `…_SELECT` presses
-/// `j` that many times in the list before capturing it. With `…_ENTRIES`
+/// `…_PREVIOUS` the versions (default: the fixture's); `…_ROWS` scrolls
+/// the list down that many rows before capturing it. With `…_ENTRIES`
 /// set, the scenes wait for the hint and the list rather than for the
 /// fixture's own text. Unset, the scenes are the docs' images.
 const WHATS_NEW_PREVIEW_ENTRIES_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_ENTRIES";
 const WHATS_NEW_PREVIEW_RUNNING_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_RUNNING";
 const WHATS_NEW_PREVIEW_PREVIOUS_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_PREVIOUS";
-const WHATS_NEW_PREVIEW_SELECT_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_SELECT";
+const WHATS_NEW_PREVIEW_ROWS_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_ROWS";
 
 /// The What's new scenes' inputs: the fixture, or the preview the
 /// `DAD_DOCS_SCREENSHOTS_WHATS_NEW_*` variables name.
@@ -1823,7 +1823,7 @@ struct WhatsNewScene {
     running: String,
     previous: String,
     preview: bool,
-    select: usize,
+    rows: usize,
 }
 
 impl WhatsNewScene {
@@ -1842,9 +1842,9 @@ impl WhatsNewScene {
             previous: var(WHATS_NEW_PREVIEW_PREVIOUS_ENV)
                 .unwrap_or_else(|| WHATS_NEW_PREVIOUS.to_string()),
             preview: preview.is_some(),
-            select: var(WHATS_NEW_PREVIEW_SELECT_ENV).map_or(0, |n| {
+            rows: var(WHATS_NEW_PREVIEW_ROWS_ENV).map_or(0, |n| {
                 n.parse()
-                    .unwrap_or_else(|e| panic!("{WHATS_NEW_PREVIEW_SELECT_ENV}={n}: {e}"))
+                    .unwrap_or_else(|e| panic!("{WHATS_NEW_PREVIEW_ROWS_ENV}={n}: {e}"))
             }),
         }
     }
@@ -1904,9 +1904,9 @@ fn docs_screenshot_whats_new_hint() {
 }
 
 /// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, press `W` on the
-/// footer's What's new hint, and capture the list: 0.53.0's new item, selected
-/// with its docs command, and the removal under Removed naming what to use
-/// instead, with `a ask your agent` below, as `whats-new-list-tui.html`.
+/// footer's What's new hint, and capture the list: 0.53.0's new item with its
+/// docs command, and the removal under Removed naming what to use
+/// instead, with `[Ask your agent a]` below, as `whats-new-list-tui.html`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_whats_new_list() {
@@ -1916,18 +1916,18 @@ fn docs_screenshot_whats_new_list() {
     let deck = launch_whats_new(dir.path(), &scene);
     deck.wait_for_string(&scene.hint());
     deck.send_keys(b"W");
-    deck.wait_for_string("a ask your agent");
-    for _ in 0..scene.select {
+    deck.wait_for_string("[Ask your agent a]");
+    for _ in 0..scene.rows {
         deck.send_keys(b"j");
     }
-    if scene.select > 0 {
-        // The list has no text that tells which item is selected, so give
-        // the keys time to land before the frame is taken.
-        std::thread::sleep(Duration::from_secs(2));
-    }
+    // The border counts the rows above, so the frame waits for the keys.
+    let scrolled = match scene.rows {
+        0 => String::new(),
+        rows => format!("\u{2191} {rows} more"),
+    };
     let preview = scene.preview;
     capture(&deck, "whats-new-list", |grid| {
-        let list = grid.contains("a ask your agent") && grid.contains("[Ask your agent]");
+        let list = grid.contains("[Ask your agent a]") && grid.contains(&scrolled);
         if preview {
             return list && grid.contains("dot-agent-deck docs ");
         }

@@ -17,11 +17,13 @@
 //!   `[What's new W]` and a `[Dismiss H]` button;
 //! - `W` opens the list, in command mode at any time and from Help (`?`),
 //!   whose overlay lists it; Escape closes the list and marks it seen, as
-//!   `H` on the hint does, and as `a` does when the hint opened it;
-//! - in the list, `a` asks your agent about the selected item: a new pane on
-//!   the deck, in the user's home folder, running the deck's
-//!   `default_command`, whose first inbox message names the item and its
-//!   `dot-agent-deck docs <page>` command.
+//!   `H` on the hint does, and as `a` does;
+//! - in the list, `a` asks your agent about the whole list: the list closes
+//!   and the New Agent form opens titled `Ask your agent about what's new`,
+//!   with no Mode row and the user's home folder, `whats-new` and the deck's
+//!   `default_command` filled in. Enter starts that agent on the deck, whose
+//!   first inbox message names every entry of the list and each page's
+//!   `dot-agent-deck docs <page>` command; Escape starts nothing.
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_view.rs"]
@@ -41,7 +43,22 @@ const OPEN_BUTTON: &str = "[What's new W]";
 const DISMISS_BUTTON: &str = "[Dismiss H]";
 /// The first 2.0.0 item in the fixture, shown only while the list is open.
 const FIRST_ITEM: &str = "Agents can be renamed from their dashboard card.";
-const FIRST_ITEM_DOCS: &str = "dot-agent-deck docs session-management";
+/// Every entry the list shows as 2.0.0 after 1.0.0, with its page: 2.0.0's
+/// four and 1.5.0's one.
+const RANGE: [(&str, &str); 5] = [
+    (FIRST_ITEM, "session-management"),
+    (
+        "The orchestration sidebar shows each role's model.",
+        "orchestration",
+    ),
+    ("The tiled layout is removed.", "keyboard-shortcuts"),
+    (
+        "The legacy session file is no longer read.",
+        "session-management",
+    ),
+    ("Schedules can run on a cron expression.", "scheduled-tasks"),
+];
+const FORM_TITLE: &str = "Ask your agent about what's new";
 const STATE_WAIT: Duration = Duration::from_secs(30);
 
 fn v(text: &str) -> semver::Version {
@@ -258,7 +275,7 @@ fn whats_new_hint_005_no_record_after_an_earlier_version_shows_the_running_relea
 
 /// Scenario: As 2.5.0, a release with no entries, the state says 2.0.0 ran
 /// before and was seen, so no hint shows. `W` opens a list that says "Nothing
-/// new since v2.0.0." with a `Dismiss` button, and Escape records it seen
+/// new since v2.0.0." with a `[Dismiss H]` button, and Escape records it seen
 /// through 2.5.0; with no earlier version recorded, the list says "Nothing new
 /// in v2.5.0.".
 #[spec("whats-new/list/002")]
@@ -284,8 +301,8 @@ fn whats_new_list_002_a_list_opened_with_w_is_dismissed_by_closing_it() {
     deck.wait_for_string("Nothing new since v2.0.0.");
     let grid = deck.snapshot_grid();
     assert!(
-        grid.contains("[Dismiss]") && !grid.contains("[Close]"),
-        "the list's close button is `Dismiss`:\n{grid}"
+        grid.contains("[Dismiss H]") && !grid.contains("[Close]"),
+        "the list's close button is `Dismiss`, with its key:\n{grid}"
     );
     deck.send_keys(b"\x1b");
     deck.wait_for_absence("Nothing new since v2.0.0.");
@@ -307,6 +324,44 @@ fn whats_new_list_002_a_list_opened_with_w_is_dismissed_by_closing_it() {
     deck.wait_for_string("Nothing new in v2.5.0.");
 }
 
+/// Scenario: After an upgrade, on a terminal too short for the list, `W` opens
+/// it with a count of the rows below and 1.5.0's item off the screen. PageDown
+/// brings that item up and turns the count to the rows above, `k` scrolls back
+/// one row, and PageUp returns to the top.
+#[spec("whats-new/list/004")]
+#[test]
+fn whats_new_list_004_a_list_taller_than_the_screen_scrolls() {
+    const LAST_ITEM: &str = "Schedules can run on a cron expression.";
+    let dir = common::harness_tempdir().expect("tempdir");
+    let state = upgraded_state(dir.path());
+    let mut builder = TuiDeck::builder().with_pty_size(120, 20);
+    for (key, value) in whats_new_env(dir.path(), &state) {
+        builder = builder.with_env(key, value);
+    }
+    let deck = builder.launch_with_fixture("minimal");
+    deck.wait_for_string(HINT);
+    deck.send_keys(b"W");
+    deck.wait_until_grid("the top of the list", |grid| {
+        grid.contains(FIRST_ITEM)
+            && grid.contains("j/k scroll")
+            && grid.contains(" \u{2193} ")
+            && !grid.contains(" \u{2191} ")
+            && !grid.contains(LAST_ITEM)
+    });
+    deck.send_keys(b"\x1b[6~");
+    deck.wait_until_grid("the end of the list", |grid| {
+        grid.contains(LAST_ITEM) && grid.contains(" \u{2191} ") && !grid.contains(" \u{2193} ")
+    });
+    deck.send_keys(b"k");
+    deck.wait_until_grid("one row up from the end", |grid| {
+        grid.contains(" \u{2191} ") && grid.contains("\u{2193} 1 more")
+    });
+    deck.send_keys(b"\x1b[5~");
+    deck.wait_until_grid("the top again", |grid| {
+        grid.contains(FIRST_ITEM) && !grid.contains(" \u{2191} ")
+    });
+}
+
 /// The pane id of the agent whose folder is `home`, when one runs: `Some(None)`
 /// for an agent there that carries no pane id.
 fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
@@ -322,21 +377,13 @@ fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
         .map(|record| record.pane_id_env)
 }
 
-/// Scenario: After an upgrade, with `default_command` set to a stand-in script
-/// that records its folder and then waits, the user opens the list with `W`
-/// and presses `a` on the first item. A new pane starts in the user's home
-/// folder running that command, its first inbox message names the item and
-/// the `dot-agent-deck docs session-management` command to read, and the list
-/// the hint opened is recorded as seen.
-#[spec("whats-new/ask/001")]
-#[test]
-fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
+/// A `config.toml` in `dir` whose `default_command` is a stand-in script that
+/// writes its folder to the returned marker and then runs `cat`.
+fn stand_in_config(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = common::harness_tempdir().expect("tempdir");
-    let state = upgraded_state(dir.path());
-    let marker = dir.path().join("stand-in-started-in");
-    let script = dir.path().join("stand-in-agent.sh");
+    let marker = dir.join("stand-in-started-in");
+    let script = dir.join("stand-in-agent.sh");
     std::fs::write(
         &script,
         format!("#!/bin/sh\npwd > '{}'\nexec cat\n", marker.display()),
@@ -344,32 +391,82 @@ fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
     .expect("write the stand-in agent");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("make the stand-in executable");
-    let config = dir.path().join("config.toml");
+    let config = dir.join("config.toml");
     std::fs::write(
         &config,
         format!("default_command = \"{}\"\n", script.display()),
     )
     .expect("write config.toml");
+    (config, script, marker)
+}
 
-    let deck = tui(
-        dir.path(),
-        &state,
-        &[(
-            "DOT_AGENT_DECK_CONFIG",
-            config.to_string_lossy().into_owned(),
-        )],
-    );
+/// Open the list from the hint, press `a`, and wait for the What's new form.
+fn open_ask_form(deck: &TuiDeck) -> String {
     deck.wait_for_string(HINT);
     deck.send_keys(b"W");
     deck.wait_for_string(FIRST_ITEM);
     deck.send_keys(b"a");
+    deck.wait_until_grid("the What's new form", |grid| {
+        grid.contains(FORM_TITLE) && grid.contains("[Submit]")
+    });
+    deck.snapshot_grid()
+}
 
+/// Scenario: After an upgrade, with `default_command` set to a stand-in script
+/// that records its folder and then waits, the user opens the list with `W`
+/// and presses `a`. The list closes and the New Agent form opens titled for
+/// What's new, with no Mode row, the home folder, `whats-new` and the stand-in
+/// filled in. Enter starts the stand-in in the home folder; its first inbox
+/// message names every entry of 2.0.0 and 1.5.0 and each page's
+/// `dot-agent-deck docs` command, the list is recorded seen, and the next
+/// launch shows no hint.
+#[spec("whats-new/ask/001")]
+#[test]
+fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent() {
+    let dir = common::harness_tempdir().expect("tempdir");
+    let state = upgraded_state(dir.path());
+    let (config, script, marker) = stand_in_config(dir.path());
+    let extra = [(
+        "DOT_AGENT_DECK_CONFIG",
+        config.to_string_lossy().into_owned(),
+    )];
+
+    let deck = tui(dir.path(), &state, &extra);
+    let form = open_ask_form(&deck);
+    assert!(
+        !form.contains(FIRST_ITEM),
+        "the list closed for the form:\n{form}"
+    );
+    for absent in ["Mode:", "No mode", "[dispatcher]", "[schedule]"] {
+        assert!(
+            !form.contains(absent),
+            "the form offers no mode choice ({absent:?}):\n{form}"
+        );
+    }
+    let row = |needle: &str| {
+        form.lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle:?} row:\n{form}"))
+            .to_string()
+    };
+    let home_shown = deck.home_dir().display().to_string();
+    assert!(
+        row("Dir:").contains(&home_shown),
+        "the directory is the home folder {home_shown}:\n{form}"
+    );
+    assert!(row("Name:").contains("whats-new"), "{form}");
+    assert!(
+        row("Command:").contains(&script.display().to_string()),
+        "the command is the deck's default_command:\n{form}"
+    );
+
+    deck.send_keys(b"\r");
     let home = std::fs::canonicalize(deck.home_dir()).expect("canonical HOME");
     let socket = deck.attach_socket_path();
     let started = common::wait_until(STATE_WAIT, || pane_in(socket, &home).is_some());
     assert!(
         started,
-        "no pane started in HOME {} after `a`; agents: {:?}\n{}",
+        "no pane started in HOME {} after Enter on the form; agents: {:?}\n{}",
         home.display(),
         common::agent_records_on(socket)
             .iter()
@@ -380,7 +477,6 @@ fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
     let pane_id = pane_in(socket, &home)
         .flatten()
         .expect("the started pane carries its pane id");
-
     assert!(
         common::wait_until(STATE_WAIT, || std::fs::read_to_string(&marker).is_ok_and(
             |cwd| std::fs::canonicalize(cwd.trim()).ok() == Some(home.clone())
@@ -391,57 +487,70 @@ fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
 
     assert!(
         inbox_view::wait_for(socket, &pane_id, FIRST_ITEM, STATE_WAIT),
-        "the new agent's inbox never received a seed naming the item; inbox: {:?}",
+        "the new agent's inbox never received the seed; inbox: {:?}",
         inbox_view::text(socket, &pane_id)
-    );
-    let seed = inbox_view::messages(socket, &pane_id)
-        .into_iter()
-        .find_map(|message| message.text.filter(|text| text.contains(FIRST_ITEM)))
-        .expect("the seed is in the inbox");
-    assert!(
-        seed.contains(FIRST_ITEM_DOCS),
-        "the seed tells the agent to read `{FIRST_ITEM_DOCS}`: {seed}"
     );
     let first = inbox_view::messages(socket, &pane_id)
         .into_iter()
         .next()
         .and_then(|message| message.text)
         .unwrap_or_default();
+    for (text, page) in RANGE {
+        assert!(
+            first.contains(text),
+            "the seed, the agent's first inbox message, names {text:?}: {first}"
+        );
+        let docs = format!("dot-agent-deck docs {page}");
+        assert!(first.contains(&docs), "the seed asks for `{docs}`: {first}");
+    }
     assert!(
-        first.contains(FIRST_ITEM),
-        "the seed is the new agent's first inbox message; the first is: {first}"
+        first.contains("Zoom the focused pane with z."),
+        "the seed gives the removal's replacement: {first}"
     );
     wait_for_seen_through_running(&state);
+    drop(deck);
+
+    let deck = tui(dir.path(), &state, &extra);
+    let frame = first_frame(&deck);
+    assert!(
+        !frame.contains(HINT),
+        "the list came back after it was asked about:\n{frame}"
+    );
 }
 
-/// Scenario: The deck runs with `HOME` set to a relative path, so the user's
-/// home folder cannot be determined. After an upgrade the user opens the list
-/// with `W` and presses `a`: the deck says Ask your agent did not start and
-/// why, and no agent starts.
+/// Scenario: After an upgrade the user opens the list with `W`, presses `a`
+/// and then Escape on the New Agent form. The form closes to the dashboard,
+/// no agent starts, and the list stays dismissed: it was closed for the form.
 #[spec("whats-new/ask/003")]
 #[test]
-fn whats_new_ask_003_without_a_home_folder_nothing_starts() {
+fn whats_new_ask_003_escape_on_the_form_starts_nothing() {
     let dir = common::harness_tempdir().expect("tempdir");
     let state = upgraded_state(dir.path());
+    let (config, _script, marker) = stand_in_config(dir.path());
 
-    // Relative, so the deck refuses it as a home folder; the harness and the
-    // deck resolve it under the test's own folder, so nothing leaves it.
     let deck = tui(
         dir.path(),
         &state,
-        &[("HOME", "no-home-folder".to_string())],
+        &[(
+            "DOT_AGENT_DECK_CONFIG",
+            config.to_string_lossy().into_owned(),
+        )],
     );
-    deck.wait_for_string(HINT);
-    deck.send_keys(b"W");
-    deck.wait_for_string(FIRST_ITEM);
-    deck.send_keys(b"a");
-    deck.wait_for_string("Ask your agent did not start");
+    open_ask_form(&deck);
+    deck.send_keys(b"\x1b");
+    deck.wait_for_absence(FORM_TITLE);
+    let frame = first_frame(&deck);
+    assert!(
+        !frame.contains(HINT),
+        "the hint went down with the list:\n{frame}"
+    );
+    wait_for_seen_through_running(&state);
 
     let socket = deck.attach_socket_path();
     let agents = common::agent_records_on(socket);
     assert!(
-        agents.is_empty(),
-        "Ask your agent started an agent with no home folder: {:?}\n{}",
+        agents.is_empty() && !marker.exists(),
+        "Escape on the form started an agent: {:?}\n{}",
         agents
             .iter()
             .map(|r| (r.id.clone(), r.cwd.clone()))

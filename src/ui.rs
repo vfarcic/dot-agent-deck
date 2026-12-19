@@ -1161,6 +1161,10 @@ pub enum FormField {
     Mode,
     Name,
     Command,
+    /// The directory, a text field only on the What's new form
+    /// ([`NewPaneFormState::new_whats_new`]); every other form picks its
+    /// directory in the directory picker before it opens.
+    Dir,
 }
 
 /// PRD #170 (unify): why the directory picker is open — which form to build
@@ -1258,7 +1262,21 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
+    /// PRD #2905: `Some(seed)` when the form is MODE-LOCKED to What's new's
+    /// Ask your agent ([`Self::new_whats_new`]): no Mode row, the directory a
+    /// text field beside Name and Command, the modal titled
+    /// [`WHATS_NEW_FORM_TITLE`], and the agent it starts seeded with this
+    /// (`whats_new::ask_seed_for_notes` of the list it was asked from). `None`
+    /// on every other form.
+    whats_new_seed: Option<String>,
 }
+
+/// PRD #2905: the title of the New Agent form What's new's Ask your agent
+/// opens, the desktop dialog's words.
+const WHATS_NEW_FORM_TITLE: &str = " Ask your agent about what's new ";
+
+/// PRD #2905: the What's new form's directory label, as wide as Name's.
+const WHATS_NEW_DIR_LABEL: &str = "  Dir:     ";
 
 impl NewPaneFormState {
     fn new(
@@ -1307,6 +1325,7 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
+            whats_new_seed: None,
         }
     }
 
@@ -1498,11 +1517,32 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
+            whats_new_seed: None,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
         form.selection_index = form.schedule_index();
         form
+    }
+
+    /// PRD #2905: build the New Agent form What's new's Ask your agent opens —
+    /// MODE-LOCKED to a plain agent (no Mode row: no dispatcher, no
+    /// orchestration, no schedule), with the directory, the name and the
+    /// command pre-filled and all three editable. Focus opens on Command, so
+    /// Enter starts the agent as pre-filled; the agent is seeded with `seed`.
+    fn new_whats_new(dir: PathBuf, name: String, command: String, seed: String) -> Self {
+        let mut form = Self::new(dir, name, command, Vec::new());
+        form.show_dispatcher = false;
+        form.has_mode_field = false;
+        form.selection_index = form.no_mode_index();
+        form.focused = FormField::Command;
+        form.whats_new_seed = Some(seed);
+        form
+    }
+
+    /// PRD #2905: whether this is the What's new form ([`Self::new_whats_new`]).
+    fn is_whats_new(&self) -> bool {
+        self.whats_new_seed.is_some()
     }
 
     /// Issue #2895: cycler index of `No mode` — `1`, after the `dispatcher`
@@ -1633,8 +1673,17 @@ impl NewPaneFormState {
         if self.schedule_locked {
             return FormField::Command;
         }
+        // PRD #2905: the What's new form cycles Dir → Name → Command.
+        if self.is_whats_new() {
+            return match self.focused {
+                FormField::Dir => FormField::Name,
+                FormField::Name => FormField::Command,
+                FormField::Command | FormField::Mode => FormField::Dir,
+            };
+        }
         let cmd_visible = self.command_visible();
         match self.focused {
+            FormField::Dir => FormField::Name,
             FormField::Mode => FormField::Name,
             FormField::Name => {
                 if cmd_visible {
@@ -1661,8 +1710,16 @@ impl NewPaneFormState {
         if self.schedule_locked {
             return FormField::Command;
         }
+        if self.is_whats_new() {
+            return match self.focused {
+                FormField::Dir => FormField::Command,
+                FormField::Name => FormField::Dir,
+                FormField::Command | FormField::Mode => FormField::Name,
+            };
+        }
         let cmd_visible = self.command_visible();
         match self.focused {
+            FormField::Dir => FormField::Name,
             FormField::Mode => {
                 if cmd_visible {
                     FormField::Command
@@ -7250,12 +7307,12 @@ pub enum Action {
     /// PRD #2905: dismiss the What's new hint without opening the list — its
     /// key (default `H`) and the hint's `[Dismiss]` button.
     DismissWhatsNew,
-    /// PRD #2905: close the What's new list (Escape, `q`, `[Close]`).
+    /// PRD #2905: close the What's new list (Escape, `q`, `[Dismiss]`).
     CloseWhatsNew,
-    /// PRD #2905: move the list's selection down (`true`) or up.
-    WhatsNewMove(bool),
-    /// PRD #2905: Ask your agent about the selected item (`a`, `[Ask your
-    /// agent]`).
+    /// PRD #2905: scroll the What's new list by this many rows.
+    WhatsNewScroll(isize),
+    /// PRD #2905: Ask your agent about the whole list (`a`, `[Ask your agent
+    /// a]`): close it and open the What's new New Agent form.
     AskWhatsNew,
     /// Issue #1635: open the upgrade dialog. Shared by the `open_upgrade` key
     /// (default `u`) and a click on the footer's update badge.
@@ -12568,6 +12625,26 @@ fn record_candidate(command: &str) -> Option<String> {
 /// (PRD #127 chose a card over a tab for the schedule options, and PRD #220 for
 /// the dispatcher: a single agent has nothing to put beside it.)
 fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> NewPaneRequest {
+    // PRD #2905: the What's new form starts a plain agent seeded with the
+    // list's range. A blank Command falls back as Ask your agent's own
+    // pre-fill does (`whats_new::ask_command`), never to a shell that cannot
+    // act on the seed.
+    if let Some(seed) = &form.whats_new_seed {
+        let command = if form.command.trim().is_empty() {
+            crate::whats_new::ask_command(Some(default_command))
+        } else {
+            form.command.clone()
+        };
+        return NewPaneRequest {
+            dir: form.dir.clone(),
+            name: form.name.clone(),
+            command,
+            orchestration_config: None,
+            seed_prompt: Some(seed.clone()),
+            authoring_kind: None,
+            remember_command: true,
+        };
+    }
     if let Some(builtin) = form.selected_builtin() {
         // PRD #170 M2.1: the seeded agent must be a real conversational agent
         // (it has to act on the seed prompt and call the `schedule add` /
@@ -12667,6 +12744,18 @@ fn restore_form_after_title_refusal(ui: &mut UiState, mut form: NewPaneFormState
     ));
 }
 
+/// PRD #2905: why the What's new form will not start what it holds, or
+/// `None`. Its directory is typed rather than picked, so it may not exist;
+/// every other form's came from the directory picker.
+fn new_pane_form_refusal(form: &NewPaneFormState) -> Option<String> {
+    (form.is_whats_new() && !form.dir.is_dir()).then(|| {
+        format!(
+            "Not started: {} is not a folder.",
+            crate::untrusted_text::strip_control_and_bidi(&form.dir.display().to_string(), false)
+        )
+    })
+}
+
 fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         open_quit_confirm(ui, false);
@@ -12702,7 +12791,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
             form.select_next_mode();
         }
         KeyCode::Enter => match form.focused {
-            FormField::Mode => {
+            FormField::Mode | FormField::Dir => {
                 form.focused = FormField::Name;
             }
             FormField::Name if form.command_visible() => {
@@ -12718,6 +12807,13 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 // (e.g. the user typed over the suggestion) never reaches the
                 // daemon as a second orchestration under the same title.
                 if form.name_collision() {
+                    return Action::Continue;
+                }
+                // PRD #2905: a typed directory that is not a folder keeps the
+                // form open and says so.
+                if let Some(refusal) = new_pane_form_refusal(form) {
+                    form.focused = FormField::Dir;
+                    ui.status_message = Some((refusal, std::time::Instant::now()));
                     return Action::Continue;
                 }
                 // The blank-command -> `default_command` authoring default now
@@ -12738,6 +12834,17 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 return Action::SpawnPane(Box::new(req));
             }
         },
+        // PRD #2905: the What's new form's directory is a text field.
+        KeyCode::Backspace if form.focused == FormField::Dir => {
+            let mut dir = form.dir.to_string_lossy().into_owned();
+            dir.pop();
+            form.dir = PathBuf::from(dir);
+        }
+        KeyCode::Char(c) if form.focused == FormField::Dir => {
+            let mut dir = form.dir.to_string_lossy().into_owned();
+            dir.push(c);
+            form.dir = PathBuf::from(dir);
+        }
         KeyCode::Backspace if matches!(form.focused, FormField::Name | FormField::Command) => {
             let field = match form.focused {
                 FormField::Name => {
@@ -12746,7 +12853,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::Dir => unreachable!(),
             };
             field.pop();
         }
@@ -12758,7 +12865,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                     &mut form.name
                 }
                 FormField::Command => &mut form.command,
-                FormField::Mode => unreachable!(),
+                FormField::Mode | FormField::Dir => unreachable!(),
             };
             field.push(c);
         }
@@ -14998,8 +15105,11 @@ fn dispatch_action(
         }
         // click a mode chip → select that option (== Left/Right/h/l cycler).
         Action::FormSelectMode(idx) => {
+            // PRD #2905: the What's new form draws no chips, so a click
+            // cannot name one; refused here rather than trusted.
             if let Some(form) = ui.new_pane_form.as_mut()
                 && idx < form.mode_option_count()
+                && !form.is_whats_new()
             {
                 form.selection_index = idx;
                 form.focused = FormField::Mode;
@@ -15021,6 +15131,14 @@ fn dispatch_action(
                 .as_ref()
                 .is_some_and(|f| f.name_collision());
             if collision {
+                return Flow::Continue;
+            }
+            // PRD #2905: the same refusal as the Enter door.
+            if let Some(form) = ui.new_pane_form.as_mut()
+                && let Some(refusal) = new_pane_form_refusal(form)
+            {
+                form.focused = FormField::Dir;
+                ui.status_message = Some((refusal, std::time::Instant::now()));
                 return Flow::Continue;
             }
             if let Some(form) = ui.new_pane_form.take() {
@@ -15190,28 +15308,8 @@ fn dispatch_action(
         Action::OpenWhatsNew => whats_new_view::open(ui),
         Action::DismissWhatsNew => whats_new_view::dismiss(ui),
         Action::CloseWhatsNew => whats_new_view::close(ui),
-        Action::WhatsNewMove(forward) => whats_new_view::step(ui, forward),
-        Action::AskWhatsNew => {
-            if let Some(req) = whats_new_view::ask_request(ui) {
-                // Asking about an item is reading the list: it closes and is
-                // marked seen, as closing it would. With no home folder
-                // `ask_request` said so and the list stays open.
-                whats_new_view::close(ui);
-                // Not a form submit: nothing to record as the last command.
-                ui.pending_last_command = None;
-                return dispatch_action(
-                    Action::SpawnPane(Box::new(req)),
-                    ui,
-                    pane,
-                    state,
-                    tab_manager,
-                    snapshot,
-                    filtered,
-                    selected_id,
-                    frame_area,
-                );
-            }
-        }
+        Action::WhatsNewScroll(by) => whats_new_view::scroll(ui, by),
+        Action::AskWhatsNew => whats_new_view::ask(ui),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -22422,6 +22520,16 @@ pub fn run_tui(
                                 matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                             dialog.scroll_by(if up { -1 } else { 1 });
                         }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #2905: the wheel scrolls the What's new list, as `j`/`k` do.
+                    if is_scroll && ui.mode == UiMode::WhatsNew {
+                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                        whats_new_view::scroll(&mut ui, if up { -1 } else { 1 });
                         if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
@@ -30898,7 +31006,26 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    let desired_w = chip_row_w.max(warning_w).saturating_add(4).max(56);
+    // PRD #2905: the What's new form opens with its directory and command
+    // filled in for the user to check, so the modal widens to show both whole
+    // (still capped by `modal_rect`).
+    let dir_field_w: u16 = if form.is_whats_new() {
+        let typed = form
+            .dir
+            .display()
+            .to_string()
+            .chars()
+            .count()
+            .max(form.command.chars().count());
+        u16::try_from(WHATS_NEW_DIR_LABEL.len() + typed + 1).unwrap_or(u16::MAX)
+    } else {
+        0
+    };
+    let desired_w = chip_row_w
+        .max(warning_w)
+        .max(dir_field_w)
+        .saturating_add(4)
+        .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
     // settled before the height — the chip rows, and with them the Mode block's
     // height, depend on it.
@@ -30926,7 +31053,8 @@ fn render_new_pane_form(
     // The mode field (when modes exist) or the tip line (when they don't) needs
     // its content line(s) plus one spacing row before the next field. PRD #170:
     // the locked schedule form drops the whole mode block.
-    let mode_extra: u16 = if form.schedule_locked {
+    // PRD #2905: so does the What's new form, which has no Mode row either.
+    let mode_extra: u16 = if form.schedule_locked || form.is_whats_new() {
         0
     } else {
         mode_lines + 1
@@ -30955,13 +31083,36 @@ fn render_new_pane_form(
     };
 
     let dir_display = form.dir.display().to_string();
-    let mut lines = vec![
+    // PRD #2905: on the What's new form the directory is a text field, drawn
+    // like Name and Command; elsewhere it is the picked directory, read-only.
+    let dir_line = if form.is_whats_new() {
+        let dir_style = if form.focused == FormField::Dir {
+            focused_label
+        } else {
+            unfocused_label
+        };
+        Line::from(vec![
+            Span::styled(WHATS_NEW_DIR_LABEL, dir_style),
+            Span::styled(
+                format!(
+                    "{:<width$}",
+                    dir_display,
+                    width = inner_width.saturating_sub(WHATS_NEW_DIR_LABEL.len())
+                ),
+                if form.focused == FormField::Dir {
+                    text_primary()
+                } else {
+                    unfocused_label
+                },
+            ),
+        ])
+    } else {
         Line::styled(
             format!("  Dir: {dir_display}"),
             Style::default().fg(Color::Yellow),
-        ),
-        Line::from(""),
-    ];
+        )
+    };
+    let mut lines = vec![dir_line, Line::from("")];
 
     // PRD #80 M8: the Mode field is now a row of clickable chips (one per
     // option, including "No mode"), overlaid after the Paragraph render so each
@@ -30978,7 +31129,7 @@ fn render_new_pane_form(
             lines.push(Line::from(""));
         }
         lines.push(Line::from(""));
-    } else if !form.schedule_locked {
+    } else if !form.schedule_locked && !form.is_whats_new() {
         // No Mode row — show a contextual hint.
         lines.push(Line::styled(
             "  Tip: press g on dashboard to create a config",
@@ -31095,7 +31246,9 @@ fn render_new_pane_form(
 
     // PRD #170: the locked schedule form retitles the modal by action; otherwise
     // the title reflects the selected mode (unchanged).
-    let title = if form.schedule_locked {
+    let title = if form.is_whats_new() {
+        WHATS_NEW_FORM_TITLE.to_string()
+    } else if form.schedule_locked {
         if form.schedule_existing.is_some() {
             " Edit Schedule ".to_string()
         } else {
@@ -31131,6 +31284,18 @@ fn render_new_pane_form(
     let inner_end = row_x + row_width;
 
     let mut field_rects: Vec<(FormField, Rect)> = Vec::new();
+    // PRD #2905: the What's new form's directory row (line 0) is a field.
+    if form.is_whats_new() && line_y(0) < inner_bottom {
+        field_rects.push((
+            FormField::Dir,
+            Rect {
+                x: row_x,
+                y: line_y(0),
+                width: row_width,
+                height: 1,
+            },
+        ));
+    }
     if let Some(ni) = name_line_idx
         && line_y(ni) < inner_bottom
     {
@@ -31253,7 +31418,11 @@ fn render_new_pane_form(
 
     // Cursor in the active text field (Mode uses chips, so no cursor there).
     // PRD #144 A1: only place the cursor when its row fits inside the popup.
-    if form.focused == FormField::Name
+    if form.focused == FormField::Dir && form.is_whats_new() && line_y(0) < inner_bottom {
+        let typed = form.dir.display().to_string().chars().count() as u16;
+        let cursor_x = popup_area.x + 1 + WHATS_NEW_DIR_LABEL.len() as u16 + typed;
+        frame.set_cursor_position(Position::new(cursor_x, line_y(0)));
+    } else if form.focused == FormField::Name
         && let Some(ni) = name_line_idx
         && line_y(ni) < inner_bottom
     {
@@ -32723,46 +32892,45 @@ where
     terminal.backend().buffer().clone()
 }
 
-/// L1 test seam (PRD #2905): draw the What's new list for `notes` with the
-/// item at `selected` (in display order) selected, over a `width`×`height`
-/// frame. An empty `notes` reads as a list of every release
-/// (`whats_new::NO_ENTRIES_YET`); [`render_whats_new_range_to_buffer`] draws
-/// the empty state of another range.
+/// L1 test seam (PRD #2905): draw the What's new list for `notes`, the range
+/// `since` at `running`, scrolled `scroll` rows down (clamped to the end) over
+/// a `width`×`height` frame.
 #[doc(hidden)]
 pub fn render_whats_new_list_to_buffer(
     notes: &[crate::whats_new::ReleaseNotes],
-    selected: usize,
-    width: u16,
-    height: u16,
-) -> ratatui::buffer::Buffer {
-    let running = notes
-        .first()
-        .map_or_else(|| semver::Version::new(0, 0, 0), |n| n.version.clone());
-    render_whats_new_range_to_buffer(
-        notes,
-        &crate::whats_new::Since::Beginning,
-        &running,
-        selected,
-        width,
-        height,
-    )
-}
-
-/// L1 test seam (PRD #2905): [`render_whats_new_list_to_buffer`] for a list
-/// of the range `since` at `running`, whose empty state names that range.
-#[doc(hidden)]
-pub fn render_whats_new_range_to_buffer(
-    notes: &[crate::whats_new::ReleaseNotes],
     since: &crate::whats_new::Since,
     running: &semver::Version,
-    selected: usize,
+    scroll: usize,
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
-    let empty = crate::whats_new::empty_message(since, running);
     draw_to_buffer(width, height, |frame| {
         let area = frame.area();
-        whats_new_view::render_list(frame, area, notes, &empty, selected);
+        let dismiss =
+            button_shortcut_label(&KeybindingConfig::default(), KbAction::DismissWhatsNew);
+        whats_new_view::render_list(frame, area, notes, since, running, scroll, &dismiss);
+    })
+}
+
+/// L1 test seam (PRD #2905): draw the New Agent form What's new's Ask your
+/// agent opens — mode-locked, directory `dir`, name `whats-new`, command
+/// `command` — over a `width`×`height` frame.
+#[doc(hidden)]
+pub fn render_new_pane_form_whats_new_to_buffer(
+    dir: &str,
+    command: &str,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    let form = NewPaneFormState::new_whats_new(
+        std::path::PathBuf::from(dir),
+        crate::whats_new::ASK_AGENT_NAME.to_string(),
+        command.to_string(),
+        "seed".to_string(),
+    );
+    render_overlay_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_new_pane_form(frame, frame_area, &form);
     })
 }
 

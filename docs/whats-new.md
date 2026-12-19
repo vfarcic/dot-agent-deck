@@ -18,7 +18,7 @@ Each item names its documentation page, as `dot-agent-deck docs <page>`, which p
 The **What's new in DOT Deck** dialog opens over the Dashboard when the app starts after an upgrade. When the app has other notices to show at startup, it shows them one at a time.
 
 - **Dismiss** (or `Esc`) closes the list and dismisses it until the next upgrade.
-- **Ask your agent**, on any item, starts an agent that explains it (see [Ask your agent](#ask-your-agent)). The list stays open, so you can ask about several items, and a message confirms that the agent started and is on the dashboard. Each press starts one agent: the button waits until the start has answered.
+- **Ask your agent**, beside **Dismiss**, asks an agent about the whole list: it closes and dismisses the list and opens the **New agent** form, filled in for that agent (see [Ask your agent](#ask-your-agent)).
 - To see the list again, open **Settings** in the rail, choose **What's new** and press **Show what's new**. Settings closes and the list opens, even after you dismissed it. Closing it dismisses it again.
 
 ## In the TUI
@@ -30,15 +30,21 @@ When a list is due, a line above the footer buttons reads `What's new in DOT Dec
 | `W` | Open the list. It works at any time, including after you dismissed it, and from the Help overlay (`?`), which lists it. |
 | `H` | Dismiss the line without opening the list. |
 
-In the list, `j` and `k` (or the arrow keys) choose an item, `a` asks your agent about it, and `Esc`, `q` or **[Dismiss]** closes the list. Closing it dismisses it, however you opened it. `a` closes and dismisses it too, unlike the desktop app's dialog, because the new agent's pane takes the screen; press `W` to open the list again and ask about another item. `W` and `H` are the `whats_new` and `dismiss_whats_new` keys, which you can remap ([Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)).
+The list shows every item in full. When it is taller than the terminal, its bottom border says how many rows are hidden above and below (`↑ 3 more · ↓ 12 more`); `j` and `k`, the arrow keys, `PageUp` and `PageDown` or the mouse wheel scroll it. `a` or **[Ask your agent a]** asks an agent about the whole list: it closes and dismisses the list and opens the **New Agent** form, filled in for that agent (see [Ask your agent](#ask-your-agent)). `Esc`, `q` or **[Dismiss H]** closes the list. Closing it dismisses it, however you opened it. `W` and `H` are the `whats_new` and `dismiss_whats_new` keys, which you can remap ([Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)).
 
 ## Ask your agent
 
-**Ask your agent** (the button in the desktop app, `a` in the TUI's list) starts a new agent in your home folder, running the deck's default agent: the configured `default_command`, or Claude Code when none is configured ([Configuration](configuration.md#configtoml-reference)). The agent is asked to read the item's page with `dot-agent-deck docs <page>` and explain what changed, how it affects you and whether you need to do anything. It appears on the dashboard like any other agent, and you can ask it follow-up questions there.
+**Ask your agent** (the button beside **Dismiss** in the desktop app, `a` in the TUI's list) asks one agent about everything the list shows: every item of every release in it. It closes the list, which dismisses it, and opens the same New Agent form as any new agent, titled **Ask your agent about what's new** and with no mode to choose: no dispatcher, orchestration or schedule. The form is filled in, and you can change any field before you start:
 
-If the deck cannot tell where your home folder is (for example, `HOME` is not set in its environment), Ask your agent starts nothing and says so, in both clients, rather than starting the agent somewhere else.
+- **Dir**: your home folder. When the deck cannot tell where that is (for example, `HOME` is not set in its environment), the directory a new agent usually starts in.
+- **Name**: `whats-new`.
+- **Command**: the deck's default agent: the configured `default_command`, or Claude Code when none is configured ([Configuration](configuration.md#configtoml-reference)). Left empty, it starts that same agent.
 
-In the desktop app, the agent starts on this machine's daemon. If the app is connected only to a remote daemon, it says `This app is not connected to the daemon on this machine, so no agent was started.`; choose **This machine** or **All daemons** in [Settings → Daemons](desktop/daemons.md) and try again.
+Starting it (**Create** in the desktop app; in the TUI, `Enter` on Command or **[Submit]**, with `Tab` to move between the fields) starts the agent with the list as its task. It is asked to read each item's page with `dot-agent-deck docs <page>` and to explain, release by release, what is new, what changed and what was removed, how it affects you, and whether you need to do anything. The agent then opens like any other new agent, and you can ask it follow-up questions there. Return to the dashboard the usual way: `Ctrl+D` in the TUI, **Dashboard** in the desktop app's rail.
+
+Cancelling the form (**Cancel** or `Esc`) starts nothing. The list stays dismissed either way: open it again with **Show what's new** in the desktop app's **Settings → What's new**, or `W` in the TUI.
+
+In the desktop app, the agent starts on this machine's daemon, the only one the form offers. If that daemon cannot take a new agent, the form says `Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.`; start the deck's daemon on this machine, or choose **This machine** or **All daemons** in [Settings → Daemons](desktop/daemons.md), and try again.
 
 ## From the command line
 
@@ -71,4 +77,5 @@ The desktop app's and the TUI's lists use the same first two lines when they ope
 
 - **The list never appears after an upgrade.** It shows until it is dismissed: if you already dismissed it in the other client, or closed it there, it stays hidden. Open it with **Show what's new**, `W` or `dot-agent-deck whats-new`.
 - **The list appears again after you dismissed it.** The record of what you saw could not be saved; the desktop app says why in a message. Check that your user can write to DOT Deck's configuration folder (`~/.config/dot-agent-deck/` on Linux and macOS).
-- **Ask your agent starts nothing.** The message says why, for example that the desktop app is not connected to this machine's daemon, or that your home folder could not be found. Start the deck's daemon on this machine, start the client from an environment where `HOME` is set, or check your `default_command`.
+- **Ask your agent starts nothing.** The New Agent form says why, as it does for any new agent. In the desktop app it may say that this machine's daemon cannot take a new agent: start the deck's daemon on this machine. In the TUI, a directory you typed that is not a folder keeps the form open and says so: fix the **Dir** field. Check your `default_command` if the agent starts and exits at once.
+- **The form opens on another folder than your home folder.** The deck could not tell where your home folder is, for example because `HOME` is not set in the client's environment. Change **Dir** in the form, or start the client from an environment where `HOME` is set.

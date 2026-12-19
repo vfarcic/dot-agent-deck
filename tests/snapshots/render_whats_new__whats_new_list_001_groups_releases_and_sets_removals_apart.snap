@@ -9,19 +9,25 @@ expression: screen
                                                                                                               
                                                                                                               
                                                                                                               
-     ┌ What's new ──────────────────────────────────────────────────────────────────────────────────────┐     
+     ┌ What's new in DOT Deck ──────────────────────────────────────────────────────────────────────────┐     
+     │ Since v1.0.0                                                                                     │     
      │ v2.0.0                                                                                           │     
      │  New and changed                                                                                 │     
-     │  >  Agents can be renamed from their dashboard card.                                             │     
-     │       dot-agent-deck docs session-management                                                     │     
-     │     The orchestration sidebar shows each role's model.                                           │     
+     │   • Agents can be renamed from their dashboard card.                                             │     
+     │     Docs: dot-agent-deck docs session-management                                                 │     
+     │   • The orchestration sidebar shows each role's model.                                           │     
+     │     Docs: dot-agent-deck docs orchestration                                                      │     
      │  Removed                                                                                         │     
-     │     The tiled layout is removed.  Instead: Zoom the focused pane with z.                         │     
-     │     The legacy session file is no longer read.                                                   │     
+     │   • The tiled layout is removed.                                                                 │     
+     │     Instead: Zoom the focused pane with z.                                                       │     
+     │     Docs: dot-agent-deck docs keyboard-shortcuts                                                 │     
+     │   • The legacy session file is no longer read.                                                   │     
+     │     Docs: dot-agent-deck docs session-management                                                 │     
      │                                                                                                  │     
      │ v1.5.0                                                                                           │     
      │  New and changed                                                                                 │     
-     │     Schedules can run on a cron expression.                                                      │     
-     │ j/k select · a ask your agent · Esc dismiss                                                      │     
-     │ [Ask your agent] [Dismiss]                                                                       │     
+     │   • Schedules can run on a cron expression.                                                      │     
+     │     Docs: dot-agent-deck docs scheduled-tasks                                                    │     
+     │ a ask your agent · Esc dismiss                                                                   │     
+     │ [Ask your agent a] [Dismiss H]                                                                   │     
      └──────────────────────────────────────────────────────────────────────────────────────────────────┘
