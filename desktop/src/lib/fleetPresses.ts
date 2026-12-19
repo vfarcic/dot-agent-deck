@@ -2,7 +2,7 @@ import type { FleetDelivery, FleetViews } from "../types";
 import { FLEET_MESSAGE_SOURCE_ID } from "../components/FleetView";
 import { FLEET_LIMITS } from "./fleetLimits";
 import { createFleetMessageStore, type FleetMessageStore } from "./fleetMessages";
-import { fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
+import { fleetPageListing, type FleetPageListable } from "./fleetPageListing";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 type Values = Record<string, string | string[]>;
@@ -176,8 +176,9 @@ export interface FleetPressStore {
    * held here beside the presses so leaving the overview and coming back
    * keeps a press that may still reach the dispatcher on its button, and
    * that button from sending it twice (issue #2876). What a value holds is
-   * the Fleet view's; the store only keeps it, for the most recent
-   * {@link PAGE_BUTTONS_KEPT} pages.
+   * the Fleet view's, kept for the most recent {@link PAGE_BUTTONS_KEPT}
+   * pages; {@link reconcile} records on its presses what each listing shows
+   * of them (`fleetPageListing`).
    */
   pageButtons: <T>(page: string) => T | undefined;
   keepPageButtons: <T>(page: string, value: T) => void;
@@ -407,8 +408,9 @@ export function createFleetPressStore(): FleetPressStore {
         waiting.set(deckId, { incarnation: views.incarnation, open });
       }
       /*
-       * PRD #2737 (PR #2918, round 3) — what each listing says the dispatcher did with a page press it took: seen busy
-       * or waiting on the user after the delivery, then answered for good once it stops, whether or not Fleet is drawn.
+       * PRD #2737 (PR #2918) — what this listing shows of each page's presses, whether or not Fleet is drawn: that the
+       * deck listed it and how it settled, which outlive the ledger dropping it, then what the dispatcher did with a
+       * delivered one (seen busy or waiting on the user, then answered for good once it stops).
        */
       for (const [page, value] of [...pageButtons]) {
         if (!(value instanceof Map)) continue;
@@ -422,7 +424,7 @@ export function createFleetPressStore(): FleetPressStore {
         const listedIncarnation = row.incarnation ?? views?.incarnation ?? "";
         if (typeof incarnation === "string" && incarnation !== "" && listedIncarnation !== "" && incarnation !== listedIncarnation) continue;
         const view = row.view ? `${row.view.viewId}\u0000${row.view.revision}` : "";
-        const next = fleetPageAnswers(value as ReadonlyMap<string, FleetPageAnswerable>, row.deliveries, row.status, view);
+        const next = fleetPageListing(value as ReadonlyMap<string, FleetPageListable>, row.deliveries, row.status, view);
         if (next === value) continue;
         pageButtons.set(page, next);
         dirty = true;

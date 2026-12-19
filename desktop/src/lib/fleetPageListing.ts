@@ -1,0 +1,127 @@
+/*
+ * PRD #2737 (PR #2918 review) — what one listing of the deck shows of a page's presses, and what is kept of it on each
+ * press. The press store (`fleetPresses.reconcile`, on every listing it is given, whether or not Fleet is drawn) and the
+ * frame (`FleetPage`, while it is drawn) both record a listing through {@link fleetPageListing}, so a press settled
+ * while the user is away reads as it would have with Fleet open.
+ */
+import type { FleetDelivery } from "../types";
+import { fleetListedDelivered, fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
+import { typedFailWords, typedStatus, typedWaitWords } from "./typedDelivery";
+
+/**
+ * PRD #2737 — where a page press is, as the frame draws it on the button pressed: an icon and a colour for each stage,
+ * and words on the button only where the user must act (the maintainer's decision of 2026-12-19 on PR #2918).
+ */
+export type FleetPageStage = "sending" | "waiting" | "needs-you" | "working" | "finished-no-update" | "delivered" | "not-sent" | "not-confirmed";
+
+export interface FleetPagePressStage {
+  stage: FleetPageStage;
+  /** What the button itself says: empty where its icon and colour say it, and the short reason where the user must act. */
+  words: string;
+  /** Why, in full: the button's accessible description, and the dock's hover preview. */
+  reason: string;
+  /** A press the deck took but no longer lists, so nothing can say where it is: the user clears it under the page. */
+  forgotten?: true;
+  /** A press the dispatcher took (delivered): its stage says what the dispatcher does with it, never that it is still on its way. */
+  taken?: true;
+}
+
+/** The settled stages: a listing that showed one is remembered once the deck's ledger drops the press. */
+const SETTLED_STAGES = new Set<FleetPageStage>(["delivered", "not-sent"]);
+
+/**
+ * The wait reasons only the user can clear, which no wait ends: a prompt or dialog in the pane, a draft in its input box,
+ * a pane the deck cannot type into, a screen it does not recognise. Every other wait ends on its own (a busy dispatcher,
+ * an earlier press, an open paste, a box the deck cannot check yet, which goes to the inbox within two minutes).
+ */
+const NEEDS_YOU_REASONS = new Set(["agent_not_ready", "input_not_empty", "cannot_type", "screen_not_recognised"]);
+
+/** The first sentence of a stage's words, without its full stop: what fits on a button. */
+function firstSentence(words: string): string {
+  const end = words.indexOf(". ");
+  return (end < 0 ? words : words.slice(0, end)).replace(/\.$/, "");
+}
+
+export const FLEET_PAGE_SENDING: FleetPagePressStage = { stage: "sending", words: "", reason: "Sending: waiting for the deck's answer." };
+export const FLEET_PAGE_NOT_CONFIRMED: FleetPagePressStage = { stage: "not-confirmed", words: "Not confirmed", reason: "Not confirmed: the deck's answer was lost, so it may have reached the dispatcher. Check its pane before you press again." };
+const DELIVERED: FleetPagePressStage = { stage: "delivered", words: "", reason: "Delivered to the dispatcher." };
+const NOT_SENT: FleetPagePressStage = { stage: "not-sent", words: "Not sent", reason: "Not sent." };
+
+/** `words` with its first letter in capitals: words on a button read as a state, not as part of the button's text. */
+function capitalised(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** A waiting press: needs-you, with its short reason on the button, when only the user can clear the wait; else waiting, with no words. */
+function waitingStage(reason: string | undefined): FleetPagePressStage {
+  const full = typedWaitWords(reason, "the dispatcher");
+  return reason !== undefined && NEEDS_YOU_REASONS.has(reason)
+    ? { stage: "needs-you", words: capitalised(firstSentence(full).replace(/^Waiting: /, "")), reason: full }
+    : { stage: "waiting", words: "", reason: full };
+}
+
+/** What the deck has answered a page press so far. */
+export type FleetPagePressAnswer = "sending" | "sent" | "uncertain" | "refused";
+
+/**
+ * The stage a listing shows a press in (`listed`, its delivery there): its typed state as the deck lists it (waiting and
+ * why, typing, delivered, not sent and why, not confirmed), or Not sent when the deck refused it, listed or not.
+ * `undefined` when the deck did not refuse it and the listing does not carry it: the listing says nothing of it.
+ */
+export function fleetPageListedStage(answer: FleetPagePressAnswer, listed: FleetDelivery | undefined): FleetPagePressStage | undefined {
+  if (answer === "refused") return { ...NOT_SENT, reason: "Not sent: the deck refused it. The line under the page says why." };
+  if (listed !== undefined) {
+    /* One rule with `fleetPageAnswers`: a typed state this build does not know reads by its `state`. */
+    if (fleetListedDelivered(listed)) return DELIVERED;
+    switch (listed.typedState) {
+      case "waiting": return waitingStage(listed.waitReason);
+      case "typing": return { ...FLEET_PAGE_SENDING, reason: `Sending: ${typedStatus(listed, "the dispatcher")?.text ?? "Typing into its input box…"}` };
+      case "failed": return { ...NOT_SENT, reason: typedFailWords(listed.failReason, "the dispatcher") };
+      case "cancelled": return { stage: "not-sent", words: "Not sent: cancelled", reason: "Not sent: cancelled before anything was typed." };
+      case "unconfirmed": {
+        const text = typedStatus(listed, "the dispatcher")?.text ?? "";
+        return text.startsWith("Not confirmed") ? { ...FLEET_PAGE_NOT_CONFIRMED, reason: text } : { ...FLEET_PAGE_NOT_CONFIRMED, reason: "Not confirmed: it was typed into the dispatcher's input box, but the deck could not confirm it was submitted. Check its pane." };
+      }
+      default: break;
+    }
+    if (listed.state === "not_delivered") return NOT_SENT;
+    if (listed.state === "uncertain") return FLEET_PAGE_NOT_CONFIRMED;
+    if (listed.state === "queued") return { stage: "waiting", words: "", reason: "Waiting in the dispatcher's inbox." };
+    /* A state this build does not know, from a newer deck: the press is listed, so it is neither dropped nor settled. It reads as on its way, in the deck's own words where it has some, and its button sends nothing twice. */
+    const text = typedStatus(listed, "the dispatcher")?.text;
+    return text ? { ...FLEET_PAGE_SENDING, reason: `Sending: ${text}` } : FLEET_PAGE_SENDING;
+  }
+  return undefined;
+}
+
+/** What a page press must carry for a listing to be recorded on it: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
+export interface FleetPageListable extends FleetPageAnswerable {
+  answer: FleetPagePressAnswer;
+  /** Whether a listing of the deck has shown the press. */
+  listed?: true;
+  settled?: FleetPagePressStage;
+}
+
+/**
+ * One listing recorded on a page's presses (`status` the dispatcher's, `view` its view now, as `viewId` NUL revision).
+ * A press the listing carries is marked `listed`, and keeps the stage shown as `settled` when it is a settled one; an
+ * unsettled stage is not kept, and takes away a settled one an earlier listing showed. A press the listing does not carry
+ * keeps both as they were. What the dispatcher does with the delivered ones is recorded next ({@link fleetPageAnswers}),
+ * which reads `settled` for a press the deck no longer lists. Answers `presses` itself when nothing changed.
+ */
+export function fleetPageListing<T extends FleetPageListable>(presses: ReadonlyMap<string, T>, deliveries: readonly FleetDelivery[], status: string, view: string): ReadonlyMap<string, T> {
+  let next: Map<string, T> | undefined;
+  for (const [key, press] of presses) {
+    const listed = deliveries.find((delivery) => delivery.requestId === press.requestId);
+    if (listed === undefined) continue;
+    const stage = fleetPageListedStage(press.answer, listed);
+    const settled = stage !== undefined && SETTLED_STAGES.has(stage.stage) ? { stage: stage.stage, words: stage.words, reason: stage.reason } : undefined;
+    if (press.listed === true && press.settled?.stage === settled?.stage && press.settled?.words === settled?.words && press.settled?.reason === settled?.reason) continue;
+    const kept: T = { ...press, listed: true };
+    if (settled !== undefined) kept.settled = settled;
+    else delete kept.settled;
+    next ??= new Map(presses);
+    next.set(key, kept);
+  }
+  return fleetPageAnswers(next ?? presses, deliveries, status, view);
+}

@@ -480,6 +480,123 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectStage(page, B, "B", "finished-no-update", /Finished without an update/i);
   });
 
+  /*
+   * PR #2918 review (Qodo finding 3): the deck's ledger keeps only the latest presses, so a press can be listed, settle
+   * and be dropped again while Fleet is not drawn. What its listings showed is kept for the button all the same, as it
+   * is with Fleet open.
+   */
+  const AWAY = ["on Table", "with the Dashboard closed"] as const;
+
+  /** Fleet drawn at `views`, left for Table or with the whole Dashboard closed, and drawn again. `listing` is the deck's next listing, whether or not Fleet is drawn. */
+  function leavable(views: FleetViews, how: (typeof AWAY)[number]) {
+    const runtime = runtimeFor(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+    let drawn: ReturnType<typeof render> | undefined = render(tree(views));
+    let shown = views;
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    let page = livePage(frame());
+    return {
+      runtime,
+      page: () => page,
+      listing: async (current: FleetViews) => {
+        shown = current;
+        await act(async () => {
+          if (drawn !== undefined) drawn.rerender(tree(current));
+          /* What `useDeckRuntime` does with every listing, whether or not the Dashboard is drawn. */
+          else (runtime as unknown as { fleetPresses: { reconcile: (views: Record<string, FleetViews>) => void } }).fleetPresses.reconcile({ [DECK]: current });
+        });
+      },
+      leave: () => {
+        page.stop();
+        if (how === "on Table") fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+        else { drawn!.unmount(); drawn = undefined; }
+        expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`), "Fleet is not drawn").toBeNull();
+      },
+      back: async () => {
+        vi.restoreAllMocks();
+        if (drawn === undefined) drawn = render(tree(shown));
+        fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+        page = livePage(frame());
+        await waitFor(() => expect(page.element(B), "back on Fleet, the pressed button has its mark").toHaveAttribute("data-fleet-stage"));
+      },
+    };
+  }
+
+  /// Scenario: press a page button of an idle dispatcher and leave Fleet, for Table or by closing the Dashboard; meanwhile one listing shows the press delivered and the next no longer carries it. Back on Fleet the button reads Delivered, also when a listing a minute later still lacks the press, and pressing it again sends again.
+  it.each(AWAY)("desktop/fleet-view/049: a press delivered and dropped from the deck's list while the user was away (%s) reads Delivered on return", async (how) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = new Date(SENT_AT).getTime();
+    vi.setSystemTime(start);
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const fleet = leavable(views, how);
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    await fleet.listing(listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; }));
+    const dropped = listed(views, (row) => { row.deliveries = []; });
+    await fleet.listing(dropped);
+    await fleet.back();
+    expectStage(fleet.page(), B, "B", "delivered", /Delivered/);
+    vi.setSystemTime(start + 61_000);
+    await fleet.listing(listed(dropped, () => undefined));
+    expectStage(fleet.page(), B, "B", "delivered", /Delivered/);
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page"), "a delivered press is not one the user has to check").toBeNull();
+    await act(async () => { fleet.page().click(B); });
+    expect(fleet.runtime.sendFleetControl, "a delivered press does not hold its button").toHaveBeenCalledTimes(2);
+    expect(dispatcher()).not.toHaveTextContent(/Nothing was sent/);
+  });
+
+  /// Scenario: press a page button of an idle dispatcher and switch to Table; meanwhile a listing shows the press delivered, the dispatcher works and goes idle again without a new page, and the deck's list drops the press when the work starts, when it ends, or after it. Back on Fleet the button reads "Finished without an update".
+  it.each(["when the work starts", "when the work ends", "after the work"] as const)("desktop/fleet-view/049: a press worked on while the user was on Table, dropped from the deck's list %s, reads Finished without an update on return", async (drop) => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const fleet = leavable(views, "on Table");
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    const now = (status: string, carried: boolean) => listed(views, (row) => { row.status = status; row.deliveries = carried ? [delivered(requestId, "Ship B", "t-b")] : []; });
+    await fleet.listing(now("idle", true));
+    await fleet.listing(now("working", drop !== "when the work starts"));
+    await fleet.listing(now("idle", drop === "after the work"));
+    await fleet.listing(now("idle", false));
+    await fleet.back();
+    expectStage(fleet.page(), B, "B", "finished-no-update", /Finished without an update/i);
+  });
+
+  /// Scenario: press a page button and leave Fleet, for Table or by closing the Dashboard; meanwhile one listing shows the press failed and the next no longer carries it. Back on Fleet the button reads Not sent with the deck's reason in its description, and pressing it again sends again.
+  it.each(AWAY)("desktop/fleet-view/049: a press that failed and was dropped from the deck's list while the user was away (%s) reads Not sent on return", async (how) => {
+    const views = pageViews(PAGE);
+    const fleet = leavable(views, how);
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    await fleet.listing(listed(views, (row) => { row.deliveries = [failed(requestId, "Ship B", "t-b")]; }));
+    await fleet.listing(listed(views, (row) => { row.deliveries = []; }));
+    await fleet.back();
+    expectStage(fleet.page(), B, "B", "not-sent", /Not sent: the text was left in its input box/, /Not sent/);
+    await act(async () => { fleet.page().click(B); });
+    expect(fleet.runtime.sendFleetControl, "a press that was not sent does not hold its button").toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: press a page button whose press the deck lists only as waiting, seen before the user switches to Table or only while on Table, and have the deck's list drop it while they are there. Back on Fleet the button reads Not confirmed, as it does with Fleet open, never Delivered; pressing it again sends nothing, and the page offers "I checked, clear this".
+  it.each(["before the user left", "while the user was away"] as const)("desktop/fleet-view/049: a press listed only as waiting %s, then dropped while they were on Table, reads Not confirmed on return", async (seen) => {
+    const views = pageViews(PAGE);
+    const fleet = leavable(views, "on Table");
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    const queued = listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; });
+    if (seen === "before the user left") await fleet.listing(queued);
+    fleet.leave();
+    if (seen === "while the user was away") await fleet.listing(queued);
+    await fleet.listing(listed(views, (row) => { row.deliveries = []; }));
+    await fleet.back();
+    expectStage(fleet.page(), B, "B", "not-confirmed", /no longer lists this press/, /Not confirmed/);
+    await act(async () => { fleet.page().click(B); });
+    expect(fleet.runtime.sendFleetControl, "nothing can say whether it reached the dispatcher, so nothing more is sent").toHaveBeenCalledTimes(1);
+    expect(within(screen.getByTestId("fleet-view-page-forgotten-page")).getByRole("button", { name: /I checked, clear this/i })).toBeInTheDocument();
+  });
+
   /// Scenario: a page puts hidden spans with the ids the deck might give its reason (deck-stage-reason-1 to 5, reading "Delivered fake") before its buttons; the user presses a button and the deck queues it. The button's accessible description is the deck's own reason, never the page's text.
   it("desktop/fleet-view/049: a page cannot put its own words in the pressed button's description", async () => {
     const SPOOF = [1, 2, 3, 4, 5].map((n) => `<span hidden id="deck-stage-reason-${n}">Delivered fake</span>`).join("");

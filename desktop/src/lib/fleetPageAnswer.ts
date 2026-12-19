@@ -1,8 +1,8 @@
 /*
  * PRD #2737 (PR #2918, round 3) — what a dispatcher does with a page press it took, read from its deck-checked status on
  * every listing: the first stretch it is busy or waits on the user after the delivery, and the moment that stretch ends,
- * when the press is answered for good. The press store records both on each listing (`fleetPresses.reconcile`), whether
- * or not Fleet is drawn, and the frame records them too while it is; the frame reads them to draw the button.
+ * when the press is answered for good. Both are recorded with the rest of what a listing shows (`fleetPageListing`), by
+ * the press store on each listing, whether or not Fleet is drawn, and by the frame while it is.
  */
 import type { FleetDelivery } from "../types";
 
@@ -31,7 +31,7 @@ const KNOWN_TYPED_STATES = new Set(["waiting", "typing", "delivered", "failed", 
 
 /**
  * Whether a listing shows a press delivered: its typed state says so, or, in a typed state this build does not know (a
- * newer deck's) or none, its `state` does. The Fleet view's `pageListedStageOf` reads Delivered by this same rule.
+ * newer deck's) or none, its `state` does. `fleetPageListedStage` reads Delivered by this same rule.
  */
 export function fleetListedDelivered(listed: FleetDelivery): boolean {
   if (listed.typedState === "delivered") return true;
