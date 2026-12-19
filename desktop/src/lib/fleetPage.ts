@@ -682,9 +682,9 @@ export function fleetPageTargetKey(target: string): string {
   return target.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
 }
 
-/** PRD #2737 (PR #2918 review) — an agent id the deck reads in a page target: its `valid_id` rule, at most 64 letters, digits, "-", "_", "." and ":". */
-export function fleetPageAgentIdValid(id: string): boolean {
-  return /^[A-Za-z0-9._:-]{1,64}$/.test(id);
+/** PRD #2737 (PR #2918 review) — a target key ({@link fleetPageTargetKey}) the deck checks: the whole key, its kind and `:` included, passes its `valid_id` rule, 1 to 64 letters, digits, "-", "_", "." and ":". */
+export function fleetPageTargetKeyValid(key: string): boolean {
+  return /^[A-Za-z0-9._:-]{1,64}$/.test(key);
 }
 
 /** How many pages' prompts {@link fleetPagePrompts} keeps, most recently read first out last. */

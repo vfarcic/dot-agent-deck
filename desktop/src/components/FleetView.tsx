@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageAgentIdValid, fleetPageTarget, fleetPageTargetKey, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
 import { newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus, typedWaitWords } from "../lib/typedDelivery";
@@ -1402,10 +1402,10 @@ export function fleetPageTargetOf(dispatcher: FleetDispatcher, target: string): 
   const key = fleetPageTargetKey(target);
   const fact = own(dispatcher.checkedRefs as Readonly<Record<string, Record<string, unknown> | undefined>>, key);
   const named = displayText(key, DISPLAY_LIMITS.name);
-  if (/\s/.test(parsed.value)) return `Nothing was opened: “${named}” has a space in it, and the deck reads no target with one.`;
+  /* The deck checks a target only when its whole key passes its id rule, so no other is opened: a space inside it, or a key over 64 characters, is refused here as there. */
+  if (!fleetPageTargetKeyValid(key)) return `Nothing was opened: “${named}” is not a target the deck reads (at most 64 letters, digits, “-”, “_”, “.” and “:”, with no space).`;
   if (parsed.kind === "agent") {
     if (parsed.value === "") return "Nothing was opened: the page names an agent with no id.";
-    if (!fleetPageAgentIdValid(parsed.value)) return `Nothing was opened: “${named}” does not name an agent id the deck reads (at most 64 letters, digits, “-”, “_”, “.” and “:”).`;
     const agentId = fact && typeof fact === "object" ? factField(fact, "agentId", "agent_id") : "";
     if (agentId === "" || str(fact?.status) === "not_found") return `Nothing was opened: the deck has not found the agent “${named}” names.`;
     /* The fact answers for this target only when its agent is the one the target names, matched as the deck matches it: by agent id, by name, by pane id, then by name in any case. */

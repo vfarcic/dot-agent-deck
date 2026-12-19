@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_MARKS, fleetPageAgentIdValid, fleetPageTarget, fleetPageTargetKey, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_MARKS, fleetPageTargetKeyValid, fleetPageTarget, fleetPageTargetKey, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -467,14 +467,15 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     } finally { page.remove(); }
   });
 
-  /// Scenario: the deck reads a page's target as the page's parse gives it, without ASCII whitespace at its ends, and an agent target's id by the deck's id rule.
-  it("desktop/fleet-view/053: a target's key and an agent id are read by the deck's rules", () => {
+  /// Scenario: the deck reads a page's target as the page's parse gives it, without ASCII whitespace at its ends, and checks it only when the whole key, its kind and `:` included, passes the deck's id rule.
+  it("desktop/fleet-view/053: a target's key is read and checked by the deck's rules", () => {
     expect(fleetPageTargetKey(" \t pr:41 \n")).toBe("pr:41");
     expect(fleetPageTargetKey("pr: 41")).toBe("pr: 41");
     expect(fleetPageTarget("  agent:fleet-child ")).toEqual({ kind: "agent", value: "fleet-child" });
     expect(fleetPageTarget("agent:Build Worker")).toEqual({ kind: "agent", value: "Build Worker" });
-    for (const id of ["fleet-child", "a.b_c:d-1", "a".repeat(64)]) expect(fleetPageAgentIdValid(id), id).toBe(true);
-    for (const id of ["", "Build Worker", "a".repeat(65), "agent/x", "é"]) expect(fleetPageAgentIdValid(id), id).toBe(false);
+    for (const key of ["agent:fleet-child", "pr:41", "agent:a.b_c:d-1", `agent:${"a".repeat(58)}`]) expect(fleetPageTargetKeyValid(key), key).toBe(true);
+    for (const key of ["", "agent:Build Worker", "pr: 41", `agent:${"a".repeat(59)}`, "agent:x/y", "agent:é", "agent:w1\u00a0"]) expect(fleetPageTargetKeyValid(key), key).toBe(false);
+    expect(`agent:${"a".repeat(58)}`).toHaveLength(64);
   });
 
   /// Scenario: the dispatcher's next page changes three thousand sections at once, one of them inside another changed section. Every changed section is marked, and the one inside a marked section is not marked again.

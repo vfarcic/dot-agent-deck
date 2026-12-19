@@ -825,8 +825,8 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     expect(page.element("button:nth-of-type(2)"), "the other text's button is not marked").not.toHaveAttribute("data-fleet-stage");
   });
 
-  /// Scenario: the deck names a page target's agent by its display name, as an AgentRef's fact does. A page link to `agent:<id>`, `agent:<pane id>` or `agent:<name>` in another case (a name with no space, the only kind a target can carry) still opens that agent's pane.
-  it.each([["agent:fleet-child", "Owned unit must not be listed"], ["agent:pane-fleet-child", "Owned unit must not be listed"], ["agent:BUILD-worker", "Build-Worker"]])("desktop/fleet-view/053: %s opens the agent the deck names by its display name", async (target, agent) => {
+  /// Scenario: the deck names a page target's agent by its display name, as an AgentRef's fact does. A page link to `agent:<id>`, `agent:<pane id>` or `agent:<name>` in another case (a name with no space, the only kind a target can carry) still opens that agent's pane, up to a whole target of 64 characters.
+  it.each([["agent:fleet-child", "Owned unit must not be listed"], ["agent:pane-fleet-child", "Owned unit must not be listed"], ["agent:BUILD-worker", "Build-Worker"], [`agent:${"w".repeat(58)}`, "W".repeat(58)]])("desktop/fleet-view/053: %s opens the agent the deck names by its display name", async (target, agent) => {
     const views = pageViews(`<button id="open" data-fleet-open="${target}">Open the unit</button>`);
     views.dispatchers[0].checkedRefs = { [target]: { ...CHECKED_AGENT, agent } };
     drawShell(views);
@@ -970,10 +970,10 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     expect(runtime.openWebPage).not.toHaveBeenCalled();
   });
 
-  /// Scenario: a page names `agent:Build Worker` (a space inside) or an agent id longer than the deck reads, each with a fact listed under that very key. Pressing either opens nothing and says "Nothing was opened".
-  it.each(["agent:Build Worker", `agent:${"a".repeat(65)}`])("desktop/fleet-view/053: %s opens nothing", async (target) => {
+  /// Scenario: a page names `agent:Build Worker` (a space inside), or an agent whose whole target, `agent:` included, is 65 characters, one more than the deck checks; each has a fact under that very key naming the agent. Pressing either opens nothing and says "Nothing was opened".
+  it.each([["agent:Build Worker", "Build Worker"], [`agent:${"w".repeat(59)}`, "W".repeat(59)]])("desktop/fleet-view/053: %s opens nothing", async (target, agent) => {
     const views = pageViews(`<button id="open" data-fleet-open="${target}">Open</button>`);
-    views.dispatchers[0].checkedRefs = { [target]: { ...CHECKED_AGENT, agent: "Build Worker" } };
+    views.dispatchers[0].checkedRefs = { [target]: { ...CHECKED_AGENT, agent } };
     const { runtime, host } = drawShell(views);
     const page = livePage(frame());
     await act(async () => { page.click("#open"); });
