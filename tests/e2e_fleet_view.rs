@@ -1846,7 +1846,7 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
         "one control delivery despite retry: {added:?}"
     );
     assert_eq!(added[0]["id"], id);
-    const UPDATE_REQUEST: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
+    const UPDATE_REQUEST: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
     assert_eq!(
         message_body(&added[0]),
         format!("{shown}\n{UPDATE_REQUEST}"),
@@ -1920,7 +1920,7 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
     assert_eq!(
         message_body(&added[0]),
         format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well."
+            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well."
         )
     );
     assert_eq!(added[0]["bind_agent"], dispatcher.agent);
@@ -2095,7 +2095,7 @@ fn fleet_view_message_002_a_reused_pane_refuses_the_old_dispatchers_message() {
     assert_eq!(
         message_body(&added[0]),
         format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well."
+            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well."
         )
     );
 }
@@ -2180,7 +2180,7 @@ fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
     assert_eq!(
         message_body(&added[0]),
         format!(
-            "{CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well."
+            "{CONTROL_TEXT}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well."
         )
     );
 }
@@ -2256,6 +2256,6 @@ fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(
         message_body(&added[0]),
-        "Do merge now\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well."
+        "Do merge now\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well."
     );
 }

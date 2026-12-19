@@ -84,7 +84,7 @@ pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 /// acknowledgement at once and progress in the same section, and, for a
 /// message, a reply as well. One literal on one line: the desktop's
 /// `typedDelivery.test.ts` reads it from this file.
-pub const UPDATED_VIEW_LINE: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
+pub const UPDATED_VIEW_LINE: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
 
 /// The body a press or a message delivers: `shown` and [`UPDATED_VIEW_LINE`].
 pub(crate) fn with_updated_view_line(shown: &str) -> String {

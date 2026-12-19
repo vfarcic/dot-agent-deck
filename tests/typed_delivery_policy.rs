@@ -165,7 +165,7 @@ fn typed_007_user_written_commands_keep_their_exact_text() {
         assert_eq!(
             typed_text(&message(shown), shown),
             format!(
-                "{shown}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well."
+                "{shown}\nAnswer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well."
             )
         );
     }

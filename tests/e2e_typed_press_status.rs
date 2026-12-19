@@ -18,7 +18,7 @@ use std::process::Output;
 use std::time::Duration;
 
 const PANE: &str = "live-segments";
-const UPDATE: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows its state. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
+const UPDATE: &str = "Answer in your fleet view: at once, update the section it concerns with dot-agent-deck fleet send --sections <path> (a view without a page: --file), and keep it current as you progress; for a press, write a short line such as Working on ... next to its button, never in it, and leave the button as it is: the deck shows the press's state on the button. Answer a message with dot-agent-deck fleet send --reply <text> as well.";
 const ENV: &[(&str, &str)] = &[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")];
 
 fn as_agent(f: &Fixture, args: &[&str]) -> Output {
