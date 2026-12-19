@@ -8058,6 +8058,122 @@ mod tests {
         }
     }
 
+    /// Scenario: two real daemons under **All Decks**, this machine's and a
+    /// remote row's, with this machine's daemon configured to start a stand-in
+    /// script as its `default_command`. What's new's Ask your agent on one
+    /// item starts that stand-in on this machine's daemon, in the home folder
+    /// it was given (the script logs its working directory there), and the
+    /// new pane's first inbox message is the crate's seed for that item. The
+    /// remote daemon gains nothing (PRD #2905).
+    ///
+    /// **What it fails against.** A start on the selected or remote deck, one
+    /// that ignored the configured default (it would start `claude`, not the
+    /// stand-in), a start in the daemon's own directory, or a seed built from
+    /// anything but the build's own entry.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn whats_new_ask_starts_the_local_default_agent_at_home_seeded_with_the_item() {
+        use std::os::unix::fs::PermissionsExt;
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("wn-ask-local");
+        let remote = RealDeck::start("wn-ask-remote");
+        let home = local.dir.join("home");
+        std::fs::create_dir_all(&home).expect("create the test home");
+        let home = std::fs::canonicalize(&home).expect("canonicalize the test home");
+        let log = local.dir.join("ask-agent.log");
+        let stand_in = local.dir.join("ask-agent.sh");
+        std::fs::write(
+            &stand_in,
+            format!("#!/bin/sh\npwd >> '{}'\nexec cat\n", log.display()),
+        )
+        .expect("write the stand-in agent");
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+        configure_default_command(&local.dir, stand_in.to_str().expect("a UTF-8 path"));
+        let (settings, remote_endpoint) = all_decks_with_one_remote_row("build-box.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(
+                &remote_endpoint,
+                remote.endpoint.as_local().expect("local socket").path(),
+            )
+            .await;
+        let entries = dot_agent_deck::whats_new::entries::parse(
+            r#"
+[[release]]
+version = "0.53.0"
+[[release.entry]]
+kind = "removed"
+text = "The old filter syntax is removed."
+page = "dashboard"
+instead = "the search box's filter chips"
+"#,
+        )
+        .expect("a valid entries file");
+        let entry = entries.releases[0].entries[0].clone();
+
+        let asked = crate::whats_new::ask_on_local(
+            &state,
+            &entries,
+            &crate::whats_new::WhatsNewEntryDto::from(&entry),
+            &home,
+        )
+        .await;
+        let logged = configured_log_lines(&log, 1, asked.is_ok()).await;
+        let on_local = local.registry.agent_records();
+        let on_remote = named_records(&remote);
+        let first_message = asked.as_ref().ok().and_then(|asked| {
+            let pane = on_local
+                .iter()
+                .find(|record| record.id == asked.agent_id)?
+                .pane_id_env
+                .clone()?;
+            local
+                .registry
+                .inbox()
+                .rendered(&pane)
+                .into_iter()
+                .map(|delivery| delivery.text)
+                .next()
+        });
+        let local_identity = local.endpoint.identity();
+        local.shutdown();
+        remote.shutdown();
+
+        let asked = asked.expect("this machine's daemon accepts the start");
+        assert_eq!(
+            asked.scope.identity(),
+            local_identity,
+            "Ask your agent starts on this machine's daemon"
+        );
+        let record = on_local
+            .iter()
+            .find(|record| record.id == asked.agent_id)
+            .unwrap_or_else(|| panic!("this machine's daemon lists agent {}", asked.agent_id));
+        assert_eq!(
+            record.cwd.as_deref(),
+            home.to_str(),
+            "the agent starts in the home folder"
+        );
+        assert_eq!(
+            logged.lines().collect::<Vec<_>>(),
+            [home.to_str().expect("a UTF-8 path")],
+            "the configured default command ran, in the home folder"
+        );
+        let seed = dot_agent_deck::whats_new::ask_seed(&entry);
+        let first_message = first_message.expect("the new pane has an inbox message");
+        assert!(
+            first_message.contains(&seed),
+            "the pane's first inbox message is the item's seed:\n{first_message}\nwant:\n{seed}"
+        );
+        assert!(
+            on_remote.is_empty(),
+            "the remote daemon gains nothing: {on_remote:?}"
+        );
+    }
+
     /// Scenario: two real daemons under **All Decks** — the local deck, which
     /// the selection resolves to, and a remote row routed to the second. A
     /// `schedule` authoring start aimed at the remote row's wire id lands on

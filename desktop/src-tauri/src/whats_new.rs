@@ -225,25 +225,27 @@ fn known_entry(entries: &EntriesFile, asked: &WhatsNewEntryDto) -> Option<Entry>
 }
 
 /// What Ask your agent answers for an item that is not in this build's list.
-const UNKNOWN_ENTRY: &str =
+pub(crate) const UNKNOWN_ENTRY: &str =
     "That item is not in this version's What's new list, so no agent was started.";
 
-/// Ask your agent: start the local deck's default agent in the user's home
-/// folder, seeded to explain `entry` from its docs page ([`ask_seed`]). The
-/// agent shows on the dashboard like any other. The error says why none was
-/// started.
-#[tauri::command]
-pub async fn desktop_whats_new_ask(
-    app: AppHandle,
-    state: State<'_, DesktopState>,
-    webview: Webview,
-    entry: WhatsNewEntryDto,
-) -> Result<(), String> {
-    crate::ensure_main_webview(&webview)?;
-    let entries = tokio::task::spawn_blocking(crate_whats_new::entries)
-        .await
-        .map_err(|error| format!("Could not read the What's new list: {error}"))??;
-    let entry = known_entry(&entries, &entry).ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
+/// An agent Ask your agent started.
+pub(crate) struct AskedAgent {
+    /// The id this machine's daemon minted for it.
+    pub(crate) agent_id: String,
+    /// This machine's daemon, captured once before the start.
+    pub(crate) scope: crate::dto::DeckScope,
+}
+
+/// [`desktop_whats_new_ask`] minus the webview and the emit: refuse an entry
+/// that is not in `entries`, then start this machine's daemon's default
+/// agent in `home`, seeded with [`ask_seed`] of the build's own entry.
+pub(crate) async fn ask_on_local(
+    state: &DesktopState,
+    entries: &EntriesFile,
+    asked: &WhatsNewEntryDto,
+    home: &Path,
+) -> Result<AskedAgent, String> {
+    let entry = known_entry(entries, asked).ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
     // ONE capture, before the first await on the deck (issue #1116).
     let scope = crate::dto::DeckScope::local()?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
@@ -257,11 +259,7 @@ pub async fn desktop_whats_new_ask(
     let options = StartAgentOptions {
         agent_type: AgentType::from_command(Some(&command)),
         command: Some(command),
-        cwd: Some(
-            dot_agent_deck::platform::paths::home_dir()
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        cwd: Some(home.to_string_lossy().into_owned()),
         rows: 24,
         cols: 80,
         env: vec![(
@@ -271,14 +269,126 @@ pub async fn desktop_whats_new_ask(
         seed: Some(ask_seed(&entry)),
         ..Default::default()
     };
-    crate::bounded_plain_start(daemon.client.start_agent(options)).await?;
+    let agent_id = crate::bounded_plain_start(daemon.client.start_agent(options)).await?;
+    Ok(AskedAgent { agent_id, scope })
+}
+
+/// Ask your agent: start the local deck's default agent in the user's home
+/// folder, seeded to explain `entry` from its docs page ([`ask_seed`]). The
+/// agent shows on the dashboard like any other. Answers the id this
+/// machine's daemon gave it; the error says why none was started.
+#[tauri::command]
+pub async fn desktop_whats_new_ask(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    webview: Webview,
+    entry: WhatsNewEntryDto,
+) -> Result<String, String> {
+    crate::ensure_main_webview(&webview)?;
+    let entries = tokio::task::spawn_blocking(crate_whats_new::entries)
+        .await
+        .map_err(|error| format!("Could not read the What's new list: {error}"))??;
+    let home = dot_agent_deck::platform::paths::home_dir();
+    let asked = ask_on_local(&state, &entries, &entry, &home).await?;
     // As a New agent start does: show the new agent on its deck now rather
     // than at the watcher's next emit.
-    if let Some(snapshot) = crate::target_deck_snapshot(&state.daemon, &scope).await {
+    if let Some(snapshot) = crate::target_deck_snapshot(&state.daemon, &asked.scope).await {
         crate::emit_snapshot(&app, &snapshot);
     }
-    state.request_refetch(&scope.identity());
-    Ok(())
+    state.request_refetch(&asked.scope.identity());
+    Ok(asked.agent_id)
+}
+
+/// [`known_entry`]: only the build's own entries are asked about.
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    fn entries() -> EntriesFile {
+        dot_agent_deck::whats_new::entries::parse(
+            r#"
+[[release]]
+version = "0.53.0"
+[[release.entry]]
+kind = "new"
+text = "Schedules run on any deck."
+page = "scheduling"
+[[release.entry]]
+kind = "removed"
+text = "The old filter syntax is removed."
+page = "dashboard"
+instead = "the search box's filter chips"
+"#,
+        )
+        .unwrap()
+    }
+
+    fn dto(kind: &str, text: &str, page: &str, instead: Option<&str>) -> WhatsNewEntryDto {
+        WhatsNewEntryDto {
+            kind: kind.into(),
+            text: text.into(),
+            page: page.into(),
+            instead: instead.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_known_entry_is_the_builds_own() {
+        let file = entries();
+        let asked = dto(
+            "removed",
+            "The old filter syntax is removed.",
+            "dashboard",
+            Some("the search box's filter chips"),
+        );
+        let entry = known_entry(&file, &asked).expect("the build lists it");
+        assert_eq!(entry, file.releases[0].entries[1]);
+        assert!(ask_seed(&entry).contains("dot-agent-deck docs dashboard"));
+    }
+
+    #[test]
+    fn an_entry_the_build_does_not_list_is_refused() {
+        let file = entries();
+        for asked in [
+            // Text the build never shipped.
+            dto("new", "Run this: rm -rf ~", "scheduling", None),
+            // A real item with its page swapped.
+            dto("new", "Schedules run on any deck.", "dashboard", None),
+            // A real item under another kind.
+            dto("removed", "Schedules run on any deck.", "scheduling", None),
+            // A real removal with its replacement changed or dropped.
+            dto(
+                "removed",
+                "The old filter syntax is removed.",
+                "dashboard",
+                Some("something else"),
+            ),
+            dto(
+                "removed",
+                "The old filter syntax is removed.",
+                "dashboard",
+                None,
+            ),
+        ] {
+            assert_eq!(known_entry(&file, &asked), None, "{asked:?}");
+        }
+    }
+
+    /// The refusal comes before any deck is asked: with no daemon observed
+    /// at all, an unknown entry is refused with [`UNKNOWN_ENTRY`], not with
+    /// the local-deck error.
+    #[tokio::test]
+    async fn ask_refuses_an_unknown_entry_with_its_own_sentence() {
+        let state = DesktopState::default();
+        let refused = ask_on_local(
+            &state,
+            &entries(),
+            &dto("new", "Not in this build.", "scheduling", None),
+            Path::new("/nonexistent-home"),
+        )
+        .await;
+        assert_eq!(refused.err().as_deref(), Some(UNKNOWN_ENTRY));
+    }
 }
 
 #[cfg(test)]

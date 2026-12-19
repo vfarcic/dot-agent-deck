@@ -5734,7 +5734,8 @@ export class TauriDeckBridge implements DeckBridge {
 
   async whatsNewAsk(entry: WhatsNewEntry): Promise<void> {
     const invoke = await this.getInvoke();
-    await invoke<null>("desktop_whats_new_ask", { entry });
+    /* Answers the started agent's id, which the dashboard shows by itself. */
+    await invoke<unknown>("desktop_whats_new_ask", { entry });
   }
 
 
