@@ -491,8 +491,9 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
 
   /**
    * Fleet drawn at `views`, left for Table or with the whole Dashboard closed, and drawn again; with Fleet open, `leave`
-   * and `back` do nothing. `listing` is the deck's next listing, whether or not Fleet is drawn. `back` waits for the mark
-   * on `marked`, so a button that must have none is read once the page has its marks.
+   * does nothing and `back` reads the page's new frame only if a listing with no view took the old one away. `listing` is
+   * the deck's next listing, whether or not Fleet is drawn. `back` waits for the mark on `marked`, so a button that must
+   * have none is read once the page has its marks.
    */
   function leavable(views: FleetViews, how: (typeof WHERE)[number]) {
     const runtime = runtimeFor(views);
@@ -500,7 +501,8 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     let drawn: ReturnType<typeof render> | undefined = render(tree(views));
     let shown = views;
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-    let page = livePage(frame());
+    let drawnFrame = frame();
+    let page = livePage(drawnFrame);
     return {
       runtime,
       page: () => page,
@@ -520,11 +522,13 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
         expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`), "Fleet is not drawn").toBeNull();
       },
       back: async (marked = B) => {
-        if (how !== "with Fleet open") {
+        if (!drawnFrame.isConnected) {
+          page.stop();
           vi.restoreAllMocks();
           if (drawn === undefined) drawn = render(tree(shown));
           fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-          page = livePage(frame());
+          drawnFrame = frame();
+          page = livePage(drawnFrame);
         }
         await waitFor(() => expect(page.element(marked), "back on Fleet, the pressed button has its mark").toHaveAttribute("data-fleet-stage"));
       },
@@ -714,7 +718,17 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectUnmarked(fleet.page(), "#a");
   });
 
-  /// Scenario: press a page button whose answer is slow; the dispatcher sends a new page first, and only then does the deck refuse the press, with the user on Fleet, on Table or with the Dashboard closed. The button reads Not sent on that new page, also after another listing of it, and the page after that clears the mark.
+  /**
+   * A button the deck refused, for the reason `why`: Not sent, with that reason in its own description, which names a line
+   * under the page only while the dock draws one that says it (PR #2918 review).
+   */
+  function expectRefused(page: ReturnType<typeof livePage>, selector: string, own: string, why: string) {
+    const drawn = (dispatcher().textContent ?? "").includes(why);
+    if (!drawn) expect(page.element(selector), "the description names a line under the page that is not drawn").not.toHaveAccessibleDescription(/line under the page/i);
+    expectStage(page, selector, own, "not-sent", escaped(why), /Not sent/);
+  }
+
+  /// Scenario: press a page button whose answer is slow; the dispatcher sends a new page first, and only then does the deck refuse the press, with the user on Fleet, on Table or with the Dashboard closed. The button reads Not sent on that new page with the deck's reason in its description, also after another listing of it, and the page after that clears the mark.
   it.each(WHERE)("desktop/fleet-view/049: a press refused after a new page arrived reads Not sent on that page until the next (%s)", async (how) => {
     const views = pageViews(PAGE);
     const fleet = leavable(views, how);
@@ -727,8 +741,227 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     await fleet.listing(listed(next, () => undefined));
     await fleet.back();
     expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
-    expectStage(fleet.page(), B, "B", "not-sent", /Not sent: the deck refused it/, /Not sent/);
+    expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
     await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), B);
+  });
+
+  /// Scenario: press two page buttons that the deck refuses for different reasons. Each reads Not sent with its own reason in its description, also while the one line under the page is about the other press.
+  it("desktop/fleet-view/049: two refused presses each carry their own reason, whichever the line under the page names", async () => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone")).mockRejectedValueOnce(new Error("the deck was too busy to take this within 5s"));
+    await act(async () => { page.click("#a"); });
+    expectRefused(page, "#a", "A", "the dispatcher's pane is gone");
+    await act(async () => { page.click(B); });
+    expectRefused(page, B, "B", "the deck was too busy to take this within 5s");
+    expectRefused(page, "#a", "A", "the dispatcher's pane is gone");
+  });
+
+  /// Scenario: press a page button that the deck refuses. The button's description, the dock's hover preview and the line under the page all give the deck's own sentence, without the "daemon returned error:" the client library puts in front of it.
+  it("desktop/fleet-view/049: a refusal reads as the deck's own sentence, without daemon returned error", async () => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("daemon returned error: the dispatcher's pane is gone; nothing was sent"));
+    await act(async () => { page.click(B); });
+    expect(await hover(page, B)).toHaveTextContent("Not sent: the dispatcher's pane is gone; nothing was sent");
+    expectStage(page, B, "B", "not-sent", /Not sent: the dispatcher's pane is gone; nothing was sent/, /Not sent/);
+    expect(dispatcher()).toHaveTextContent("Not sent: the dispatcher's pane is gone; nothing was sent");
+    expect(document.body).not.toHaveTextContent(/daemon returned error/);
+    expect(page.doc.body).not.toHaveTextContent(/daemon returned error/);
+  });
+
+  /*
+   * PR #2918 review: the deck refuses a press made in a view it has already replaced, and that refusal can reach the
+   * desktop before the listing with the new view does. The refusal says so by its code (`CODE_STALE_VIEW`, "stale_view",
+   * in `src/typed_delivery.rs`), an optional `code` on the error the bridge rejects with, never by its sentence's wording.
+   */
+  const STALE_WHY = "the view this control was pressed in (revision 7) is no longer shown";
+  const STALE_SENTENCE = `daemon returned error: ${STALE_WHY}: the dispatcher in pane ${PANE} composed another view or was restarted (it is at revision 8); nothing was sent`;
+
+  /// Scenario: the dispatcher has sent page 8 but the desktop still shows page 7 when the user presses a button; the deck refuses the press as made in a replaced view, page 7 is listed twice more, and then page 8 arrives, with the user on Fleet, on Table or with the Dashboard closed. Page 8 shows Not sent on the button with the deck's reason, also when listed again, and page 9 clears it.
+  it.each(WHERE)("desktop/fleet-view/049: a press refused because its page was already replaced reads Not sent on the page that replaced it (%s)", async (how) => {
+    const views = pageViews(PAGE);
+    const fleet = leavable(views, how);
+    const send = deferredSend(fleet.runtime);
+    await act(async () => { fleet.page().click(B); });
+    fleet.leave();
+    await send.refuse(Object.assign(new Error(STALE_SENTENCE), { code: "stale_view" }));
+    await fleet.listing(listed(views, () => undefined));
+    await fleet.listing(listed(views, () => undefined));
+    if (how === "with Fleet open") expect(fleet.page().element(B), "the page it was pressed on says it was not sent").toHaveAttribute("data-fleet-stage", "not-sent");
+    const next = nextPage(views, NEXT);
+    await fleet.listing(next);
+    await fleet.listing(listed(next, () => undefined));
+    await fleet.back();
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
+    expectRefused(fleet.page(), B, "B", STALE_WHY);
+    await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), B);
+  });
+
+  /// Scenario: the deck refuses a page press with the sentence it uses for a replaced view, but with another refusal's code or with none, as an older deck does. The button reads Not sent on the page shown, and the next page clears the mark: only the code says the page was replaced.
+  it.each([["another code", "control_invalid"], ["no code", undefined]] as const)("desktop/fleet-view/049: a refusal with %s loses its Not sent mark to the next page, whatever its sentence says", async (_name, code) => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(Object.assign(new Error(STALE_SENTENCE), code === undefined ? {} : { code }));
+    await act(async () => { page.click(B); });
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "not-sent");
+    await update(nextPage(views, NEXT));
+    expect(page.element("#news")).toHaveTextContent("Build 42 is ready");
+    expectUnmarked(page, B);
+  });
+
+  /// Scenario: press a page button; the press fails, listed so or refused, while the deck lists the dispatcher with no view this desktop can draw, with the user on Fleet, on Table or with the Dashboard closed. The next page that is shown carries Not sent with the reason, and the page after it clears the mark.
+  it.each(WHERE.flatMap((how) => (["listed as failed", "refused"] as const).map((end) => [end, how] as const)))("desktop/fleet-view/049: a press %s while there is no view to draw reads Not sent on the next page shown (%s)", async (end, how) => {
+    const views = pageViews(PAGE);
+    const fleet = leavable(views, how);
+    const send = end === "refused" ? deferredSend(fleet.runtime) : undefined;
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    const replaced = pagePress(requestId, "Ship B", { state: "not_delivered", typedState: "failed", failReason: "view_replaced", detail: "view_replaced", messageId: "t-b" });
+    if (end === "listed as failed") await fleet.listing(listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; }));
+    fleet.leave();
+    const deliveries = end === "listed as failed" ? [replaced] : [];
+    const undrawn = listed(views, (row) => { row.view = null; row.deliveries = deliveries; });
+    await fleet.listing(undrawn);
+    if (how === "with Fleet open") expect(dispatcher().querySelector("iframe.fleet-page-frame"), "there is no page to draw").toBeNull();
+    await send?.refuse(new Error("the dispatcher's pane is gone"));
+    await fleet.listing(listed(undrawn, () => undefined));
+    const next = listed(nextPage(views, NEXT), (row) => { row.deliveries = deliveries; });
+    await fleet.listing(next);
+    await fleet.back();
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
+    if (end === "refused") expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
+    else expectStage(fleet.page(), B, "B", "not-sent", /Not sent: the dispatcher sent a newer view first/, /Not sent/);
+    await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), B);
+  });
+
+  /// Scenario: press a page button of an idle dispatcher; the press is first listed delivered while the deck lists the dispatcher with no view this desktop can draw, with the user on Fleet, on Table or with the Dashboard closed. The next page that is shown carries Delivered, also when listed again, and the page after it clears the mark.
+  it.each(WHERE)("desktop/fleet-view/049: a press first listed delivered while there is no view to draw reads Delivered on the next page shown (%s)", async (how) => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const fleet = leavable(views, how);
+    await act(async () => { fleet.page().click(B); });
+    const requestId = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    const undrawn = listed(views, (row) => { row.view = null; row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await fleet.listing(undrawn);
+    await fleet.listing(listed(undrawn, () => undefined));
+    const next = listed(nextPage(views, NEXT), (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await fleet.listing(next);
+    await fleet.listing(listed(next, () => undefined));
+    await fleet.back();
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
+    expectStage(fleet.page(), B, "B", "delivered", /Delivered/);
+    await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), B);
+  });
+
+  /// Scenario: press two page buttons; both are first listed delivered, and the dispatcher works and stops, while there is no view to draw. The next page is the dispatcher's answer, so it never says the press it worked on finished without an update; the other press reads Delivered there until the page after.
+  it.each(WHERE)("desktop/fleet-view/049: a press worked on while there is no view to draw is answered by the next page shown (%s)", async (how) => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const fleet = leavable(views, how);
+    await act(async () => { fleet.page().click("#a"); });
+    const first = lastRequest(fleet.runtime).requestId;
+    await act(async () => { fleet.page().click(B); });
+    const second = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    const deliveries = [delivered(first, "Ship A", "t-a"), delivered(second, "Ship B", "t-b")];
+    const at = (status: string) => listed(views, (row) => { row.view = null; row.status = status; row.deliveries = deliveries; });
+    await fleet.listing(at("idle"));
+    await fleet.listing(at("working"));
+    await fleet.listing(at("idle"));
+    const next = listed(nextPage(views, NEXT), (row) => { row.status = "idle"; row.deliveries = deliveries; });
+    await fleet.listing(next);
+    await fleet.back("#a");
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
+    expectStage(fleet.page(), "#a", "A", "delivered", /Delivered/);
+    expectUnmarked(fleet.page(), B);
+    await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), "#a");
+  });
+
+  /*
+   * PR #2918 review: Check again is only a lookup, and a new page can arrive before the deck answers it. The press is then
+   * no longer one of the page shown, but it is still the user's only word on whether the text was sent.
+   */
+  /** Button B pressed with its answer lost, then Check again pressed, the user gone and a new page listed; `lookup` settles the deck's answer to that check. */
+  async function checkedAcrossAPage(views: FleetViews, how: (typeof WHERE)[number]) {
+    const fleet = leavable(views, how);
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)", true));
+    await act(async () => { fleet.page().click(B); });
+    expectStage(fleet.page(), B, "B", "not-confirmed", /Not confirmed/);
+    type Status = Awaited<ReturnType<typeof fleet.runtime.typedPressStatus>>;
+    let answer: ((value: Status) => void) | undefined;
+    let fail: ((error: Error) => void) | undefined;
+    fleet.runtime.typedPressStatus.mockImplementationOnce(() => new Promise<Status>((resolve, reject) => { answer = resolve; fail = reject; }));
+    const block = within(dock()).getByTestId("fleet-view-uncertain-page");
+    await act(async () => { fireEvent.click(within(block).getByRole("button", { name: /^Check again/ })); });
+    expect(fleet.runtime.typedPressStatus).toHaveBeenCalledTimes(1);
+    const requestId = lastRequest(fleet.runtime).requestId;
+    fleet.leave();
+    const next = nextPage(views, NEXT);
+    await fleet.listing(next);
+    return { fleet, next, requestId, lookup: async (status: Status | Error) => { await act(async () => { if (status instanceof Error) fail!(status); else answer!(status); }); } };
+  }
+  const CANNOT_SAY = [
+    ["the deck no longer knows the press", { outcome: "unknown" }],
+    ["the deck restarted", { outcome: "restarted" }],
+    ["the deck cannot be asked", { outcome: "unsupported" }],
+    ["the lookup failed", new Error("the deck did not answer within 15s")],
+  ] as const;
+
+  /// Scenario: press a page button and lose the deck's answer, press Check again, and have a new page arrive before the deck answers the check, with the user on Fleet, on Table or with the Dashboard closed; the deck then cannot say, or the check fails. The button still reads Not confirmed on the new page and sends nothing when pressed again, and "I checked, clear this" is offered, after which it sends again.
+  it.each(WHERE.flatMap((how) => CANNOT_SAY.map(([name, status]) => [name, how, status] as const)))("desktop/fleet-view/049: Check again answered after a new page arrived leaves the press Not confirmed when %s (%s)", async (_name, how, status) => {
+    const { fleet, next, lookup } = await checkedAcrossAPage(pageViews(PAGE), how);
+    await lookup(status);
+    await fleet.listing(listed(next, () => undefined));
+    await fleet.back();
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 42 is ready");
+    expectStage(fleet.page(), B, "B", "not-confirmed", /Not confirmed/);
+    await act(async () => { fleet.page().click(B); });
+    expect(fleet.runtime.sendFleetControl, "nobody said the first press was not sent, so nothing more is sent").toHaveBeenCalledTimes(1);
+    expect(dispatcher()).toHaveTextContent(/Nothing was sent/);
+    await act(async () => { fireEvent.click(within(screen.getByTestId("fleet-view-page-forgotten-page")).getByRole("button", { name: /I checked, clear this/i })); });
+    expectUnmarked(fleet.page(), B);
+    await act(async () => { fleet.page().click(B); });
+    expect(fleet.runtime.sendFleetControl, "once cleared, the button sends again").toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: press a page button and lose the deck's answer, press Check again, and have a new page arrive before the deck answers that it refused the press, with the user on Fleet, on Table or with the Dashboard closed. The button reads Not sent on the new page with the deck's reason, and the page after clears the mark.
+  it.each(WHERE)("desktop/fleet-view/049: Check again answered as refused after a new page arrived reads Not sent on that page until the next (%s)", async (how) => {
+    const { fleet, next, lookup } = await checkedAcrossAPage(pageViews(PAGE), how);
+    await lookup({ outcome: "refused", message: "the dispatcher's pane is gone" });
+    await fleet.listing(listed(next, () => undefined));
+    await fleet.back();
+    expectRefused(fleet.page(), B, "B", "the dispatcher's pane is gone");
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page"), "a refused press is not one the user has to check").toBeNull();
+    await fleet.listing(nextPage(next, PAGE + '<p id="news">Build 43 is ready</p>'));
+    expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
+    expectUnmarked(fleet.page(), B);
+  });
+
+  /// Scenario: press a page button of an idle dispatcher and lose the deck's answer, press Check again, and have a new page arrive before the deck answers that it took the press, with the user on Fleet, on Table or with the Dashboard closed. Once the deck lists the press delivered the button reads Delivered on the new page, and the page after clears the mark.
+  it.each(WHERE)("desktop/fleet-view/049: Check again answered as taken after a new page arrived follows the delivered press (%s)", async (how) => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const { fleet, next, requestId, lookup } = await checkedAcrossAPage(views, how);
+    await lookup({ outcome: "accepted" });
+    const taken = listed(next, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await fleet.listing(taken);
+    await fleet.back();
+    expectStage(fleet.page(), B, "B", "delivered", /Delivered/);
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page")).toBeNull();
+    await fleet.listing(nextPage(taken, PAGE + '<p id="news">Build 43 is ready</p>'));
     expect(fleet.page().element("#news")).toHaveTextContent("Build 43 is ready");
     expectUnmarked(fleet.page(), B);
   });
@@ -1724,7 +1957,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     };
   }
 
-  /// Scenario: press a page button and leave Fleet before the deck answers; the deck then refuses the press. Back on Fleet, the button reads Not sent, not a press still sending, and pressing it sends again.
+  /// Scenario: press a page button and leave Fleet before the deck answers; the deck then refuses the press. Back on Fleet, the button reads Not sent with the deck's reason in its description, not a press still sending, and pressing it sends again.
   it("desktop/fleet-view/049: an answer that arrives after the user left Fleet shows when they come back", async () => {
     const views = pageViews(ONE);
     const drawn = remountable(views);
@@ -1734,6 +1967,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     await finish.refuse(new Error("the dispatcher's pane is gone"));
     await drawn.back(views);
     await waitFor(() => expect(drawn.page().element("#go")).toHaveAttribute("data-fleet-stage", "not-sent"));
+    expect(drawn.page().element("#go"), "the button's own description says why").toHaveAccessibleDescription(/the dispatcher's pane is gone/);
     await act(async () => { drawn.page().click("#go"); });
     expect(drawn.runtime.sendFleetControl, "a press the deck refused does not hold its button").toHaveBeenCalledTimes(2);
   });

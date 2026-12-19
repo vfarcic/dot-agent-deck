@@ -46,7 +46,7 @@ export interface FleetPageAnswerable {
   view: string;
   /** When the user pressed, in milliseconds since the epoch: the latest of a dispatcher's delivered presses is the one it may be working on. */
   pressedAt?: number;
-  /** The view shown when a listing first showed the press delivered: a later view is the dispatcher's answer to it. */
+  /** The view shown when a listing first showed the press delivered, never an empty one: a later view is the dispatcher's answer to it. */
   deliveredView?: string;
   /** The settled stage a listing last showed, kept once the deck's ledger drops the press. */
   settled?: { stage: string };
@@ -63,9 +63,19 @@ function delivered(press: FleetPageAnswerable, deliveries: readonly FleetDeliver
   return press.settled?.stage === "delivered";
 }
 
-/** The view a delivered press is answered against: the one shown when it was first seen delivered, or `view` when that is now. */
+/**
+ * The view a delivered press is answered against: the one shown when it was first seen delivered, or, while none is
+ * recorded, `view`. A press first seen delivered while there was no view to draw (`""`) takes the next one shown, unless
+ * the dispatcher was seen working on it meanwhile: then it is answered against the view it was pressed in, since the next
+ * page may be what that work produced.
+ */
 export function fleetPageDeliveredView(press: FleetPageAnswerable, view: string): string {
-  return press.deliveredView ?? view;
+  return press.deliveredView ?? (press.worked === true ? press.view : view);
+}
+
+/** Whether the view shown is newer than the one a delivered press is answered against. No view at all (`""`) is not a newer one. */
+export function fleetPageDeliveredPast(press: FleetPageAnswerable, view: string): boolean {
+  return view !== "" && fleetPageDeliveredView(press, view) !== view;
 }
 
 /** Whether `press` was pressed after `other`: by `pressedAt` when both carry one, else `press` comes later in the map and counts as later. */
@@ -80,6 +90,7 @@ function pressedLater(press: FleetPageAnswerable, other: FleetPageAnswerable): b
  * waiting typed press once the view changes; a press handed to the inbox can be delivered in a later view. It is the view
  * at the first listing that shows the press delivered, not at the delivery itself: when the dispatcher's next page comes
  * before any listing does, that page is recorded, so it does not answer the press, and a later busy stretch can mark it.
+ * A listing with no view to draw (`view` empty) is never recorded and answers nothing.
  * Only the newest of the delivered presses not yet answered (the one pressed last, `pressedAt`) may become `worked`:
  * an earlier one never seen worked is answered when a later one is delivered, since the dispatcher's next turn is not
  * known to be about it. The newest is marked `worked` the first time the dispatcher is seen busy or waiting on the user,
@@ -99,14 +110,15 @@ export function fleetPageAnswers<T extends FleetPageAnswerable>(presses: Readonl
   for (const [key, press] of presses) {
     let kept: T | undefined = press;
     if (press.answered === true) {
-      if (fleetPageDeliveredView(press, view) !== view) kept = undefined;
+      if (fleetPageDeliveredPast(press, view)) kept = undefined;
+      else if (press.deliveredView === undefined && view !== "") kept = { ...press, deliveredView: view };
     } else if (delivered(press, deliveries)) {
-      const since = fleetPageDeliveredView(press, view);
-      const seen = press.deliveredView === undefined ? { ...press, deliveredView: since } : press;
-      const answered = since !== view ? undefined : { ...seen, answered: true as const };
+      const past = fleetPageDeliveredPast(press, view);
+      const seen = press.deliveredView === undefined && view !== "" ? { ...press, deliveredView: fleetPageDeliveredView(press, view) } : press;
+      const answered = past ? undefined : { ...seen, answered: true as const };
       if (press.worked !== true && press !== newest) kept = answered;
       else if (engaged && press.worked !== true) kept = { ...seen, worked: true };
-      else if (!engaged && (press.worked === true || since !== view)) kept = answered;
+      else if (!engaged && (press.worked === true || past)) kept = answered;
       else kept = seen;
     }
     if (kept === press) continue;

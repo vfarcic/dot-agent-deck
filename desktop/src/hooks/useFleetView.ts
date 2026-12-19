@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, fleetMessageCheckable, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetPageTargetOf, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
-import { isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
+import { fleetErrorWords, fleetRefusalCode, isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { followAlso, fleetMessageKey, type FleetMessageEntry } from "../lib/fleetMessages";
 import { createFleetPressStore, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
+import type { FleetPressAnswered } from "../lib/fleetPageListing";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
@@ -180,7 +181,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     void request(dispatcherPaneId, true, ...deckArg(deckId, dispatcherPaneId)).then(
       /* The deck asks no dispatcher twice while a request is unanswered; say so, rather than read as asked. */
       (answer) => noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED),
-      (error: unknown) => noticeAt(key, `The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}`),
+      (error: unknown) => noticeAt(key, `The dispatcher was not asked for a fresh view: ${fleetErrorWords(error)}`),
     );
     return undefined;
   }, [deckArg, noticeAt]);
@@ -249,8 +250,8 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /* Issue #2616 (audit round 2, N1) — the daemon process whose listing drew a dispatcher's row: the row's own, stamped by the bridge, else its deck's listing's. */
   const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
 
-  /* One send of `text` and `values`, as a new press with a new request id. */
-  const sendPress = useCallback(async (control: FleetControlIdentity, dispatcher: FleetDispatcher, text: string, values: FleetControlValues, requestId?: string): Promise<string | undefined> => {
+  /* One send of `text` and `values`, as a new press with a new request id. `heard` is told what the deck answered, with a refusal's code; the line returned is only words. */
+  const sendPress = useCallback(async (control: FleetControlIdentity, dispatcher: FleetDispatcher, text: string, values: FleetControlValues, requestId?: string, heard?: (answered: FleetPressAnswered) => void): Promise<string | undefined> => {
     const send = latest.current.runtime.sendFleetControl;
     if (!send) return NO_SENDING;
     /* PRD #2737 — a page names its press's request id itself, so it can follow that press on the button pressed. */
@@ -262,14 +263,19 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       /* An answer not read is not a refusal: the deck may have sent it, and it then shows as sent. */
       if (isFleetControlUnanswered(error)) {
         store.unanswered(entry, isTypedUnanswered(error));
+        heard?.({ answer: "uncertain" });
         void latest.current.runtime.listFleetViews?.();
         return FLEET_CONTROL_UNCERTAIN;
       }
       store.refused(entry);
-      return `Not sent: ${error instanceof Error ? error.message : String(error)}`;
+      const why = `Not sent: ${fleetErrorWords(error)}`;
+      const code = fleetRefusalCode(error);
+      heard?.({ answer: "refused", why, ...(code !== undefined ? { code } : {}) });
+      return why;
     }
     /* Sent: this press, and every earlier unconfirmed press of this control and text, are settled (round 15). */
     store.sent(entry);
+    heard?.({ answer: "sent" });
     /* The delivery shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
@@ -281,8 +287,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      deck cannot say (it no longer knows the press, restarted since, or cannot
      be asked), the press stays unconfirmed and is marked so: only the user's
      Press again, a new press, sends its text. When the deck could not be
-     asked at all, the press keeps everything it had (reviews D2, D4). */
-  const checkPress = useCallback(async (control: FleetControlIdentity, last: ReturnType<typeof store.ofControl>[number]): Promise<string | undefined> => {
+     asked at all, the press keeps everything it had (reviews D2, D4).
+     `heard` is told which: only an answer of refused is a refusal (PR #2918
+     review). */
+  const checkPress = useCallback(async (control: FleetControlIdentity, last: ReturnType<typeof store.ofControl>[number], heard?: (answered: FleetPressAnswered) => void): Promise<string | undefined> => {
     const lookup = latest.current.runtime.typedPressStatus;
     if (!lookup) return NO_CHECKING;
     const typed = last.typed === true;
@@ -292,19 +300,25 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       answer = await lookup(last.requestId, control.deckId, last.incarnation);
     } catch (error) {
       store.unanswered(entry, typed, last.forgotten);
-      return notChecked(error instanceof Error ? error.message : String(error));
+      heard?.({ answer: "uncertain" });
+      return notChecked(fleetErrorWords(error));
     }
     void latest.current.runtime.listFleetViews?.();
     switch (answer.outcome) {
       case "accepted":
         store.sent(entry);
+        heard?.({ answer: "sent" });
         return undefined;
-      case "refused":
+      case "refused": {
         store.refused(entry);
-        return `Not sent: ${answer.message ?? "the deck refused it"}`;
+        const why = `Not sent: ${answer.message ?? "the deck refused it"}`;
+        heard?.({ answer: "refused", why });
+        return why;
+      }
       default:
         /* A listing that still shows it settles it as it arrives. */
         store.unanswered(entry, typed, answer.outcome);
+        heard?.({ answer: "uncertain" });
         return fleetForgottenWords(answer.outcome, "press");
     }
   }, [store]);
@@ -316,7 +330,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      and leaves the line and its turn alone, so the in-flight press's own
      answer still lands. A send's start clears the previous line, and its
      answer is the line only while no later send of the control started. */
-  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false, requestId?: string, ownButton = false): Promise<string | undefined> => {
+  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false, requestId?: string, ownButton = false, heard?: (answered: FleetPressAnswered) => void): Promise<string | undefined> => {
     const control = controlOf(deckId, dispatcher, sourceComponentId);
     if (!control) return "This dispatcher has no view to act on.";
     /* Issue #2616 — a decision the deck took holds until the dispatcher's next view: nothing contradicts it, or repeats it, before then. */
@@ -326,7 +340,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     if (!again && ownButton && pageControl(dispatcher, sourceComponentId)) {
       if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
       const turn = store.lineStarted(control, text);
-      const why = await sendPress(control, dispatcher, text, values, requestId);
+      const why = await sendPress(control, dispatcher, text, values, requestId, heard);
       store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
       return why;
     }
@@ -340,7 +354,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (!last) return nothingToSendAgain(text);
       /* Issue #2620 (review D1) — Check again asks the deck about the press and sends nothing. */
       const turn = store.lineStarted(control, last.text);
-      const why = await checkPress(control, last);
+      const why = await checkPress(control, last, heard);
       /* What the deck could not account for is said by the press's own warning, not again by the line. */
       const after = store.ofControl(control).find((entry) => entry.requestId === last.requestId);
       const saidByWarning = after?.state === "uncertain" && after.forgotten !== undefined && why === fleetForgottenWords(after.forgotten, "press");
@@ -352,7 +366,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     else if (last) return fleetPressUncertain(last.text);
     if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
     const turn = store.lineStarted(control, text);
-    const why = await sendPress(control, dispatcher, text, values, requestId);
+    const why = await sendPress(control, dispatcher, text, values, requestId, heard);
     store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
     return why;
   }, [checkPress, controlOf, decisionOf, pageControl, sendPress, store]);
@@ -399,7 +413,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       const incarnation = incarnationOf(deckId, dispatcher);
       await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, ...(incarnation !== undefined ? { incarnation } : {}), text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
-      const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${error instanceof Error ? error.message : String(error)}`;
+      const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${fleetErrorWords(error)}`;
       /* An unanswered send's warning is drawn from its own followed request (review round 3, R3-B2), not from the field's one line; a typed one is settled by Check again (issue #2620). */
       updateMessage(key, (entry) => (isFleetControlUnanswered(error)
         ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true, ...(isTypedUnanswered(error) ? { typed: true } : {}) }) }
@@ -454,7 +468,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       answer = await lookup(last.requestId, deckId, incarnationOf(deckId, dispatcher));
     } catch (error) {
       /* Review D2: the deck could not be asked, which says nothing about the message: it keeps its warning, its typed mark and anything Check again learned before. */
-      const line = notChecked(error instanceof Error ? error.message : String(error));
+      const line = notChecked(fleetErrorWords(error));
       updateMessage(key, (now) => ({ ...now, sending: false, line }));
       return line;
     }
@@ -516,7 +530,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     try {
       await cancel(delivery.messageId, deckId);
     } catch (error) {
-      return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
+      return `Not cancelled: ${fleetErrorWords(error)}`;
     }
     void latest.current.runtime.listFleetViews?.();
     return undefined;
@@ -587,19 +601,19 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     try {
       return await open(address);
     } catch (error) {
-      return `Not opened: ${error instanceof Error ? error.message : String(error)}`;
+      return `Not opened: ${fleetErrorWords(error)}`;
     }
   }, []);
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
-    press: (dispatcher, sourceComponentId, text, values, requestId, ownButton) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true),
+    press: (dispatcher, sourceComponentId, text, values, requestId, ownButton, heard) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true, heard),
     pressPhaseFor: (_dispatcher, requestId) => store.all().find((entry) => entry.deckId === deckId && entry.requestId === requestId)?.state,
     openTarget: (dispatcher, target) => openTargetOf(deckId, dispatcher, target),
     pageButtonsFor: (dispatcher, componentId) => store.pageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
     keepPageButtons: (dispatcher, componentId, buttons) => store.keepPageButtons(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId]), buttons),
     pageViewFor: (dispatcher, componentId) => store.pageView(JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher) ?? "", componentId])),
-    sendAgain: (dispatcher, sourceComponentId, requestId) => press(deckId, dispatcher, sourceComponentId, "", {}, true, requestId),
+    sendAgain: (dispatcher, sourceComponentId, requestId, heard) => press(deckId, dispatcher, sourceComponentId, "", {}, true, requestId, false, heard),
     /* Issue #2620 (review D1) — the text and values the press the deck could not account for sent, as a new press. */
     pressAgain: (dispatcher, sourceComponentId, requestId) => {
       const control = controlOf(deckId, dispatcher, sourceComponentId);

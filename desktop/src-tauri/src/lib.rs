@@ -1836,7 +1836,8 @@ async fn fleet_view_control(
 
 /// Issue #2620: a Fleet press or message sent with the typed verb, as the
 /// inbox verb's answer: accepted is the delivery's id (the inbox message's
-/// on the inbox route), a refusal the daemon's sentence. A daemon that does
+/// on the inbox route), a refusal the daemon's sentence, with the daemon's
+/// code for it in front ([`refusal_with_code`]). A daemon that does
 /// not advertise `typed-presses` (the client library answers `Unsupported`
 /// and sends nothing) gets `inbox`, the verb the press replaces. A typed
 /// press whose answer was lost is unanswered, as an inbox one is, and marked
@@ -1867,9 +1868,13 @@ where
             ))
         }
         Ok(GatedQuery::Answered(result)) => {
-            Err(ClientError::Server(result.message.unwrap_or_else(|| {
-                "the deck refused the press; nothing was sent".to_string()
-            })))
+            let sentence = result
+                .message
+                .unwrap_or_else(|| "the deck refused the press; nothing was sent".to_string());
+            Err(ClientError::Server(refusal_with_code(
+                result.code.as_deref(),
+                sentence,
+            )))
         }
         Ok(GatedQuery::Unsupported) => inbox().await,
         Err(ClientError::Unanswered(detail)) => Err(ClientError::Unanswered(format!(
@@ -1877,6 +1882,39 @@ where
         ))),
         Err(error) => Err(error),
     }
+}
+
+/// PRD #2737 (PR #2918 review): a refused press's sentence with the daemon's
+/// code in front, `fleet_control_refused: (<code>) <sentence>`, so the
+/// webview decides by the code and never by the sentence. The sentence alone
+/// when the daemon gave no code, or one that is not the short lower-case word
+/// the `CODE_*` constants of `typed_delivery` are.
+fn refusal_with_code(code: Option<&str>, sentence: String) -> String {
+    match code {
+        Some(code) if is_refusal_code(code) => {
+            format!("{FLEET_CONTROL_REFUSED}: ({code}) {sentence}")
+        }
+        _ => sentence,
+    }
+}
+
+/// Whether `code` is one the webview reads: lower-case letters, digits and
+/// `_`, at most 64 of them.
+fn is_refusal_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The code [`refusal_with_code`] put in front of a refusal, and the sentence
+/// after it; `None` when it put none.
+fn split_refusal_code(message: &str) -> Option<(&str, &str)> {
+    let (code, sentence) = message
+        .strip_prefix(FLEET_CONTROL_REFUSED)?
+        .strip_prefix(": (")?
+        .split_once(") ")?;
+    is_refusal_code(code).then_some((code, sentence))
 }
 
 /// Issue #2620: what an unanswered typed press's detail starts with, after
@@ -2114,9 +2152,25 @@ async fn fleet_control_answer(
                 ))
             ))
         }
+        Err(ClientError::Server(message)) => match split_refusal_code(&message) {
+            // The code stays at the front, where the webview reads it.
+            Some((code, sentence)) => Err(format!(
+                "{FLEET_CONTROL_REFUSED}: ({code}) {}",
+                crate::dto::safe_message(ClientError::Server(sentence.to_string()).to_string())
+            )),
+            None => Err(crate::dto::safe_message(
+                ClientError::Server(message).to_string(),
+            )),
+        },
         Err(error) => Err(crate::dto::safe_message(error.to_string())),
     }
 }
+
+/// PRD #2737 (PR #2918 review): what a control press's or message's error
+/// starts with when the deck refused it and said why by code. The webview
+/// reads it (`FLEET_CONTROL_REFUSED` in `desktop/src/lib/bridge.ts`, whose
+/// test reads this line).
+const FLEET_CONTROL_REFUSED: &str = "fleet_control_refused";
 
 /// PRD #2557: what a control press's error starts with when the deck did
 /// not answer it in time, so the press may still be sent. The webview reads
@@ -9226,6 +9280,55 @@ command = "configured-planner"
             "{lost}"
         );
         assert!(lost.contains("connection reset"), "{lost}");
+    }
+
+    /// PRD #2737 (PR #2918 review): a refused typed press or message reaches
+    /// the webview as `fleet_control_refused: (<code>) <sentence>`. A refusal
+    /// with no code, with one the webview would not read, or from the inbox
+    /// verb is the sentence alone.
+    #[tokio::test]
+    async fn fleet_refusal_code_is_in_front_only_when_the_daemon_sent_a_readable_one() {
+        use dot_agent_deck::fleet_view_store::FleetControlResult;
+        use dot_agent_deck::typed_delivery::{CODE_STALE_VIEW, OUTCOME_REFUSED, TypedPressResult};
+        type Inbox = Result<GatedQuery<FleetControlResult>, ClientError>;
+        const WHY: &str = "the view is no longer shown; nothing was sent";
+        let refused = |code: Option<&str>| {
+            let code = code.map(str::to_string);
+            typed_or_inbox(
+                async move {
+                    Ok(GatedQuery::Answered(TypedPressResult {
+                        outcome: OUTCOME_REFUSED.into(),
+                        message: Some(WHY.into()),
+                        code,
+                        ..TypedPressResult::default()
+                    }))
+                },
+                || async { panic!("a refused press never goes the inbox way") as Inbox },
+            )
+        };
+        let coded = format!("fleet_control_refused: (stale_view) daemon returned error: {WHY}");
+        let plain = format!("daemon returned error: {WHY}");
+        let control = fleet_control_answer(refused(Some(CODE_STALE_VIEW))).await;
+        assert_eq!(control.unwrap_err(), coded);
+        let message = fleet_message_answer(refused(Some(CODE_STALE_VIEW))).await;
+        assert_eq!(message.unwrap_err(), coded);
+        let long = "a".repeat(65);
+        for code in [
+            None,
+            Some(""),
+            Some("Stale View"),
+            Some("x) y"),
+            Some(long.as_str()),
+        ] {
+            let answer = fleet_control_answer(refused(code)).await;
+            assert_eq!(answer.unwrap_err(), plain, "code {code:?}");
+        }
+        let inbox = fleet_control_answer(typed_or_inbox(
+            async { Ok(GatedQuery::Unsupported) },
+            || async { Err(ClientError::Server(WHY.into())) as Inbox },
+        ))
+        .await;
+        assert_eq!(inbox.unwrap_err(), plain);
     }
 
     /// Issue #2620: Cancel answers nothing when the deck cancelled the

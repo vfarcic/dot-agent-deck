@@ -1576,6 +1576,48 @@ function fleetUnanswered(error: unknown): FleetControlUnanswered {
 }
 
 /**
+ * PRD #2737 (PR #2918 review) — what a control press's or message's error starts with when the deck refused it and gave
+ * the refusal's code (`FLEET_CONTROL_REFUSED` in `desktop/src-tauri/src/lib.rs`): `fleet_control_refused: (<code>)
+ * <sentence>`. A refusal whose daemon sends no code (one from before typed presses) is the sentence alone.
+ */
+export const FLEET_CONTROL_REFUSED = "fleet_control_refused";
+
+/** The refusal code of a press made in a view the dispatcher has replaced (`CODE_STALE_VIEW` in `src/typed_delivery.rs`). */
+export const FLEET_REFUSED_STALE_VIEW = "stale_view";
+
+/** A press or message the deck refused, with the deck's code for why: nothing was sent. `message` is the deck's sentence alone. */
+export class FleetControlRefused extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = "FleetControlRefused";
+    if (code !== undefined) this.code = code;
+  }
+}
+
+/** The error a press or message rejects with: unanswered and refused in their own types, the backend's markers out of their words; any other as it is. */
+function fleetSendError(error: unknown): unknown {
+  /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+  if (isFleetControlUnanswered(error)) return fleetUnanswered(error);
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  if (!text.startsWith(`${FLEET_CONTROL_REFUSED}:`)) return error;
+  const rest = text.slice(FLEET_CONTROL_REFUSED.length + 1).trim();
+  const coded = /^\(([a-z0-9_]+)\)\s*/.exec(rest);
+  return coded ? new FleetControlRefused(rest.slice(coded[0].length), coded[1]) : new FleetControlRefused(rest);
+}
+
+/** What an error of a Fleet request says to the user: its own words, without the client library's "daemon returned error:" in front. */
+export function fleetErrorWords(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/^daemon returned error:\s*/, "");
+}
+
+/** The deck's code for why it refused a press, from the error the press rejected with; `undefined` when it gave none. */
+export function fleetRefusalCode(error: unknown): string | undefined {
+  const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : undefined;
+}
+
+/**
  * Issue #2620 — a press as the fixture's deck takes it: typed into the
  * dispatcher's input box, waiting while it is busy and delivered at once
  * while it is idle.
@@ -2560,7 +2602,7 @@ class FixtureDeckBridge implements DeckBridge {
     const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
     if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
     /* As the deck does: a press names the view it was made in. */
-    if (row.view?.viewId !== request.viewId) throw new Error("the view this control was pressed in is no longer shown; nothing was sent");
+    if (row.view?.viewId !== request.viewId) throw new FleetControlRefused("the view this control was pressed in is no longer shown; nothing was sent", FLEET_REFUSED_STALE_VIEW);
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
     this.fleetCalls.controls.push({ ...request });
@@ -5351,9 +5393,7 @@ export class TauriDeckBridge implements DeckBridge {
       const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
       return { messageId };
     } catch (error) {
-      /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
-      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
-      throw error;
+      throw fleetSendError(error);
     }
   }
 
@@ -5366,9 +5406,7 @@ export class TauriDeckBridge implements DeckBridge {
       const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, ...(request.incarnation !== undefined ? { incarnation: request.incarnation } : {}), text: request.text, requestId: request.requestId });
       return { messageId };
     } catch (error) {
-      /* As a control's: an answer not read is not a refusal. */
-      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
-      throw error;
+      throw fleetSendError(error);
     }
   }
 

@@ -6,6 +6,7 @@
  */
 import type { FleetDelivery } from "../types";
 import { fleetListedDelivered, fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
+import { DISPLAY_LIMITS, displayText } from "./displayText";
 import { typedFailWords, typedStatus, typedWaitWords } from "./typedDelivery";
 
 /**
@@ -63,13 +64,27 @@ function waitingStage(reason: string | undefined): FleetPagePressStage {
 /** What the deck has answered a page press so far. */
 export type FleetPagePressAnswer = "sending" | "sent" | "uncertain" | "refused";
 
+/** What the deck answered one press, in the desktop's terms: taken, its answer lost (so it may have been sent), or refused, with why and the deck's code for it when it gave one. */
+export interface FleetPressAnswered {
+  answer: "sent" | "uncertain" | "refused";
+  why?: string;
+  code?: string;
+}
+
+/** Why a press was refused, as its button says it: the reason given for it, cleaned as the deck's other text is. */
+function refusedReason(why: string | undefined): string {
+  const shown = displayText(why ?? "", DISPLAY_LIMITS.title).trim();
+  if (shown === "") return "Not sent: the deck refused it.";
+  return /^(?:Not sent|Nothing was sent)\b/.test(shown) ? shown : `Not sent: ${shown}`;
+}
+
 /**
  * The stage a listing shows a press in (`listed`, its delivery there): its typed state as the deck lists it (waiting and
- * why, typing, delivered, not sent and why, not confirmed), or Not sent when the deck refused it, listed or not.
+ * why, typing, delivered, not sent and why, not confirmed), or Not sent when it was refused (`refusedWhy`), listed or not.
  * `undefined` when the deck did not refuse it and the listing does not carry it: the listing says nothing of it.
  */
-export function fleetPageListedStage(answer: FleetPagePressAnswer, listed: FleetDelivery | undefined): FleetPagePressStage | undefined {
-  if (answer === "refused") return { ...NOT_SENT, reason: "Not sent: the deck refused it. The line under the page says why." };
+export function fleetPageListedStage(press: Pick<FleetPageListable, "answer" | "refusedWhy">, listed: FleetDelivery | undefined): FleetPagePressStage | undefined {
+  if (press.answer === "refused") return { ...NOT_SENT, reason: refusedReason(press.refusedWhy) };
   if (listed !== undefined) {
     /* One rule with `fleetPageAnswers`: a typed state this build does not know reads by its `state`. */
     if (fleetListedDelivered(listed)) return DELIVERED;
@@ -97,11 +112,25 @@ export function fleetPageListedStage(answer: FleetPagePressAnswer, listed: Fleet
 /** What a page press must carry for a listing to be recorded on it: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageListable extends FleetPageAnswerable {
   answer: FleetPagePressAnswer;
+  /** Why it was refused (`answer` `refused`), as given: cleaned where it is shown. */
+  refusedWhy?: string;
+  /** The deck refused it because the dispatcher had already replaced the view it was pressed in, by the refusal's code. */
+  viewReplaced?: true;
   /** Whether a listing of the deck has shown the press. */
   listed?: true;
   settled?: FleetPagePressStage;
   /** The view shown when the press was first seen not sent: a later view clears its mark. */
   notSentView?: string;
+}
+
+/**
+ * The view a press not sent is first seen so in: the one already recorded, else the view shown (`view`). `undefined`
+ * while no page can show it: there is no view to draw, or the deck refused the press because the view it was made in was
+ * already replaced and that view is still the one shown, so the replacing one, which has to say so, is yet to come.
+ */
+export function fleetPageNotSentView(press: Pick<FleetPageListable, "notSentView" | "viewReplaced" | "view">, view: string): string | undefined {
+  if (press.notSentView !== undefined) return press.notSentView;
+  return view === "" || (press.viewReplaced === true && view === press.view) ? undefined : view;
 }
 
 /** Whether a press that was not sent is past: the view shown (`view`) is another than the one shown when that was first seen. No view at all clears nothing. */
@@ -116,9 +145,10 @@ export function fleetPageNotSentPast(press: Pick<FleetPageListable, "notSentView
  * keeps both as they were.
  *
  * A press that was not sent (listed so, last listed so before the deck dropped it, or refused by the deck, which never
- * lists it) records the view shown when that is first seen (`notSentView`), and is dropped once another view is shown.
- * The view it was pressed in does not count: the deck fails a waiting typed press because a new view arrived, and that
- * view is the one that says so. A refusal's view is recorded as it arrives (`FleetPage`), and here only if it was not.
+ * lists it) records the view shown when that is first seen ({@link fleetPageNotSentView}), and is dropped once another
+ * view is shown. The view it was pressed in does not count: the deck fails a waiting typed press because a new view
+ * arrived, and that view is the one that says so. A refusal's view is recorded as it arrives (`FleetPage`), and here when
+ * no page could show it then.
  *
  * What the dispatcher does with the delivered ones is recorded last ({@link fleetPageAnswers}), which reads `settled` for
  * a press the deck no longer lists. Answers `presses` itself when nothing changed.
@@ -127,7 +157,7 @@ export function fleetPageListing<T extends FleetPageListable>(presses: ReadonlyM
   let next: Map<string, T> | undefined;
   for (const [key, press] of presses) {
     const listed = deliveries.find((delivery) => delivery.requestId === press.requestId);
-    const stage = fleetPageListedStage(press.answer, listed);
+    const stage = fleetPageListedStage(press, listed);
     let kept = press;
     if (listed !== undefined) {
       const settled = stage !== undefined && SETTLED_STAGES.has(stage.stage) ? { stage: stage.stage, words: stage.words, reason: stage.reason } : undefined;
@@ -139,7 +169,8 @@ export function fleetPageListing<T extends FleetPageListable>(presses: ReadonlyM
     }
     const notSent = (stage ?? kept.settled)?.stage === "not-sent";
     const past = notSent && fleetPageNotSentPast(kept, view);
-    if (notSent && kept.notSentView === undefined) kept = { ...kept, notSentView: view };
+    const firstSeen = notSent ? fleetPageNotSentView(kept, view) : undefined;
+    if (firstSeen !== kept.notSentView && firstSeen !== undefined) kept = { ...kept, notSentView: firstSeen };
     else if (!notSent && kept.notSentView !== undefined) {
       kept = { ...kept };
       delete kept.notSentView;
