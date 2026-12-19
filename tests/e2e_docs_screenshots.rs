@@ -4248,6 +4248,24 @@ enum OnDemandStep {
     Closed,
 }
 
+/// Fill the New Agent form in, without submitting it, for the launch
+/// directory's only orchestration, under the name `title`.
+fn open_on_demand_form(deck: &TuiDeck, orchestration: &str, title: &str) {
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e"); // Ctrl+N -> directory picker
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" "); // confirm the launch directory -> the form
+    deck.wait_for_string("No mode");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Mode -> the orchestration
+    deck.wait_for_string(&format!("Orch: {orchestration}"));
+    deck.send_keys(b"\r"); // -> Name
+    // The suggested name carries the sandbox directory's random name.
+    deck.send_keys(&[0x7f; 80]);
+    deck.send_keys(title.as_bytes());
+}
+
 /// Stage an on-demand scene: fill the New Agent form in for the orchestration
 /// and, past [`OnDemandStep::FormFilled`], open it, then, as far as `step` asks, have the orchestrator delegate two
 /// tasks to `reviewer`, mark reviewer-2 working, select reviewer-1's card and
@@ -4257,19 +4275,7 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
         builder.impersonating_pane_signals()
     });
     write_on_demand_stand_ins(&deck);
-    deck.wait_for_string("No active agents");
-    deck.send_keys(b"\x0e"); // Ctrl+N -> directory picker
-    deck.wait_for_string("Select Directory");
-    deck.send_keys(b" "); // confirm the launch directory -> the form
-    deck.wait_for_string("No mode");
-    // Issue #2895: the work dir is a git repository, so the form opens on
-    // dispatcher; Right ×2 passes No mode to the orchestration.
-    deck.send_keys(b"\x1b[C\x1b[C"); // Mode -> the orchestration
-    deck.wait_for_string(&format!("Orch: {ON_DEMAND_ORCHESTRATION}"));
-    deck.send_keys(b"\r"); // -> Name
-    // The suggested name carries the sandbox directory's random name.
-    deck.send_keys(&[0x7f; 80]);
-    deck.send_keys(ON_DEMAND_TAB.as_bytes());
+    open_on_demand_form(&deck, ON_DEMAND_ORCHESTRATION, ON_DEMAND_TAB);
     if step == OnDemandStep::FormFilled {
         return deck;
     }
@@ -4416,4 +4422,311 @@ fn docs_screenshot_on_demand_closed() {
             && on_demand_card(grid, "orchestrator")
             && on_demand_card(grid, "reviewer-2")
     });
+}
+
+/// The landing page's hero (issue #2924): the terminal it is taken at. Fewer
+/// columns and more rows than [`COLS`] x [`ROWS`], so the image comes out
+/// near the desktop hero's height at the width the landing page gives it.
+const HERO_COLS: u16 = 155;
+const HERO_ROWS: u16 = 59;
+/// The `docs-hero` fixture's on_demand orchestration and the title it is
+/// opened under, the desktop hero's `Checkout retry` group.
+const HERO_ORCHESTRATION: &str = "team";
+const HERO_TITLE: &str = "Checkout retry";
+
+/// One card of the hero. Names, agent types, statuses, prompts and active
+/// tools are those of the `Checkout retry` orchestration in `docsHeroFleet`
+/// (`desktop/src/data/fixture.ts`), so the two images depict one team. Change
+/// the two together.
+struct HeroRole {
+    name: &'static str,
+    agent_type: &'static str,
+    prompt: &'static str,
+    /// The tools the agent has finished with, oldest first.
+    done: &'static [(&'static str, &'static str)],
+    /// The event that sets the card's status, and the tool it names if any.
+    status_event: &'static str,
+    tool: Option<(&'static str, &'static str)>,
+    status: &'static str,
+    quiet_for_secs: i64,
+}
+
+const HERO_ROLES: &[HeroRole] = &[
+    HeroRole {
+        name: "orchestrator",
+        agent_type: "claude_code",
+        prompt: "Ship the checkout retry: plan it, build it, review it.",
+        done: &[
+            ("Read", "src/checkout/flow.ts"),
+            ("Read", "src/api/payments.ts"),
+        ],
+        status_event: "tool_start",
+        tool: Some(("Bash", "dot-agent-deck delegate")),
+        status: "Working",
+        quiet_for_secs: 2,
+    },
+    HeroRole {
+        name: "coder-1",
+        agent_type: "claude_code",
+        prompt: "Add the retry action to the checkout view.",
+        done: &[
+            ("Read", "src/checkout/view.ts"),
+            ("Grep", "retryPayment"),
+            ("Edit", "src/checkout/view.ts"),
+        ],
+        status_event: "tool_start",
+        tool: Some(("Edit", "src/checkout/retry.ts")),
+        status: "Working",
+        quiet_for_secs: 1,
+    },
+    HeroRole {
+        name: "coder-2",
+        agent_type: "claude_code",
+        prompt: "Cover the retry path with tests.",
+        done: &[
+            ("Read", "src/checkout/flow.test.ts"),
+            ("Bash", "pnpm test checkout"),
+        ],
+        status_event: "tool_start",
+        tool: Some(("Write", "src/checkout/retry.test.ts")),
+        status: "Working",
+        quiet_for_secs: 3,
+    },
+    HeroRole {
+        name: "reviewer-1",
+        agent_type: "codex",
+        prompt: "Review the checkout retry change.",
+        done: &[
+            ("Read", "src/checkout/retry.ts"),
+            ("Read", "src/api/payments.ts"),
+        ],
+        status_event: "waiting_for_input",
+        tool: None,
+        status: "Needs Input",
+        quiet_for_secs: 9,
+    },
+    HeroRole {
+        name: "tester-1",
+        agent_type: "open_code",
+        prompt: "Walk the checkout as a user.",
+        done: &[
+            ("Read", "src/checkout/view.ts"),
+            ("Bash", "pnpm dev --port 4100"),
+        ],
+        status_event: "idle",
+        tool: None,
+        status: "Idle",
+        quiet_for_secs: 12,
+    },
+];
+
+/// What the hero's stand-in orchestrator prints: made-up work on the made-up
+/// task, wrapped for the pane's width. Like every transcript here it must not
+/// contain `●`, which the readiness check counts on the cards.
+const HERO_TRANSCRIPT: &str = concat!(
+    "\x1b[1m> Ship the checkout retry: plan it, build it, review it.\x1b[0m\r\n",
+    "\r\n",
+    "  \x1b[36mRead\x1b[0m src/checkout/flow.ts\r\n",
+    "  \x1b[36mRead\x1b[0m src/api/payments.ts\r\n",
+    "\r\n",
+    "  Today the checkout submits the payment once and treats any failure as final. The payments\r\n",
+    "  API already accepts an idempotency key, so a retry cannot charge a customer twice.\r\n",
+    "\r\n",
+    "  \x1b[1mPlan\x1b[0m\r\n",
+    "  1. Add a \x1b[34mRetry payment\x1b[0m action that reuses the order's idempotency key.\r\n",
+    "  2. Retry timeouts and 5xx responses up to three times, with backoff.\r\n",
+    "  3. Cover both paths with tests, then walk the checkout as a customer.\r\n",
+    "\r\n",
+    "  \x1b[1mWhat the customer sees\x1b[0m\r\n",
+    "  Timeout or 5xx      \x1b[2m\u{2500}\x1b[0m  It retries by itself, then offers \x1b[34mRetry payment\x1b[0m\r\n",
+    "  Lost connection     \x1b[2m\u{2500}\x1b[0m  \x1b[34mRetry payment\x1b[0m, with the cart kept\r\n",
+    "  Declined card       \x1b[2m\u{2500}\x1b[0m  Your call, see the question below\r\n",
+    "\r\n",
+    "  The view and its tests touch different files, so two coders can work at once.\r\n",
+    "\r\n",
+    "  \x1b[36mBash\x1b[0m dot-agent-deck delegate --to coder --task \"Add the retry action to the ...\"\r\n",
+    "  \x1b[2m\u{2514}\x1b[0m \x1b[32mcoder-1\x1b[0m started\r\n",
+    "  \x1b[36mBash\x1b[0m dot-agent-deck delegate --to coder --task \"Cover the retry path with ...\"\r\n",
+    "  \x1b[2m\u{2514}\x1b[0m \x1b[32mcoder-2\x1b[0m started\r\n",
+    "  \x1b[36mBash\x1b[0m dot-agent-deck delegate --to reviewer --task \"Review the checkout retry ...\"\r\n",
+    "  \x1b[2m\u{2514}\x1b[0m \x1b[32mreviewer-1\x1b[0m started\r\n",
+    "  \x1b[36mBash\x1b[0m dot-agent-deck delegate --to tester --task \"Walk the checkout as a user.\"\r\n",
+    "  \x1b[2m\u{2514}\x1b[0m \x1b[32mtester-1\x1b[0m started\r\n",
+    "\r\n",
+    "  \x1b[1mWhere the work stands\x1b[0m\r\n",
+    "\r\n",
+    "  \x1b[32mcoder-1\x1b[0m     The retry action is in the checkout view. Moving the backoff into\r\n",
+    "              \x1b[34msrc/checkout/retry.ts\x1b[0m so the cart page can use it too.\r\n",
+    "  \x1b[32mcoder-2\x1b[0m     Timeout and 5xx cases pass. Writing the lost-connection case now.\r\n",
+    "  \x1b[33mreviewer-1\x1b[0m  The idempotency key is right. It has one question for you, below.\r\n",
+    "  tester-1    Ready. It starts once both coders are done.\r\n",
+    "\r\n",
+    "  \x1b[1mOne question for you\x1b[0m\r\n",
+    "\r\n",
+    "  When the bank declines a card, should the customer see \x1b[34mRetry payment\x1b[0m, or only\r\n",
+    "  \x1b[34mUse another card\x1b[0m? reviewer-1 suggests the second: a declined card rarely works the\r\n",
+    "  second time. Answer in its pane, or tell me here and I will pass it on.\r\n",
+    "\r\n",
+    "  \x1b[2mNext: merge both coders' changes, then hand the branch to tester-1.\x1b[0m\r\n",
+    "\r\n",
+    "\x1b[2m────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[0m\r\n",
+    "\x1b[1m>\x1b[0m ",
+);
+
+/// Stage the hero in a fresh sandbox: open the `docs-hero` fixture's
+/// on_demand orchestration, have its stand-in orchestrator start each worker
+/// with the real `delegate`, have every pane fetch its messages so no card
+/// carries a queued badge, focus the orchestrator's pane, and stamp every
+/// card's events for one capture second.
+fn stage_hero() -> DashboardScene {
+    let deck = launch_fixture_with("docs-hero", |builder| {
+        builder
+            .with_pty_size(HERO_COLS, HERO_ROWS)
+            .impersonating_pane_signals()
+    });
+    write_on_demand_stand_ins(&deck);
+    std::fs::write(deck.workdir().join("orchestrator.txt"), HERO_TRANSCRIPT)
+        .expect("write the hero's transcript");
+    std::fs::write(
+        deck.workdir().join("orchestrator.sh"),
+        "#!/bin/sh\ncat ./orchestrator.txt\nexec sh ./worker.sh\n",
+    )
+    .expect("write the hero's stand-in orchestrator");
+    open_on_demand_form(&deck, HERO_ORCHESTRATION, HERO_TITLE);
+    deck.send_keys(b"\r"); // open it
+    deck.wait_for_string("Where the work stands");
+
+    let orchestrator = wait_for_record(&deck, "orchestrator", |_| true);
+    for role in &HERO_ROLES[1..] {
+        let declared = role
+            .name
+            .rsplit_once('-')
+            .expect("an instance's name is its role and a number")
+            .0;
+        on_demand_cli(
+            &deck,
+            &orchestrator,
+            &["delegate", "--to", declared, "--task", role.prompt],
+        );
+        wait_for_record(&deck, role.name, |_| true);
+    }
+    for role in HERO_ROLES {
+        let record = wait_for_record(&deck, role.name, |_| true);
+        on_demand_cli(&deck, &record, &["inbox", "fetch"]);
+    }
+    let (col, row) = deck.wait_for_in_grid("· orchestrator ");
+    deck.click(col, row);
+    deck.wait_for_string("Where the work stands");
+
+    // As in `stage_orchestration`: every card's last event on one whole
+    // second, after the last pane opened, and late enough for the activation
+    // banner's 15-second lifetime to have ended.
+    let now = Utc::now();
+    let capture_at = now.timestamp() + 20;
+    for role in HERO_ROLES {
+        let record = wait_for_record(&deck, role.name, |_| true);
+        let pane_id = record
+            .pane_id_env
+            .clone()
+            .unwrap_or_else(|| panic!("{}'s pane has no pane id", role.name));
+        let event = |kind: &str, timestamp: String, extra: serde_json::Value| {
+            let mut event = serde_json::json!({
+                "session_id": format!("docs-hero-{}", role.name),
+                "agent_type": role.agent_type,
+                "event_type": kind,
+                "timestamp": timestamp,
+                "cwd": "/home/dev/code/storefront",
+                "pane_id": pane_id,
+                "agent_id": record.id,
+            });
+            if let (Some(fields), Some(more)) = (event.as_object_mut(), extra.as_object()) {
+                fields.extend(more.clone());
+            }
+            send(&deck, event);
+        };
+        let started = now.to_rfc3339();
+        event(
+            "session_start",
+            started.clone(),
+            serde_json::json!({ "metadata": { "display_name": role.name } }),
+        );
+        let agent_type = serde_json::Value::from(role.agent_type);
+        wait_for_record(&deck, role.name, |r| {
+            r.live.as_ref().is_some_and(|live| {
+                live.agent_type.as_ref().map(|t| serde_json::json!(t)) == Some(agent_type.clone())
+            })
+        });
+        for (index, (tool, detail)) in role.done.iter().enumerate() {
+            let fields = serde_json::json!({ "tool_name": tool, "tool_detail": detail });
+            event("tool_start", started.clone(), fields.clone());
+            wait_for_record(&deck, role.name, |r| {
+                r.live
+                    .as_ref()
+                    .is_some_and(|live| live.active_tool.is_some())
+            });
+            event("tool_end", started.clone(), fields);
+            let finished = index as u32 + 1;
+            wait_for_record(&deck, role.name, |r| {
+                r.live
+                    .as_ref()
+                    .is_some_and(|live| live.tool_count == finished)
+            });
+        }
+        let mut fields = serde_json::json!({ "user_prompt": role.prompt });
+        if let Some((tool, detail)) = role.tool {
+            fields["tool_name"] = tool.into();
+            fields["tool_detail"] = detail.into();
+        }
+        event(
+            role.status_event,
+            chrono::DateTime::from_timestamp(capture_at - role.quiet_for_secs, 0)
+                .expect("a representable instant")
+                .to_rfc3339(),
+            fields,
+        );
+        wait_for_record(&deck, role.name, |r| {
+            r.live
+                .as_ref()
+                .is_some_and(|live| live.last_user_prompt.as_deref() == Some(role.prompt))
+        });
+    }
+    DashboardScene { deck, capture_at }
+}
+
+/// Scenario: Open the on_demand orchestration as `Checkout retry`, and have
+/// its stand-in orchestrator start coder-1, coder-2, reviewer-1 and tester-1
+/// through the real `delegate`. With the orchestrator's pane focused, the tab
+/// shows its made-up transcript beside five cards: three Working, one Needs
+/// Input and one Idle.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_hero() {
+    html_dir();
+    let ready = |grid: &str| {
+        grid.contains(&format!("{HERO_TITLE} [×]"))
+            && HERO_ROLES.iter().all(|role| {
+                on_demand_card_line(grid, role.name).is_some_and(|line| line.contains(role.status))
+                    && grid.contains(&format!("Last: {}s ", role.quiet_for_secs))
+            })
+            && grid.contains("> Ship the checkout retry")
+            && grid.contains("then hand the branch to tester-1.")
+            && grid.matches('●').count() == HERO_ROLES.len()
+            && !grid.contains("queued")
+            && !grid.contains("Won't come back")
+            && !grid.contains("Activated orchestration")
+            && !grid.contains("COMMAND MODE")
+    };
+    for attempt in 1..=DASHBOARD_ATTEMPTS {
+        let scene = stage_hero();
+        let last_attempt = attempt == DASHBOARD_ATTEMPTS;
+        let missed = || !last_attempt && Utc::now().timestamp() >= scene.capture_at + 2;
+        if capture_unless(&scene.deck, "hero", ready, missed) {
+            return;
+        }
+        eprintln!(
+            "docs_screenshot_hero: attempt {attempt} of {DASHBOARD_ATTEMPTS} \
+             missed its capture second; building the scene again"
+        );
+    }
+    unreachable!("the last attempt either captures or panics");
 }

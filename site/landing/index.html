@@ -163,20 +163,20 @@
         Both clients, side by side (PRD #1321), the desktop app first
         because it is becoming the main interface (maintainer decision,
         2026-12-05): each column's width is its frame's aspect ratio
-        (2482/2044 and 2536/1942), so the two windows stand the same height.
+        (2482/2044 and 2662/2032), so the two windows stand the same height.
         They stack on narrow screens, the desktop app on top.
       -->
-      <div class="showcasePair" style="--hero-columns: minmax(0, 1.2143fr) minmax(0, 1.3059fr)">
+      <div class="showcasePair" style="--hero-columns: minmax(0, 1.2143fr) minmax(0, 1.3100fr)">
         <figure class="device">
           <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">DOT Deck</span><span class="deviceLabel">Desktop app</span></div>
           <img class="deviceImage" src="/img/orchestration-desktop-home.png" width="2482" height="2044" alt="The desktop app’s Agent dashboard across all daemons: Local daemon’s two standalone agents, then a remote daemon, dev@build-box, with three standalone agents above two orchestrations, each grouped under its orchestrator, marked ORCHESTRATOR, with the workers it started on demand: Checkout retry with coder-1 and coder-2 working, reviewer-1 needing input and tester-1 idle, and Payments API errors with coder-1 blocked, auditor-1 working and reviewer-1 idle, each row with its status and uptime">
         </figure>
         <figure class="device">
           <div class="deviceBar" aria-hidden="true"><span class="light"></span><span class="light"></span><span class="light"></span><span class="deviceTitle">dot-agent-deck</span><span class="deviceLabel">Terminal UI</span></div>
-          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2536" height="1942" alt="DOT Deck’s terminal UI on the dot-agent-deck-dispatch-issue-544 orchestration tab — six role cards down the left, orchestrator, coder, reviewer, auditor, tester and release, run by Claude Code, Pi, OpenCode and Codex, with tester Working and the rest Idle, beside the orchestrator’s pane showing its report on the pull request it prepared, over a footer reading 15 active, 4 working, 1 thinking, 10 idle">
+          <img class="deviceImage" src="/img/orchestration-tui-home.png" width="2662" height="2032" alt="DOT Deck’s terminal UI on the Checkout retry orchestration’s tab: five cards down the left, orchestrator, coder-1 and coder-2 on Claude Code and Working, reviewer-1 on Codex and Needs Input, and tester-1 on OpenCode and Idle, beside the orchestrator’s pane, which shows its plan, the workers it started and a question for the user">
         </figure>
       </div>
-      <p class="showcaseCaption">Orchestrations in both clients. In the desktop app each one is a group on a dashboard that can span several daemons, with the orchestrator marked and the workers it started listed under it; in the terminal UI its roles are cards beside the orchestrator’s pane, Claude Code, Pi, OpenCode and Codex side by side.</p>
+      <p class="showcaseCaption">The same orchestration, Checkout retry, in both clients. In the desktop app it is a group on a dashboard that can span several daemons, with the orchestrator marked and the workers it started listed under it; in the terminal UI it has its own tab, with those agents as cards beside the orchestrator’s pane, Claude Code, Codex and OpenCode side by side.</p>
     </section>
 
     <section class="agentStrip">

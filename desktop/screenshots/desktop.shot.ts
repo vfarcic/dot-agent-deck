@@ -82,9 +82,10 @@ desktopScenario("dashboard-fleet", async (page) => {
 
 // Issue #2924 — the landing page's hero: the Dashboard across all three
 // daemons of the `docs-hero` state, at the hero's 2482×2044 pixels (1241×1022
-// CSS pixels at the config's scale factor of 2). Desktop-only: the TUI
-// attaches to one daemon at a time.
-desktopScenario("dashboard-hero", async (page) => {
+// CSS pixels at the config's scale factor of 2). The TUI attaches to one
+// daemon at a time, so its `hero` shows one of these orchestrations, Checkout
+// retry, in its tab instead.
+desktopScenario("hero", async (page) => {
   await page.setViewportSize({ width: 1241, height: 1022 });
   await overview(page, "docs-hero");
   await page.getByTestId("deck-selector-toggle").click();

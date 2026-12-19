@@ -167,9 +167,9 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "dashboard-hero",
-        description: "The landing page's hero (issue #2924): the desktop Dashboard across three daemons at 1241×1022, this machine's standalone agents above a remote daemon's standalone agents and two on-demand orchestrations listed under their orchestrators with their worker instances (coder-1, coder-2, reviewer-1, …).",
-        clients: &[Client::Desktop],
+        name: "hero",
+        description: "The landing page's and the README's pair of hero images (issue #2924), one made-up fleet. Desktop: the Dashboard across three daemons at 1241×1022, standalone agents above two on-demand orchestrations listed under their orchestrators with their worker instances. TUI: one of those orchestrations, Checkout retry, in its tab at 155×59 cells, the orchestrator's pane beside the cards of coder-1, coder-2, reviewer-1 and tester-1.",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "deck-order-menu",

@@ -1316,6 +1316,10 @@ const HERO_CI_DAEMON_ID = "ci@runner-4";
  * the counts in the header span three daemons. The paths are made-up
  * `/home/dev` and `/home/ci` ones, and the mix of states is what a busy deck
  * shows: most agents working or idle, a few that need you, one blocked.
+ *
+ * The TUI's hero shows Checkout retry in its own tab: `HERO_ROLES` in
+ * `tests/e2e_docs_screenshots.rs` carries the same names, agent types,
+ * statuses, prompts and active tools. Change the two together.
  */
 function docsHeroFleet(): DeckSnapshot[] {
   const STOREFRONT = "/home/dev/code/storefront";
@@ -1358,7 +1362,7 @@ function docsHeroFleet(): DeckSnapshot[] {
     crowdedAgent({ id: "5", displayName: "coder-1", role: "Coder", cli: "claude", status: "running", cwd: STOREFRONT, toolCount: 48, upForMinutes: 96, quietForMinutes: 0, activeTool: "Edit", activeToolDetail: "src/checkout/retry.ts", lastUserPrompt: "Add the retry action to the checkout view.", tab: checkout("coder-1", 1) }),
     crowdedAgent({ id: "6", displayName: "coder-2", role: "Coder", cli: "claude", status: "running", cwd: STOREFRONT, toolCount: 19, upForMinutes: 41, quietForMinutes: 0, activeTool: "Write", activeToolDetail: "src/checkout/retry.test.ts", lastUserPrompt: "Cover the retry path with tests.", tab: checkout("coder-2", 1) }),
     crowdedAgent({ id: "7", displayName: "reviewer-1", role: "Reviewer", cli: "codex", status: "needs_input", cwd: STOREFRONT, toolCount: 9, upForMinutes: 18, quietForMinutes: 2, lastUserPrompt: "Review the checkout retry change.", tab: checkout("reviewer-1", 2) }),
-    crowdedAgent({ id: "8", displayName: "tester-1", role: "Tester", cli: "claude", status: "idle", cwd: STOREFRONT, toolCount: 0, upForMinutes: 7, quietForMinutes: 1, tab: checkout("tester-1", 3) }),
+    crowdedAgent({ id: "8", displayName: "tester-1", role: "Tester", cli: "opencode", status: "idle", cwd: STOREFRONT, toolCount: 2, upForMinutes: 7, quietForMinutes: 1, lastUserPrompt: "Walk the checkout as a user.", tab: checkout("tester-1", 3) }),
     crowdedAgent({ id: "9", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "idle", cwd: SERVICE, toolCount: 11, upForMinutes: 205, quietForMinutes: 4, lastUserPrompt: "Harden the payments API error handling.", tab: payments("orchestrator", 0) }),
     crowdedAgent({ id: "10", displayName: "coder-1", role: "Coder", cli: "codex", status: "blocked", cwd: SERVICE, toolCount: 27, upForMinutes: 63, quietForMinutes: 12, lastUserPrompt: "Map each provider error to a retryable code.", tab: payments("coder-1", 1) }),
     crowdedAgent({ id: "11", displayName: "auditor-1", role: "Auditor", cli: "claude", status: "running", cwd: SERVICE, toolCount: 8, upForMinutes: 22, quietForMinutes: 0, activeTool: "Grep", activeToolDetail: "unwrap()", lastUserPrompt: "Audit the error paths for panics.", tab: payments("auditor-1", 2) }),
