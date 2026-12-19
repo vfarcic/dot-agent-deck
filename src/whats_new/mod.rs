@@ -756,19 +756,21 @@ page = "p"
         );
     }
 
-    /// Scenario: the first entries announce voice control's removal from the
-    /// desktop app as a removal, pointing at the page that says how to clean
-    /// up after it (PRD #2905 milestone 6).
+    /// Scenario: the first entries announce PRD #2875's removal from the
+    /// desktop app as a removal, pointing at the settings page that says how
+    /// to clean up after it (PRD #2905 milestone 6).
     #[test]
-    fn whats_new_entries_002_the_voice_control_removal_is_listed() {
-        let voice: Vec<&Entry> = embedded_entries()
+    fn whats_new_entries_002_the_prd_2875_removal_is_listed() {
+        let removals: Vec<&Entry> = embedded_entries()
             .releases
             .iter()
             .flat_map(|r| &r.entries)
-            .filter(|e| e.text.contains("Voice control"))
+            .filter(|e| e.is_removal() && e.page == "desktop/settings")
             .collect();
-        assert_eq!(voice.len(), 1, "{voice:?}");
-        assert!(voice[0].is_removal());
-        assert_eq!(voice[0].page, "desktop/settings");
+        assert_eq!(removals.len(), 1, "{removals:?}");
+        assert!(
+            removals[0].text.contains("is removed from the desktop app"),
+            "{removals:?}"
+        );
     }
 }

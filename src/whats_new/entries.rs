@@ -357,7 +357,7 @@ version = "unreleased"
 
 [[release.entry]]
 kind = "removed"
-text = "Voice control is removed from the desktop app."
+text = "Something is removed from the desktop app."
 page = "desktop/settings"
 instead = "Type into the pane."
 

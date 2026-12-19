@@ -6,7 +6,7 @@ user-invocable: true
 
 # Cut a release
 
-Propose a version from the changelog fragments, get the user to confirm it, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, docs.
+Propose a version from the changelog fragments, draft the release's What's new entries from them, get the user to confirm both, land the entries by PR, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, docs.
 
 **You do not push to `main` and you do not create the tag by hand.** Both used to be steps in this skill, and both were a human pushing straight at a ruleset-protected branch: for an admin that succeeds, printing `remote: Bypassed rule violations for refs/heads/main`, which CLAUDE.md rule 8 names as worse than a rejection. Issue #1089 moved them into a workflow that pushes under the `RELEASE_TOKEN` admin PAT — the same sanctioned path `release.yml` and `docs-publish.yml` already use for their own direct pushes.
 
@@ -53,6 +53,30 @@ This is local-only: CLAUDE.md rule 5 keeps agent credentials for tests out of CI
 
 A non-zero exit stops the release: it means a score below 100%, an errored or timed-out question, or a run that could not start. Inspect `summary.md` and `results.json`; fix a regression in the docs, not by weakening the frozen questions or expectations. Resolve credential or runtime failures and rerun. If the docs need a fix, land it through a PR and return to Step 1 to record and verify the new release SHA before continuing.
 
+## Step 1b — Draft the What's new entries
+
+After an upgrade, the TUI, the desktop app and `dot-agent-deck whats-new` show a short What's new list read from `whats-new.toml`, which the binary embeds (PRD #2905). This step drafts this release's part of it from the fragments `analyze.sh` listed, for the user to approve in Step 2. [`docs/develop/whats-new-entries.md`](../../../docs/develop/whats-new-entries.md) has the format and what belongs in an entry.
+
+Read the fragments worth reading, from the checkout recorded in Step 1:
+
+```bash
+for f in changelog.d/*.feature.md changelog.d/*.misc.md changelog.d/*.breaking.md; do
+  [ -e "$f" ] && { printf '\n== %s\n' "$f"; cat "$f"; }
+done
+sed -n '/^\[\[release\]\]/,$p' whats-new.toml | head -40   # the newest section: `unreleased`, when PRs wrote entries early
+```
+
+Then draft, one entry per thing a user will notice:
+
+- **Only new or changed features and removals a user can see.** No bug fixes (skip `bugfix` fragments) and no internal work. `doc` fragments are skipped too.
+- **Classify each fragment from its text, not its type.** There is no "removed" type: a removal is usually a `misc` fragment (PRD #2875's was `2875.misc.md`). And `breaking` means a TUI↔daemon contract break (CLAUDE.md rule 12), which a user often cannot see: such a fragment becomes an entry only when its text describes something the user does or sees differently. A fragment can yield no entry, or more than one.
+- **One line each, at most 160 characters**, in the user docs' style (CLAUDE.md rule 21). An entry about one client names it ("… in the desktop app"), because every client shows every entry.
+- **A page for each**: a slug from `docs/published.toml`, usually the page the fragment's "See …" link names, without `.md` and without a `#section`.
+- **For a removal, `instead`** when something replaces it, and only then.
+- **Merge with what is already there.** PRs may have written entries under `unreleased` before the release; keep them unless the user drops them, and do not duplicate one.
+
+When nothing qualifies and there is no `unreleased` section, there are no entries for this release: say so in Step 2 and skip Step 2a.
+
 ## Step 2 — Confirm the version with the user
 
 **This is the human checkpoint, and it is the only one.** Everything after it is automated and the tag is irreversible. Present:
@@ -63,7 +87,22 @@ A non-zero exit stops the release: it means a score below 100%, an errored or ti
 
 4. The certificate, from `cert-expiry.sh`: `CERT_NOT_AFTER` whenever it is printed, and every `CERT_MESSAGE` line when `CERT_CHECK=warning`. A warning means the certificate needs renewing, which is a manual task for the maintainer — `docs/develop/desktop-signing.md`, **Certificate expiry** — and from 24 hours before expiry `desktop-sign` fails and the release ships with no macOS `.dmg`. Report `CERT_CHECK=unknown` as "not checked", not as clear. `CERT_CHECK=clear` with no `CERT_NOT_AFTER` means the run it read built the `.dmg` unsigned, so there was no certificate to check. `CERT_PASSED_OVER` lists newer runs whose `desktop-sign` failed before reaching the certificate check; the answer comes from an older run, so mention them.
 
-Ask the user to confirm the version or give you a different one. Ask for a one- or two-sentence summary of the release for the tag message, or offer one drawn from the fragments.
+5. The What's new entries drafted in Step 1b, exactly as they would be written to `whats-new.toml` (kind, text, page, and `instead` for a removal), with the fragment each came from and the fragments that produced none. Or "no entries for this release".
+
+Ask the user to confirm the version or give you a different one, and to approve the entries or change their wording; apply what they say before Step 2a. Ask for a one- or two-sentence summary of the release for the tag message, or offer one drawn from the fragments.
+
+## Step 2a — Land the entries before the tag
+
+The binary embeds `whats-new.toml`, and the release builds the tagged tree, so the entries reach users only if they are on `main` before Step 3 tags it. They go there by an ordinary PR:
+
+1. On a branch from the Step 1 SHA, edit `whats-new.toml`: write the approved entries under `version = "unreleased"`, then rename that section to the confirmed version, with no leading `v` (`version = "0.53.0"`). When the user approved no entries, delete the `unreleased` section instead, since the file refuses a release with none. Check it with `cargo test-fast whats_new_entries` (a file that does not parse, or names a page that is not published, also fails the build).
+2. Take it to a pull request with [`pr-create`](../pr-create/SKILL.md) and merge it with [`merge-pr`](../merge-pr/SKILL.md). It needs the agent reviewer's approval, as every hand-written change does (CLAUDE.md rule 8), and no changelog fragment (CLAUDE.md rule 19: users see the entries themselves, and a fragment would join the release it is preparing).
+3. Wait until `ci.yml`'s push run for the merge commit is green, which `merge-pr` does and Step 3 requires anyway.
+4. Re-run Step 1 and record the new SHA: it is the `expected_head` for Step 3. If `git diff --name-only <old SHA> <new SHA>` lists anything besides `whats-new.toml`, something else merged in between: go back through Steps 1a, 1b and 2 for it.
+
+Skip this step when Step 1b found no entries and the file has no `unreleased` section.
+
+**Why a PR rather than a workflow commit.** Neither release workflow can carry the entries into the build, and this skill does not change them to. `release.yml`'s commit to `main` ("docs: update changelog for v<X.Y.Z>") is made after the tag, and its `build` job checks out the tag, so nothing that commit adds is in the binary. `tag-release.yml` commits before the tag, but its "Create and push the tag" step refuses a release commit that differs from the CI-green SHA by anything except the one-line `flake.nix` pin, so that no file CI never saw ships. A PR keeps both properties: the entries are reviewed, and CI builds the exact tree that is tagged.
 
 ## Step 3 — Dispatch the release
 
@@ -153,6 +192,7 @@ The workflow pushes twice — the pin commit to `main`, then the tag — so a fa
 - **It refused before the pin push** (missing `RELEASE_TOKEN`, dispatched off `main`, `main` moved since the SHA you inspected, invalid version, tag already exists, no fragments, version mismatch, a `flake.nix` assertion). Nothing was committed, pushed or tagged. Fix the cause and dispatch again — for the moved-`main` case that means re-running Step 1, since the fragment list you reviewed is no longer the one that would ship.
 - **The pin push was rejected because `main` advanced.** Same state as above: nothing tagged. The workflow deliberately does not rebase and retry, because a rebase would move the pin onto a tree nobody inspected whose fragments may no longer compute this version. Dispatch again; it re-derives from the new tip.
 - **The pin landed but the tag push failed.** `main` carries `chore: pin flake version to v<X.Y.Z>` and there is no tag and no release. Do not revert it. Dispatch again with the same version: the fragments are untouched so it computes the same value, the pin edit is a no-op so no second commit is made, and it retries the tag.
+- **The entries landed (Step 2a) but the release did not.** `whats-new.toml` already names the version, so Step 1b finds no `unreleased` section and there is no new PR to make. If the re-cut release gets a different version, correct that section's `version` by another PR before tagging, or the entries are shown under a release that does not exist.
 - **The tag landed but `release.yml` failed.** Which recovery depends on whether its `prepare` job finished, because `prepare` commits the assembled changelog and consumes `changelog.d/`. If the fragments are still there, delete the tag (`git push origin :refs/tags/v<X.Y.Z>`) and the GitHub Release if one was created, fix the cause, and dispatch this workflow again. If the fragments are gone, the tag and the pin are already correct — re-run `release.yml` from its own `workflow_dispatch` with `version=<X.Y.Z>` instead, and do not re-dispatch this one (it would refuse with `NO_FRAGMENTS`).
 
 ## Step 5 — Clean up what the session left behind
@@ -440,5 +480,6 @@ How to read the result:
 
 - **Review the fragments before proposing a version.** The bump is derived from their types, so a mistyped type changes the release.
 - **The bump policy is `docs/develop/versioning.md`.** `analyze.sh` is the implementation of the table there, including the pre-1.0 recalibration where `breaking` bumps the *minor* and `feature`/`bugfix` are patches. Do not restate the policy — read it there, and if you change one, change both.
+- **Keep the What's new entries brief.** One line each, features and removals only; the docs page and "ask your agent" carry the detail. If entries drift into bug fixes, users stop reading them.
 - **Keep the tag message to one or two sentences.** The GitHub Release body comes from the fragments, not from here.
 - **Within a release, clean up only after tagging**, never before. Run on its own, Step 5 has no such precondition.
