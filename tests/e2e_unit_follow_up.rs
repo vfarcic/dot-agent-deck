@@ -134,6 +134,8 @@ os.execvp("cat", ["cat"])
         self.deck.send_keys(b"\x0e");
         self.deck.send_keys(b" ");
         self.deck.wait_for_string("┌ New Agent");
+        // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+        self.deck.send_keys(b"\x1b[C");
         self.deck.send_keys(b"\t");
         self.deck.send_keys(&[0x7f; 96]);
         self.deck.send_keys(name.as_bytes());

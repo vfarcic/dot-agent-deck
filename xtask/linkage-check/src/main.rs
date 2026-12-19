@@ -264,6 +264,13 @@ mod reap_orphans;
 /// validator is `scripts/release-channel-vars.sh`, driven here under `bash`.
 #[cfg(all(test, unix))]
 mod release_channel_vars;
+/// Issue #2878: a release is published only when every asset is on its
+/// draft. `scripts/release-publish-gate.sh` driven under `bash` against an
+/// offline `gh`, and the job graph of `release.yml` and `release-publish.yml`
+/// that puts it between the uploads and the publication. Tests only, and Unix
+/// only.
+#[cfg(all(test, unix))]
+mod release_publish_gate;
 /// Issue #2052 follow-up: the one lookup that gives a tagless CI or sandbox
 /// build its `DAD_VERSION`, `scripts/latest-release-version.sh`, and its three
 /// callers. Tests only, and Unix only — the script is driven under `bash`

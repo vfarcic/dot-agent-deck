@@ -59,7 +59,9 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n: new pane.
     deck.send_keys(b" "); // Confirm current directory.
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Select the orchestration.
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Select the orchestration.
     deck.send_keys(b"\r"); // Name field.
     deck.send_keys(b"\r"); // Open the orchestration.
     deck.wait_for_string("ON_DEMAND_ORCHESTRATOR_READY");

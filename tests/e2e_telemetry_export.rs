@@ -478,7 +478,9 @@ fn telemetry_otlp_002_respawned_pi_reports_export_status_intervals() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_string("coder");
@@ -1197,7 +1199,9 @@ fn telemetry_otlp_011_respawn_mints_a_new_run_id() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_string("coder");

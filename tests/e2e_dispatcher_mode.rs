@@ -179,6 +179,8 @@ fn open_caller_pane(deck: &TuiDeck, command: &[u8]) -> String {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm dir → new-pane form
     deck.wait_for_string("┌ New Agent");
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t");
     deck.send_keys(b"caller");
     deck.send_keys(b"\t");
@@ -452,14 +454,15 @@ fn wait_for_delegate_inbox(
 /// starts one, and the CONTROL for the dispatched path.
 ///
 /// In the `orch-deck` fixture the Mode chip row is
-/// `[No mode] [Orch: demo-orch] [schedule]`, so ONE Right selects the
-/// orchestration; selecting one HIDES the Command field, so the second Enter
+/// `[dispatcher] [No mode] [Orch: demo-orch] [schedule]` and the form opens on
+/// `dispatcher` (issue #2895: the work dir is a git repository), so TWO Rights
+/// select the orchestration; selecting one HIDES the Command field, so the second Enter
 /// submits. Mirrors `e2e_orchestration_route_isolation::open_orchestration_tab`.
 fn open_orchestration_tab(deck: &TuiDeck, orch: &str) {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm the current dir → new-pane form
     deck.wait_for_string("No mode"); // form up, Mode field focused
-    deck.send_keys(b"\x1b[C"); // Right → [Orch: <orch>]
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 → No mode → [Orch: <orch>]
     deck.wait_for_string(orch);
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // submit (Command is hidden for an orchestration)
@@ -568,10 +571,10 @@ fn new_pane_016_dispatcher_opens_dashboard_card_with_real_agent() {
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
     deck.wait_for_string("No mode");
 
-    // Cycle to the dispatcher option — it is the LAST slot (after No mode,
-    // schedule). Saturate with enough Rights to reach the
-    // end (the cycler caps), so this is robust against future additions.
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8
+    // Cycle to the dispatcher option — the FIRST slot since issue #2895, and
+    // the form's default in this git work dir. Saturate with enough Lefts to
+    // reach the front (the cycler caps), so this holds wherever it opens.
+    deck.send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D"); // Left ×8 → dispatcher
     deck.wait_for_string("dispatcher mode");
 
     // Submit via the [Submit] button — deterministic, no fragile Enter count.
@@ -1709,7 +1712,8 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    // Issue #2895: dispatcher is the first chip; Left ×8 saturates onto it.
+    deck.send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
     deck.wait_for_string("dispatcher mode");
     let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
     deck.click(submit_col, submit_row);
@@ -2026,7 +2030,8 @@ fn real_single_dispatch_round_trip(after: AfterReport) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> current dir -> new-pane form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+    // Issue #2895: dispatcher is the first chip; Left ×8 saturates onto it.
+    deck.send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
     deck.wait_for_string("dispatcher mode");
     let (submit_col, submit_row) = deck.wait_for_in_grid("[Submit]");
     deck.click(submit_col, submit_row);

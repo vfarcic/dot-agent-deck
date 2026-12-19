@@ -85,6 +85,8 @@ fn open_shell_caller_pane(deck: &TuiDeck, configured_command: &str) -> String {
     let initial_name = deck.capture_screen_when("initial Name value", |screen| {
         form_field_value(&screen.contents(), "Name:")
     });
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t");
     deck.send_keys(&vec![0x7f; initial_name.chars().count()]);
     deck.send_keys(b"caller");

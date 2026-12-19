@@ -32,6 +32,7 @@ fn start_agent(control: &TuiDeck, viewer: &TuiDeck, name: &str, command: &str) -
     // The dashboard button bar also says "New Agent". Wait for the form's
     // bordered title so the keystrokes below cannot land before it is up.
     control.wait_for_string("┌ New Agent");
+    control.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     control.send_keys(b"\t");
     control.send_keys(name.as_bytes());
     control.send_keys(b"\t");
@@ -263,6 +264,7 @@ fn status_blocked_026_real_codex_api_failure_ends_error_not_thinking() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");

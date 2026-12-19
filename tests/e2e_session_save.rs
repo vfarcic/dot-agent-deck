@@ -31,7 +31,8 @@ use spec::spec;
 /// flow, then wait until it has spawned and auto-focused (PaneInput → the
 /// bottom bar shows `[Command Mode Ctrl+D]`). Mirrors `e2e_dashboard_selection`'s
 /// `spawn_mode` minus the mode-selection Right(s): Ctrl+N → dir-picker (Space
-/// confirms the cwd) → form (Enter past Mode, Enter past the default Name, clear
+/// confirms the cwd) → form (one Right from `dispatcher`, where the git work dir
+/// opens it since issue #2895, to `No mode`, Enter past Mode, Enter past the default Name, clear
 /// the Command field, type the command, Enter submits). The leading Ctrl+D
 /// guarantees we drive the global Ctrl+N from Normal mode even when a previously
 /// spawned pane left us in PaneInput (and resumes the focused pane when already
@@ -45,7 +46,10 @@ fn spawn_plain_pane(deck: &TuiDeck, command: &str) {
     deck.send_keys(b"\x0e"); // Ctrl+N → directory picker
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
+    deck.wait_for_string("No mode"); // form up, Mode field focused at "dispatcher"
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // Name (default) → Command
     // The form has no clear-line key, so the pre-fill is popped with a run of
@@ -167,15 +171,16 @@ fn save_002_detach_path_writes_snapshot() {
 }
 
 /// Drive the new-pane dialog to open the single orchestration in the `orch-deck`
-/// fixture. The Mode chip row is `[No mode] [Orch:
-/// demo-orch] [schedule]`, so ONE Right selects the orchestration; selecting an
+/// fixture. The Mode chip row is `[dispatcher] [No mode] [Orch:
+/// demo-orch] [schedule]` and the form opens on `dispatcher` in the harness's
+/// git work dir (issue #2895), so TWO Rights select the orchestration; selecting an
 /// orchestration HIDES the Command field, so a second Enter submits the form.
 /// Mirrors `e2e_dashboard_selection`'s `open_orchestration`.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
-    deck.wait_for_string("No mode"); // form up, Mode field focused at "No mode"
-    deck.send_keys(b"\x1b[C"); // Right → [Orch: demo-orch]
+    deck.wait_for_string("No mode"); // form up, Mode field focused at "dispatcher"
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 → [Orch: demo-orch]
     deck.send_keys(b"\r"); // Mode → Name
     deck.send_keys(b"\r"); // submit (Command hidden for an orchestration)
 }
@@ -183,7 +188,7 @@ fn open_orchestration(deck: &TuiDeck) {
 /// Scenario: Launch the deck against the `orch-deck` fixture (one orchestration
 /// `demo-orch` with `orchestrator`+`worker` `cat` roles) with
 /// `DOT_AGENT_DECK_SESSION` redirected to a test-owned path, then open the
-/// orchestration via the new-pane form (Ctrl+N → Right → Enter → Enter) and DO
+/// orchestration via the new-pane form (Ctrl+N → Right ×2 → Enter → Enter) and DO
 /// NOT quit. Opening an orchestration tab is a meaningful state change (Phase 1
 /// M1.1), so the coalescer flushes a fresh snapshot — and that snapshot must
 /// capture the orchestration metadata (a `[panes.orchestration]` block carrying
