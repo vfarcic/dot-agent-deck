@@ -49,9 +49,11 @@ pub fn ask_seed(entry: &Entry) -> String {
 }
 
 /// What Ask your agent says, in both clients, when it does not start because
-/// the home folder cannot be determined ([`ask_dir`]).
+/// the home folder cannot be determined ([`ask_dir`]). It names no variable:
+/// on Unix the home folder is `HOME`, on Windows the user profile, so the
+/// sentence holds on both.
 pub const ASK_NO_HOME: &str = "Ask your agent did not start: your home folder, where it starts \
-     the agent, cannot be determined. Check that HOME is set to it.";
+     the agent, cannot be determined from this app's environment.";
 
 /// The folder Ask your agent starts its agent in: the user's home folder, or
 /// [`ASK_NO_HOME`] when it cannot be determined. Both clients call this
@@ -196,7 +198,15 @@ mod tests {
             ask_dir_from(Some(std::path::PathBuf::from("relative/home"))),
             Err(ASK_NO_HOME)
         );
-        assert!(ASK_NO_HOME.starts_with("Ask your agent did not start"));
+        assert_eq!(
+            ASK_NO_HOME,
+            "Ask your agent did not start: your home folder, where it starts the agent, \
+             cannot be determined from this app's environment."
+        );
+        assert!(
+            !ASK_NO_HOME.contains("HOME") && !ASK_NO_HOME.contains("USERPROFILE"),
+            "the message holds on every platform, so it names no variable: {ASK_NO_HOME}"
+        );
     }
 
     /// Scenario: an entry whose text somehow carries control characters still
