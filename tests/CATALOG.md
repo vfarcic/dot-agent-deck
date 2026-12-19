@@ -10078,14 +10078,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/hint/001 — After an upgrade the footer's hint opens the list, and closing it keeps the list dismissed in the next launch.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`): the real binary as 2.0.0 with the fixture entries and a per-test state recording 1.0.0, read back through `whats_new::WhatsNewState`.
 - **Agent:** none.
-- **Asserts:** the footer shows `What's new in DOT Deck v2.0.0 since v1.0.0.` with `[What's new W]` and `[Dismiss x]`; `W` opens the list with 2.0.0's items, its `Removed` section and 1.5.0's item; Escape closes it and takes the hint down; the state then has `seen_through` and `last_run` 2.0.0 and `previous` 1.0.0; a second launch on that state shows no hint.
+- **Asserts:** the footer shows `What's new in DOT Deck v2.0.0 since v1.0.0.` with `[What's new W]` and `[Dismiss H]`; `W` opens the list with 2.0.0's items, its `Removed` section and 1.5.0's item; Escape closes it and takes the hint down; the state then has `seen_through` and `last_run` 2.0.0 and `previous` 1.0.0; a second launch on that state shows no hint.
 - **Does not assert:** the desktop app's dialog on the same state (the desktop tests), the list's layout (`whats-new/list/001`).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/hint/002 — Dismissing the hint keeps the list reachable from Help.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`).
 - **Agent:** none.
-- **Asserts:** `x` on the hint takes it down without opening the list and records `seen_through` 2.0.0; Help (`?`) lists What's new under `W`; `W` from Help opens the list with 2.0.0's items; closing it leaves `seen_through` at 2.0.0.
+- **Asserts:** `H` on the hint takes it down without opening the list and records `seen_through` 2.0.0; Help (`?`) lists What's new under `W`; `W` from Help opens the list with 2.0.0's items; closing it leaves `seen_through` at 2.0.0.
 - **Does not assert:** which range a reopened list starts from beyond showing 2.0.0's items.
 - **Platform coverage:** mac+linux.
 
@@ -10108,7 +10108,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/ask/001 — Asking your agent about an item starts a seeded agent in the home folder with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list's first item starts a pane whose folder is HOME and whose command is the configured `default_command`; the pane's first inbox message names the item and `dot-agent-deck docs session-management`.
+- **Asserts:** `a` on the list's first item starts a pane whose folder is HOME and whose command is the configured `default_command`; the pane's first inbox message names the item and `dot-agent-deck docs session-management`; the state then records the hint-opened list seen through 2.0.0.
 - **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording.
 - **Platform coverage:** mac+linux.
 

@@ -14,10 +14,10 @@
 //! The surface these tests pin:
 //! - after an upgrade, a footer row above the button bar reads
 //!   `What's new in DOT Deck v<running> since v<from>.` with a
-//!   `[What's new W]` and a `[Dismiss x]` button;
+//!   `[What's new W]` and a `[Dismiss H]` button;
 //! - `W` opens the list, in command mode at any time and from Help (`?`),
 //!   whose overlay lists it; Escape closes the list and marks it seen, as
-//!   `x` on the hint does;
+//!   `H` on the hint does, and as `a` does when the hint opened it;
 //! - in the list, `a` asks your agent about the selected item: a new pane on
 //!   the deck, in the user's home folder, running the deck's
 //!   `default_command`, whose first inbox message names the item and its
@@ -38,7 +38,7 @@ const RUNNING: &str = "2.0.0";
 const DASHBOARD: &str = "No active agents";
 const HINT: &str = "What's new in DOT Deck v2.0.0 since v1.0.0.";
 const OPEN_BUTTON: &str = "[What's new W]";
-const DISMISS_BUTTON: &str = "[Dismiss x]";
+const DISMISS_BUTTON: &str = "[Dismiss H]";
 /// The first 2.0.0 item in the fixture, shown only while the list is open.
 const FIRST_ITEM: &str = "Agents can be renamed from their dashboard card.";
 const FIRST_ITEM_DOCS: &str = "dot-agent-deck docs session-management";
@@ -99,6 +99,18 @@ fn tui(dir: &Path, state: &Path, extra: &[(&str, String)]) -> TuiDeck {
     builder.launch_with_fixture("minimal")
 }
 
+/// The grid once the dashboard and its button bar are drawn. The deck decides
+/// whether the hint shows before it draws its first frame, and the hint's row
+/// sits above the bar, so a grid holding the bar already holds the hint when
+/// one is due. Not `wait_until_quiescent`: an idle dashboard still writes a
+/// few bytes on every 16 ms pass, so a 50 ms silence never comes.
+fn first_frame(deck: &TuiDeck) -> String {
+    deck.wait_until_grid("the dashboard and its button bar", |grid| {
+        grid.contains(DASHBOARD) && grid.contains("[Help ?]")
+    });
+    deck.snapshot_grid()
+}
+
 /// Wait until the state at `path` says the list was seen through 2.0.0.
 fn wait_for_seen_through_running(path: &Path) {
     let seen = common::wait_until(STATE_WAIT, || {
@@ -142,16 +154,14 @@ fn whats_new_hint_001_after_an_upgrade_the_hint_opens_the_list_and_stays_dismiss
     drop(deck);
 
     let again = tui(dir.path(), &state, &[]);
-    again.wait_for_string(DASHBOARD);
-    again.wait_until_quiescent();
-    let grid = again.snapshot_grid();
+    let grid = first_frame(&again);
     assert!(
         !grid.contains("What's new in DOT Deck"),
         "the second launch showed the hint after it was dismissed:\n{grid}"
     );
 }
 
-/// Scenario: After an upgrade the user presses `x` on the hint without opening
+/// Scenario: After an upgrade the user presses `H` on the hint without opening
 /// the list: the hint goes and the state records the list seen through 2.0.0.
 /// Help (`?`) still lists What's new under `W`, and `W` from Help opens the
 /// list with the same 2.0.0 items, which Escape closes.
@@ -163,7 +173,7 @@ fn whats_new_hint_002_a_dismissed_list_stays_reachable_from_help() {
 
     let deck = tui(dir.path(), &state, &[]);
     deck.wait_for_string(HINT);
-    deck.send_keys(b"x");
+    deck.send_keys(b"H");
     deck.wait_for_absence(HINT);
     wait_for_seen_through_running(&state);
     let grid = deck.snapshot_grid();
@@ -203,12 +213,10 @@ fn whats_new_hint_003_a_first_install_shows_nothing_and_records_the_version() {
     let state = dir.path().join("whats-new-state.json");
 
     let deck = tui(dir.path(), &state, &[]);
-    deck.wait_for_string(DASHBOARD);
+    let grid = first_frame(&deck);
     wait_for_seen_through_running(&state);
     let recorded = WhatsNewState::load_from(&state);
     assert_eq!(recorded.last_run(), Some(v(RUNNING)), "{recorded:?}");
-    deck.wait_until_quiescent();
-    let grid = deck.snapshot_grid();
     assert!(
         !grid.contains("What's new in DOT Deck"),
         "a first install showed the What's new hint:\n{grid}"
@@ -233,8 +241,9 @@ fn pane_in(socket: &Path, home: &Path) -> Option<Option<String>> {
 /// Scenario: After an upgrade, with `default_command` set to a stand-in script
 /// that records its folder and then waits, the user opens the list with `W`
 /// and presses `a` on the first item. A new pane starts in the user's home
-/// folder running that command, and its first inbox message names the item
-/// and the `dot-agent-deck docs session-management` command to read.
+/// folder running that command, its first inbox message names the item and
+/// the `dot-agent-deck docs session-management` command to read, and the list
+/// the hint opened is recorded as seen.
 #[spec("whats-new/ask/001")]
 #[test]
 fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
@@ -318,4 +327,5 @@ fn whats_new_ask_001_asking_your_agent_starts_a_seeded_agent_in_home() {
         first.contains(FIRST_ITEM),
         "the seed is the new agent's first inbox message; the first is: {first}"
     );
+    wait_for_seen_through_running(&state);
 }
