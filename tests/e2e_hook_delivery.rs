@@ -323,3 +323,128 @@ fn delivery_008_background_subagent_tool_call_does_not_flip_idle_card_to_working
         },
     );
 }
+
+/// A stand-in for Claude Code's side of a permission dialog. It raises the
+/// payload files it is given, one per `ask <n>` line typed into its pane,
+/// through the real `hook` command, and on `no` ends that hook with `SIGTERM`
+/// and reports nothing more, as Claude Code does on a keyboard No or Esc.
+#[cfg(unix)]
+const CLAUDE_DIALOG_STAND_IN: &str = r#"import json, pathlib, subprocess, sys
+binary, payloads = sys.argv[1], [pathlib.Path(p).read_text() for p in sys.argv[2:]]
+argv = [binary, "hook", "--agent", "claude-code"]
+session = json.loads(payloads[0])["session_id"]
+subprocess.run(argv, input=json.dumps({"hook_event_name": "SessionStart", "session_id": session}),
+    text=True, check=True, stdout=subprocess.DEVNULL)
+print("dialog-ready", flush=True)
+hook = asked = None
+for line in sys.stdin:
+    words = line.split()
+    if words[:1] == ["ask"]:
+        asked = words[1]
+        hook = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        hook.stdin.write(payloads[int(asked)])
+        hook.stdin.close()
+        print(f"asked-{asked}", flush=True)
+    elif words == ["no"]:
+        state = "waiting" if hook.poll() is None else "gone"
+        hook.terminate()
+        hook.wait()
+        print(f"denied-{asked}-hook-{state}", flush=True)
+"#;
+
+/// Scenario: A stand-in for Claude Code in a deck pane asks a form the deck
+/// can list, then one with seventeen options, then one with an option it
+/// cannot read, each through the real hook command. The card shows `QUESTION`
+/// for each; typing No into the pane takes it off the card while the card
+/// stays on Needs Input, though the agent reports nothing more (issue #2901).
+#[spec("question/hold/028")]
+#[cfg(unix)]
+#[test]
+fn question_hold_028_a_denied_form_the_deck_cannot_list_leaves_the_card() {
+    let form = |session: &str, options: Vec<serde_json::Value>| {
+        serde_json::json!({
+            "session_id": session,
+            "permission_mode": "default",
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{
+                "question": "Which one?", "header": "Pick",
+                "options": options, "multiSelect": false
+            }]}
+        })
+        .to_string()
+    };
+    let labelled = |n: usize| -> Vec<serde_json::Value> {
+        (1..=n)
+            .map(|i| serde_json::json!({"label": format!("Option {i}")}))
+            .collect()
+    };
+    let mut unreadable = labelled(3);
+    unreadable.push(serde_json::json!({"description": "an option with no label"}));
+    let cases = [
+        ("a form the deck lists whole", labelled(3)),
+        (
+            "a question with seventeen options",
+            labelled(dot_agent_deck::question::MAX_OPTIONS + 1),
+        ),
+        ("an option the deck cannot read", unreadable),
+    ];
+
+    let scratch = common::race_safe_tempdir();
+    let quote =
+        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+    let script = scratch.path().join("claude-dialog.py");
+    std::fs::write(&script, CLAUDE_DIALOG_STAND_IN).expect("write the stand-in");
+    let mut command = format!(
+        "python3 -u {} {}",
+        quote(&script),
+        quote(std::path::Path::new(env!("CARGO_BIN_EXE_dot-agent-deck")))
+    );
+    for (n, (_, options)) in cases.iter().enumerate() {
+        let payload = scratch.path().join(format!("form-{n}.json"));
+        std::fs::write(&payload, form("hold028", options.clone())).expect("write the form");
+        command.push(' ');
+        command.push_str(&quote(&payload));
+    }
+
+    let deck = TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_continue_session("held-form", &command)
+        .launch_with_fixture("minimal");
+    let wait = common::load_scaled(std::time::Duration::from_secs(30));
+    let sees = |what: &str, pred: &dyn Fn(&str) -> bool| {
+        assert!(
+            deck.wait_for_grid_predicate_within(wait, |grid| pred(grid)),
+            "{what}:\n{}",
+            deck.snapshot_grid()
+        );
+    };
+    sees("the stand-in never started", &|grid| {
+        grid.contains("dialog-ready")
+    });
+    for (n, (what, _)) in cases.iter().enumerate() {
+        deck.send_keys(format!("ask {n}\r").as_bytes());
+        sees(&format!("{what}: the card never showed it"), &|grid| {
+            grid.contains(&format!("asked-{n}"))
+                && grid.contains("QUESTION")
+                && grid.contains("Needs Input")
+        });
+        deck.send_keys(b"no\r");
+        sees(&format!("{what}: the stand-in never denied it"), &|grid| {
+            grid.contains(&format!("denied-{n}-hook-"))
+        });
+        sees(
+            &format!("{what}: denied at the keyboard, it must leave the card"),
+            &|grid| !grid.contains("QUESTION"),
+        );
+        let grid = deck.snapshot_grid();
+        assert!(
+            grid.contains(&format!("denied-{n}-hook-waiting")),
+            "{what}: the hook must still be holding when the dialog is answered:\n{grid}"
+        );
+        assert!(
+            grid.contains("Needs Input"),
+            "{what}: the closed hold must not move the status:\n{grid}"
+        );
+    }
+}

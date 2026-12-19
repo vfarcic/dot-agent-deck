@@ -17634,7 +17634,14 @@ The desktop's question age and its notification. These tests live in the webview
 - **Layer:** L1/fast unit (`src/hook.rs`, `question_hold_027_every_claude_permission_question_from_a_pane_is_held`, the hook's hold decision on events built from captured and edited Claude Code payloads).
 - **Agent:** none (captured Claude Code `PermissionRequest` payloads: a Bash prompt, an `AskUserQuestion` form, a plan approval).
 - **Asserts:** a Bash permission from a pane, on the held channel, is held; an `AskUserQuestion` form the deck cannot list whole, its channel `Unsupported`, is held too from a pane and not held without one, for each of a question with more than `MAX_OPTIONS` options, an option with no label and more than `MAX_QUESTIONS` questions; a plan approval is not held on the keys channel or on `Unsupported`.
-- **Does not assert:** the hook's main path calling the hold (`question/hold/002`, `question/hold/025` drive the hold itself), the daemon clearing the question when the held connection closes (`question/hold/003`), or a real agent's oversized form.
+- **Does not assert:** the hook command acting on the decision or the card clearing (`question/hold/028`), or a real agent's oversized form.
+- **Platform coverage:** mac+linux.
+
+##### question/hold/028 — A form the deck cannot list whole leaves the card when it is denied at the keyboard (issue #2901).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_hook_delivery.rs`).
+- **Agent:** none (a Python stand-in in a deck pane: it raises synthetic Claude Code `AskUserQuestion` payloads through the real `hook` command and ends that hook with `SIGTERM` on a typed `no`, as Claude Code does on a keyboard No or Esc).
+- **Asserts:** for a form the deck lists whole (the control), one with more than `MAX_OPTIONS` options and one with an option that has no label: the TUI card shows `QUESTION` and Needs Input; the hook is still waiting when the dialog is denied; `QUESTION` then leaves the card with no further event from the agent, and Needs Input stays.
+- **Does not assert:** a real Claude Code drawing such a form (`question/live/003` denies a real prompt the deck lists whole), more questions than `MAX_QUESTIONS` (`question/hold/027`), or the desktop tile (`question/hold/026` covers both clients folding the clear).
 - **Platform coverage:** mac+linux.
 
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
