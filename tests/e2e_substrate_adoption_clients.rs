@@ -196,10 +196,7 @@ fn restart_025_the_card_names_messages_the_agent_had_not_confirmed() {
 
     replace_tui_daemon(&deck);
 
-    deck.wait_for_string(RESTART_NOTICE);
-    deck.wait_for_string("not sent again");
-    let grid = deck.snapshot_grid();
-    assert!(grid.contains(&id), "the card names {id}:\n{grid}");
+    wait_for_notice(&deck, &id);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -228,6 +225,20 @@ fn draws(screen: &str) -> u32 {
         })
         .max()
         .unwrap_or(0)
+}
+
+/// Wait until `deck`'s screen shows the restart notice and names message `id`
+/// as not sent again. All of it together: a frame reaches the screen in
+/// pieces, so one line of the notice is no sign that the rest is drawn.
+fn wait_for_notice(deck: &common::TuiDeck, id: &str) {
+    deck.wait_until_grid(
+        &format!("the restart notice, naming {id} as not sent again"),
+        |grid| {
+            [RESTART_NOTICE, "not sent again", id]
+                .iter()
+                .all(|shown| grid.contains(shown))
+        },
+    );
 }
 
 /// Post a deck message to the only agent of `deck`, which it never fetches,
@@ -294,17 +305,14 @@ fn restart_044_a_full_screen_agent_does_not_hide_the_restart_notice() {
         "the agent cleared its screen and drew again after the restart:\n{}",
         deck.snapshot_grid()
     );
-    deck.wait_for_string("not sent again");
-    let grid = deck.snapshot_grid();
-    assert!(grid.contains(RESTART_NOTICE), "{grid}");
-    assert!(grid.contains(&id), "the card names {id}:\n{grid}");
+    wait_for_notice(&deck, &id);
     assert_eq!(
         agent_size(deck.attach_socket_path(), &agent),
         resized,
         "the TUI's reattach sized the adopted agent to its pane"
     );
 
-    let redrawn = draws(&grid);
+    let redrawn = draws(&deck.snapshot_grid());
     deck.resize(220, 50);
     assert!(
         common::wait_until(std::time::Duration::from_secs(10), || {
@@ -312,10 +320,7 @@ fn restart_044_a_full_screen_agent_does_not_hide_the_restart_notice() {
         }),
         "the agent cleared its screen and drew again at the new size"
     );
-    deck.wait_for_string("not sent again");
-    let grid = deck.snapshot_grid();
-    assert!(grid.contains(RESTART_NOTICE), "{grid}");
-    assert!(grid.contains(&id), "the card still names {id}:\n{grid}");
+    wait_for_notice(&deck, &id);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -334,7 +339,7 @@ fn restart_046_every_client_shows_the_restart_notice_outside_the_agents_screen()
     let id = post_unconfirmed(&deck, "UNCONFIRMED-2662-CLIENTS");
 
     replace_tui_daemon(&deck);
-    deck.wait_for_string("not sent again");
+    wait_for_notice(&deck, &id);
 
     let restarted =
         reported_restart(&socket, &agent).expect("the deck lists the agent as taken back");
@@ -366,15 +371,10 @@ fn restart_046_every_client_shows_the_restart_notice_outside_the_agents_screen()
         )
         .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", socket.to_string_lossy())
         .launch_with_fixture("minimal");
-    second.wait_for_string("not sent again");
-    let grid = second.snapshot_grid();
-    assert!(grid.contains(RESTART_NOTICE), "{grid}");
-    assert!(grid.contains(&id), "the second TUI names {id}:\n{grid}");
+    wait_for_notice(&second, &id);
     drop((second, desktop));
 
-    let grid = deck.snapshot_grid();
-    assert!(grid.contains(RESTART_NOTICE), "{grid}");
-    assert!(grid.contains(&id), "the TUI still names {id}:\n{grid}");
+    wait_for_notice(&deck, &id);
     deck.send_keys(b"\x04");
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
@@ -525,10 +525,7 @@ fn restart_035_messages_are_named_after_a_restart_whose_host_did_not_answer() {
     replace_tui_daemon(&deck);
     drop(frozen);
 
-    deck.wait_for_string(RESTART_NOTICE);
-    deck.wait_for_string("not sent again");
-    let grid = deck.snapshot_grid();
-    assert!(grid.contains(&id), "the pane names {id}:\n{grid}");
+    wait_for_notice(&deck, &id);
     // Named is not read: the saved state keeps it as long as the agent runs,
     // so a later restart names it again.
     assert!(
@@ -677,8 +674,17 @@ fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_delet
         "closing the agent ended its host"
     );
     deck.send_keys(b",");
-    deck.wait_for_string("Substrate connection");
-    deck.wait_for_string("sleep_after");
+    // The hint is the form's last line, below where a problem is shown, and
+    // is there only once the deck's settings are.
+    deck.wait_until_grid("the whole form", |grid| {
+        [
+            "Substrate connection",
+            "sleep_after",
+            "t test the connection",
+        ]
+        .iter()
+        .all(|shown| grid.contains(shown))
+    });
     assert!(
         !screen_words(&deck).contains("was kept"),
         "the problem went away"

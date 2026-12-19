@@ -128,9 +128,29 @@ fn start_009_a_failed_start_reads_error_not_working_in_the_tui() {
         "#!/bin/sh\necho NEVER-STARTED\nexec cat\n",
         "",
     );
-    deck.wait_for_string("Substrate · start failed");
-    deck.wait_for_string("Did not start:");
-    deck.wait_for_string("start failed — disconnected");
+    // The card's title names the agent's type (the `pi` command's), not
+    // `No agent`, and its status is Error, the word the desktop shows for it
+    // too. The stats bar counts it as one error. Waited for as one screen: a
+    // frame arrives in pieces, so any one part may be drawn before another.
+    let title = |grid: &str| {
+        grid.lines()
+            .find(|line| line.contains("widgets") && line.contains('●'))
+            .map(str::to_string)
+    };
+    deck.wait_until_grid("the failed start's card, pane and count", |grid| {
+        [
+            "Substrate · start failed",
+            "Did not start:",
+            "start failed — disconnected",
+        ]
+        .iter()
+        .all(|shown| grid.contains(shown))
+            && title(grid)
+                .is_some_and(|line| line.contains("● Error") && line.contains("Pi · widgets"))
+            && grid.lines().any(|line| {
+                line.contains(" active") && line.contains("1 active") && line.contains("1 error")
+            })
+    });
     let grid = deck.snapshot_grid();
     for working in ["Thinking", "Working", "Compacting", "Running"] {
         assert!(
@@ -138,29 +158,8 @@ fn start_009_a_failed_start_reads_error_not_working_in_the_tui() {
             "a failed start must not read {working}:\n{grid}"
         );
     }
-    // What it reads instead: Error, the word the desktop shows for it too.
-    // The card's title names the agent's type (the `pi` command's), not
-    // `No agent`, and its status is Error.
-    let title = grid
-        .lines()
-        .find(|line| line.contains("widgets") && line.contains('●'))
-        .unwrap_or_else(|| panic!("the card's title line:\n{grid}"));
-    assert!(title.contains("● Error"), "the card reads Error:\n{grid}");
     assert!(
-        title.contains("Pi · widgets"),
-        "the card names the agent's type, Pi:\n{grid}"
-    );
-    assert!(
-        !title.contains("No agent"),
+        !title(&grid).is_some_and(|line| line.contains("No agent")),
         "the card names the agent's type and reads no `No agent`:\n{grid}"
-    );
-    // The stats bar counts it as one error.
-    let stats = grid
-        .lines()
-        .find(|line| line.contains(" active"))
-        .unwrap_or_else(|| panic!("the stats bar:\n{grid}"));
-    assert!(
-        stats.contains("1 active") && stats.contains("1 error"),
-        "the stats bar counts one error:\n{grid}"
     );
 }

@@ -11,29 +11,48 @@ mod cluster_deck_files;
 use common::TuiDeck;
 use spec::spec;
 
-fn row<'a>(grid: &'a str, key: &str) -> &'a str {
-    grid.lines()
-        .find(|line| line.split_whitespace().any(|word| word == key))
-        .unwrap_or_else(|| panic!("the form must show the {key} row:\n{grid}"))
+/// Wait until the form is drawn with each of `rows`, a setting's name and
+/// what its row says, and its last line, the hint. All of it together: a
+/// frame reaches the screen in pieces, so one line is no sign that the rest
+/// is drawn.
+fn wait_for_form(deck: &TuiDeck, rows: &[(&str, &[&str])]) {
+    deck.wait_until_grid(&format!("the whole form, with {rows:?}"), |grid| {
+        ["Substrate connection", "t test the connection", "Esc close"]
+            .iter()
+            .all(|shown| grid.contains(shown))
+            && rows.iter().all(|(key, says)| {
+                row(grid, key).is_some_and(|line| says.iter().all(|text| line.contains(text)))
+            })
+    });
 }
 
-fn select_setting(deck: &TuiDeck, key: &str) {
-    // The form fits in this PTY; allow a screenful of moves to find the label.
-    for _ in 0..deck.snapshot_grid().lines().count() {
-        let grid = deck.snapshot_grid();
-        if row(&grid, key).contains('›') {
-            return;
+/// `key`'s row of the form, once it is drawn.
+fn row<'a>(grid: &'a str, key: &str) -> Option<&'a str> {
+    grid.lines()
+        .find(|line| line.split_whitespace().any(|word| word == key))
+}
+
+/// Move the form's selection down from the setting `from`, selected now, to
+/// `to`. Each step waits for the next setting by name: the form is centred,
+/// so a longer description moves every row, and until a frame has arrived
+/// whole the mark can stand beside another row's name.
+fn select_setting(deck: &TuiDeck, from: &str, to: &str) {
+    let settings = settings(deck);
+    let keys: Vec<&str> = settings["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect();
+    let at = |key: &str| keys.iter().position(|k| *k == key).expect("a setting");
+    for (step, key) in keys[at(from)..=at(to)].iter().enumerate() {
+        if step > 0 {
+            deck.send_keys(b"\x1b[B");
         }
-        let selected = grid
-            .lines()
-            .find(|line| line.contains('›'))
-            .unwrap_or_else(|| panic!("the form must show a selected setting:\n{grid}"));
-        deck.send_keys(b"\x1b[B");
-        deck.wait_until_grid("Down moves the selected setting", |grid| {
-            !grid.lines().any(|line| line == selected)
+        deck.wait_until_grid(&format!("{key} is selected"), |grid| {
+            row(grid, key).is_some_and(|line| line.contains(&format!("› {key} ")))
         });
     }
-    panic!("did not select {key}:\n{}", deck.snapshot_grid());
 }
 
 fn says_set(line: &str) -> bool {
@@ -90,47 +109,34 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     // Comma is free on the dashboard; the desktop Settings rail currently
     // has no keyboard chord to conflict with this command-mode shortcut.
     deck.send_keys(b",");
-    deck.wait_for_string("Substrate connection");
-    deck.wait_for_string("sleep_after");
+    // The first start saved the installation's size as the deck's own.
+    wait_for_form(
+        &deck,
+        &[
+            ("control_api", &["127.0.0.1:9", "installed"]),
+            ("router", &["127.0.0.1:9", "installed"]),
+            ("atespace", &["deck-1", "installed"]),
+            ("image", &["unset"]),
+            ("size.cpu", &[]),
+            ("size.memory", &["4Gi", "set"]),
+        ],
+    );
     let grid = deck.snapshot_grid();
     assert!(
         grid.contains(file),
         "show the daemon's settings path:\n{grid}"
     );
-    for key in [
-        "control_api",
-        "router",
-        "atespace",
-        "image",
-        "size.cpu",
-        "size.memory",
-    ] {
-        let _ = row(&grid, key);
-    }
-    for (key, value) in [
-        ("control_api", "127.0.0.1:9"),
-        ("router", "127.0.0.1:9"),
-        ("atespace", "deck-1"),
-    ] {
-        let line = row(&grid, key);
-        assert!(line.contains("installed") && line.contains(value), "{grid}");
-    }
-    let image = row(&grid, "image");
     assert!(
-        image.contains("unset") && !image.contains("required"),
-        "image must visibly say unset, and nothing is required:\n{grid}"
+        row(&grid, "image").is_some_and(|line| !line.contains("required")),
+        "nothing is required:\n{grid}"
     );
-    // The first start saved the installation's size as the deck's own.
-    assert!(
-        row(&grid, "size.memory").contains("4Gi") && says_set(row(&grid, "size.memory")),
-        "{grid}"
-    );
+    assert!(row(&grid, "size.memory").is_some_and(says_set), "{grid}");
 
-    select_setting(&deck, "router");
+    select_setting(&deck, "control_api", "router");
     deck.send_keys(b"\r");
     deck.wait_for_string("router is fixed when the deck is installed in its cluster.");
 
-    select_setting(&deck, "image");
+    select_setting(&deck, "router", "image");
     let pinned_image = concat!(
         "registry.example.test/agent:tui@sha256:",
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -146,7 +152,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     deck.wait_until_grid("cancel returns to the form", |grid| {
         grid.contains("Substrate connection")
             && !grid.contains("cancelled-image")
-            && row(grid, "image").contains(visible_image)
+            && row(grid, "image").is_some_and(|line| line.contains(visible_image))
     });
     assert_eq!(
         settings(&deck)["entries"]
@@ -171,27 +177,22 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     assert_eq!(settings(&deck), saved_settings);
     assert_eq!(std::fs::read_to_string(file).unwrap(), before_refusal);
     deck.send_keys(b"\x1b");
-    deck.wait_for_absence("image was not saved:");
-    let grid = deck.snapshot_grid();
-    assert!(
-        row(&grid, "image").contains(visible_image) && says_set(row(&grid, "image")),
-        "the refused edit must preserve the saved image row:\n{grid}"
-    );
+    deck.wait_until_grid("the refused edit leaves the saved image row", |grid| {
+        !grid.contains("image was not saved:")
+            && row(grid, "image").is_some_and(|line| line.contains(visible_image) && says_set(line))
+    });
 
-    select_setting(&deck, "size.memory");
+    select_setting(&deck, "image", "size.memory");
     // Ctrl+u clears the inline buffer.
     deck.send_keys(b"\r\x15lots\r");
     let refusal = dot_agent_deck::substrate::settings::validate_value("size.memory", "lots")
         .expect_err("fixture is invalid");
-    deck.wait_for_string(&refusal);
     // MD1 fix round 3: the deck's reason never repeats the value, and the
     // open edit still shows what was typed.
     assert!(!refusal.contains("lots"), "{refusal}");
-    let grid = deck.snapshot_grid();
-    assert!(
-        grid.contains("lots"),
-        "the typed value stays in the edit:\n{grid}"
-    );
+    deck.wait_until_grid("the refusal, with the typed value in the edit", |grid| {
+        grid.contains(&refusal) && grid.contains("lots")
+    });
     let current = settings(&deck);
     let memory = current["entries"]
         .as_array()
@@ -205,19 +206,20 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     deck.send_keys(b"\x1b");
     deck.wait_for_absence(&refusal);
     deck.send_keys(b"t");
-    deck.wait_for_string("The deck cannot use Substrate yet:");
-    let grid = deck.snapshot_grid();
-    for expected in [
-        "[ok  ] Settings:",
-        "[FAIL] Control API: The control API at 127.0.0.1:9 did not answer",
-        "Check that Substrate's control API is running",
-        "[skip] Atespace:",
-        "[ok  ] Router identity:",
-        "[FAIL] Router:",
-    ] {
-        assert!(grid.contains(expected), "missing {expected:?}:\n{grid}");
-    }
-    assert!(grid.contains("[note] Router identity's reach:"), "{grid}");
+    deck.wait_until_grid("the check's whole report", |grid| {
+        [
+            "The deck cannot use Substrate yet:",
+            "[ok  ] Settings:",
+            "[FAIL] Control API: The control API at 127.0.0.1:9 did not answer",
+            "Check that Substrate's control API is running",
+            "[skip] Atespace:",
+            "[ok  ] Router identity:",
+            "[FAIL] Router:",
+            "[note] Router identity's reach:",
+        ]
+        .iter()
+        .all(|shown| grid.contains(shown))
+    });
 
     let stored = std::fs::read_to_string(file).expect("daemon wrote substrate.toml");
     let parsed = dot_agent_deck::substrate::settings::parse(&stored).unwrap();

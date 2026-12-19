@@ -128,12 +128,18 @@ fn work_003_the_tui_says_that_closing_deletes_the_sandbox() {
     let ask_to_close = || {
         deck.send_keys(b"j"); // the one card
         deck.send_keys(b"\x17"); // Ctrl+W
-        deck.wait_for_string("Close selected agent?");
+        // All of the dialog, to its last line: a frame arrives in
+        // pieces, so its title is no sign that its last line is drawn.
+        deck.wait_until_grid("the whole close question", |grid| {
+            [
+                "Close selected agent?",
+                "The agent's sandbox and everything in it will be deleted.",
+                "Esc: cancel",
+            ]
+            .iter()
+            .all(|shown| grid.contains(shown))
+        });
         let grid = deck.snapshot_grid();
-        assert!(
-            grid.contains("The agent's sandbox and everything in it will be deleted."),
-            "{grid}"
-        );
         assert!(!grid.contains("keep worktree"), "{grid}");
     };
     ask_to_close();
@@ -174,30 +180,30 @@ fn work_004_new_agent_uses_repository_on_a_cluster_and_directory_on_a_machine() 
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
-    deck.wait_for_string("Repository");
+    // All of the form: a frame arrives in pieces, so one label is no sign
+    // that the rest is drawn.
+    deck.wait_until_grid(
+        "every field of the cluster form, and Start explaining its one-start approval",
+        |grid| {
+            let words = grid.to_lowercase();
+            [
+                "Repository",
+                "Branch",
+                "Subdirectory",
+                "CPU",
+                "Memory",
+                "default",
+                "Start",
+            ]
+            .iter()
+            .all(|label| grid.contains(label))
+                && ["settings", "hooks", "approv", "this one start"]
+                    .iter()
+                    .all(|word| words.contains(word))
+        },
+    );
     let grid = deck.snapshot_grid();
-    for label in [
-        "Repository",
-        "Branch",
-        "Subdirectory",
-        "CPU",
-        "Memory",
-        "default",
-        "Start",
-    ] {
-        assert!(
-            grid.contains(label),
-            "cluster New agent is missing {label:?}:\n{grid}"
-        );
-    }
     assert!(!grid.contains("Select Directory"), "{grid}");
-    let words = grid.to_lowercase();
-    for word in ["settings", "hooks", "approv", "this one start"] {
-        assert!(
-            words.contains(word),
-            "Start must explain its one-start approval ({word}):\n{grid}"
-        );
-    }
     deck.send_keys(b"https://github.com/acme/widgets\tfeature\tpackages/app\t1\t2Gi");
     // The CPU row already says "set here" before the later memory keys
     // have been painted. Wait for the complete values the person entered.

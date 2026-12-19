@@ -22656,7 +22656,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/003 — SIGTERM replacement keeps the agent and applies input at most once.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
 - **Agent:** interactive Pi stand-in on the direct provisioner.
-- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the deck's listing reports the agent taken back, and the clients' restart lines built from it explain lost output and uncertain input; a concurrent deck command ends and its own terminal report distinguishes success, a fetch known not to have been sent (no message taken and no delivery-uncertainty claim), and a sent fetch whose delivery is uncertain (may already, check, again). Any other failure text is rejected.
+- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the deck's listing reports the agent taken back, and the clients' restart lines built from it explain lost output and uncertain input; a concurrent deck command ends and its own terminal report distinguishes success, a fetch known not to have been sent (no message taken and no delivery-uncertainty claim), one the daemon did not answer in time before it was sent (no message taken), and a sent fetch whose delivery is uncertain (may already, check, again). Any other failure text is rejected. A deck message posted before the command is printed at most once, only by a command that succeeded, and is named in the restart notice when it was not printed; the next fetch does not print it, and prints a message posted after the restart exactly once.
 - **Does not assert:** that a terminal redraw proves execution, or a request held at the precise side-effect/acknowledgement boundary.
 - **Platform coverage:** Linux.
 
@@ -22672,6 +22672,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** interactive Pi stand-in on the direct provisioner.
 - **Asserts:** nonzero frame and byte traffic followed by a held InputDone acknowledgement and daemon replacement still allows new typing, without duplicated lines.
 - **Does not assert:** bytes physically held before being written to the PTY, or low-level connection-frame replay suppression.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/053 — A fetch a stopped daemon never answered took no message.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** with the daemon stopped (SIGSTOP) before the deck command asks it anything, the command ends saying the daemon did not answer in time and no message was taken; after that daemon is killed and replaced, the message is named in the restart notice, the next fetch does not print it, and a message posted after the restart is printed exactly once; `substrate/restart/003`'s other assertions hold too.
+- **Does not assert:** a daemon that answers after the command gave up.
 - **Platform coverage:** Linux.
 
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.

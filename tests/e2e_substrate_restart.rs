@@ -63,6 +63,7 @@ while :; do
         command)
             (
                 printf 'COMMAND-STARTED\n'
+                while test -e "$HOME/restart-hold-command"; do sleep 0.05; done
                 "$DOT_AGENT_DECK_EXE" inbox fetch > "$HOME/restart-command-output" 2>&1
                 code=$?
                 printf 'COMMAND-EXIT:%s\n' "$code" > "$result"
@@ -72,6 +73,9 @@ while :; do
             printf 'COMMAND-REPORT-BEGIN\n'
             cat "$HOME/restart-command-output" "$result"
             printf 'COMMAND-REPORT-END\n' ;;
+        fetch-again)
+            until "$DOT_AGENT_DECK_EXE" inbox fetch >> "$HOME/restart-again-output" 2>&1; do sleep 1; done
+            printf 'FETCHED-AGAIN\n' ;;
         redraw) redraw ;;
         *) printf 'APPLIED:%s\n' "$line" >> "$receipts"; printf 'APPLIED:%s\n' "$line" ;;
     esac
@@ -95,7 +99,35 @@ async fn until(
     .unwrap_or_else(|_| panic!("the pane hung waiting for {marker:?}:\n{seen}"));
 }
 
-fn replacement(signal: i32, hold_input_done: bool) {
+/// Post a deck message whose body is `body` to agent `id`, as a task's
+/// sender does. Answers its id.
+fn post(deck: &DeckProcess, id: &str, body: &str) -> String {
+    let posted = request(
+        &deck.socket,
+        json!({"op":"post-message", "pane_id":"restart-agent", "expected_agent_id":id,
+            "subject":"task", "body":body, "origin":"seed"}),
+    );
+    assert_eq!(posted["ok"], true, "post-message: {posted}");
+    posted["id"].as_str().expect("the message id").to_string()
+}
+
+const BEFORE: &str = "MESSAGE-2662-BEFORE-THE-RESTART";
+const AFTER: &str = "MESSAGE-2662-AFTER-THE-RESTART";
+
+/// What the agent's one deck command meets as its daemon is replaced.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// Nothing: the command races the replacement.
+    Nothing,
+    /// The host's acknowledgement of the typed input.
+    InputDone,
+    /// The daemon itself: stopped before the command asks it anything, until
+    /// the command has given up on it.
+    Daemon,
+}
+
+fn replacement(signal: i32, held: Held) {
+    let hold_input_done = held == Held::InputDone;
     let mut deck = DeckProcess::new();
     deck.fixture_repository();
     std::fs::write(deck.root.join("agent.sh"), AGENT).unwrap();
@@ -111,6 +143,19 @@ fn replacement(signal: i32, hold_input_done: bool) {
     let pointer = deck.root.join("state/sd/restart-agent.current");
     let host = std::path::PathBuf::from(std::fs::read_to_string(pointer).unwrap().trim());
     let receipts = host.join("home/restart-receipts");
+    // The message the command may take. The deck keeps its id before the
+    // restart, so the next daemon can name it if it was not confirmed.
+    let message = post(&deck, &id, BEFORE);
+    let map = deck.root.join("state/actor-map.json");
+    assert!(
+        common::wait_until(LIMIT, || std::fs::read_to_string(&map)
+            .is_ok_and(|text| text.contains(&message))),
+        "the actor map keeps the unconfirmed message {message}"
+    );
+    let hold_command = host.join("home/restart-hold-command");
+    if held == Held::Daemon {
+        std::fs::write(&hold_command, "hold").unwrap();
+    }
     rt.block_on(old.write_input(b"before-restart\ncommand\n"))
         .unwrap();
     // This proves only that the shell launched the command, not that its
@@ -129,6 +174,16 @@ fn replacement(signal: i32, hold_input_done: bool) {
             common::wait_until(LIMIT, || std::fs::read_to_string(&receipts)
                 .is_ok_and(|text| text.contains("APPLIED:crossing-restart"))),
             "the host must apply the held-completion input before replacement"
+        );
+    }
+    if held == Held::Daemon {
+        // Never continued: the replacement below ends it with SIGKILL, which
+        // a stopped process does not outlive.
+        deck.signal(libc::SIGSTOP);
+        std::fs::remove_file(&hold_command).unwrap();
+        assert!(
+            common::wait_until(LIMIT, || host.join("home/restart-command-result").exists()),
+            "the command must give up on a daemon that answers nothing"
         );
     }
     let mut timing = ReplacementTiming::new();
@@ -158,7 +213,7 @@ fn replacement(signal: i32, hold_input_done: bool) {
         .expect("the deck reports the agent taken back after the restart");
     timing.notice = Some(timing.started.elapsed());
     let lines = dot_agent_deck::agent_pty::PlacementView {
-        restarted: Some(restarted),
+        restarted: Some(restarted.clone()),
         ..Default::default()
     }
     .restart_lines();
@@ -230,33 +285,76 @@ fn replacement(signal: i32, hold_input_done: bool) {
             "Could not fetch messages: the connection to the deck daemon was lost after this fetch was sent (the deck may have restarted). The deck may already have set messages aside for it, and offers any it did again later, marked as a possible repeat: check whether you already acted on such a message before acting on it again, then run the command again." => {
                 "uncertain"
             }
+            // The daemon was up but did not answer before it went.
+            "Could not fetch messages: the deck daemon did not answer in time whether it can hand them to this `dot-agent-deck inbox fetch`, so no message was taken and they stay waiting. A busy daemon can answer late; one older than this command does not answer at all. Run the command again; if this keeps happening, restart the deck daemon on this release (see \"Recycling the daemon\" in `dot-agent-deck docs troubleshooting`)." => {
+                "timed-out"
+            }
             other => panic!(
-                "an interrupted command must report exactly known-not-sent or uncertain delivery, not {other:?}:\n{report}"
+                "an interrupted command must report exactly known-not-sent, timed-out or uncertain delivery, not {other:?}:\n{report}"
             ),
         },
         other => panic!("unexpected command exit {other:?}:\n{report}"),
     };
-    eprintln!("COMMAND_OUTCOME {outcome}");
+    if held == Held::Daemon {
+        assert_eq!(outcome, "timed-out", "the stopped daemon answered nothing");
+    }
+
+    // No message is lost or taken twice, whatever the command said. Post
+    // another one and have the agent fetch until a fetch succeeds.
+    post(&deck, &id, AFTER);
+    rt.block_on(resumed.write_input(b"fetch-again\n")).unwrap();
+    let mut again = String::new();
+    rt.block_on(until(&mut resumed, &mut again, "FETCHED-AGAIN"));
+    let again = std::fs::read_to_string(host.join("home/restart-again-output")).unwrap();
+    let times = |text: &str, body: &str| text.matches(body).count();
+    let (first, later) = (times(reply, BEFORE), times(&again, BEFORE));
+    eprintln!("COMMAND_OUTCOME {outcome} messages_taken={first}");
+    // `success` with nothing printed is a fetch the new daemon answered.
+    assert!(
+        first <= usize::from(outcome == "success"),
+        "a command that ended {outcome} printed the message {first} times:\n{report}"
+    );
+    assert_eq!(
+        later, 0,
+        "the deck does not send again a message from before the restart:\n{again}"
+    );
+    assert!(
+        first == 1 || restarted.unconfirmed.contains(&message),
+        "a message the command did not take is named to the person, not lost: {message} is not in {:?}",
+        restarted.unconfirmed
+    );
+    assert_eq!(
+        times(&again, AFTER),
+        1,
+        "a message from after the restart arrives exactly once:\n{again}"
+    );
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
 
-/// Scenario: Type into an agent and launch a deck command, replace only the test's daemon with SIGTERM, and reattach to the same surviving process. Its receipt ledger counts accepted input at most once, and its terminal redraws the command's actual result: success, no message taken if the fetch was not sent, or explicit uncertainty with check-and-retry guidance if it was sent.
+/// Scenario: Post a deck message to an agent, type into it and launch the deck command that fetches messages, replace only the test's daemon with SIGTERM, and reattach to the same surviving process. Its receipt ledger counts accepted input at most once, and its terminal redraws the command's actual result: success, no message taken if the fetch was not sent or the daemon did not answer in time, or explicit uncertainty with check-and-retry guidance if it was sent. The message was printed once or the deck names it as one that may not have arrived, and a message posted afterwards is fetched exactly once.
 #[spec("substrate/restart/003")]
 #[test]
 fn restart_003_sigterm_keeps_the_agent_and_redraws_accepted_input_once() {
-    replacement(libc::SIGTERM, false);
+    replacement(libc::SIGTERM, Held::Nothing);
 }
 
-/// Scenario: Type into an agent and launch a deck command, kill only the test's daemon with SIGKILL, and restart it on the same volume. The same agent redraws accepted input without duplicate execution and reports exactly success, known-not-sent, or uncertain delivery for the interrupted command, alongside the restart notice.
+/// Scenario: Type into an agent and launch a deck command, kill only the test's daemon with SIGKILL, and restart it on the same volume. The same agent redraws accepted input without duplicate execution and reports exactly success, known-not-sent, timed-out, or uncertain delivery for the interrupted command, alongside the restart notice; the deck message it was fetching is neither lost nor taken twice.
 #[spec("substrate/restart/004")]
 #[test]
 fn restart_004_sigkill_keeps_the_agent_and_redraws_accepted_input_once() {
-    replacement(libc::SIGKILL, false);
+    replacement(libc::SIGKILL, Held::Nothing);
 }
 
-/// Scenario: Exchange earlier traffic, hold the host's InputDone acknowledgement, and type another line before killing the test daemon. Release the acknowledgement and type again: the same agent must accept the new line without duplicate execution and redraw a truthful success, known-not-sent, or uncertain result for its command.
+/// Scenario: Exchange earlier traffic, hold the host's InputDone acknowledgement, and type another line before killing the test daemon. Release the acknowledgement and type again: the same agent must accept the new line without duplicate execution and redraw a truthful success, known-not-sent, timed-out, or uncertain result for its command, whose deck message is neither lost nor taken twice.
 #[spec("substrate/restart/005")]
 #[test]
 fn restart_005_nonzero_input_with_held_completion_accepts_new_typing() {
-    replacement(libc::SIGKILL, true);
+    replacement(libc::SIGKILL, Held::InputDone);
+}
+
+/// Scenario: Post a deck message to an agent whose daemon then stops answering, and run the deck command that fetches it: the command gives up, saying that the daemon did not answer in time and no message was taken. Kill the stopped daemon and start another on the same volume. The deck names the message as one that may not have arrived, and the agent's next fetch takes a new message exactly once and the old one not at all.
+#[spec("substrate/restart/053")]
+#[test]
+fn restart_053_a_fetch_a_stopped_daemon_never_answered_took_no_message() {
+    replacement(libc::SIGKILL, Held::Daemon);
 }

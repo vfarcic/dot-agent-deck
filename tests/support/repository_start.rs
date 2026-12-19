@@ -283,13 +283,19 @@ impl DeckProcess {
         );
     }
 
-    pub fn terminate(&mut self, signal: i32) {
+    /// Send `signal` to the daemon started last, which has not been reaped.
+    pub fn signal(&mut self, signal: i32) {
         let child = self.children.last_mut().unwrap();
         assert!(
             child.try_wait().unwrap().is_none(),
             "signal only our live child"
         );
         assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+    }
+
+    pub fn terminate(&mut self, signal: i32) {
+        self.signal(signal);
+        let child = self.children.last_mut().unwrap();
         assert!(
             wait(|| child.try_wait().unwrap().is_some()),
             "the old daemon must exit"
