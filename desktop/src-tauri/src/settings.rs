@@ -2623,6 +2623,15 @@ pub(crate) fn deck_list_error(
         RemoteConfigError::Locked { reason, .. } => {
             format!("could not save the deck list: {reason}")
         }
+        // PRD #2662 M9b: the other file a name is checked against. Named, so
+        // the user is not sent to fix a `remotes.toml` that is fine; the
+        // reason can quote the file's line, so it stays in the detail.
+        RemoteConfigError::ClusterDecks { .. } => {
+            "could not save the deck list: cluster-decks.toml, the list of decks in clusters, \
+             cannot be read, so the name could not be checked against it. Fix it, then try \
+             again — nothing was saved"
+                .to_string()
+        }
     };
     SettingsWriteError {
         detail: error.to_string(),

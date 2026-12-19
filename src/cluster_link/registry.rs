@@ -188,20 +188,26 @@ pub struct ClusterDecksFile {
 impl ClusterDecksFile {
     /// Read the file at `path`; a missing file is an empty list. A row that
     /// does not validate makes the whole read fail, naming it.
+    /// Every failure is [`RemoteConfigError::ClusterDecks`], so whoever
+    /// reports it names this file rather than `remotes.toml`.
     pub fn load(path: &Path) -> Result<Self, RemoteConfigError> {
-        let Some(contents) = crate::deck_list::read_registry(path)? else {
+        let failed = |reason: String| RemoteConfigError::ClusterDecks {
+            path: path.display().to_string(),
+            reason,
+        };
+        let contents = crate::deck_list::read_registry(path).map_err(|error| {
+            failed(match error {
+                RemoteConfigError::Io { source, .. } => source.to_string(),
+                other => other.to_string(),
+            })
+        })?;
+        let Some(contents) = contents else {
             return Ok(Self::default());
         };
-        let file: Self = toml::from_str(&contents).map_err(|source| RemoteConfigError::Parse {
-            path: path.display().to_string(),
-            source,
-        })?;
+        let file: Self = toml::from_str(&contents).map_err(|source| failed(source.to_string()))?;
         for (row, deck) in file.decks.iter().enumerate() {
             deck.validate()
-                .map_err(|reason| RemoteConfigError::Unwritable {
-                    path: path.display().to_string(),
-                    reason: format!("row {}: {reason}", row + 1),
-                })?;
+                .map_err(|reason| failed(format!("row {}: {reason}", row + 1)))?;
         }
         Ok(file)
     }
@@ -401,6 +407,45 @@ mod tests {
                 .is_some();
             assert_eq!((in_remotes, in_clusters), (ssh, cluster), "round {round}");
         }
+    }
+
+    /// Scenario: The list of decks in clusters is malformed, and a remote deck is added, renamed, or a deck in a cluster registered from the terminal. Each is refused with a message that names the cluster decks file and its path, not the remotes file, which is left as it was.
+    #[spec("cluster/registry/012")]
+    #[test]
+    fn registry_012_a_malformed_cluster_file_is_named_in_the_terminals_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = remotes_with_box(dir.path());
+        let before = std::fs::read_to_string(&remotes).unwrap();
+        std::fs::write(path_beside(&remotes), "this is = = not toml\n").unwrap();
+        let names_the_file = |message: String| {
+            assert!(
+                message.contains("Cannot read the cluster decks file at")
+                    && message.contains(FILE_NAME),
+                "{message}"
+            );
+            assert!(!message.contains("remotes file"), "{message}");
+        };
+        let row = crate::remote::RemoteEntry {
+            name: "fresh".into(),
+            ..crate::remote::RemotesFile::load(&remotes).unwrap().remotes[0].clone()
+        };
+        names_the_file(
+            crate::deck_list::add(&remotes, row)
+                .unwrap_err()
+                .to_string(),
+        );
+        names_the_file(
+            crate::deck_list::rename(
+                &remotes,
+                crate::deck_list::DeckRef::Name("box"),
+                "fresh",
+                |_| true,
+            )
+            .unwrap_err()
+            .to_string(),
+        );
+        names_the_file(add(&remotes, entry("team", "k7m2q4xa")).unwrap_err());
+        assert_eq!(std::fs::read_to_string(&remotes).unwrap(), before);
     }
 
     /// Scenario: Register a cluster deck named team, then add a remote deck named team through the shared deck-list writer and rename a remote deck to team. Each is refused, saying a deck in a cluster already has the name, the one name check says which list holds each name, and remotes.toml keeps no row named team.

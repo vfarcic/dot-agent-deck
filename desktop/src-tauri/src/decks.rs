@@ -111,9 +111,11 @@ pub fn row_from_entry(entry: &RemoteEntry) -> Result<RemoteEndpointSettings, Str
 /// binary was installed by `remote add`. The name is the row's own when it
 /// carries one no row in `taken` and no deck in `in_clusters` holds (issue
 /// #1426, PRD #2662 M9b), and otherwise derived from the host (and user) and
-/// unique among both — so a row added without a name gets exactly the name
-/// it always did. [`apply`] refuses a chosen name that is taken before it
-/// gets here; the migration's legacy rows carry none.
+/// unique among both. A row added without a name gets the name derived for
+/// it before decks in clusters existed unless a deck in a cluster holds that
+/// name, in which case the derivation's next free one. [`apply`] refuses a
+/// chosen name that is taken before it gets here; the migration's legacy
+/// rows carry none.
 fn new_entry(
     row: &RemoteEndpointSettings,
     taken: &[RemoteEntry],
@@ -336,8 +338,10 @@ pub fn apply(path: &Path, edits: &[DeckEdit]) -> Result<(), ApplyError> {
     deck_list::edit(path, |document| {
         // PRD #2662 M9b re-audit 2 R3: read under the lock a cluster deck's
         // registration takes, so a name registered after the form checked it
-        // is still refused here.
-        let in_clusters = dot_agent_deck::cluster_link::registry::cluster_deck_names(path)?;
+        // is still refused here. Read only when a row is added, the one edit
+        // that gives a name: an update keeps its row's name and a removal
+        // takes none, so neither waits on that file being readable.
+        let mut in_clusters: Option<Vec<String>> = None;
         for edit in edits {
             let entries = document.entries()?;
             let position = |id: &EndpointId| {
@@ -361,6 +365,12 @@ pub fn apply(path: &Path, edits: &[DeckEdit]) -> Result<(), ApplyError> {
                         document.replace(index, &entry)?;
                     }
                     None => {
+                        if in_clusters.is_none() {
+                            in_clusters = Some(
+                                dot_agent_deck::cluster_link::registry::cluster_deck_names(path)?,
+                            );
+                        }
+                        let in_clusters = in_clusters.as_deref().unwrap_or_default();
                         if let Some(name) = &row.name
                             && (entries.iter().any(|entry| entry.name == name.as_str())
                                 || in_clusters.iter().any(|held| held == name.as_str()))
@@ -369,7 +379,7 @@ pub fn apply(path: &Path, edits: &[DeckEdit]) -> Result<(), ApplyError> {
                                 name: name.as_str().to_string(),
                             });
                         }
-                        document.push(&new_entry(row, &entries, &in_clusters))?
+                        document.push(&new_entry(row, &entries, in_clusters))?
                     }
                 },
                 DeckEdit::Update { before, after } => {
@@ -652,6 +662,66 @@ mod tests {
             user: Some(SshUser::parse("dev").unwrap()),
             ..row(id, host)
         }
+    }
+
+    /// Scenario: The list of decks in clusters beside remotes.toml is malformed. The desktop still removes an SSH deck and changes another's port, edits that give no name; adding a deck or renaming one, which need that list to check the name, is refused with a message naming cluster-decks.toml, not remotes.toml, and remotes.toml keeps what the refused edits did not write.
+    #[spec::spec("cluster/registry/011")]
+    #[test]
+    fn registry_011_a_malformed_cluster_file_blocks_only_the_edits_that_give_a_name() {
+        use dot_agent_deck::cluster_link::registry::path_beside;
+        let second = CLI_ROW
+            .replace("\"prod\"", "\"bench\"")
+            .replace("build.example.com", "bench.example.com");
+        let (_dir, path) = registry(&format!("{CLI_ROW}\n{second}"));
+        std::fs::write(path_beside(&path), "this is = = not toml\n").unwrap();
+        let rows = load_rows(&path).unwrap();
+        assert_eq!(rows.len(), 2);
+
+        apply(&path, &[DeckEdit::Remove(rows[0].clone())]).expect("a removal takes no name");
+        let moved = RemoteEndpointSettings {
+            port: SshPort::parse(2200).unwrap(),
+            ..rows[1].clone()
+        };
+        apply(
+            &path,
+            &[DeckEdit::Update {
+                before: rows[1].clone(),
+                after: moved.clone(),
+            }],
+        )
+        .expect("an address change keeps the deck's name");
+        assert_eq!(load_rows(&path).unwrap(), std::slice::from_ref(&moved));
+
+        let refused = |error: dot_agent_deck::remote::RemoteConfigError| {
+            let error = crate::settings::deck_list_error(error);
+            assert!(
+                error.public().contains("cluster-decks.toml"),
+                "{}",
+                error.public()
+            );
+            assert!(
+                !error.public().contains("remotes.toml"),
+                "{}",
+                error.public()
+            );
+            assert!(
+                error.detail().contains("cluster decks file"),
+                "{}",
+                error.detail()
+            );
+        };
+        match apply(
+            &path,
+            &[DeckEdit::Add(row("fedcba9876543210", "new.example"))],
+        ) {
+            Err(ApplyError::Config(error)) => refused(error),
+            other => panic!("an add must check the name: {other:?}"),
+        }
+        match rename(&path, &moved, "renamed") {
+            Err(RenameDeckError::Config(error)) => refused(error),
+            other => panic!("a rename must check the name: {other:?}"),
+        }
+        assert_eq!(load_rows(&path).unwrap(), [moved]);
     }
 
     /// Scenario: The desktop's add form checked that the name team was free, and before the save a deck in a cluster named team is registered from a terminal. The save is refused with the duplicate-name message and writes nothing; a deck added without a name, on a host that would derive team, gets another name.

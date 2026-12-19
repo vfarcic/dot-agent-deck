@@ -22875,6 +22875,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** two processes racing; the lock is a file lock as well as a process lock, and the test races threads.
 - **Platform coverage:** mac+linux.
 
+##### cluster/registry/012 — A malformed cluster-deck file is named in the terminal's refusals.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** with the cluster decks file malformed, adding a remote deck, renaming one and registering a deck in a cluster are each refused with a message naming the cluster decks file and its path, not the remotes file, and the remotes file is left as it was.
+- **Does not assert:** the CLI's process output; the messages are the errors its commands print.
+- **Platform coverage:** mac+linux.
+
 ##### cluster/registry/002 — A remote deck cannot take a cluster deck's name.
 - **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
 - **Agent:** none.
@@ -22954,6 +22961,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** with a deck in a cluster in force, a correction of its context and then its removal, each read by a settings read before the next poll, leave the list in force unchanged until the poll; each poll then puts the change into force with the settings, so the deck resolves to the corrected context and then to nothing, and tells the window under a later revision.
 - **Does not assert:** a real Tauri window; the read is `load_snapshot_at`, which the settings command calls.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/011 — A malformed cluster-deck file blocks only the desktop edits that give a name.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/decks.rs`).
+- **Agent:** none.
+- **Asserts:** with `cluster-decks.toml` malformed, the desktop removes an SSH deck and changes another's address; adding a deck and renaming one are refused with a message naming `cluster-decks.toml` and not `remotes.toml`, and `remotes.toml` keeps only what the accepted edits wrote.
+- **Does not assert:** the window showing the message; the message is the one the settings save and the rename command return.
 - **Platform coverage:** linux, macOS.
 
 ##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.
