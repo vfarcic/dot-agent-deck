@@ -2632,7 +2632,6 @@ fn control_plane_consent_007_agents_cannot_answer_a_real_pending_request() {
 /// Scenario: One hundred distinct agent panes ask to stop their deck, with repeated attempts from the first caller. They share one question; Keep sends one answer notice to exactly the first sixty-four distinct callers and does not stop any pane.
 #[spec("control-plane/consent/008")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2789"]
 fn control_plane_consent_008_one_question_and_sixty_four_waiters() {
     let plane = Plane::new();
     plane.start("bounded-000", false);
