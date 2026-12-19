@@ -1329,6 +1329,7 @@ fn install_commands(
         crate::agent_hook_config::auto_install_kept_entry(
             rules,
             binary_path,
+            crate::agent_hook_config::HookShell::Posix,
             |cmd| command_is_deck_install(cmd, binary_path),
             |cmd| current_format_executable(cmd).map(|exe| unquote_if_needed(exe).into_owned()),
             hook_command,
