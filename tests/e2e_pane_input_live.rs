@@ -85,7 +85,9 @@ fn prompt_pane_input_042_live_claude_draft_defers_delegate() {
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
     deck.wait_for_string("worker");
@@ -225,6 +227,9 @@ fn pane_input_022_ctrl_w_does_not_tear_down_interactive_claude() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t");
     deck.send_keys(CLAUDE_PANE_NAME_SUFFIX.as_bytes());
     deck.send_keys(b"\t");
@@ -317,6 +322,9 @@ fn pane_input_038_erase_burst_undoes_a_payload_in_a_live_claude_prompt() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t");
     deck.send_keys(ERASE_PANE_NAME_SUFFIX.as_bytes());
     deck.send_keys(b"\t");

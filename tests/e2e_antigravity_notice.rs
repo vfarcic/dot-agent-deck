@@ -57,6 +57,7 @@ fn submit_start(deck: &TuiDeck, command: &str) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t");
     deck.send_keys(b"notice-fixture");
     deck.send_keys(b"\t");
@@ -300,7 +301,9 @@ fn antigravity_notice_009_orchestration_role_does_not_count() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Orch: notice-team");
-    deck.send_keys(b"\x1b[C\r\r");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C\r\r");
     stand_in_started(&deck);
     no_notice(&deck);
     assert_eq!(read_state(&path)["start_count"], 100);
@@ -338,7 +341,9 @@ fn antigravity_notice_011_empty_authoring_command_counts_the_resolved_default() 
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: `schedule` is the last Mode chip, so saturating Right lands
+    // on it whatever the form opened on.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
     deck.wait_for_string("schedule mode");
     deck.send_keys(b"\t\t");
     deck.send_keys(&[0x7f; 32]);

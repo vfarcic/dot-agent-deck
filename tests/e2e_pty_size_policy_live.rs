@@ -64,6 +64,7 @@ fn policy_003_a_live_agent_keeps_working_after_another_client_shrinks_it() {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\t");
     deck.send_keys(PANE_NAME_SUFFIX.as_bytes());
     deck.send_keys(b"\t");

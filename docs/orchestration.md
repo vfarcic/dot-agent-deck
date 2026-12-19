@@ -97,7 +97,7 @@ If a step does not happen, see [When something goes wrong](#when-something-goes-
 
 Instead of writing the file yourself, ask an agent already running in the project to propose one. Both clients do this the same way.
 
-1. Start an agent on the project directory with **Mode** left on **No mode** (**New agent** in the desktop app, `Ctrl+n` in the TUI).
+1. Start an agent on the project directory with **Mode** set to **No mode** (**New agent** in the desktop app, `Ctrl+n` in the TUI; in a git repository **Mode** starts on **dispatcher**, one step to the left of **No mode**).
 2. Ask it to generate the config:
    - **Desktop:** open the agent's pane and press **Generate config** in its header.
    - **TUI:** press `Ctrl+d`, select the agent's card and press `g`, or click **Generate** in the footer.

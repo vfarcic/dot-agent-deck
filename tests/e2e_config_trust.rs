@@ -442,7 +442,8 @@ fn choose_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> New Agent form
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Right -> [Orch: trust-orch]
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right ×2 → No mode → the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: trust-orch]
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // submit (Command is hidden for an orchestration)
 }
@@ -1957,6 +1958,8 @@ fn open_caller(deck: &TuiDeck) -> String {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // confirm current dir -> New Agent form
     deck.wait_for_string("┌ New Agent");
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
     deck.send_keys(b"\t"); // Mode (No mode) -> Name
     deck.send_keys(&[0x7f; 96]);
     deck.send_keys(b"caller");

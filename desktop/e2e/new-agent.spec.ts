@@ -177,7 +177,8 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "schedule", "dispatcher", "add a deck"]);
+    await expect(modes).toHaveText(["dispatcher", "No mode", "schedule", "add a deck"]);
+    await expect(page.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "true");
     await page.getByTestId("new-agent-mode-none").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
@@ -195,8 +196,10 @@ test.describe("the New agent flow", () => {
   /**
    * Scenario (PRD #1223 M6): on the fleet, open New agent and choose the
    * remote deck. Its home marks `demo-project` as a project; enter it and use
-   * it. The Mode row offers `Orch: demo-loop` after No mode; select it with the
-   * arrow keys and the Name becomes `demo-project-orchestrator-1` while Command
+   * it. It is a git repository, so the Mode row opens on dispatcher, first,
+   * with No mode one arrow key to its right (issue #2895) and `Orch:
+   * demo-loop` after that; select it with the arrow keys and the Name becomes
+   * `demo-project-orchestrator-1` while Command
    * disappears. Start launches the orchestration on that daemon: the START
    * role's pane opens over the overview, and back on the overview both roles
    * are rows of the remote deck.
@@ -218,8 +221,11 @@ test.describe("the New agent flow", () => {
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project");
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: demo-loop", "schedule", "dispatcher", "add a deck"]);
-    await page.getByTestId("new-agent-mode-none").focus();
+    await expect(modes).toHaveText(["dispatcher", "No mode", "Orch: demo-loop", "schedule", "add a deck"]);
+    await expect(page.getByTestId("new-agent-mode-dispatcher")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("new-agent-mode-dispatcher").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByTestId("new-agent-mode-none")).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("new-agent-mode-orch:demo-loop")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project-orchestrator-1");
@@ -299,7 +305,7 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "dispatcher", "add a deck"]);
+    await expect(modes).toHaveText(["dispatcher", "No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "add a deck"]);
     await expect(page.getByTestId("new-agent-mode-ambiguous-0")).toBeDisabled();
     await expect(page.getByTestId("new-agent-mode-ambiguous-1")).toBeDisabled();
     await expect(page.getByTestId("new-agent-orchestration-ambiguous")).toHaveText("This project defines more than one orchestration named twin-loop; rename one to activate it here.");
@@ -330,7 +336,7 @@ test.describe("the New agent flow", () => {
     await page.keyboard.press(" ");
 
     await expect(page.getByTestId("new-agent-orchestrations-withheld")).toContainText("configured commands");
-    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["No mode", "schedule", "dispatcher", "add a deck"]);
+    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["dispatcher", "No mode", "schedule", "add a deck"]);
   });
 
   /**

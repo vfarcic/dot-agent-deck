@@ -480,7 +480,7 @@ fn background_014_natural_exit_clears_the_attached_card_only() {
     );
 }
 
-/// Scenario: An OpenCode-shaped stand-in reports, through the real `hook --agent opencode` CLI, a typed turn that starts a real detached command and ends while it runs: the attached card reads Waiting with `Background: 1 command`. OpenCode then starts a turn of its own, reported as a busy status with no prompt that the deck's plugin marks `turn_origin: "harness"`, and ends it while the command still runs: the card still reads Waiting. A turn whose prompt and busy status the plugin marks `turn_origin: "deck"`, for a deck message OpenCode took, keeps the card Waiting the same way (issue #2888). The same turn without either mark, as an older plugin sends it, leaves the card Idle with its background line (issue #2542).
+/// Scenario: An OpenCode-shaped stand-in reports, through the real `hook --agent opencode` CLI, a typed turn that starts a real detached command and ends while it runs: the attached card reads Waiting with `Background: 1 command`. OpenCode then starts a turn of its own, reported as a busy status with no prompt that the deck's plugin marks `turn_origin: "harness"`, and ends it while the command still runs: the card still reads Waiting. A turn whose prompt and busy status the plugin marks `turn_origin: "deck"`, for a deck message OpenCode took, keeps the card Waiting the same way (issue #2888) and shows on the card as `✉ <subject>`, not the hand-over text (issue #2893). The same turn without either mark, as an older plugin sends it, leaves the card Idle with its background line (issue #2542).
 #[spec("status/waiting/007")]
 #[test]
 fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
@@ -550,12 +550,32 @@ fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
     // Issue #2888: OpenCode takes a deck message into a turn, reported as
     // its prompt and then a busy status, each of which the plugin marks
     // `turn_origin: "deck"`, and ends it while the command still runs: still
-    // Waiting.
+    // Waiting. The prompt is the plugin's hand-over of a message the daemon
+    // was posted: the inbox framing, then the message's block.
+    let id = match f
+        .runtime
+        .block_on(f.client.post_message(
+            PANE,
+            Some(&f.agent_id),
+            "gate status?",
+            "Is the gate run done?",
+            None,
+            dot_agent_deck::inbox_hub::PostOrigin::Seed,
+        ))
+        .expect("post the deck message")
+    {
+        dot_agent_deck::daemon_client::GatedQuery::Answered(id) => id,
+        other => panic!("the daemon must take a deck message: {other:?}"),
+    };
+    let hand_over = format!(
+        "{}\n\n[dot-agent-deck message {id} delivery 1.1 from the deck]\n\
+         Is the gate run done?\n[end of dot-agent-deck message {id}]",
+        dot_agent_deck::inbox_hub::AGENT_FRAMING
+    );
     for (event, extra) in [
         (
             "session.prompt",
-            json!({"prompt": "[dot-agent-deck message m-aaaaaaaa-0123456789abcdef delivery 1.1]",
-                "turn_origin": "deck"}),
+            json!({"prompt": hand_over, "turn_origin": "deck"}),
         ),
         (
             "session.status",
@@ -569,7 +589,20 @@ fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
                 .is_some(),
             "the hook CLI marks the {event} of the turn that takes a deck message: {opened}"
         );
+        // Issue #2893: the card shows the deck message as `✉ <subject>`, as
+        // it does for Claude Code and Codex, not the hand-over's raw text.
+        if event == "session.prompt" {
+            assert_eq!(
+                opened["user_prompt"],
+                json!("✉ gate status?"),
+                "the daemon labels the OpenCode prompt as the deck message's: {opened}"
+            );
+        }
     }
+    grid_within(
+        "the card shows the deck message as its subject, not the hand-over text",
+        &|grid| grid.contains("✉ gate status?") && !grid.contains("This session runs inside"),
+    );
     let ended = f.opencode("session.status", idle.clone());
     let live = f.live();
     assert_eq!(
