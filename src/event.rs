@@ -1876,8 +1876,10 @@ pub fn agent_event_line(event: &AgentEvent, token: Option<&str>) -> serde_json::
 /// [`agent_event_line`] for a line the agent's own hook sends, from inside the
 /// agent's process tree: it also says whether that agent's launch came
 /// through the deck's launch shim ([`crate::launch_mark::stamp_hook_line`],
-/// PRD #1790 PR C). Not for a line the deck's own wrapper sends, which runs
-/// outside the agent the shim started.
+/// PRD #1790 PR C), and names the nested run the shim gave that agent, if any
+/// ([`crate::telemetry::nested::stamp_hook_line`], PRD #1858). Not for a line
+/// the deck's own wrapper sends, which runs outside the agent the shim
+/// started.
 pub fn agent_hook_event_line(
     event: &AgentEvent,
     token: Option<&str>,
@@ -1889,6 +1891,9 @@ pub fn agent_hook_event_line(
         && !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks()
     {
         crate::launch_mark::stamp_hook_line(map, &event.agent_type);
+        // PRD #1858: an agent started inside another agent's terminal
+        // reports the run of its own the deck's launch shim gave it.
+        crate::telemetry::nested::stamp_hook_line(map);
     }
     serde_json::to_string(&value)
 }

@@ -1024,3 +1024,208 @@ fn telemetry_usage_009_unallocated_usage_file_is_not_inherited() {
         violations.join("\n")
     );
 }
+
+/// PRD #1858: a stand-in for an agent that starts other agents inside its own
+/// terminal, by name, as Claude Code's or Codex's shell tool does. Installed
+/// where npm installs Codex's launcher, so the deck's launch shim is certain
+/// it is the agent itself. Its role is the argument that names one. As
+/// `parent` it reports its own Codex session, then
+/// runs `codex child` and `pi pi-child` by name, through the shim, and waits
+/// for `parent.go`; as a Codex child it writes its rollout and reports it
+/// through the real `dot-agent-deck hook`, and as a Pi child it appends to the
+/// usage file it was handed and reports through `dot-agent-deck agent-event`.
+const NESTED_STANDIN: &str = r#"import json, os, pathlib, subprocess, sys, time
+# The deck puts options of its own around a Codex's arguments, and asks it
+# things of its own (`codex app-server`): the role is whichever argument names one.
+role = next((a for a in sys.argv[1:] if a in ('parent', 'child', 'pi-child')), None)
+if role is None: sys.exit(1)
+base = pathlib.Path(os.environ['NESTED_BASE'])
+(base / (role + '.env')).write_text(json.dumps(dict(os.environ)))
+records = json.loads((base / (role + '.records')).read_text())
+if role.startswith('pi'):
+    target = os.environ.get('DOT_AGENT_DECK_USAGE_FILE')
+    if target:
+        with open(target, 'a') as out:
+            for record in records: out.write(json.dumps(record, separators=(',', ':')) + '\n')
+    subprocess.run(['dot-agent-deck', 'agent-event', '--type', 'running', '--cwd', str(base)], check=True)
+else:
+    home = pathlib.Path(os.environ.get('CODEX_HOME') or os.path.join(os.environ['HOME'], '.codex'))
+    rollout = home / 'sessions' / ('rollout-nested-' + role + '.jsonl')
+    rollout.parent.mkdir(parents=True, exist_ok=True)
+    with rollout.open('a') as out:
+        for record in records: out.write(json.dumps(record, separators=(',', ':')) + '\n')
+    payload = {'hook_event_name': 'SessionStart', 'session_id': 'nested-' + role, 'cwd': str(base), 'transcript_path': str(rollout), 'source': 'startup'}
+    subprocess.run(['dot-agent-deck', 'hook', '--agent', 'codex'], input=json.dumps(payload), text=True, check=True)
+if role == 'parent':
+    subprocess.run(['codex', 'child'], check=True)
+    subprocess.run(['pi', 'pi-child'], check=True)
+    while not (base / 'parent.go').exists(): time.sleep(.02)
+print('NESTED_STANDIN_DONE_' + role, flush=True)
+"#;
+
+fn codex_total(input: u64, output: u64) -> Vec<Value> {
+    vec![
+        json!({"type":"turn_context","payload":{"model":"gpt-5.4-mini"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started"}}),
+        json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"cached_input_tokens":0,"output_tokens":output}}}}),
+        json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}),
+    ]
+}
+
+/// The run id `environment` hands its agent in `OTEL_RESOURCE_ATTRIBUTES`.
+fn resource_attribute<'a>(environment: &'a Value, key: &str) -> Option<&'a str> {
+    environment["OTEL_RESOURCE_ATTRIBUTES"]
+        .as_str()?
+        .split(',')
+        .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+}
+
+/// Scenario: A Codex stand-in in a pane starts a second Codex and a Pi inside its own terminal, by name, through the deck's launch shim; each reports through the real hook CLI and writes its own usage. Each nested agent must be exported as its own agent.run, a child of the pane's run in its trace, with only its own tokens, and the pane's run must no longer count them.
+#[spec("telemetry/usage/010")]
+#[test]
+fn telemetry_usage_010_an_agent_started_inside_another_gets_its_own_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let receiver = Receiver::start();
+    let deck = launch(&receiver);
+    let base = deck.workdir().join("nested");
+    std::fs::create_dir_all(&base).unwrap();
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|p| p.is_file())
+        .expect("python3 on PATH for the nested stand-in");
+    let package = base.join("lib/node_modules/@openai/codex/bin");
+    std::fs::create_dir_all(&package).unwrap();
+    let launcher = package.join("codex.js");
+    std::fs::write(
+        &launcher,
+        format!("#!{}\n{NESTED_STANDIN}", python.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let real = base.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    for name in ["codex", "pi"] {
+        std::os::unix::fs::symlink(&launcher, real.join(name)).unwrap();
+    }
+    for (role, records) in [
+        ("parent", codex_total(1000, 50)),
+        ("child", codex_total(30, 5)),
+        (
+            "pi-child",
+            vec![json!({
+                "v":1,"type":"reply","agent":"pi","model":"gpt-5.4-mini","input":100,"output":20,
+                "cache_read":0,"cache_write":0,"cost_usd":0.0042,"stop":"stop"
+            })],
+        ),
+    ] {
+        std::fs::write(
+            base.join(format!("{role}.records")),
+            Value::Array(records).to_string(),
+        )
+        .unwrap();
+    }
+    let path = std::env::join_paths(
+        std::iter::once(real.clone()).chain(std::env::split_paths(&common::path_with_binary_dir())),
+    )
+    .unwrap();
+    let events = deck.subscribe_events();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(
+            DaemonClient::new(deck.attach_socket_path().to_path_buf()).start_agent(
+                StartAgentOptions {
+                    command: Some("codex parent".into()),
+                    cwd: Some(base.to_string_lossy().into_owned()),
+                    display_name: Some("nested-parent".into()),
+                    agent_type: Some(AgentType::Codex),
+                    env: vec![
+                        ("DOT_AGENT_DECK_PANE_ID".into(), "usage-nested".into()),
+                        ("PATH".into(), path.to_string_lossy().into_owned()),
+                        ("NESTED_BASE".into(), base.to_string_lossy().into_owned()),
+                    ],
+                    ..Default::default()
+                },
+            ),
+        )
+        .expect("start the nesting stand-in");
+    let environment = |role: &str| -> Value {
+        let file = base.join(format!("{role}.env"));
+        assert!(
+            common::wait_until(WAIT, || std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some()),
+            "the {role} stand-in never started"
+        );
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    let parent_env = environment("parent");
+    let child_env = environment("child");
+    let pi_env = environment("pi-child");
+    let parent_id = resource_attribute(&parent_env, "deck.run.id")
+        .expect("the pane's run in its agent's resource attributes")
+        .to_string();
+    assert_eq!(
+        parent_env["DOT_AGENT_DECK_TELEMETRY_INSIDE_RUN"], parent_id,
+        "the shim marks the agent it is certain of with its run: {parent_env}"
+    );
+    let mut nested = Vec::new();
+    for (role, env, agent) in [("child", &child_env, "codex"), ("pi-child", &pi_env, "pi")] {
+        let id = resource_attribute(env, "deck.run.id")
+            .unwrap_or_else(|| panic!("{role}: no run id: {env}"))
+            .to_string();
+        assert_ne!(id, parent_id, "{role} must get a run of its own");
+        assert_eq!(env["DOT_AGENT_DECK_TELEMETRY_RUN_ID"], id, "{role}");
+        assert_eq!(
+            env["DOT_AGENT_DECK_TELEMETRY_PARENT_RUN_ID"], parent_id,
+            "{role}"
+        );
+        assert_eq!(
+            resource_attribute(env, "deck.run.parent_id"),
+            Some(parent_id.as_str())
+        );
+        assert_eq!(resource_attribute(env, "deck.agent"), Some(agent));
+        nested.push((role, id));
+    }
+    let usage_file = pi_env["DOT_AGENT_DECK_USAGE_FILE"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        usage_file.contains(&format!("{}-", nested[1].1)),
+        "the nested Pi writes to a usage file of its own run: {usage_file:?}"
+    );
+    for (_, id) in &nested {
+        events.wait_for(
+            |event| event.metadata.get("deck_nested_run") == Some(id),
+            WAIT,
+        );
+    }
+    std::fs::write(base.join("parent.go"), "go").unwrap();
+
+    let parent = receiver.run(&parent_id);
+    let child = receiver.run(&nested[0].1);
+    let pi = receiver.run(&nested[1].1);
+    tokens(&parent, [1000, 50, 0, 0]);
+    tokens(&child, [30, 5, 0, 0]);
+    tokens(&pi, [100, 20, 0, 0]);
+    expect_int(&pi, "deck.cost.microusd", 4200);
+    assert!(
+        attr(&parent, "deck.run.parent_id").is_none(),
+        "the pane's run has no parent: {parent}"
+    );
+    for (run, agent) in [(&child, "codex"), (&pi, "pi")] {
+        expect_string(run, "deck.run.parent_id", &parent_id);
+        expect_string(run, "deck.agent", agent);
+        assert_eq!(
+            run["parentSpanId"], parent["spanId"],
+            "a child of the pane's run"
+        );
+        assert_eq!(
+            run["traceId"], parent["traceId"],
+            "in the pane's run's trace"
+        );
+        ended(run, "completed", "provider_reported");
+    }
+}
