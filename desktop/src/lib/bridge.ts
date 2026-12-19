@@ -112,6 +112,16 @@ const FIXTURE_WHATS_NEW: WhatsNewNotes = {
   }],
 };
 
+/**
+ * The preview's What's new list: {@link FIXTURE_WHATS_NEW}, unless a browser
+ * test set `window.__dadFixtureWhatsNew` to another list before the app
+ * loaded (the docs screenshots' preview of a release's drafted entries).
+ */
+function fixtureWhatsNew(): WhatsNewNotes {
+  const preview = (window as Window & { __dadFixtureWhatsNew?: WhatsNewNotes }).__dadFixtureWhatsNew;
+  return structuredClone(preview ?? FIXTURE_WHATS_NEW);
+}
+
 /** Exact DTO returned by the Tauri `desktop_get_snapshot` command. */
 export interface DesktopSnapshotDto {
   connection: {
@@ -3532,12 +3542,12 @@ class FixtureDeckBridge implements DeckBridge {
   async whatsNewLaunch(): Promise<WhatsNewLaunch> {
     await Promise.resolve();
     const due = !this.whatsNewDismissed && new URLSearchParams(window.location.search).get("whats-new") === "1";
-    return { due: due ? structuredClone(FIXTURE_WHATS_NEW) : null, problem: null };
+    return { due: due ? fixtureWhatsNew() : null, problem: null };
   }
 
   async whatsNewNotes(): Promise<WhatsNewNotes | null> {
     await Promise.resolve();
-    return structuredClone(FIXTURE_WHATS_NEW);
+    return fixtureWhatsNew();
   }
 
   async whatsNewDismiss(): Promise<void> {

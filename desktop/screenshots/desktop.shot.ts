@@ -1,3 +1,5 @@
+import fs from "node:fs";
+
 import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
 import { desktopScenario, SHOT_OPTIONS } from "./support";
@@ -1050,12 +1052,38 @@ desktopScenario("star-prompt", async (page) => {
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
 });
 
+/**
+ * PRD #2905 — a preview seam: `DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES` names a
+ * JSON file holding a What's new list (the desktop's `WhatsNewNotes`, which is
+ * `dot-agent-deck whats-new --json` plus `empty`), such as a release's drafted
+ * entries, and the What's new scenes show it instead of the fixture's.
+ * `DAD_DOCS_SCREENSHOTS_WHATS_NEW_SCROLL=removals` scrolls the startup
+ * dialog to its Removed section. Unset, the scenes are the docs' images.
+ */
+const WHATS_NEW_PREVIEW = process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES
+  ? JSON.parse(fs.readFileSync(process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES, "utf8")) as unknown
+  : undefined;
+
+async function useWhatsNewPreview(page: Page): Promise<void> {
+  if (WHATS_NEW_PREVIEW === undefined) return;
+  await page.addInitScript((notes) => {
+    (window as Window & { __dadFixtureWhatsNew?: unknown }).__dadFixtureWhatsNew = notes;
+  }, WHATS_NEW_PREVIEW);
+}
+
 // PRD #2905 — What's new at startup after an upgrade: the preview's
 // `whats-new=1` plays a launch with a list due, one new item and one removal.
 desktopScenario("whats-new", async (page) => {
+  await useWhatsNewPreview(page);
   await page.goto("/?fixture=1&state=docs&whats-new=1");
   const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
   await expect(dialog).toBeVisible();
+  if (WHATS_NEW_PREVIEW !== undefined) {
+    if (process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_SCROLL === "removals") {
+      await dialog.getByTestId("whats-new-removals").scrollIntoViewIfNeeded();
+    }
+    return;
+  }
   await expect(dialog.getByTestId("whats-new-changes")).toContainText("What's new lists what changed after an upgrade");
   await expect(dialog.getByTestId("whats-new-removals")).toContainText("Instead: Columns, to choose what the table shows");
   await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(2);
@@ -1064,6 +1092,7 @@ desktopScenario("whats-new", async (page) => {
 
 /** PRD #2905 — Settings open on its What's new section. */
 async function whatsNewSettings(page: Page) {
+  await useWhatsNewPreview(page);
   await page.goto("/?fixture=1&state=docs");
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-settings").click();

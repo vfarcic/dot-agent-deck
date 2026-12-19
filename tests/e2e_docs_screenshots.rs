@@ -1804,23 +1804,78 @@ instead = "Columns, to choose what the table shows"
 page = "desktop/dashboard"
 "#;
 
-/// Launch the deck as [`WHATS_NEW_RUNNING`] after [`WHATS_NEW_PREVIOUS`] ran,
-/// with a What's new list due. `dir` holds the entries and the seen-state.
-fn launch_whats_new(dir: &Path) -> TuiDeck {
+/// PRD #2905 — a preview seam: shoot the What's new scenes with another
+/// entries file, such as a release's drafted entries, without changing the
+/// fixture above. `…_ENTRIES` names the file, and `…_RUNNING` and
+/// `…_PREVIOUS` the versions (default: the fixture's); `…_SELECT` presses
+/// `j` that many times in the list before capturing it. With `…_ENTRIES`
+/// set, the scenes wait for the hint and the list rather than for the
+/// fixture's own text. Unset, the scenes are the docs' images.
+const WHATS_NEW_PREVIEW_ENTRIES_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_ENTRIES";
+const WHATS_NEW_PREVIEW_RUNNING_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_RUNNING";
+const WHATS_NEW_PREVIEW_PREVIOUS_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_PREVIOUS";
+const WHATS_NEW_PREVIEW_SELECT_ENV: &str = "DAD_DOCS_SCREENSHOTS_WHATS_NEW_SELECT";
+
+/// The What's new scenes' inputs: the fixture, or the preview the
+/// `DAD_DOCS_SCREENSHOTS_WHATS_NEW_*` variables name.
+struct WhatsNewScene {
+    entries: String,
+    running: String,
+    previous: String,
+    preview: bool,
+    select: usize,
+}
+
+impl WhatsNewScene {
+    fn from_env() -> Self {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let preview = var(WHATS_NEW_PREVIEW_ENTRIES_ENV);
+        let entries = match &preview {
+            Some(path) => std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("read {WHATS_NEW_PREVIEW_ENTRIES_ENV} {path}: {e}")),
+            None => WHATS_NEW_ENTRIES.to_string(),
+        };
+        Self {
+            entries,
+            running: var(WHATS_NEW_PREVIEW_RUNNING_ENV)
+                .unwrap_or_else(|| WHATS_NEW_RUNNING.to_string()),
+            previous: var(WHATS_NEW_PREVIEW_PREVIOUS_ENV)
+                .unwrap_or_else(|| WHATS_NEW_PREVIOUS.to_string()),
+            preview: preview.is_some(),
+            select: var(WHATS_NEW_PREVIEW_SELECT_ENV).map_or(0, |n| {
+                n.parse()
+                    .unwrap_or_else(|e| panic!("{WHATS_NEW_PREVIEW_SELECT_ENV}={n}: {e}"))
+            }),
+        }
+    }
+
+    /// The footer hint's sentence.
+    fn hint(&self) -> String {
+        format!(
+            "What's new in DOT Deck v{} since v{}.",
+            self.running, self.previous
+        )
+    }
+}
+
+/// Launch the deck as `scene.running` after `scene.previous` ran, with a
+/// What's new list due. `dir` holds the entries and the seen-state.
+fn launch_whats_new(dir: &Path, scene: &WhatsNewScene) -> TuiDeck {
     let entries = dir.join("whats-new.toml");
-    std::fs::write(&entries, WHATS_NEW_ENTRIES).expect("write the What's new entries");
+    std::fs::write(&entries, &scene.entries).expect("write the What's new entries");
     let state = dir.join("whats-new-state.json");
     std::fs::write(
         &state,
         format!(
-            r#"{{"last_run": "{WHATS_NEW_PREVIOUS}", "seen_through": "{WHATS_NEW_PREVIOUS}"}}"#
+            r#"{{"last_run": "{0}", "seen_through": "{0}"}}"#,
+            scene.previous
         ),
     )
     .expect("write the What's new state");
     launch_with(|builder| {
         builder
             .with_env("DOT_AGENT_DECK_WHATS_NEW_STATE", state.to_string_lossy())
-            .with_env("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", WHATS_NEW_RUNNING)
+            .with_env("DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION", &scene.running)
             .with_env(
                 "DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES",
                 entries.to_string_lossy(),
@@ -1837,10 +1892,12 @@ fn launch_whats_new(dir: &Path) -> TuiDeck {
 fn docs_screenshot_whats_new_hint() {
     html_dir();
     let dir = common::harness_tempdir().expect("What's new dir");
-    let deck = launch_whats_new(dir.path());
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    let hint = scene.hint();
     capture(&deck, "whats-new-hint", |grid| {
         grid.contains("No active agents")
-            && grid.contains("What's new in DOT Deck v0.53.0 since v0.52.4.")
+            && grid.contains(&hint)
             && grid.contains("[What's new W]")
             && grid.contains("[Dismiss H]")
     });
@@ -1855,16 +1912,29 @@ fn docs_screenshot_whats_new_hint() {
 fn docs_screenshot_whats_new_list() {
     html_dir();
     let dir = common::harness_tempdir().expect("What's new dir");
-    let deck = launch_whats_new(dir.path());
-    deck.wait_for_string("What's new in DOT Deck v0.53.0 since v0.52.4.");
+    let scene = WhatsNewScene::from_env();
+    let deck = launch_whats_new(dir.path(), &scene);
+    deck.wait_for_string(&scene.hint());
     deck.send_keys(b"W");
+    deck.wait_for_string("a ask your agent");
+    for _ in 0..scene.select {
+        deck.send_keys(b"j");
+    }
+    if scene.select > 0 {
+        // The list has no text that tells which item is selected, so give
+        // the keys time to land before the frame is taken.
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let preview = scene.preview;
     capture(&deck, "whats-new-list", |grid| {
-        grid.contains("What's new lists what changed after an upgrade")
+        let list = grid.contains("a ask your agent") && grid.contains("[Ask your agent]");
+        if preview {
+            return list && grid.contains("dot-agent-deck docs ");
+        }
+        list && grid.contains("What's new lists what changed after an upgrade")
             && grid.contains("dot-agent-deck docs upgrading")
             && grid.contains("Removed")
             && grid.contains("Instead: Columns, to choose what the table shows")
-            && grid.contains("a ask your agent")
-            && grid.contains("[Ask your agent]")
     });
 }
 
