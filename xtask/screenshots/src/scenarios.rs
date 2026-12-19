@@ -533,7 +533,12 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-page-pressed-working-update",
-        description: "The dispatcher answered Start a fix with a section update that writes \"Working on it: reproducing the rounding failure on main\" next to the button, not in it; the new view is its own word, so the deck's mark on the button is gone (PRD #2737).",
+        description: "The dispatcher answered Start a fix with a section update that writes \"Working on it: reproducing the rounding failure on main\" next to the button, not in it; it is still working, so the button keeps its turning gear beside that line (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-asking",
+        description: "Start a fix delivered, then the dispatcher stopped at a question in its pane: the button shows the alert icon with an amber edge and says \"the dispatcher is asking you something in its pane\" (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {

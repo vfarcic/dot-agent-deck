@@ -1805,14 +1805,27 @@ desktopScenario("fleet-view-page-pressed-working", async (page) => {
 });
 
 // The dispatcher then answers the press as the catalog asks: a section update
-// that writes "Working on it: …" next to Start a fix, not in it. The new view
-// is the dispatcher's own word, so the deck's mark on the button goes.
+// that writes "Working on it: …" next to Start a fix, not in it. It is still
+// working, so the button keeps its gear beside the dispatcher's line.
 desktopScenario("fleet-view-page-pressed-working-update", async (page) => {
   const frame = await startFixWorking(page);
   const line = '<span class="pill wait" id="fix-ci-progress">Working on it: reproducing the rounding failure on main</span>';
   await relistPress(page, { html: FLEET_PAGE_HTML.replace('Start a fix</button>', `Start a fix</button>${line}`) });
   await expect(frame.locator("#fix-ci-progress")).toHaveText(/Working on it/);
-  await expect(frame.locator("#fix-ci")).not.toHaveAttribute("data-fleet-stage");
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "working");
+  await expect(frame.locator("#fix-ci [data-deck-icon=gear]")).toBeVisible();
+  await previewGone(page);
+});
+
+// Start a fix delivered, and the dispatcher then stops at a question in its
+// pane: the button shows the alert icon with its amber edge and says the
+// dispatcher is asking you something in its pane.
+desktopScenario("fleet-view-page-pressed-asking", async (page) => {
+  const frame = await startFixWorking(page);
+  await relistPress(page, { status: "waiting_for_input" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
+  await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("the dispatcher is asking you something in its pane");
   await previewGone(page);
 });
 

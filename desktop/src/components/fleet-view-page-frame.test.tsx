@@ -272,8 +272,64 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectUnmarked(page, "#a");
   });
 
-  /// Scenario: press a page button, have it delivered while the dispatcher works, then the dispatcher sends a new revision of its page (as an agent acknowledging the press in its section does) and only then goes idle. The new view lets go of the button's mark, as it lets go of any settled press, and the idle dispatcher does not bring back "Finished without an update".
-  it("desktop/fleet-view/049: a new view while the dispatcher works lets go of the button's mark", async () => {
+  /*
+   * The orchestrator's decisions of 2026-12-19 (round 2): the deck's working mark sits beside the agent's own
+   * "Working on …" line and is not replaced by it, so it survives the agent's section update for as long as the
+   * dispatcher is busy; once the dispatcher stops, a press the agent answered on the page lets its mark go, and one it
+   * did not reads finished-no-update. A status that only the user can clear reads needs-you.
+   */
+  const BUSY = ["working", "thinking", "compacting", "running"] as const;
+  const WORKING_ON = '<p id="progress">Working on it: shipping B</p>';
+
+  /// Scenario: press a page button and have it delivered while the dispatcher is busy (working, thinking, compacting or running); the dispatcher then sends a new revision of its page with a "Working on it" line beside the button. The button still shows the working gear and the line is shown beside it; once the dispatcher goes idle, the button is unmarked, not "Finished without an update", because the dispatcher did update its page.
+  it.each(BUSY)("desktop/fleet-view/049: the working mark survives the agent's own update while the dispatcher is %s", async (busy) => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = busy;
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    const answered = nextPage(taken, PAGE + WORKING_ON);
+    await update(answered);
+    expect(page.element("#progress"), "the agent's own line is shown beside the button").toHaveTextContent("Working on it: shipping B");
+    expectStage(page, B, "B", "working", /working/i);
+    expect(await hover(page, B), "the hover still says the dispatcher is working on it").toHaveTextContent(/working/i);
+    expectUnmarked(page, "#a");
+    await update(listed(answered, (row) => { row.status = "idle"; }));
+    expectUnmarked(page, B);
+    expect(page.doc.querySelector("[data-fleet-stage=finished-no-update]"), "the dispatcher updated its page after the press: nothing finished without an update").toBeNull();
+    expect(page.element("#progress")).toHaveTextContent("Working on it: shipping B");
+  });
+
+  /// Scenario: press a page button and have it delivered while the dispatcher works; its next page no longer has that button. No button of the new page is marked and nothing errs, while the dispatcher works and once it goes idle.
+  it("desktop/fleet-view/049: a working press whose button leaves the page marks nothing", async () => {
+    const views = pageViews(PAGE);
+    const errors = vi.spyOn(console, "error");
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    const without = nextPage(taken, '<button id="a" data-fleet-prompt="Ship A">A</button><button data-fleet-prompt="Ship C">C</button>' + WORKING_ON);
+    await update(without);
+    expect(page.doc.querySelectorAll("[data-fleet-stage]"), "no button of the new page carries the press").toHaveLength(0);
+    expect(page.doc.querySelectorAll("[data-deck-icon]"), "and no icon is left behind").toHaveLength(0);
+    await update(listed(without, (row) => { row.status = "idle"; }));
+    expect(page.doc.querySelectorAll("[data-fleet-stage]")).toHaveLength(0);
+    expect(page.doc.querySelectorAll("[data-deck-icon]")).toHaveLength(0);
+    expect(errors, "nothing errs").not.toHaveBeenCalled();
+  });
+
+  /// Scenario: press a page button and have it delivered while the dispatcher works; the dispatcher then asks the user something in its pane, or stops with an error. Only the user can unblock it, so the button shows the alert icon and writes why on itself, and its description and the dock's hover say the same.
+  it.each([
+    ["waiting_for_input", /dispatcher.*(asking you|needs you|needs your (input|answer)|waiting for you)/i],
+    ["error", /dispatcher.*(stopped|failed|ended).*error|error.*dispatcher/i],
+  ] as const)("desktop/fleet-view/049: a delivered press whose dispatcher turns %s reads needs-you", async (status, reason) => {
     const views = pageViews(PAGE);
     const { runtime, update } = draw(views);
     const page = livePage(frame());
@@ -282,11 +338,23 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
     await update(taken);
     expectStage(page, B, "B", "working", /working/i);
-    const newer = nextPage(taken, PAGE);
-    await update(newer);
-    expectUnmarked(page, B);
-    await update(listed(newer, (row) => { row.status = "idle"; }));
-    expect(page.element(B), "a view newer than the press is the dispatcher's update: nothing finished without one").not.toHaveAttribute("data-fleet-stage");
+    await update(listed(taken, (row) => { row.status = status; }));
+    expectStage(page, B, "B", "needs-you", reason);
+    expect(await hover(page, B)).toHaveTextContent(reason);
+  });
+
+  /// Scenario: press a page button, have it delivered while the dispatcher works, then have its status become unknown or empty (the listing always carries a status, so an empty one stands for none), with no new page since the press. The button reads "Finished without an update", as for an idle dispatcher.
+  it.each(["unknown", ""] as const)("desktop/fleet-view/049: a dispatcher whose status turns %j after working reads Finished without an update", async (status) => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    await update(listed(taken, (row) => { row.status = status; }));
+    expectStage(page, B, "B", "finished-no-update", /Finished without an update.*Refresh/i);
   });
 
   /// Scenario: press a page button while the dispatcher is idle, so the deck delivers it at once. The button shows a check while the dispatcher has not started on it, the working icon once the dispatcher works, and "Finished without an update" once it goes idle again with no new view.

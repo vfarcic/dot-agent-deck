@@ -1289,6 +1289,8 @@ interface PageStage {
   reason: string;
   /** A press the deck took but no longer lists, so nothing can say where it is: the user clears it under the page. */
   forgotten?: true;
+  /** A press the dispatcher took (delivered): its stage says what the dispatcher does with it, never that it is still on its way. */
+  taken?: true;
 }
 
 /**
@@ -1314,10 +1316,31 @@ const HOLDING_STAGES = new Set<FleetPageStage>(["sending", "waiting", "needs-you
 const NEEDS_YOU_REASONS = new Set(["agent_not_ready", "input_not_empty", "cannot_type", "screen_not_recognised"]);
 /** The dispatcher statuses that are work under way (the daemon's words, `statusWords.ts`). */
 const BUSY_STATUSES = new Set(["running", "thinking", "working", "compacting"]);
+/** The dispatcher statuses that wait on the user once it took a press: what the button says, and why in full. */
+const BLOCKED_STATUSES: Record<string, { words: string; reason: string }> = {
+  waiting_for_input: { words: "the dispatcher is asking you something in its pane", reason: "Delivered: the dispatcher is asking you something in its pane. Answer it there." },
+  error: { words: "the dispatcher stopped with an error", reason: "Delivered: the dispatcher stopped with an error. Check its pane." },
+};
 
 /** Whether the dispatcher is working now, by its deck-checked status. */
 function dispatcherBusy(status: string): boolean {
   return BUSY_STATUSES.has(status.toLowerCase());
+}
+
+/** What the dispatcher waits on the user for, by its deck-checked status, once it took a press; `undefined` when it waits on nothing. */
+function dispatcherBlocked(status: string): { words: string; reason: string } | undefined {
+  const key = status.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(BLOCKED_STATUSES, key) ? BLOCKED_STATUSES[key] : undefined;
+}
+
+/** Whether a press is still on its way: pressing its button again sends nothing. A press the dispatcher took is not, whatever it shows now. */
+function pageUnsettled(stage: PageStage | undefined): boolean {
+  return stage !== undefined && stage.taken !== true && UNSETTLED_STAGES.has(stage.stage);
+}
+
+/** Whether a press keeps its mark when the dispatcher sends a new view: on its way, or taken while the dispatcher works on it or waits on the user. */
+function pageOutlivesView(stage: PageStage | undefined): boolean {
+  return pageUnsettled(stage) || (stage?.taken === true && (stage.stage === "working" || stage.stage === "needs-you"));
 }
 
 /** The first sentence of a stage's words, without its full stop: what fits on a button. */
@@ -1388,17 +1411,23 @@ function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, 
 }
 
 /**
- * PRD #2737 — the stage of a page press, with what the dispatcher does once it is delivered: Working while the
- * dispatcher works, Finished without an update once it was seen working and stopped with no new view (a new view lets
- * go of the press), and Delivered before it starts. The deck types only into an idle agent, so at delivery the status is
- * often still idle.
+ * PRD #2737 — the stage of a page press, with what the dispatcher does once it is delivered (the maintainer's decisions
+ * of 2026-12-19 on PR #2918): Working while the dispatcher works, across its own updates of the page; needs-you while it
+ * asks the user something in its pane or stopped with an error, whatever views arrived since, since only the user can
+ * unblock it. Once the dispatcher stops otherwise (idle, unknown or no status), a view newer than the one the press was
+ * made in is its answer and the mark goes; with none, a press it was seen working on finished without an update, and one
+ * it never started on reads Delivered. The deck types only into an idle agent, so at delivery the status is often still
+ * idle. `view` is the view shown now (`viewId` and revision).
  */
-function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase: "sending" | "uncertain" | undefined, listingAt: number | undefined, status: string): PageStage | undefined {
+function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase: "sending" | "uncertain" | undefined, listingAt: number | undefined, status: string, view: string): PageStage | undefined {
   const stage = pageListedStageOf(press, listed, phase, listingAt);
   if (stage?.stage !== "delivered") return stage;
-  if (dispatcherBusy(status)) return { stage: "working", words: "", reason: "Delivered: the dispatcher is working on it." };
-  if (press.worked === true) return { stage: "finished-no-update", words: "Finished without an update: press Refresh", reason: "Finished without an update: the dispatcher stopped working without sending a new view. Press Refresh to ask it for one." };
-  return stage;
+  if (dispatcherBusy(status)) return { stage: "working", words: "", reason: "Delivered: the dispatcher is working on it.", taken: true };
+  const blocked = dispatcherBlocked(status);
+  if (blocked !== undefined) return { stage: "needs-you", ...blocked, taken: true };
+  if (press.view !== view) return undefined;
+  if (press.worked === true) return { stage: "finished-no-update", words: "Finished without an update: press Refresh", reason: "Finished without an update: the dispatcher stopped working without sending a new view. Press Refresh to ask it for one.", taken: true };
+  return { ...stage, taken: true };
 }
 
 /** PRD #2737 — the key a button with no id shares with every id-less button sending the same text: its digest, without its place. */
@@ -1433,9 +1462,9 @@ function fleetPageNoLongerDeclared(text: string): string {
 }
 
 /** What a press of a page button says while another button of its decision holds it. */
-function fleetPageDecisionHeld(text: string, stage: FleetPageStage): string {
+function fleetPageDecisionHeld(text: string, stage: PageStage): string {
   const shown = displayText(text, DISPLAY_LIMITS.name);
-  return stage === "delivered" || stage === "working" || stage === "finished-no-update"
+  return stage.taken === true
     ? fleetDecisionTaken(text)
     : `Nothing was sent: another choice of this decision (“${shown}”) is still on its way to the dispatcher. Its buttons work again if that press turns out not sent or is cancelled.`;
 }
@@ -1583,7 +1612,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   if (listing.current.deliveries !== ctx.dispatcher.deliveries) listing.current = { deliveries: ctx.dispatcher.deliveries, at: Date.now() };
   const stageOf = (press: PagePress, now: DrawContext): PageStage | undefined => {
     const listed = now.dispatcher.deliveries.find((delivery) => delivery.requestId === press.requestId);
-    return pageStageOf(press, listed, now.controls.pressPhaseFor?.(now.dispatcher, press.requestId), listing.current.deliveries === now.dispatcher.deliveries ? listing.current.at : undefined, now.dispatcher.status);
+    return pageStageOf(press, listed, now.controls.pressPhaseFor?.(now.dispatcher, press.requestId), listing.current.deliveries === now.dispatcher.deliveries ? listing.current.at : undefined, now.dispatcher.status, now.dispatcher.view ? `${now.dispatcher.view.viewId}\u0000${now.dispatcher.view.revision}` : "");
   };
   const stages = new Map<string, PageStage>();
   for (const [key, press] of presses) {
@@ -1598,7 +1627,8 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
    */
   useEffect(() => {
     const current = pressesNow.current;
-    const busy = dispatcherBusy(ctx.dispatcher.status);
+    /* Asking the user something or stopped with an error counts as having started on it, as working does. */
+    const busy = dispatcherBusy(ctx.dispatcher.status) || dispatcherBlocked(ctx.dispatcher.status) !== undefined;
     let next: Map<string, PagePress> | undefined;
     for (const [key, press] of current) {
       const listed = ctx.dispatcher.deliveries.find((delivery) => delivery.requestId === press.requestId);
@@ -1625,7 +1655,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     shownView.current = viewKey;
     replacePresses(new Map([...pressesNow.current].filter(([, press]) => {
       const stage = stageOf(press, latest.current);
-      return stage !== undefined && UNSETTLED_STAGES.has(stage.stage);
+      return pageOutlivesView(stage);
     })));
     /* As a page replaced by a new one did: the dock never describes a button, a refusal or a confirm step of the page before. */
     latest.current.setPageHover?.(node.id, undefined);
@@ -1698,7 +1728,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const mine = key !== undefined ? pressesNow.current.get(key) : undefined;
     const mineStage = mine !== undefined ? stageOf(mine, now) : undefined;
     if (mine !== undefined && mineStage?.forgotten === true) { refuse((mine.answer === "uncertain" ? fleetPageLost : fleetPageForgotten)(mine.text)); return; }
-    if (mine !== undefined && mineStage !== undefined && UNSETTLED_STAGES.has(mineStage.stage)) { refuse(fleetPageStillWaiting(mine.text, mineStage.stage)); return; }
+    if (mine !== undefined && mineStage !== undefined && pageUnsettled(mineStage)) { refuse(fleetPageStillWaiting(mine.text, mineStage.stage)); return; }
     /* A button with no id is found by its text and its place among those sending the same, and a new page can move that place: while a press of that text may still reach the dispatcher, no such button sends it again. */
     const sameText = key !== undefined ? pageTextKey(key) : undefined;
     if (sameText !== undefined) {
@@ -1706,17 +1736,17 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         if (other.key === key || pageTextKey(other.key) !== sameText) continue;
         const stage = stageOf(other, now);
         if (stage?.forgotten === true) { refuse((other.answer === "uncertain" ? fleetPageLost : fleetPageForgotten)(other.text)); return; }
-        if (stage !== undefined && UNSETTLED_STAGES.has(stage.stage)) { refuse(fleetPageStillWaiting(other.text, stage.stage)); return; }
+        if (stage !== undefined && pageUnsettled(stage)) { refuse(fleetPageStillWaiting(other.text, stage.stage)); return; }
       }
     }
     const currentView = now.dispatcher.view ? `${now.dispatcher.view.viewId}\u0000${now.dispatcher.view.revision}` : "";
     /* A decision taken holds until the next view: its own button does not repeat it either, as an Item's does not. */
-    if (decision !== undefined && mine !== undefined && mine.decision === decision && mine.view === currentView && mineStage !== undefined && HOLDING_STAGES.has(mineStage.stage)) { refuse(fleetPageDecisionHeld(mine.text, mineStage.stage)); return; }
+    if (decision !== undefined && mine !== undefined && mine.decision === decision && mine.view === currentView && mineStage !== undefined && HOLDING_STAGES.has(mineStage.stage)) { refuse(fleetPageDecisionHeld(mine.text, mineStage)); return; }
     if (decision !== undefined) {
       for (const other of pressesNow.current.values()) {
         if (other.key === key || other.decision !== decision || other.view !== currentView) continue;
         const stage = stageOf(other, now);
-        if (stage !== undefined && HOLDING_STAGES.has(stage.stage)) { refuse(fleetPageDecisionHeld(other.text, stage.stage)); return; }
+        if (stage !== undefined && HOLDING_STAGES.has(stage.stage)) { refuse(fleetPageDecisionHeld(other.text, stage)); return; }
       }
     }
     if (review) {
