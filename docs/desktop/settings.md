@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with four sections: **Appearance**, **Daemons**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with six sections: **Appearance**, **Daemons**, **Zoom**, **Notifications**, **GitHub** and **What's new**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
 
 ## Appearance
 
@@ -21,6 +21,10 @@ Either modifier works on every platform, also while an agent's terminal has focu
 ## GitHub
 
 **Sign out of GitHub** ends the GitHub sign-in of the app's [pull request page](dashboard.md#read-a-pull-request-in-the-app); wait until it says `Signed out`. Your system browser's sign-in is not affected. If it says `Could not sign out`, or on macOS before 14 (Sonoma), where the button cannot sign out, sign out on GitHub's page itself (your avatar, then **Sign out**). The TUI opens pull requests in your system browser, so it has no such setting.
+
+## What's new
+
+**Show what's new** closes Settings and opens the list of what is new, changed and removed since the version you ran before this one, even after you dismissed it at startup. [What's New](../whats-new.md) describes the list, Ask your agent and the TUI's and the command line's ways to open it.
 
 ## The settings file
 
