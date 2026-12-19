@@ -3455,12 +3455,12 @@ fn bind_to_owner(
 }
 
 /// The status-event metadata the daemon reads as naming something on its own
-/// machine: the Codex rollout it would tail for the turn's reply, and the
-/// turn it would watch there. An agent in an actor has neither on the
-/// daemon's disk; reading a Codex reply from inside the actor is for a later
-/// milestone of PRD #2662 (M7), not for this relay. And the run of an agent
-/// started inside another, with its parent ([`crate::telemetry::nested`]): the
-/// launch shim on the daemon's machine mints those, and an actor has none.
+/// machine: the Codex rollout it would read for a turn's failure and the
+/// run's usage, and the turn it would watch there. An agent in an actor has
+/// neither on the daemon's disk, so a path it names could only be a file of
+/// the daemon's own. And the run of an agent started inside another, with its
+/// parent ([`crate::telemetry::nested`]): the launch shim on the daemon's
+/// machine mints those, and an actor has none.
 const DAEMON_LOCAL_METADATA_KEYS: [&str; 4] = [
     crate::codex_rollout_tail::CODEX_TRANSCRIPT_PATH_METADATA_KEY,
     crate::codex_rollout_tail::CODEX_TURN_ID_METADATA_KEY,
