@@ -126,13 +126,19 @@ impl EventSource for UnixInternalEventSource {
                                 }
                             };
 
-                            // Stop where upstream returned: once these reads
-                            // have parsed an event. The terminal descriptor is
-                            // blocking, so reading on until `WouldBlock` would
-                            // wait for the user's next key; stopping before an
+                            // Stop where upstream returned, once these reads
+                            // have parsed an event, unless the terminal still
+                            // holds bytes: a read stops at the buffer's size,
+                            // and what it left behind raises no new edge, so it
+                            // would wait for the user's next key. The terminal
+                            // descriptor is blocking, so reading on until
+                            // `WouldBlock` would wait for that key too; asking
+                            // how much is waiting does not. Stopping before an
                             // event, say halfway through a paste longer than the
-                            // buffer, would strand the rest until the next edge.
-                            if self.parser.internal_events.len() > queued_before {
+                            // buffer, would strand the rest the same way.
+                            if self.parser.internal_events.len() > queued_before
+                                && !unread_input(&self.tty_fd)
+                            {
                                 break;
                             }
                         }
@@ -183,6 +189,15 @@ impl EventSource for UnixInternalEventSource {
     fn waker(&self) -> Waker {
         self.waker.clone()
     }
+}
+
+// dot-agent-deck patch (see VENDORED.md): whether the terminal holds bytes
+// no read has taken yet. `FIONREAD` answers without blocking; when it fails,
+// this says none, and the read loop stops where upstream did.
+fn unread_input(fd: &FileDesc) -> bool {
+    // SAFETY: `fd` owns or borrows the descriptor for the whole call.
+    let fd = unsafe { rustix::fd::BorrowedFd::borrow_raw(fd.raw_fd()) };
+    rustix::io::ioctl_fionread(fd).is_ok_and(|waiting| waiting > 0)
 }
 
 // dot-agent-deck patch (see VENDORED.md): the SIGWINCH arm measures the
@@ -320,6 +335,33 @@ mod tests {
 
     fn resize() -> Result<InternalEvent, String> {
         Ok(InternalEvent::Event(Event::Resize(80, 24)))
+    }
+
+    /// More input than one read takes, all of it already waiting when the
+    /// source reads, and nothing typed after it: upstream parsed the first
+    /// read and stopped, and with edge-triggered readiness the rest stayed
+    /// unread until the next keystroke. Only the keys are compared, because
+    /// the SIGWINCH test beside this one reaches this source too.
+    #[test]
+    fn input_longer_than_one_read_is_delivered_whole_with_nothing_typed_after_it() {
+        let typed: String = (0..TTY_BUFFER_SIZE + 45)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let (mut s, mut w) = source();
+        w.write_all(typed.as_bytes()).unwrap();
+        let mut keys = String::new();
+        for _ in 0..typed.len() * 2 {
+            match s.try_read(Some(Duration::from_millis(200))) {
+                Ok(Some(InternalEvent::Event(Event::Key(KeyEvent {
+                    code: KeyCode::Char(c),
+                    ..
+                })))) => keys.push(c),
+                Ok(None) => break,
+                Ok(Some(_)) | Err(_) => {}
+            }
+        }
+        assert_eq!(keys.len(), typed.len(), "keys delivered of {}", typed.len());
+        assert_eq!(keys, typed);
     }
 
     /// Every case runs in one test, because a SIGWINCH reaches every live

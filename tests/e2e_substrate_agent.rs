@@ -378,3 +378,75 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
         "closing the Substrate pane must end its agent"
     );
 }
+
+/// Scenario: On a deck whose agents run in Substrate, open the new-agent form and send the repository, the branch, a name, a command longer than two terminal reads and Enter as one burst, as a test or a paste without bracketed paste does. The agent must start with the whole command: the stand-in writes the argument it got to a file, which must equal what was typed, with no byte sent after the burst.
+#[spec("substrate/pane/003")]
+#[test]
+fn pane_003_a_command_longer_than_a_terminal_read_typed_in_one_burst_starts_whole() {
+    let fixture = common::harness_tempdir().unwrap();
+    let widgets = fixture.path().join("widgets");
+    std::fs::create_dir(&widgets).unwrap();
+    let git = |args: &[&str]| {
+        let out = common::fixture_git(&widgets, fixture.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let bin = fixture.path().join("bin");
+    repository::transport_shim(&bin, &widgets, repository::URL);
+    let received = fixture.path().join("received");
+    let stand_in = fixture.path().join("pi");
+    repository::executable(
+        &stand_in,
+        &format!(
+            "#!/bin/sh\nstty -echo\nprintf '%s' \"$1\" > {}\nprintf 'STARTED-%s\\n' WHOLE\nexec cat\n",
+            shlex::try_quote(&received.to_string_lossy()).unwrap()
+        ),
+    );
+    // Over two of the TUI's 1,024-byte terminal reads, every character
+    // countable: a lost or doubled stretch changes what the agent got.
+    let payload: String = (0..2_300)
+        .map(|i| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[i % 36]))
+        .collect();
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(160, 45)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Repository:");
+    // Field order: Repository, Branch, Subdirectory, CPU, Memory, Name,
+    // Command; then Enter, all in one write.
+    deck.send_keys(
+        format!(
+            "{}\tmain\t\t\t\tburst\t{} {payload}\r",
+            repository::URL,
+            stand_in.display()
+        )
+        .as_bytes(),
+    );
+    // The start itself can be slow on a loaded machine; a stranded burst
+    // never starts at all.
+    let started = std::time::Duration::from_secs(60);
+    if !deck.wait_for_grid_string_within("STARTED-WHOLE", started) {
+        let before = deck.snapshot_grid();
+        // Ctrl+Space: new input the form ignores. If the agent then starts,
+        // the burst's end was stranded in the terminal rather than lost.
+        deck.send_keys(b"\x00");
+        let released = deck.wait_for_grid_string_within("STARTED-WHOLE", LIMIT);
+        panic!(
+            "the burst did not start the agent within {started:?}; after one more byte it \
+             started: {released}.\nGrid before:\n{before}"
+        );
+    }
+    let got = std::fs::read_to_string(&received).unwrap();
+    assert_eq!(got.len(), payload.len(), "the agent got the whole command");
+    assert_eq!(got, payload);
+}
