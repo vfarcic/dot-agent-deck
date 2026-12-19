@@ -1841,7 +1841,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               {restoreNotes.map((note) => <p key={note} className="new-agent-hint">{note}</p>)}
             </div>
           )}
-          {variant?.intro && <p className="new-agent-hint new-agent-intro" data-testid="new-agent-intro">{variant.intro}</p>}
+          {variant?.intro && <p className="new-agent-hint" data-testid="new-agent-intro">{variant.intro}</p>}
           {/* A variant's hidden deck is named in the header once chosen: the field shows only while it cannot be. */}
           {(!hides("deck") || !deck) && deckField}
           {hides("directory") ? fixedDirectory : directoryPanel}

@@ -682,6 +682,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * where the New agent flow is (a runtime with its two queries).
    */
   const [whatsNewForm, setWhatsNewForm] = useState<NewAgentVariant>();
+  /* From the click until the form is set: the list is gone and the form is not
+     up yet, so the startup prompts waiting behind them keep waiting. */
+  const [whatsNewAsking, setWhatsNewAsking] = useState(false);
   const whatsNewFormRuntime = useMemo<NewAgentRuntime | undefined>(() => (
     runtime.listDirectories && runtime.newAgentOptions
       ? { fleet: runtime.fleet, runAction: runtime.runAction, clearError: runtime.clearError, listDirectories: runtime.listDirectories, newAgentOptions: runtime.newAgentOptions }
@@ -696,11 +699,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     if (!asked) return;
     const seq = ++whatsNewAskSeq.current;
     const releases = asked.releases.filter((release) => release.entries.length > 0);
-    const open = (home: { path: string } | { unknown: string }) => { if (seq === whatsNewAskSeq.current) setWhatsNewForm(whatsNewAskVariant(releases, home)); };
+    const open = (home: { path: string } | { unknown: string }) => {
+      if (seq !== whatsNewAskSeq.current) return;
+      setWhatsNewForm(whatsNewAskVariant(releases, home));
+      setWhatsNewAsking(false);
+    };
     if (!whatsNewHome) {
       open({ unknown: WHATS_NEW_NO_HOME_HERE });
       return;
     }
+    setWhatsNewAsking(true);
     void whatsNewHome().then((path) => open({ path }), (cause: unknown) => open({ unknown: cause instanceof Error ? cause.message : String(cause) }));
   }, [askWhatsNewList, whatsNewHome]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
@@ -1126,7 +1134,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). */
-  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewForm && !overlaysOpen.settings && !prBrowser;
+  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !overlaysOpen.settings && !prBrowser;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>

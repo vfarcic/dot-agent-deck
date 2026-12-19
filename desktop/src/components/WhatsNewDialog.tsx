@@ -76,8 +76,8 @@ const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
  * something. **Dismiss** (or `Esc`) closes it, and the list does not come
  * back until the next upgrade. Beside it, one **Ask your agent** for the whole
  * list (not offered when the list is empty): it closes the list the way
- * Dismiss does and opens the New agent form, without a Mode, to start an
- * agent that explains every item in it (`onAsk`, the shell's).
+ * Dismiss does and opens the New agent form, showing only Command, to
+ * start an agent that explains every item in it (`onAsk`, the shell's).
  *
  * Only the releases scroll, so the title and the buttons stay in view. While
  * some of the list is still below, its foot fades under "More below"; while

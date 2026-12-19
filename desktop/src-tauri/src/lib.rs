@@ -4659,6 +4659,20 @@ struct StartAgentRequest {
     whats_new_seed: Option<String>,
 }
 
+impl StartAgentRequest {
+    /// This request as What's new's Ask your agent (PRD #2905): its seed, its
+    /// directory and its name are `ask`'s, whatever the webview sent for them.
+    /// The command stays the user's, the one field the form shows.
+    fn for_whats_new(self, ask: whats_new::AskStart) -> Self {
+        Self {
+            cwd: Some(ask.cwd),
+            display_name: Some(ask.name),
+            whats_new_seed: Some(ask.seed),
+            ..self
+        }
+    }
+}
+
 /// What a What's new start aimed at a deck other than this machine's answers
 /// (PRD #2905): its agent explains this build's release notes with this
 /// build's `dot-agent-deck docs`, so it starts where both are.
@@ -4756,7 +4770,8 @@ struct StartedAgent {
 /// machine's** deck ([`crate::dto::DeckScope::local`]) — a deck id naming any
 /// other is refused with [`WHATS_NEW_LOCAL_ONLY`] — seeded with the prompt.
 /// The prompt is the caller's to check: the action resolves it from the
-/// build's own entries ([`crate::whats_new::seed_for_shown_now`]).
+/// build's own entries, and the directory and name with it
+/// ([`crate::whats_new::ask_start_now`]).
 async fn start_agent_action(
     state: &DesktopState,
     deck_id: &str,
@@ -5855,25 +5870,21 @@ async fn desktop_run_action(
         } => {
             // PRD #2905: the list the What's new dialog showed, checked
             // against this build's entries, becomes the seed; a list that is
-            // not the build's starts nothing.
-            let whats_new_seed = match whats_new {
-                Some(shown) => Some(whats_new::seed_for_shown_now(shown).await?),
-                None => None,
+            // not the build's starts nothing. The directory and the name are
+            // set here too, over whatever the webview sent.
+            let mut request = StartAgentRequest {
+                command,
+                cwd,
+                display_name,
+                rows,
+                cols,
+                authoring_kind,
+                whats_new_seed: None,
             };
-            let started = start_agent_action(
-                &state,
-                &deck_id,
-                StartAgentRequest {
-                    command,
-                    cwd,
-                    display_name,
-                    rows,
-                    cols,
-                    authoring_kind,
-                    whats_new_seed,
-                },
-            )
-            .await?;
+            if let Some(shown) = whats_new {
+                request = request.for_whats_new(whats_new::ask_start_now(shown).await?);
+            }
+            let started = start_agent_action(&state, &deck_id, request).await?;
             // PRD #1223 M3: the TARGET deck, directly — the tail below
             // refreshes only the selected one. The watcher nudge is what keeps
             // that deck's next watcher emit from answering out of a fold that

@@ -10,15 +10,16 @@
 //! folder the What's new New agent form opens on ([`desktop_whats_new_home`]).
 //! Ask your agent starts that form's agent through the New agent start
 //! (`DesktopAction::StartAgent`), handing back the list it showed, which
-//! [`seed_for_shown_now`] checks against the build's own entries before it
-//! becomes the agent's seed.
+//! [`ask_start_now`] checks against the build's own entries before it becomes
+//! the agent's seed, and whose folder and name it sets itself.
 //!
 //! The testable halves take the state file, the running version and the
 //! entries as arguments:
 //!
 //! - [`launch_at`] records this launch and answers the webview's
 //!   `{"due": notes | null, "problem": string | null}`;
-//! - [`notes_at`] reads the list Settings reopens (the CLI's default range);
+//! - [`notes_at`] reads the list Settings opens: the one still due, else the
+//!   CLI's default range;
 //! - [`dismiss_at`] marks the list seen;
 //! - [`seed_for_shown`] is the crate's prompt for Ask your agent over the
 //!   list shown ([`crate_whats_new::ask_seed_for_notes`], the TUI's too).
@@ -138,15 +139,21 @@ pub fn launch_at(
     WhatsNewLaunchDto { due, problem }
 }
 
-/// The list Settings reopens: the CLI's default range, after the version run
-/// before this one (or this version's own entries). Reads the state file and
-/// writes nothing, so reopening the list never counts as seeing it.
+/// The list Settings opens: the one the launch shows while it is still due,
+/// as the TUI's `W` does, so opening it from Settings first never hides a
+/// release that was skipped; else the CLI's default range, after the version
+/// run before this one (or this version's own entries). Reads the state file
+/// and writes nothing, so opening the list never counts as seeing it.
 pub fn notes_at(
     state: &Path,
     running: &semver::Version,
     entries: &EntriesFile,
 ) -> WhatsNewNotesDto {
-    let since = WhatsNewState::load_from(state).default_since(running);
+    let record = WhatsNewState::load_from(state);
+    if let Some(due) = record.due(running, entries) {
+        return notes_dto(running, &due.since, &due.notes);
+    }
+    let since = record.default_since(running);
     notes_dto(
         running,
         &since,
@@ -240,22 +247,26 @@ pub(crate) const NOTHING_TO_ASK: &str =
 /// own entries: each release must be one `entries` lists up to `running` (an
 /// `unreleased` section is listed under `running`, as the dialog shows it),
 /// and each item one of that release's own, kind, text, page and `instead`
-/// alike. The answer is the build's copy of each, in the order the dialog
-/// showed them; anything else refuses the whole list with [`UNKNOWN_ENTRY`],
-/// and a list with no item in it with [`NOTHING_TO_ASK`].
+/// alike. The dialog shows each release and each item once, so a repeat is
+/// not its list either. The answer is the build's copy of each, in the order
+/// the dialog showed them; anything else refuses the whole list with
+/// [`UNKNOWN_ENTRY`], and a list with no item in it with [`NOTHING_TO_ASK`].
 pub(crate) fn shown_notes(
     entries: &EntriesFile,
     running: &semver::Version,
     shown: &[WhatsNewReleaseDto],
 ) -> Result<Vec<ReleaseNotes>, String> {
-    let known = crate_whats_new::select(entries, &Since::Beginning, running);
-    let mut notes = Vec::with_capacity(shown.len());
+    let mut known = crate_whats_new::select(entries, &Since::Beginning, running);
+    let mut notes = Vec::new();
     for release in shown {
         let version = crate_whats_new::parse_version(&release.version)
             .ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
-        let listed = known
+        // Taken out of `known` as it is matched, and so is each item below, so
+        // a second copy finds nothing to match.
+        let mut listed = known
             .iter()
-            .find(|notes| notes.version == version)
+            .position(|notes| notes.version == version)
+            .map(|index| known.remove(index))
             .ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
         let items = release
             .entries
@@ -264,8 +275,8 @@ pub(crate) fn shown_notes(
                 listed
                     .entries
                     .iter()
-                    .find(|entry| WhatsNewEntryDto::from(*entry) == *asked)
-                    .cloned()
+                    .position(|entry| WhatsNewEntryDto::from(entry) == *asked)
+                    .map(|index| listed.entries.remove(index))
                     .ok_or_else(|| UNKNOWN_ENTRY.to_string())
             })
             .collect::<Result<Vec<Entry>, String>>()?;
@@ -295,31 +306,70 @@ pub(crate) fn seed_for_shown(
     )?))
 }
 
-/// [`seed_for_shown`] against this build: its running version and its
-/// entries. A build that does not know its version shows no list, so it
+/// What Ask your agent's start is made of, all of it this process's and none
+/// of it the webview's: the form hides the folder and the name, and shows only
+/// the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AskStart {
+    pub(crate) seed: String,
+    pub(crate) cwd: String,
+    pub(crate) name: String,
+}
+
+/// The start for the list the dialog showed ([`seed_for_shown`]), in `dir`,
+/// named [`crate_whats_new::ASK_AGENT_NAME`]. No folder to start it in is
+/// `dir`'s error, and starts nothing.
+pub(crate) fn ask_start(
+    entries: &EntriesFile,
+    running: &semver::Version,
+    shown: &[WhatsNewReleaseDto],
+    dir: Result<String, String>,
+) -> Result<AskStart, String> {
+    Ok(AskStart {
+        seed: seed_for_shown(entries, running, shown)?,
+        cwd: dir?,
+        name: crate_whats_new::ASK_AGENT_NAME.to_string(),
+    })
+}
+
+/// [`ask_start`] against this build: its running version, its entries and the
+/// crate's folder. A build that does not know its version shows no list, so it
 /// has none to ask about either.
-pub(crate) async fn seed_for_shown_now(shown: Vec<WhatsNewReleaseDto>) -> Result<String, String> {
+pub(crate) async fn ask_start_now(shown: Vec<WhatsNewReleaseDto>) -> Result<AskStart, String> {
     tokio::task::spawn_blocking(move || {
         let running =
             crate_whats_new::running_version().ok_or_else(|| UNKNOWN_ENTRY.to_string())?;
         let entries = crate_whats_new::entries()?;
-        seed_for_shown(&entries, &running, &shown)
+        ask_start(&entries, &running, &shown, ask_folder())
     })
     .await
     .map_err(|error| format!("Could not read the What's new list: {error}"))?
 }
 
-/// The folder Ask your agent starts its agent in, which its form fixes: the
-/// user's home folder, as the crate's [`crate_whats_new::ask_dir`] decides it
-/// (the TUI's form reads the same). The error is the crate's
-/// [`crate_whats_new::ASK_NO_HOME`] when it cannot be determined, which the
-/// form shows, starting nothing.
+/// The folder Ask your agent starts its agent in, as the crate's
+/// [`crate_whats_new::ask_dir`] decides it (the TUI's form reads the same).
+/// The error is the crate's [`crate_whats_new::ASK_NO_HOME`] when there is
+/// none, or when its path is not text the wire can carry unchanged: sent
+/// altered, it would name another folder.
+fn ask_folder() -> Result<String, String> {
+    crate_whats_new::ask_dir()
+        .and_then(|dir| {
+            dir.into_os_string()
+                .into_string()
+                .map_err(|_| crate_whats_new::ASK_NO_HOME)
+        })
+        .map_err(str::to_string)
+}
+
+/// The folder Ask your agent's form lists and fixes ([`ask_folder`]); the
+/// start sets it again itself ([`ask_start_now`]). The form shows the error
+/// and starts nothing.
 #[tauri::command]
 pub async fn desktop_whats_new_home(webview: Webview) -> Result<String, String> {
     crate::ensure_main_webview(&webview)?;
-    crate_whats_new::ask_dir()
-        .map(|home| home.to_string_lossy().into_owned())
-        .map_err(str::to_string)
+    tokio::task::spawn_blocking(ask_folder)
+        .await
+        .map_err(|error| format!("Could not read the What's new folder: {error}"))?
 }
 
 /// [`shown_notes`]: only the build's own releases and items are asked about.
@@ -501,6 +551,80 @@ page = "desktop/settings"
                 "{shown:?}"
             );
         }
+    }
+
+    /// Scenario: the webview hands back a release twice (with the same item,
+    /// with another of its items, and once empty), or an item twice in one
+    /// release. The dialog shows each once, so the list is refused rather
+    /// than quoted twice in the seed.
+    #[test]
+    fn a_repeated_release_or_item_is_refused() {
+        let file = entries();
+        let running = v("0.54.0");
+        for shown in [
+            vec![
+                release("0.53.0", vec![schedules()]),
+                release("0.53.0", vec![schedules()]),
+            ],
+            vec![
+                release("0.53.0", vec![schedules()]),
+                release("0.53.0", vec![filters()]),
+            ],
+            vec![
+                release("0.53.0", vec![]),
+                release("0.53.0", vec![schedules()]),
+            ],
+            vec![release("0.53.0", vec![schedules(), filters(), schedules()])],
+        ] {
+            assert_eq!(
+                shown_notes(&file, &running, &shown).err().as_deref(),
+                Some(UNKNOWN_ENTRY),
+                "{shown:?}"
+            );
+        }
+    }
+
+    /// Scenario: the webview asks for a What's new start with a folder and a
+    /// name of its own. The start uses the folder this process found and the
+    /// crate's name, and keeps the user's command; with no folder it answers
+    /// the crate's sentence and there is nothing to start.
+    #[test]
+    fn the_start_sets_the_folder_and_the_name_itself() {
+        let file = entries();
+        let running = v("0.54.0");
+        let shown = shown_range();
+        let ask = ask_start(&file, &running, &shown, Ok("/home/dev".into())).unwrap();
+        let sent = |cwd: Option<&str>, name: Option<&str>| crate::StartAgentRequest {
+            command: Some("codex".into()),
+            cwd: cwd.map(Into::into),
+            display_name: name.map(Into::into),
+            rows: Some(24),
+            cols: Some(80),
+            authoring_kind: None,
+            whats_new_seed: None,
+        };
+        for request in [sent(Some("/etc"), Some("other")), sent(None, None)] {
+            let request = request.for_whats_new(ask.clone());
+            assert_eq!(request.cwd.as_deref(), Some("/home/dev"));
+            assert_eq!(
+                request.display_name.as_deref(),
+                Some(crate_whats_new::ASK_AGENT_NAME)
+            );
+            assert_eq!(
+                request.whats_new_seed,
+                Some(seed_for_shown(&file, &running, &shown).unwrap())
+            );
+            assert_eq!(request.command.as_deref(), Some("codex"));
+        }
+        assert_eq!(
+            ask_start(
+                &file,
+                &running,
+                &shown,
+                Err(crate_whats_new::ASK_NO_HOME.into())
+            ),
+            Err(crate_whats_new::ASK_NO_HOME.to_string())
+        );
     }
 
     /// Scenario: the webview hands back a list with no item in it. Nothing
@@ -790,6 +914,31 @@ page = "dashboard"
             WhatsNewState::load_from(&path).last_run(),
             Some(v("0.53.0"))
         );
+    }
+
+    /// Scenario: 0.52.0's list was never dismissed and the app is now 0.53.0,
+    /// so the launch's list covers both. While it is due, Settings opens that
+    /// same list, as the TUI's `W` does, rather than 0.53.0's alone, and
+    /// writes nothing; once it is dismissed, Settings opens what changed
+    /// since the version run before.
+    #[test]
+    fn settings_opens_the_due_list_while_one_is_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whats-new-state.json");
+        launch(&path, "0.52.0", true);
+        let due = launch(&path, "0.53.0", false)["due"].clone();
+        assert_eq!(versions(&due), ["0.53.0", "0.52.0"]);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let notes = serde_json::to_value(notes_at(&path, &v("0.53.0"), &file())).unwrap();
+        assert_eq!(notes, due);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "opening the list wrote the state"
+        );
+        dismiss_at(&path, &v("0.53.0")).unwrap();
+        let notes = serde_json::to_value(notes_at(&path, &v("0.53.0"), &file())).unwrap();
+        assert_eq!(versions(&notes), ["0.53.0"]);
     }
 
     #[test]

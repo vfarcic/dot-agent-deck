@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } from "./data/fixture";
+import { createFixtureFleet, createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
 import { announceNewAgentStart, NOTICE_KEYS_ARM_MS } from "./lib/antigravityNotice";
+import { type ProjectTrust, type ProjectTrustTarget } from "./lib/projectTrust";
 import { STAR_KEYS_ARM_MS } from "./lib/starPrompt";
 import { WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_INTRO, WHATS_NEW_ASK_TITLE, WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./lib/whatsNew";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
@@ -321,6 +322,41 @@ describe("What's new in the app", () => {
     await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", command: "claude" })));
   });
 
+  /** Scenario: the app is connected to this machine's daemon and a remote one, both able to take an agent, with the remote one listed first and selected. The form picks this machine's without asking: no daemon field shows, the remote daemon is asked for nothing, and the start goes to this machine's. */
+  it("picks this machine's daemon when a remote one is connected too", async () => {
+    const [local, remote] = createFixtureFleet("fleet");
+    const current = askRuntime({ fleet: [remote, local], snapshot: remote });
+    render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
+    await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
+    expect(within(form).queryByTestId("new-agent-deck-field")).toBeNull();
+    expect(within(form).queryByTestId("new-agent-no-deck")).toBeNull();
+    expect(vi.mocked(current.listDirectories!).mock.calls.map(([deckId]) => deckId)).not.toContain(FIXTURE_REMOTE_DAEMON_ID);
+    expect(vi.mocked(current.newAgentOptions!).mock.calls.map(([deckId]) => deckId)).not.toContain(FIXTURE_REMOTE_DAEMON_ID);
+    fireEvent.click(within(form).getByTestId("new-agent-start"));
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: FIXTURE_DAEMON_ID })));
+  });
+
+  /** Scenario: this machine's daemon is disconnected while a remote one is connected, and then the app is connected to the remote one only. The form says this machine's daemon cannot take a new agent, its Create agent stays disabled, and the remote daemon is neither offered nor asked. */
+  it("says this machine's daemon cannot take an agent and starts nothing", async () => {
+    const [local, remote] = createFixtureFleet("fleet");
+    const disconnected = { ...local, connection: { ...local.connection, status: "disconnected" as const } };
+    for (const fleet of [[disconnected, remote], [remote]]) {
+      const current = askRuntime({ fleet, snapshot: remote });
+      const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
+      expect(await within(form).findByTestId("new-agent-no-deck")).toHaveTextContent("Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.");
+      expect(within(form).getByTestId("new-agent-start")).toBeDisabled();
+      fireEvent.submit(within(form).getByTestId("new-agent-form"));
+      await act(async () => { await Promise.resolve(); });
+      expect(current.listDirectories).not.toHaveBeenCalled();
+      expect(vi.mocked(current.runAction).mock.calls.filter(([action]) => action.type === "start_agent")).toEqual([]);
+      unmount();
+    }
+  });
+
   /** Scenario: the app cannot determine the home folder. The form opens and says so in the crate's words, its Create agent stays disabled, and nothing is listed or started. */
   it("says the home folder is unknown and starts nothing", async () => {
     const noHome = "Ask your agent did not start: your home folder, where it starts the agent, cannot be determined from this app's environment.";
@@ -354,6 +390,19 @@ describe("What's new in the app", () => {
 describe("What's new among the startup dialogs", () => {
   beforeEach(() => window.localStorage.clear());
 
+  /** A daemon asking for a project's commands to be approved, and the runtime's answers about it. */
+  function trustRequest(): Partial<DeckRuntimeState> {
+    const deck = createFixtureSnapshot("connected");
+    const asking = { ...deck, connection: { ...deck.connection, incarnation: "process-a", trustRequests: [{ id: 3, project: "/srv/demo", configDir: "/srv/demo", orchestration: "team", digest: "ab12", askedBy: "dispatch" }] } };
+    return {
+      snapshot: asking,
+      fleet: [asking],
+      projectTrustState: vi.fn(async (target: ProjectTrustTarget): Promise<ProjectTrust> => ({ kind: "review", project: target.path, orchestration: target.orchestration, state: "never_approved", roles: [{ name: "coder", command: "claude", start: true, clear: false }], removedRoles: [], digest: "ab12" })),
+      approveProjectTrust: vi.fn(async () => { throw new Error("nothing is approved here"); }),
+      denyTrustRequest: vi.fn(async () => undefined),
+    };
+  }
+
   /** Scenario: the app starts with What's new and the star reminder both due. Only What's new comes up; once the user dismisses it, the star reminder follows. */
   it("comes before the star reminder", async () => {
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
@@ -363,6 +412,38 @@ describe("What's new among the startup dialogs", () => {
     dismiss(dialog);
     expect(await screen.findByTestId("star-prompt-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
+  /** Scenario: the star reminder, then the Antigravity notice, then a review a daemon asks for, waits behind the What's new list on screen when the user clicks Ask your agent, and the home folder takes a moment to arrive. The waiting prompt comes up neither in that moment nor with the form; the form is the one dialog on screen. Once the user cancels the form, the prompt comes up. */
+  it("keeps a waiting prompt back from the click on Ask until its form closes", async () => {
+    const prompts: { name: string; extra: Partial<DeckRuntimeState> & Record<string, unknown>; arrives?: Partial<DeckRuntimeState>; raise?: () => void; find: () => HTMLElement | null }[] = [
+      { name: "star", extra: { starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) }, find: () => screen.queryByTestId("star-prompt-dialog") },
+      { name: "antigravity", extra: { antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => undefined) }, raise: () => announceNewAgentStart("agy"), find: () => screen.queryByTestId("antigravity-notice-dialog") },
+      { name: "trust", extra: {}, arrives: trustRequest(), find: () => screen.queryByTestId("project-trust-dialog") },
+    ];
+    for (const { name, extra, arrives, raise, find } of prompts) {
+      let home!: (path: string) => void;
+      const whatsNewHome = vi.fn(() => new Promise<string>((resolve) => { home = resolve; }));
+      const current = askRuntime({ ...extra, whatsNewHome });
+      const { rerender, unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+      const list = await screen.findByTestId("whats-new-dialog");
+      if (arrives) rerender(<DeckShell runtime={{ ...current, ...arrives }} initialView={{ kind: "overview" }} />);
+      if (raise) await act(async () => { raise(); await Promise.resolve(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(find(), `${name} behind the list`).toBeNull();
+      fireEvent.click(within(list).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+      expect(find(), `${name} before the form`).toBeNull();
+      await act(async () => { home(HOME_LISTING.path); });
+      const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(find(), `${name} with the form`).toBeNull();
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(find(), `${name} after the form`).not.toBeNull());
+      expect(screen.queryByRole("dialog", { name: WHATS_NEW_ASK_TITLE })).toBeNull();
+      unmount();
+    }
   });
 
   /** Scenario: the app starts and What's new's launch has not answered yet. The star reminder's launch is not counted until it has, because a star launch counted first makes a first install read as an upgrade; once What's new answers, it is. A What's new launch that fails does not hold the star reminder back. */
@@ -468,7 +549,17 @@ describe("What's new in Settings", () => {
     expect(whatsNewDismiss).toHaveBeenCalledTimes(2);
   });
 
-  /** The list Settings reads in the two-dialog tests: only v0.53.0, so it can be told apart from the startup list, which also lists v0.52.0's removal. */
+  /** Scenario: the user opens Settings → What's new. Its hint says when the list shows by itself and that one Ask your agent, in the list, starts one agent for all of it; it no longer says each item can. */
+  it("says what Show what's new's list offers", async () => {
+    render(<DeckShell runtime={askRuntime({ whatsNewLaunch: vi.fn(async () => due(null)) })} initialView={{ kind: "overview" }} />);
+    fireEvent.click(screen.getByTestId("open-settings"));
+    fireEvent.click(await screen.findByTestId("settings-section-whats-new"));
+    const panel = await screen.findByTestId("settings-panel-whats-new");
+    expect(panel).toHaveTextContent("The list shows by itself after each upgrade, until you dismiss it. The list's Ask your agent button starts one agent that explains everything in it.");
+    expect(panel).not.toHaveTextContent(/each item/i);
+  });
+
+  /** The list Settings reads in the test that races it with the startup check: only v0.53.0, so it can be told apart from the startup list, which also lists v0.52.0's removal. */
   const REOPENED: WhatsNewNotes = { running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [{ version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] }] };
 
   /** A runtime call that answers only when the test says so. */
@@ -510,7 +601,7 @@ describe("What's new in Settings", () => {
     }
   });
 
-  /** Scenario: the startup list is due while Settings is open, so it waits; the user presses Show what's new there and the reopened list takes a moment to load. The startup list does not come up in that moment, and once the reopened list loads, it is the one dialog on screen; dismissing it leaves none. */
+  /** Scenario: the startup list is due while Settings is open, so it waits; the user presses Show what's new there and the list, which the crate answers with the one still due, takes a moment to load. The startup list does not come up in that moment, and once the asked-for list loads, it is the one dialog on screen, with every release that is due, the older one's removal included; dismissing it leaves none. */
   it("shows one dialog when the user reopens while the startup list is due", async () => {
     const launch = heldCall<WhatsNewLaunch>();
     const notes = heldCall<WhatsNewNotes>();
@@ -526,10 +617,11 @@ describe("What's new in Settings", () => {
     await waitFor(() => expect(notes.call).toHaveBeenCalledOnce());
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
-    await act(async () => { notes.answer(structuredClone(REOPENED)); });
+    await act(async () => { notes.answer(structuredClone(NOTES)); });
     const dialogs = await screen.findAllByTestId("whats-new-dialog");
     expect(dialogs).toHaveLength(1);
-    expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
+    expect(within(dialogs[0]).getAllByTestId("whats-new-release")).toHaveLength(2);
+    expect(dialogs[0]).toHaveTextContent(FILTERS.text);
     dismiss(dialogs[0]);
     await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });

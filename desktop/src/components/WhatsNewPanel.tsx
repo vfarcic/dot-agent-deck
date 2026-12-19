@@ -1,11 +1,11 @@
 /**
- * PRD #2905 — the What's new section: **Show what's new** reopens the list of
- * what changed since the version run before this one, even after it was
- * dismissed. Reading that list records nothing, and closing it dismisses it
- * as closing the startup list does (a list that is still due at startup is
- * then dismissed too); either way it shows again at startup only after the
- * next upgrade. It stores nothing in the settings document, which is why it
- * implements `SettingsPanelProps` and reads none of it.
+ * PRD #2905 — the What's new section: **Show what's new** opens the list that
+ * is still due, or, once it was dismissed, the list of what changed since the
+ * version run before this one. Reading the list records nothing, and closing
+ * it dismisses it as closing the startup list does; it then shows again at
+ * startup only after the next upgrade. The section stores nothing in the
+ * settings document, which is why it implements `SettingsPanelProps` and reads
+ * none of it.
  */
 import { useContext } from "react";
 import { Sparkles } from "lucide-react";
@@ -23,7 +23,7 @@ export function WhatsNewPanel(_props: SettingsPanelProps) {
           Show what's new
         </button>
       </div>
-      <p className="settings-hint">The list shows by itself after each upgrade, until you dismiss it. Each item can start an agent that explains it.</p>
+      <p className="settings-hint">The list shows by itself after each upgrade, until you dismiss it. The list's Ask your agent button starts one agent that explains everything in it.</p>
     </div>
   );
 }

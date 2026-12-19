@@ -1416,9 +1416,10 @@ pub enum DesktopAction {
         /// from the What's new dialog hands back the list the dialog showed,
         /// and the agent is seeded to explain it. Checked against the build's
         /// own entries before it becomes the seed
-        /// ([`crate::whats_new::seed_for_shown_now`]), so the webview names
-        /// which of them to ask about and never writes the seed, and such a
-        /// start goes to this machine's deck only. Absent is the form's
+        /// ([`crate::whats_new::ask_start_now`]), so the webview names which
+        /// of them to ask about and never writes the seed. Such a start goes
+        /// to this machine's deck only, and its `cwd` and `display_name` are
+        /// set by this process, over whatever was sent. Absent is the form's
         /// ordinary start.
         #[serde(default)]
         whats_new: Option<Vec<crate::whats_new::WhatsNewReleaseDto>>,
@@ -3735,8 +3736,8 @@ impl DeckScope {
         })
     }
 
-    /// PRD #2905: this computer's own deck, for an operation that always acts
-    /// on it whatever deck is selected (What's new's Ask your agent). Matched
+    /// PRD #2905: this computer's own deck, which a What's new Ask your agent
+    /// start compares its target with, to refuse any other deck. Matched
     /// against the observed set like [`Self::resolve`], so it is refused when
     /// the app is not connected to the local deck — a selection of one remote
     /// deck observes that deck alone.
