@@ -1,0 +1,485 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentOverview } from "./AgentOverview";
+import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
+import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
+import { FLEET_PAGE_HOVER, FLEET_PAGE_PREVIEW } from "../lib/fleetPage";
+import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
+import { COMPOSED_AT, DECK, PANE, SENT_AT, VIEW_ID, fleetRuntime, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
+
+vi.mock("./TerminalViewport", () => ({
+  TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
+}));
+
+import { DeckShell } from "../App";
+
+/*
+ * PRD #2737 (the follow-up to PR #2759) — the page a dispatcher designs, with
+ * its frame's real bridge running in the frame's own document (`livePage`):
+ * a new page merges into the frame in place, a press is staged on the button
+ * pressed, a waiting press is never sent twice (issue #2876), buttons of one
+ * decision hold each other, a button marked for review is confirmed first,
+ * deck targets open in the app and fill badges, and the header says how old
+ * the view is beside the dispatcher's replies.
+ *
+ * What the tests assume of the page's markup is the contract's
+ * (`.dot-agent-deck/prd2737-contract.md`): `data-fleet-review`,
+ * `data-fleet-decision`, `data-fleet-open` and `data-fleet-ref` with the
+ * target forms `agent:<agent id>`, `pr:<number>` and `issue:<number>`. What
+ * they read back: `data-fleet-stage` on a pressed button (`sending`,
+ * `waiting`, `delivered`, `not-sent`, `not-confirmed`) with its words in the
+ * page, and `data-fleet-changed` on a section a new page changed.
+ */
+
+type Dispatcher = FleetViews["dispatchers"][number];
+type Delivery = Dispatcher["deliveries"][number] & Record<string, unknown>;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  setDashboardFilter(clearDashboardFilter());
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+    matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+  })));
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.localStorage.clear(); });
+
+/** A dispatcher whose view is one page of `html`, at revision 7. */
+function pageViews(html: string): FleetViews {
+  const views = htmlPageViews();
+  views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html }]);
+  return views;
+}
+
+/** The dispatcher's next publication: a new view id and revision with `html` as its page, the rest of the row kept. */
+function nextPage(views: FleetViews, html: string): FleetViews {
+  const next = structuredClone(views);
+  const view = next.dispatchers[0].view!;
+  view.revision += 1;
+  view.viewId = `${VIEW_ID}-r${view.revision}`;
+  view.messages = messagesWith([{ id: "page", component: "HtmlPage", html }]);
+  return next;
+}
+
+/** The same view with the deck's later listing of its deliveries or facts. */
+function listed(views: FleetViews, change: (row: Dispatcher) => void): FleetViews {
+  const next = structuredClone(views);
+  change(next.dispatchers[0]);
+  return next;
+}
+
+function runtimeFor(views: FleetViews) {
+  return Object.assign(fleetRuntime(views), {
+    cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
+    sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
+    openWebPage: vi.fn(async (_url: string) => undefined),
+  });
+}
+
+/** The real overview on Fleet; `update` draws the deck's next listing. */
+function draw(views: FleetViews) {
+  const runtime = runtimeFor(views);
+  const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+  const drawn = render(tree(views));
+  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); };
+  return { runtime, update };
+}
+
+function browserHost() {
+  return {
+    available: true, open: vi.fn(async () => undefined), setBounds: vi.fn(async () => undefined),
+    setVisible: vi.fn(async () => undefined), back: vi.fn(async () => undefined),
+    openExternal: vi.fn(async () => undefined), close: vi.fn(async () => undefined), signOut: vi.fn(async () => undefined),
+    onClosed: vi.fn(() => () => undefined),
+  } satisfies PrBrowserHost;
+}
+
+/** The real shell on Fleet with a fake in-app browser, for what opens a pane or a pull request. */
+function drawShell(views: FleetViews) {
+  const runtime = runtimeFor(views);
+  runtime.getSettings = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: undefined }));
+  const host = browserHost();
+  const tree = (current: FleetViews) => <PrBrowserHostContext.Provider value={host}><DeckShell runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} initialView={{ kind: "overview" }} /></PrBrowserHostContext.Provider>;
+  const drawn = render(tree(views));
+  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  const update = async (current: FleetViews) => { await act(async () => { drawn.rerender(tree(current)); }); };
+  return { runtime, host, update };
+}
+
+const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+const dock = () => dispatcher().querySelector<HTMLElement>(".fleet-dock")!;
+const frame = () => {
+  const found = dispatcher().querySelector<HTMLIFrameElement>("iframe.fleet-page-frame");
+  expect(found, "the dispatcher's page is drawn in its frame").not.toBeNull();
+  return found!;
+};
+
+/** A press the test answers when it chooses. */
+function deferredSend(runtime: ReturnType<typeof runtimeFor>) {
+  let answer: ((value: { messageId: string }) => void) | undefined;
+  let refuse: ((error: Error) => void) | undefined;
+  runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve, reject) => { answer = resolve; refuse = reject; }));
+  return {
+    answer: async (messageId: string) => { await act(async () => { answer!({ messageId }); }); },
+    refuse: async (error: Error) => { await act(async () => { refuse!(error); }); },
+  };
+}
+
+/** The deck's delivery of a page press, as a typed press it lists. */
+function pagePress(requestId: string, text: string, typed: Record<string, unknown>): Delivery {
+  return { requestId, sourceComponentId: "page", text, sentAt: SENT_AT, route: "typed", revision: 7, ...typed } as unknown as Delivery;
+}
+
+const waiting = (requestId: string, text: string, messageId: string) => pagePress(requestId, text, { state: "queued", typedState: "waiting", waitReason: "agent_busy", messageId });
+const delivered = (requestId: string, text: string, messageId: string) => pagePress(requestId, text, { state: "delivered", typedState: "delivered", messageId });
+const failed = (requestId: string, text: string, messageId: string) => pagePress(requestId, text, { state: "not_delivered", typedState: "failed", failReason: "left_in_input", messageId });
+
+const lastRequest = (runtime: ReturnType<typeof runtimeFor>) => runtime.sendFleetControl.mock.calls.at(-1)![0];
+
+describe("desktop/fleet-view — a new page merges into the frame in place (PRD #2737)", () => {
+  const FIRST = '<h1>Train 7</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details><label>Note <input id="note" value="first"></label></section><section id="b"><p>Build 41 is running</p><button id="watch" data-fleet-prompt="Watch build 41">Watch</button></section><section id="gone"><p>Old section</p></section>';
+  const SECOND = '<h1>Train 8</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details><label>Note <input id="note" value="first"></label></section><section id="b"><p>Build 41 passed</p><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></section><section id="c"><p>New section</p></section>';
+
+  /// Scenario: a dispatcher's page has sections a and b; the user opens a `<details>` in a, types in its field and selects part of it, then the dispatcher sends a new page that changes only b. The frame is not drawn again: section a is the same element with its details open and its field focused with the draft and selection kept, b shows the new content marked as changed for a moment, a removed section goes, a new one appears, and b's new button presses against the new view.
+  it("desktop/fleet-view/048: a new page keeps an unchanged section's open details, focus and selection", async () => {
+    const views = pageViews(FIRST);
+    const { runtime, update } = draw(views);
+    const drawn = frame();
+    const srcdoc = drawn.getAttribute("srcdoc");
+    const page = livePage(drawn);
+    const sectionA = page.element("#a");
+    page.element<HTMLDetailsElement>("#more").open = true;
+    const note = page.element<HTMLInputElement>("#note");
+    note.focus();
+    note.value = "draft the user typed";
+    note.setSelectionRange(6, 9);
+    const next = nextPage(views, SECOND);
+    await update(next);
+    expect(frame(), "a new page for the same dispatcher must not draw a new frame").toBe(drawn);
+    expect(drawn.getAttribute("srcdoc"), "a new page must not reload the frame's document").toBe(srcdoc);
+    expect(page.reloads(), "a new page must not reload the frame's document").toBe(0);
+    expect(page.doc.getElementById("a"), "an unchanged section stays the same element").toBe(sectionA);
+    expect(page.element<HTMLDetailsElement>("#more").open, "an open <details> in an unchanged section stays open").toBe(true);
+    expect(page.doc.activeElement, "focus stays where the user left it").toBe(note);
+    expect(note.value).toBe("draft the user typed");
+    expect([note.selectionStart, note.selectionEnd], "a text selection stays").toEqual([6, 9]);
+    expect(page.element("#b")).toHaveTextContent("Build 41 passed");
+    expect(page.doc.body).toHaveTextContent("Train 8");
+    expect(page.doc.getElementById("gone"), "a section the new page dropped goes").toBeNull();
+    expect(page.element("#c")).toHaveTextContent("New section");
+    expect(page.element("#b"), "a changed section is marked as changed").toHaveAttribute("data-fleet-changed");
+    expect(page.element("#a"), "an unchanged section is not").not.toHaveAttribute("data-fleet-changed");
+    await waitFor(() => expect(page.element("#b"), "the changed mark is brief").not.toHaveAttribute("data-fleet-changed"), { timeout: 5_000 });
+    await act(async () => { page.click("#ship"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(lastRequest(runtime), "a press after the merge acts on the new view").toMatchObject({ text: "Ship build 41", revision: 8, viewId: next.dispatchers[0].view!.viewId, sourceComponentId: "page" });
+  });
+});
+
+describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2737)", () => {
+  const PAGE = '<button id="a" data-fleet-prompt="Ship A">A</button><button data-fleet-prompt="Ship B">B</button><button data-fleet-prompt="Ship C">C</button>';
+  const B = "button:nth-of-type(2)";
+
+  /// Scenario: press the second of three page buttons, none but the first with an id. The pressed button itself shows Sending at once, then Waiting with the reason when the deck queues it, then Delivered, while the other buttons show nothing and the dock under the page still lists the press.
+  it("desktop/fleet-view/049: the pressed button shows Sending, Waiting with its reason, then Delivered", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    const send = deferredSend(runtime);
+    await act(async () => { page.click(B); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    const requestId = lastRequest(runtime).requestId;
+    expect(page.element(B), "the pressed button is marked at once").toHaveAttribute("data-fleet-stage", "sending");
+    expect(page.doc.body).toHaveTextContent(/Sending/);
+    expect(page.element("#a"), "only the pressed button is marked").not.toHaveAttribute("data-fleet-stage");
+    expect(page.element("button:nth-of-type(3)")).not.toHaveAttribute("data-fleet-stage");
+    await send.answer("t-b");
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Ship B", "t-b")]; }));
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "waiting");
+    expect(page.doc.body, "the button says why it waits").toHaveTextContent(/Waiting.*is busy/);
+    expect(dock(), "the status line under the page still lists it").toHaveTextContent(/Waiting: the dispatcher is busy/);
+    await update(listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; }));
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "delivered");
+    expect(page.doc.body).toHaveTextContent(/Delivered/i);
+    expect(dock()).toHaveTextContent("Ship B");
+    expect(page.element("#a")).not.toHaveAttribute("data-fleet-stage");
+  });
+
+  /// Scenario: press a page button whose press the deck refuses, or later lists as not sent. The pressed button shows Not sent in the page, and the dock says why.
+  it.each(["refused", "listed as failed"] as const)("desktop/fleet-view/049: a press %s shows Not sent on its button", async (how) => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    if (how === "refused") {
+      runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+      await act(async () => { page.click(B); });
+      expect(dock()).toHaveTextContent(/the dispatcher's pane is gone/);
+    } else {
+      await act(async () => { page.click(B); });
+      const requestId = lastRequest(runtime).requestId;
+      await update(listed(views, (row) => { row.deliveries = [failed(requestId, "Ship B", "t-b")]; }));
+      expect(dock()).toHaveTextContent(/Not sent: the text was left in its input box/);
+    }
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "not-sent");
+    expect(page.doc.body).toHaveTextContent(/Not sent/);
+    expect(page.element("#a")).not.toHaveAttribute("data-fleet-stage");
+  });
+
+  /// Scenario: press a page button and lose the deck's answer. The pressed button shows Not confirmed in the page, beside the dock's Not confirmed warning.
+  it("desktop/fleet-view/049: a press whose answer was lost shows Not confirmed on its button", async () => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)", true));
+    await act(async () => { page.click(B); });
+    expect(dock()).toHaveTextContent(/Not confirmed/);
+    expect(page.element(B)).toHaveAttribute("data-fleet-stage", "not-confirmed");
+    expect(page.doc.body).toHaveTextContent(/Not confirmed/);
+  });
+});
+
+describe("desktop/fleet-view — a press is never sent twice while it is unsettled (issue #2876)", () => {
+  const PAGE = '<button id="go" data-fleet-prompt="Merge #41">Merge</button>';
+
+  /// Scenario: press a page button, have the deck queue it as waiting for a busy dispatcher, and press the same button again. Nothing more is sent; the frame says the first press is still waiting and offers Cancel, which cancels that first press.
+  it("desktop/fleet-view/050: pressing a waiting button again sends nothing and offers Cancel", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Merge #41", "t-go")]; }));
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "a second press of a waiting button must send nothing").toHaveBeenCalledTimes(1);
+    expect(`${dispatcher().textContent ?? ""} ${page.doc.body.textContent ?? ""}`, "the frame says the first press is still waiting").toMatch(/still waiting/i);
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "waiting");
+    const cancels = within(dock()).getAllByRole("button", { name: "Cancel" });
+    await act(async () => { fireEvent.click(cancels.at(-1)!); });
+    expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-go", DECK);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: press a page button and press it again while the first press is still sending, or after its answer was lost. Nothing more is sent either way.
+  it.each(["sending", "not confirmed"] as const)("desktop/fleet-view/050: pressing again while the first press is %s sends nothing", async (stage) => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    if (stage === "sending") deferredSend(runtime);
+    else runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)", true));
+    await act(async () => { page.click("#go"); });
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("desktop/fleet-view — buttons of one decision hold each other (PRD #2737)", () => {
+  const PAGE = '<button id="yes" data-fleet-decision="merge-41" data-fleet-prompt="Merge #41">Merge</button><button id="no" data-fleet-decision="merge-41" data-fleet-prompt="Close #41">Close</button><button id="other" data-fleet-prompt="Rerun CI on #42">Rerun</button>';
+  const held = (button: Element) => button.matches(":disabled, [aria-disabled=true]");
+
+  /// Scenario: a page has Merge and Close in one decision group and an unrelated Rerun button; press Merge and have the deck queue it. Close is held and a press of it sends nothing, while Rerun still sends.
+  it("desktop/fleet-view/051: a press holds the other buttons of its decision, and only them", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#yes"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Merge #41", "t-yes")]; }));
+    expect(held(page.element("#no")), "the other button of the decision is held").toBe(true);
+    expect(held(page.element("#other")), "a button in no decision is not").toBe(false);
+    await act(async () => { page.click("#no"); });
+    expect(runtime.sendFleetControl, "a held button sends nothing").toHaveBeenCalledTimes(1);
+    await act(async () => { page.click("#other"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Rerun CI on #42");
+  });
+
+  /// Scenario: press Merge of a two-button decision and have the deck refuse it. Close is usable again and sends.
+  it("desktop/fleet-view/051: a refused press releases its decision", async () => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    await act(async () => { page.click("#yes"); });
+    expect(held(page.element("#no"))).toBe(false);
+    await act(async () => { page.click("#no"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Close #41");
+  });
+
+  /// Scenario: press Merge of a two-button decision and have the deck deliver it. Close stays held until the dispatcher's next view arrives, then a press of it sends against that view.
+  it("desktop/fleet-view/051: a delivered press holds its decision until the next view", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#yes"); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Merge #41", "t-yes")]; });
+    await update(taken);
+    await act(async () => { page.click("#no"); });
+    expect(runtime.sendFleetControl, "a taken decision holds its other buttons").toHaveBeenCalledTimes(1);
+    await update(nextPage(taken, PAGE));
+    const current = livePage(frame());
+    expect(held(current.element("#no")), "the next view releases the decision").toBe(false);
+    await act(async () => { current.click("#no"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime)).toMatchObject({ text: "Close #41", revision: 8 });
+  });
+});
+
+describe("desktop/fleet-view — a button marked for review is confirmed before it is sent (PRD #2737)", () => {
+  const TEXT = "Delete branch release/7 and close #41 — this cannot be undone";
+  const PAGE = `<button id="drop" data-fleet-review data-fleet-prompt="${TEXT}">Drop release 7</button><button id="plain" data-fleet-prompt="Rerun CI">Rerun</button>`;
+  const review = () => screen.queryByTestId("fleet-view-page-review-page");
+
+  /// Scenario: press a page button marked `data-fleet-review`. Nothing is sent; the deck's own confirm step, outside the page, shows the exact text; Cancel sends nothing and closes it; pressing again and confirming sends exactly that text once. A button without the mark sends at once.
+  it("desktop/fleet-view/052: a review button sends nothing until the user confirms the exact text", async () => {
+    const { runtime } = draw(pageViews(PAGE));
+    const page = livePage(frame());
+    await act(async () => { page.click("#drop"); });
+    expect(runtime.sendFleetControl, "a review button sends nothing on its own").not.toHaveBeenCalled();
+    expect(review(), "the deck asks the user to confirm").not.toBeNull();
+    expect(review()!, "the confirm step shows the exact text").toHaveTextContent(TEXT);
+    await act(async () => { fireEvent.click(within(review()!).getByRole("button", { name: "Cancel" })); });
+    expect(review()).toBeNull();
+    expect(runtime.sendFleetControl, "Cancel sends nothing").not.toHaveBeenCalled();
+    await act(async () => { page.click("#drop"); });
+    await act(async () => { fireEvent.click(within(review()!).getByRole("button", { name: /^Send/ })); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(lastRequest(runtime)).toMatchObject({ text: TEXT, sourceComponentId: "page" });
+    expect(review()).toBeNull();
+    await act(async () => { page.click("#plain"); });
+    expect(runtime.sendFleetControl, "a button without the mark sends at once").toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Rerun CI");
+  });
+});
+
+const REPO = "o/r";
+const CHECKED_TITLE = "Release 7 train";
+
+function checkedReference(kind: "issue" | "pull_request", number: number, result: Record<string, unknown> = {}) {
+  return {
+    type: "reference", field: "reference", kind, claim: `${REPO}#${number}`, repo: REPO, number,
+    url: `https://github.com/${REPO}/${kind === "issue" ? "issues" : "pull"}/${number}`,
+    result: { status: "checked", title: CHECKED_TITLE, state: "open", verdict: "needs_review", checked_at: COMPOSED_AT, stale: false, ...result },
+  };
+}
+const CHECKED_AGENT = { type: "agent", agent: "Owned unit must not be listed", agent_id: "fleet-child", pane_id: "pane-fleet-child", status: "working" };
+
+describe("desktop/fleet-view — a page's deck targets open in the app (PRD #2737)", () => {
+  /// Scenario: press a page link whose target is `agent:<id>` of an agent the deck checked. That agent's pane opens over Fleet, through the same path an AgentRef opens it.
+  it("desktop/fleet-view/053: an agent target opens that agent's pane", async () => {
+    const views = pageViews('<button id="open" data-fleet-open="agent:fleet-child">Open the unit</button>');
+    views.dispatchers[0].checkedRefs = { "agent:fleet-child": CHECKED_AGENT };
+    const { runtime } = drawShell(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(screen.getByTestId("agent-pane-overlay")).toHaveTextContent("Owned unit must not be listed");
+    expect(screen.getByTestId("terminal-fleet-child")).toBeVisible();
+    expect(runtime.openWebPage, "a deck target never goes to the browser").not.toHaveBeenCalled();
+  });
+
+  /// Scenario: press a page link whose target is `pr:<n>` or `issue:<n>` the deck checked. The in-app browser opens the page the deck checked, as a DeckRef opens it, and nothing goes to the user's browser.
+  it.each([["pr", "pull_request", "Pull request"], ["issue", "issue", "Issue"]] as const)("desktop/fleet-view/053: a %s target opens in the app's browser", async (prefix, kind, word) => {
+    const target = `${prefix}:41`;
+    const views = pageViews(`<button id="open" data-fleet-open="${target}">Open #41</button>`);
+    const fact = checkedReference(kind, 41);
+    views.dispatchers[0].checkedRefs = { [target]: fact };
+    const { runtime, host } = drawShell(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(screen.getByTestId("pr-browser")).toHaveAccessibleName(new RegExp(`${word} #41`));
+    await waitFor(() => expect(host.open).toHaveBeenCalledWith(fact.url, expect.any(Object)));
+    expect(host.openExternal).not.toHaveBeenCalled();
+    expect(runtime.openWebPage).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: press page links whose targets the deck does not know or cannot read: an agent it did not check, a malformed pull request number, an empty target and an unknown kind. Nothing opens anywhere, and the frame says why for each.
+  it.each(["agent:nobody", "pr:abc", "pr:", "deck:whatever"])("desktop/fleet-view/053: an unknown or malformed target (%s) opens nothing and says so", async (target) => {
+    const views = pageViews(`<button id="open" data-fleet-open="${target}">Open it</button>`);
+    views.dispatchers[0].checkedRefs = { "agent:fleet-child": CHECKED_AGENT, "pr:41": checkedReference("pull_request", 41) };
+    const { runtime, host } = drawShell(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    expect(screen.queryByTestId("pr-browser")).toBeNull();
+    expect(host.open).not.toHaveBeenCalled();
+    expect(runtime.openWebPage).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("fleet-view-page-open-page"), "the frame says why nothing opened").toHaveTextContent(/Nothing was opened/);
+  });
+
+  /// Scenario: press a page link whose target is an https address. It still opens in the user's browser, as before.
+  it("desktop/fleet-view/053: an http or https target still opens in the browser", async () => {
+    const { runtime, host } = drawShell(pageViews('<button id="open" data-fleet-open="https://example.com/notes">Notes</button>'));
+    const page = livePage(frame());
+    await act(async () => { page.click("#open"); });
+    expect(runtime.openWebPage).toHaveBeenCalledWith("https://example.com/notes");
+    expect(host.open).not.toHaveBeenCalled();
+  });
+});
+
+describe("desktop/fleet-view — a page's embedded badges are the deck's (PRD #2737)", () => {
+  /// Scenario: a page holds an element marked `data-fleet-ref="pr:41"` and one marked `data-fleet-ref="agent:fleet-child"`. The frame fills them with the deck-checked state of that pull request and that agent, and when the deck's next listing reports the pull request merged and the agent idle, the badges change in place without a new page or a reload.
+  it("desktop/fleet-view/054: data-fleet-ref is filled with the deck's badge and kept current", async () => {
+    const views = pageViews('<p>Release PR <span id="pr" data-fleet-ref="pr:41"></span></p><p>Unit <span id="unit" data-fleet-ref="agent:fleet-child"></span></p>');
+    views.dispatchers[0].checkedRefs = { "pr:41": checkedReference("pull_request", 41), "agent:fleet-child": CHECKED_AGENT };
+    const { update } = draw(views);
+    const drawn = frame();
+    const page = livePage(drawn);
+    await waitFor(() => expect(page.element("#pr")).toHaveTextContent("#41"));
+    expect(page.element("#pr"), "the deck's verdict for the pull request").toHaveTextContent(/needs review/i);
+    expect(page.element("#unit"), "the deck's status for the agent").toHaveTextContent(/working/i);
+    await update(listed(views, (row) => {
+      row.checkedRefs = { "pr:41": checkedReference("pull_request", 41, { state: "merged", verdict: "merged" }), "agent:fleet-child": { ...CHECKED_AGENT, status: "idle" } };
+    }));
+    expect(frame(), "a badge update draws no new frame").toBe(drawn);
+    expect(page.reloads(), "a badge update reloads nothing").toBe(0);
+    expect(page.element("#pr")).toHaveTextContent(/merged/i);
+    expect(page.element("#pr")).not.toHaveTextContent(/needs review/i);
+    expect(page.element("#unit")).toHaveTextContent(/idle/i);
+    expect(page.element("#unit")).not.toHaveTextContent(/working/i);
+  });
+});
+
+describe("desktop/fleet-view — the header's age and the dispatcher's replies (PRD #2737)", () => {
+  const REPLIES = [
+    { text: "Merged #41; CI on main is green.", at: "2026-11-28T13:18:00Z" },
+    { text: "Holding #42 until you answer about the flaky test.", at: "2026-11-28T13:21:00Z", answers: "fleet-message-1" },
+  ];
+
+  /// Scenario: open Fleet two minutes after the dispatcher's view was composed. The header says how old the view is in the overview's own words, "2m ago".
+  it("desktop/fleet-view/055: the header shows the view's age", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(new Date(COMPOSED_AT).getTime() + 2 * 60_000 + 5_000));
+    draw(pageViews("<p>Status</p>"));
+    expect(screen.getAllByTestId("fleet-view-header")[0]).toHaveTextContent("2m ago");
+  });
+
+  /// Scenario: the deck lists two replies the dispatcher posted, and the user types a draft into the message box; then the dispatcher sends a new page. The replies are drawn beside the message box, oldest first and newest last, and the new page leaves the draft and the replies as they were.
+  it("desktop/fleet-view/055: replies sit beside the message box, newest last, and a new page leaves them and the draft alone", async () => {
+    const views = pageViews("<p>Status</p>");
+    Object.assign(views.dispatchers[0], { replies: REPLIES });
+    const { update } = draw(views);
+    const first = within(dock()).getByText(REPLIES[0].text);
+    const second = within(dock()).getByText(REPLIES[1].text);
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING, "the newest reply is last").toBeTruthy();
+    expect(frame().getAttribute("srcdoc"), "replies are the deck's, not the page's").not.toContain(REPLIES[0].text);
+    const field = within(dispatcher()).getByRole("textbox", { name: "Message the dispatcher" });
+    fireEvent.change(field, { target: { value: "And #43?" } });
+    await update(nextPage(views, "<p>Status, later</p>"));
+    expect(within(dispatcher()).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("And #43?");
+    expect(within(dock()).getByText(REPLIES[0].text), "a page update leaves the replies alone").toBe(first);
+    expect(within(dock()).getByText(REPLIES[1].text)).toBe(second);
+  });
+});
+
+describe("desktop/fleet-view — a page button's preview answers its own button (PR #2759 review, deferred to PRD #2737)", () => {
+  /// Scenario: point at a page button so the frame shows its Sends to preview. The frame's word to the page about whether that preview scrolls names the very preview the page asked for, so a late word about an earlier button's preview can be told apart.
+  it("desktop/fleet-view/047: the frame's scrollability word names the preview it measured", async () => {
+    draw(pageViews('<button id="long" data-fleet-prompt="Line 1&#10;Line 2">Long</button><button id="short" data-fleet-prompt="Short">Short</button>'));
+    const page = livePage(frame());
+    await act(async () => { page.element("#long").dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true })); });
+    const hover = page.fromPage.filter((message) => (message as { type?: string }).type === FLEET_PAGE_HOVER).at(-1) as { preview?: unknown } | undefined;
+    expect(hover?.preview, "the page names each preview it asks for").toBeDefined();
+    const word = page.toPage.filter((message) => (message as { type?: string }).type === FLEET_PAGE_PREVIEW).at(-1) as { preview?: unknown } | undefined;
+    expect(word, "the frame tells the page whether the preview scrolls").toBeDefined();
+    expect(word!.preview, "and names the preview it measured").toEqual(hover!.preview);
+  });
+});

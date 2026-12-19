@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -311,6 +311,36 @@ describe("desktop/fleet-view — a long prompt's preview is read with the keyboa
     } finally { page.remove(); }
   });
 
+  /// Scenario: tab to a short page button, point at a long one, then press Page Down on the short one, which brings its preview back; the frame's word that the long button's preview scrolls arrives only now. That late word, and one about the short button's own earlier preview, leave Page Down to the view; only the word about the preview now shown lets Page Down scroll it (Qodo on PR #2759, deferred to PRD #2737).
+  it("desktop/fleet-view/047: a late word about another preview does not take the focused button's Page Down", () => {
+    const page = keyedPage('<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="short" data-fleet-prompt="Short">Short</button>');
+    const hovers = () => page.posted.mock.calls.map(([message]) => message as { type?: string; text?: string; preview?: unknown }).filter((message) => message.type === FLEET_PAGE_HOVER);
+    const word = (preview: unknown, scrollable = true) => page.win.dispatchEvent(new page.win.MessageEvent("message", { source: window, data: { type: FLEET_PAGE_PREVIEW, scrollable, preview } }));
+    try {
+      const short = page.doc.getElementById("short")!;
+      short.focus();
+      short.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      const shortEarlier = hovers().at(-1)!;
+      expect(shortEarlier, "the page names each preview it asks for").toMatchObject({ text: "Short" });
+      expect(shortEarlier.preview).toBeDefined();
+      page.doc.getElementById("long")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      const long = hovers().at(-1)!;
+      expect(long).toMatchObject({ text: "Line 1\nLine 2" });
+      expect(page.press(short, "PageDown"), "Page Down on the focused button first brings its preview back").toBe(true);
+      const shortNow = hovers().at(-1)!;
+      expect(shortNow).toMatchObject({ text: "Short" });
+      expect(new Set([shortEarlier.preview, long.preview, shortNow.preview]).size, "each preview shown is named afresh").toBe(3);
+      word(long.preview);
+      expect(page.press(short, "PageDown"), "a late word about the long button's preview is not about the short one").toBe(false);
+      word(shortEarlier.preview);
+      expect(page.press(short, "PageDown"), "nor is one about the short button's earlier preview").toBe(false);
+      expect(page.scrolls()).toEqual([]);
+      word(shortNow.preview);
+      expect(page.press(short, "PageDown"), "the word about the preview now shown is heard").toBe(true);
+      expect(page.scrolls()).toEqual([1]);
+    } finally { page.remove(); }
+  });
+
   /// Scenario: a page posts where its hovered button is, and asks for its preview to scroll. The frame takes the button's place only as two finite edges in order, kept within the tallest frame, and a scroll only by one step either way.
   it("desktop/fleet-view/047: the frame reads a button's place and a preview scroll only in bounds", () => {
     expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top: 40, bottom: 70 })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge", at: { top: 40, bottom: 70 } } });
@@ -321,5 +351,57 @@ describe("desktop/fleet-view — a long prompt's preview is read with the keyboa
     expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: 1 })).toEqual({ kind: "preview-scroll", by: 1 });
     expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: -1 })).toEqual({ kind: "preview-scroll", by: -1 });
     for (const by of [0, 2, 1e9, "1", undefined]) expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by })).toBeUndefined();
+  });
+});
+
+describe("desktop/fleet-view — the bridge merges a new page into its document (PRD #2737)", () => {
+  const FIRST = '<h1>Train 7</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 is running</p></section><section id="gone"><p>Old section</p></section>';
+  const SECOND = '<h1>Train 8</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 passed</p><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></section><section id="c"><p>New section</p></section>';
+
+  /** The frame's document for `html`, with the bridge it carries run in the iframe's own realm, its parent this window. */
+  function framedPage(html: string) {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis & { eval(code: string): unknown };
+    const built = new win.DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+    for (const script of Array.from(built.querySelectorAll("script[data-deck=bridge]"))) script.remove();
+    for (const attribute of Array.from(built.documentElement.attributes)) doc.documentElement.setAttribute(attribute.name, attribute.value);
+    doc.documentElement.innerHTML = built.documentElement.innerHTML;
+    const posted = vi.spyOn(window, "postMessage").mockImplementation(() => undefined);
+    win.eval(FLEET_PAGE_BRIDGE);
+    const send = (data: unknown, source: Window = window) => win.dispatchEvent(new win.MessageEvent("message", { source, data }));
+    return { doc, win, posted, send, remove: () => { posted.mockRestore(); iframe.remove(); } };
+  }
+
+  /// Scenario: the frame hands the page's bridge the dispatcher's next page, which changes only section b, drops one section and adds another, while the user has a `<details>` open in section a. Section a stays the same element with its details open; b, the heading, the dropped and the added section follow the new page; b is marked as changed for a moment, and its new button carries its exact text as its hover title like every button the deck draws.
+  it("desktop/fleet-view/048: the bridge merges a new page by section id", async () => {
+    const page = framedPage(FIRST);
+    try {
+      const sectionA = page.doc.getElementById("a")!;
+      (page.doc.getElementById("more") as HTMLDetailsElement).open = true;
+      page.send(fleetPageUpdate(SECOND, "page", THEME));
+      expect(page.doc.getElementById("a"), "an unchanged section stays the same element").toBe(sectionA);
+      expect((page.doc.getElementById("more") as HTMLDetailsElement).open).toBe(true);
+      expect(page.doc.getElementById("b")).toHaveTextContent("Build 41 passed");
+      expect(page.doc.body).toHaveTextContent("Train 8");
+      expect(page.doc.getElementById("gone")).toBeNull();
+      expect(page.doc.getElementById("c")).toHaveTextContent("New section");
+      expect(page.doc.getElementById("ship")!.getAttribute("title"), "a merged button carries its exact text as its hover title").toBe("Ship build 41");
+      expect(page.doc.getElementById("b")).toHaveAttribute("data-fleet-changed");
+      expect(page.doc.getElementById("a")).not.toHaveAttribute("data-fleet-changed");
+      await vi.waitFor(() => expect(page.doc.getElementById("b")).not.toHaveAttribute("data-fleet-changed"), { timeout: 5_000 });
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: something other than the page's parent, here the page itself, posts the merge message with another page. The bridge ignores it and the page stays as the deck drew it.
+  it("desktop/fleet-view/048: the bridge merges only a page its parent sends", () => {
+    const page = framedPage(FIRST);
+    try {
+      page.send(fleetPageUpdate(SECOND, "page", THEME), page.win);
+      expect(page.doc.body).toHaveTextContent("Train 7");
+      expect(page.doc.getElementById("b")).toHaveTextContent("Build 41 is running");
+      expect(page.doc.getElementById("c")).toBeNull();
+    } finally { page.remove(); }
   });
 });

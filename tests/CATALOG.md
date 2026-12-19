@@ -20737,9 +20737,65 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/047 — A long page prompt is read whole, with the pointer and the keyboard, before a press.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, real overview; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
 - **Agent:** none; a catalog-three HTML page whose button sends a prompt of 25 (jsdom) or 30 (browser) lines.
-- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher.
+- **Asserts:** the Sends to preview holds the whole prompt; it survives the pointer leaving the page for its grace period and for as long as the pointer is on it, and goes once the pointer leaves it or, having gone elsewhere, after the grace period; the frame tells the page when the focused button's preview has more than it shows, the preview says how to read the rest, and Page Down and Page Up then scroll the preview by most of what it shows instead of the view, heard only from the page's parent and only on the previewed button; the frame reads a button's place and a preview scroll only in bounds; in a 600px-tall browser window, with the button right above the dock, the preview never covers the button or moves the dock's top, the prompt's last line is reached by the wheel over the preview and by Page Down on the focused button without scrolling the view, reading sends nothing, and the button then takes a pointer press and an Enter that reach the dispatcher; the page names each preview it asks about, and a late scrollability word for another or an earlier preview is ignored, so it never takes the focused button's Page Down (`desktop/src/components/fleet-view-page-frame.test.tsx` too); and in Chromium and WebKit a new receipt in the dock does not reset a preview the user scrolled.
 - **Does not assert:** screen-reader output, a button whose place the page cannot report (an image map's area), or a preview kept in place while the view scrolls under it.
 - **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for layout, hit testing and keys.
+
+##### desktop/fleet-view/048 — A new page merges into the frame in place, by section id.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge and `fleetPageUpdate`); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; catalog-three HTML pages with `<section id>` parts, pushed as a new view for the same dispatcher.
+- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; in Chromium and WebKit an open `<details>` survives a page that changes another section, with the same document.
+- **Does not assert:** a merge of a page that has no section ids beyond the whole body being replaced, a real dispatcher's pages, or the daemon's section updates (`fleet-view/send/008`).
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
+
+##### desktop/fleet-view/049 — A press is staged on the button that was pressed.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a catalog-three page whose buttons send prompts, some without an id.
+- **Asserts:** the pressed button's `data-fleet-stage` and its words in the page follow Sending, then Waiting with its reason, then Delivered; or Not sent (refused, or listed as failed); or Not confirmed when the press's answer was lost; only the pressed button is marked, even when the buttons have no id, and the dock still lists the press.
+- **Does not assert:** the stage words' styling, screen-reader output (the words are hidden from it; the dock carries them), or real typed delivery.
+- **Platform coverage:** browser-independent React and bridge behavior.
+
+##### desktop/fleet-view/050 — A page press is never sent twice while it is unsettled (issue #2876).
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; the overview's press control is a recording mock.
+- **Asserts:** while the first press waits, pressing the same button again sends nothing, the frame says the first is still waiting, and Cancel cancels it; while the first press is sending or not confirmed, a second press also sends nothing.
+- **Does not assert:** the daemon's own refusal of a duplicate request id, a press from another client, or the hold across leaving and reopening the overview.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/051 — Buttons of one `data-fleet-decision` group hold each other.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a page with a two-button decision and an ungrouped button.
+- **Asserts:** while one press of a decision is queued or delivered, the decision's other buttons are held (disabled or `aria-disabled`) and send nothing, until the next view; a refused press releases them; a button with no group is unaffected.
+- **Does not assert:** the held buttons' styling, or groups across two pages.
+- **Platform coverage:** browser-independent React and bridge behavior.
+
+##### desktop/fleet-view/052 — A `data-fleet-review` button is confirmed in the deck before anything is sent.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a page with a review button and an unmarked one.
+- **Asserts:** pressing a review button sends nothing and opens the deck's own confirm step outside the page, which shows the exact text; Send this text sends it once; Cancel sends nothing; an unmarked button sends at once.
+- **Does not assert:** the step's layout (the `fleet-view-page-review` docs screenshot shows it) or its keyboard handling.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/053 — A page's deck targets open in the app.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; facts keyed by target in the dispatcher's `checkedRefs`.
+- **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an https target still opens in the browser.
+- **Does not assert:** the daemon's checking of the targets a page names, or a real GitHub page.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/054 — `data-fleet-ref` badges are filled by the deck and kept current.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; facts for a pull request and an agent in `checkedRefs`.
+- **Asserts:** an element marked `data-fleet-ref` is filled with the deck-checked pull request verdict or the agent's status, and follows a changed listing without a new frame or a reload.
+- **Does not assert:** the badge's colours, a target the deck has not checked, or the daemon's checks themselves.
+- **Platform coverage:** browser-independent React and bridge behavior.
+
+##### desktop/fleet-view/055 — The deck's line shows the view's age, and replies sit beside the message box.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Agent:** none; a dispatcher row with `replies`.
+- **Asserts:** the deck's line shows the view's age as `Nm ago`; the dispatcher's replies sit in the dock beside the message box, newest last; a page update keeps them and the draft.
+- **Does not assert:** how the daemon records replies (`fleet-view/send`), or more replies than the dock shows, or the age ticking on.
+- **Platform coverage:** browser-independent React behavior.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
