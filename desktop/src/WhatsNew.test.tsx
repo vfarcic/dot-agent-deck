@@ -287,6 +287,19 @@ describe("What's new among the startup dialogs", () => {
     expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
+
+  /** Scenario: the deck's default agent is Antigravity, and the user clicks Ask your agent. The start counts as an Antigravity start for the experimental notice, as a New agent start does (and as the TUI's Ask does); the notice comes up once What's new is dismissed. */
+  it("counts an Antigravity Ask for the Antigravity notice", async () => {
+    const antigravityNoticeStart = vi.fn(async (command: string | undefined) => ({ show: command === "agy" }));
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => undefined), whatsNewAsk: vi.fn(async () => ({ agentId: "agent-9", command: "agy" })), antigravityNoticeStart, antigravityNoticeChoose: vi.fn(async () => undefined) })} initialView={{ kind: "overview" }} />);
+    const dialog = await screen.findByTestId("whats-new-dialog");
+    fireEvent.click(within(itemOf(dialog, CLASSIC.text)).getByRole("button", { name: /Ask your agent/ }), { detail: 1 });
+    await waitFor(() => expect(antigravityNoticeStart).toHaveBeenCalledExactlyOnceWith("agy"));
+    expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
+    dismiss(dialog);
+    expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
+  });
+
   /** Scenario: the app starts after an upgrade while its daemon is disconnected, and again while the previous release's daemon is still running (the build-mismatch banner, which stays up for the session after Connect anyway). What's new needs no daemon, so it comes up over the banner either way; the star reminder, also due, still waits behind it. */
   it("shows while a connection or build-mismatch banner is up", async () => {
     const connected = runtimeOf({});
