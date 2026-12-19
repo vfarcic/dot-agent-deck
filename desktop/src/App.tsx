@@ -53,13 +53,13 @@ import { CleanupWarning } from "./components/CleanupWarning";
 import { StarPromptGate } from "./components/StarPromptDialog";
 import { AntigravityNoticeGate } from "./components/AntigravityNoticeDialog";
 import { WhatsNewGate } from "./components/WhatsNewDialog";
-import { NewAgentDialog, type NewAgentRuntime, type WhatsNewForm } from "./components/NewAgentDialog";
+import { NewAgentDialog, type NewAgentRuntime, type NewAgentVariant } from "./components/NewAgentDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
-import { useWhatsNew, WhatsNewContext } from "./lib/whatsNew";
+import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_INTRO, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewRelease } from "./lib/whatsNew";
 import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
@@ -187,6 +187,36 @@ function mergeAutoNotices(kept: readonly AutoNotice[], live: readonly AutoNotice
 /** PR #2646 review G2, audit B6 — whether `notice` speaks for stopped agent `stopped`: its daemon says it accounts for the process the agent ran under. */
 const supersededBy = (notice: Pick<AutoNotice, "deckId" | "process" | "covers">) => (stopped: RestartOf) =>
   stopped.deckId === notice.deckId && stopped.from !== undefined && stopped.from !== notice.process && (notice.covers?.includes(stopped.from) ?? false);
+
+/** What the What's new form says when the runtime cannot name a home folder at all. */
+const WHATS_NEW_NO_HOME_HERE = "Ask your agent cannot find your home folder here, so it cannot start an agent.";
+
+/**
+ * PRD #2905 — the New agent form What's new's Ask your agent opens: only
+ * Command is shown, prefilled with this machine's deck's default agent
+ * (Claude Code when it names none). The rest is fixed and hidden: this
+ * machine's deck, the home folder (or, when it cannot be determined, the
+ * crate's words for that, and the form starts nothing), the Name
+ * `whats-new` and a plain agent, never a dispatcher, orchestration or
+ * schedule. The start carries `releases`, which the crate checks against the
+ * build's own entries and turns into the agent's seed.
+ */
+function whatsNewAskVariant(releases: readonly WhatsNewRelease[], home: { path: string } | { unknown: string }): NewAgentVariant {
+  return {
+    id: "whats-new",
+    title: WHATS_NEW_ASK_TITLE,
+    intro: WHATS_NEW_ASK_INTRO,
+    hidden: new Set(["deck", "directory", "name", "mode"]),
+    deck: "local",
+    noDeck: "Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.",
+    directory: "path" in home ? home.path : null,
+    ...("unknown" in home ? { noDirectory: home.unknown } : {}),
+    name: WHATS_NEW_AGENT_NAME,
+    agentCommand: true,
+    start: { whatsNew: releases },
+    closeLabel: "Close Ask your agent",
+  };
+}
 
 /** Whether the listing of `notice`'s daemon process ended it. */
 const ended = (notice: AutoNotice, over: readonly EndedAutoNotice[]) => over.some((one) => one.process === notice.process);
@@ -646,12 +676,12 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const dismissWhatsNewToast = useCallback(() => setWhatsNewToast(undefined), []);
   /**
    * PRD #2905 — Ask your agent: the list closes (dismissed, as Dismiss does)
-   * and the New agent form opens over the app without a Mode, on this
-   * machine's deck, to start an agent seeded with the whole list. The form's
-   * own start opens the agent, as a New agent start does. Offered only where
-   * the New agent flow is (a runtime with its two queries).
+   * and the New agent form opens over the app showing only Command, to start
+   * an agent seeded with the whole list ({@link whatsNewAskVariant}). The
+   * form's own start opens the agent, as a New agent start does. Offered only
+   * where the New agent flow is (a runtime with its two queries).
    */
-  const [whatsNewForm, setWhatsNewForm] = useState<WhatsNewForm>();
+  const [whatsNewForm, setWhatsNewForm] = useState<NewAgentVariant>();
   const whatsNewFormRuntime = useMemo<NewAgentRuntime | undefined>(() => (
     runtime.listDirectories && runtime.newAgentOptions
       ? { fleet: runtime.fleet, runAction: runtime.runAction, clearError: runtime.clearError, listDirectories: runtime.listDirectories, newAgentOptions: runtime.newAgentOptions }
@@ -659,19 +689,19 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   ), [runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.runAction]);
   const askWhatsNewList = whatsNew.ask;
   const whatsNewHome = runtime.whatsNewHome;
-  /* The form's folder is asked for once per Ask; a later Ask's answer wins. */
+  /* The home folder is asked for once per Ask; a later Ask's answer wins. */
   const whatsNewAskSeq = useRef(0);
   const askAboutWhatsNew = useCallback(() => {
     const asked = askWhatsNewList();
     if (!asked) return;
     const seq = ++whatsNewAskSeq.current;
     const releases = asked.releases.filter((release) => release.entries.length > 0);
-    const open = (home: string | null) => { if (seq === whatsNewAskSeq.current) setWhatsNewForm({ releases, home }); };
+    const open = (home: { path: string } | { unknown: string }) => { if (seq === whatsNewAskSeq.current) setWhatsNewForm(whatsNewAskVariant(releases, home)); };
     if (!whatsNewHome) {
-      open(null);
+      open({ unknown: WHATS_NEW_NO_HOME_HERE });
       return;
     }
-    void whatsNewHome().then(open, () => open(null));
+    void whatsNewHome().then((path) => open({ path }), (cause: unknown) => open({ unknown: cause instanceof Error ? cause.message : String(cause) }));
   }, [askWhatsNewList, whatsNewHome]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
@@ -1117,7 +1147,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {whatsNewForm && whatsNewFormRuntime && (
           <NewAgentDialog
             runtime={whatsNewFormRuntime}
-            whatsNew={whatsNewForm}
+            variant={whatsNewForm}
             onClose={closeWhatsNewForm}
             onAppeared={(target) => {
               setWhatsNewForm(undefined);

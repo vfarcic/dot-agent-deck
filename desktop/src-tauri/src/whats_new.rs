@@ -309,16 +309,17 @@ pub(crate) async fn seed_for_shown_now(shown: Vec<WhatsNewReleaseDto>) -> Result
     .map_err(|error| format!("Could not read the What's new list: {error}"))?
 }
 
-/// The folder the What's new form opens on: the user's home folder, as the
-/// crate's [`crate_whats_new::ask_dir`] decides it (the TUI's form reads the
-/// same), or `null` when it cannot be determined, and the form then opens on
-/// the deck's usual default directory instead.
+/// The folder Ask your agent starts its agent in, which its form fixes: the
+/// user's home folder, as the crate's [`crate_whats_new::ask_dir`] decides it
+/// (the TUI's form reads the same). The error is the crate's
+/// [`crate_whats_new::ASK_NO_HOME`] when it cannot be determined, which the
+/// form shows, starting nothing.
 #[tauri::command]
-pub async fn desktop_whats_new_home(webview: Webview) -> Result<Option<String>, String> {
+pub async fn desktop_whats_new_home(webview: Webview) -> Result<String, String> {
     crate::ensure_main_webview(&webview)?;
-    Ok(crate_whats_new::ask_dir()
-        .ok()
-        .map(|home| home.to_string_lossy().into_owned()))
+    crate_whats_new::ask_dir()
+        .map(|home| home.to_string_lossy().into_owned())
+        .map_err(str::to_string)
 }
 
 /// [`shown_notes`]: only the build's own releases and items are asked about.

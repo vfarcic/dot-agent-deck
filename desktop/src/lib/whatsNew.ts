@@ -37,7 +37,9 @@ export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since" | "emp
 export const WHATS_NEW_ASK_LABEL = "Ask your agent";
 /** The title of the New agent form Ask your agent opens. */
 export const WHATS_NEW_ASK_TITLE = "Ask your agent about what's new";
-/** The Name that form starts with, as the TUI's names its agent. */
+/** The one line under that title. */
+export const WHATS_NEW_ASK_INTRO = "Starts an agent in your home folder to explain everything in this What's new list.";
+/** The Name of the agent it starts, as the TUI's names it. */
 export const WHATS_NEW_AGENT_NAME = "whats-new";
 
 /** One item. `page` is the `dot-agent-deck docs` topic that covers it. */
@@ -61,8 +63,8 @@ export type WhatsNewRuntime = {
   whatsNewLaunch?: () => Promise<WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  /** The folder Ask your agent's form opens on: the home folder, or `null` when it cannot be determined. */
-  whatsNewHome?: () => Promise<string | null>;
+  /** The folder Ask your agent starts its agent in: the home folder; rejects with why it cannot be determined. */
+  whatsNewHome?: () => Promise<string>;
 };
 
 /** Whether a list has anything to ask about: Ask your agent is not offered on an empty one. */

@@ -1371,11 +1371,11 @@ export interface DeckBridge {
   /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
   whatsNewDismiss?(): Promise<void>;
   /**
-   * PRD #2905 — the folder Ask your agent's New agent form opens on: the
-   * user's home folder, or `null` when it cannot be determined (the form then
-   * opens on the daemon's usual default directory).
+   * PRD #2905 — the folder Ask your agent starts its agent in: the user's
+   * home folder. Rejects with the crate's words (`ASK_NO_HOME`) when it
+   * cannot be determined.
    */
-  whatsNewHome?(): Promise<string | null>;
+  whatsNewHome?(): Promise<string>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -3556,7 +3556,7 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   /** The preview's home folder: this machine's deck's home in the fixture (`FIXTURE_HOMES`). */
-  async whatsNewHome(): Promise<string | null> {
+  async whatsNewHome(): Promise<string> {
     await Promise.resolve();
     return "/home/dev";
   }
@@ -5748,10 +5748,11 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("desktop_whats_new_dismiss");
   }
 
-  async whatsNewHome(): Promise<string | null> {
+  async whatsNewHome(): Promise<string> {
     const invoke = await this.getInvoke();
     const home = await invoke<unknown>("desktop_whats_new_home");
-    return typeof home === "string" && home !== "" ? home : null;
+    if (typeof home !== "string" || home === "") throw new Error("Could not read the home folder Ask your agent starts its agent in.");
+    return home;
   }
 
 
