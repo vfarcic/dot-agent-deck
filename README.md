@@ -14,10 +14,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <p align="center">
-  <img src="site/static/img/orchestration-desktop-home.png" width="47%" alt="The DOT Deck desktop app's dashboard across three daemons, with two six-role orchestrations grouped under their orchestrators">
+  <img src="site/static/img/orchestration-desktop-home.png" width="47%" alt="The DOT Deck desktop app's dashboard across several daemons: standalone agents, and two orchestrations grouped under their orchestrators with the workers they started (coder-1, coder-2, reviewer-1, …)">
   <img src="site/static/img/orchestration-tui-home.png" width="51%" alt="The DOT Deck terminal UI on an orchestration tab: six role cards run by Claude Code, Pi, OpenCode and Codex down the left, beside the orchestrator's pane">
 </p>
-<p align="center"><em>The same six-role orchestration in the desktop app (left) and the terminal UI (right). <a href="https://www.youtube.com/watch?v=aTB4Iou5YfU">Watch it run: 45 agents across 3 machines (video)</a>.</em></p>
+<p align="center"><em>Orchestrations in the desktop app (left) and the terminal UI (right). <a href="https://www.youtube.com/watch?v=aTB4Iou5YfU">Watch it run: 45 agents across 3 machines (video)</a>.</em></p>
 
 ## Install
 
