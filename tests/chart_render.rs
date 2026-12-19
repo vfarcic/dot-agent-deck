@@ -209,15 +209,12 @@ fn install_007_the_chart_renders_exactly_the_designs_objects() {
         .iter()
         .map(|a| a.as_str().unwrap())
         .collect();
+    // The link half's contract (`dot_agent_deck::cluster_link`): the address
+    // the listener takes, where its keys are mounted, and from which Secret.
+    let listen = format!("127.0.0.1:{}", dot_agent_deck::cluster_link::LINK_PORT);
     assert_eq!(
         args,
-        [
-            "daemon",
-            "serve",
-            "--cluster",
-            "--link-listen",
-            "127.0.0.1:7432"
-        ]
+        ["daemon", "serve", "--cluster", "--link-listen", &listen]
     );
     assert!(
         get(deck, "command").is_badvalue(),
@@ -263,7 +260,7 @@ fn install_007_the_chart_renders_exactly_the_designs_objects() {
         "{mounts:?}"
     );
     assert!(
-        mounts.contains(&("link", "/run/dot-agent-deck/link", true)),
+        mounts.contains(&("link", dot_agent_deck::cluster_link::LINK_DIR, true)),
         "{mounts:?}"
     );
     assert!(

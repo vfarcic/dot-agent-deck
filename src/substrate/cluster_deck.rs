@@ -472,6 +472,7 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use spec::spec;
 
     /// Scenario: The deck reads its mounted Kubernetes files while the mount is stalled, so the read never returns. The deck stops waiting at its limit and goes on, and the daemon's runtime then shuts down at once rather than waiting for the stuck read.
@@ -485,7 +486,7 @@ mod tests {
             .build()
             .unwrap();
         let started = std::time::Instant::now();
-        let read = runtime.block_on(super::read_detached(
+        let read = runtime.block_on(read_detached(
             std::time::Duration::from_millis(200),
             move || {
                 let _ = stalled.recv();
@@ -507,9 +508,6 @@ mod tests {
             "the runtime shut down without waiting for the stuck read"
         );
     }
-
-    use super::*;
-    use spec::spec;
 
     fn files() -> tempfile::TempDir {
         let dir = crate::test_temp::tempdir().unwrap();

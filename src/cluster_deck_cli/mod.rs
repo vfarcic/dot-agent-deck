@@ -27,23 +27,14 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-/// The environment variable naming the `kubectl` to run, when it is not the
-/// one on `PATH`. The link's client reads the same one.
-pub const KUBECTL_ENV: &str = "DOT_AGENT_DECK_KUBECTL";
-
-/// What a command says when `kubectl` cannot be run at all.
-pub const KUBECTL_MISSING: &str = "kubectl was not found. DOT Deck reaches a cluster through \
-     kubectl, so install kubectl and make sure it is on your PATH, or set \
-     DOT_AGENT_DECK_KUBECTL to its path.";
-
-/// The label every object of a deck carries, with the value
-/// [`LABEL_APP_VALUE`].
-pub const LABEL_APP: &str = "app.kubernetes.io/name";
-pub const LABEL_APP_VALUE: &str = "dot-agent-deck";
-/// The label naming a deck's id.
-pub const LABEL_ID: &str = "deck.devopstoolkit.ai/id";
-/// The label naming a deck's name.
-pub const LABEL_NAME: &str = "deck.devopstoolkit.ai/name";
+// The kubectl to run, the deck's labels and names, and its id's form are
+// the link's (`crate::cluster_link`), which reads what `prepare` and the
+// chart make: one definition for both.
+pub use crate::cluster_link::kubectl::{KUBECTL_ENV, KUBECTL_MISSING};
+pub use crate::cluster_link::{
+    LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, client_secret_name, is_deck_id,
+    server_secret_name, workload_name,
+};
 
 /// The namespace label that lets a pod reach Substrate's control API.
 pub const API_ACCESS_LABEL: &str = "ate.dev/api-access";
@@ -54,22 +45,6 @@ pub const MAX_NAME: usize = 40;
 /// The most of `kubectl`'s output a reason keeps.
 const REASON_LIMIT: usize = 600;
 
-/// The workload, ServiceAccount, atespace and the prefix of every object of
-/// deck `id`.
-pub fn workload_name(id: &str) -> String {
-    format!("dot-agent-deck-{id}")
-}
-
-/// The Secret holding the deck's half of the link.
-pub fn server_secret_name(id: &str) -> String {
-    format!("{}-link-server", workload_name(id))
-}
-
-/// The Secret holding the client's half of the link.
-pub fn client_secret_name(id: &str) -> String {
-    format!("{}-link-client", workload_name(id))
-}
-
 /// The SPIFFE ID the deck's pod certificate carries, which Substrate's router
 /// must allow.
 pub fn spiffe_id(namespace: &str, id: &str) -> String {
@@ -77,14 +52,6 @@ pub fn spiffe_id(namespace: &str, id: &str) -> String {
         "spiffe://cluster.local/ns/{namespace}/sa/{}",
         workload_name(id)
     )
-}
-
-/// Whether `id` is a deck id: eight characters of lowercase base 32.
-pub fn is_deck_id(id: &str) -> bool {
-    id.len() == 8
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
 /// A new deck id: eight random characters of lowercase base 32.
@@ -385,30 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_id_is_eight_base32_characters() {
+    fn a_new_deck_id_is_one_the_link_takes() {
         for _ in 0..50 {
             let id = new_deck_id().unwrap();
             assert!(is_deck_id(&id), "{id}");
         }
-        for not in [
-            "",
-            "k7m2q4x",
-            "k7m2q4xa1",
-            "K7M2Q4XA",
-            "k7m2q4x0",
-            "k7m2q4x-",
-        ] {
-            assert!(!is_deck_id(not), "{not}");
-        }
-        assert_eq!(workload_name("k7m2q4xa"), "dot-agent-deck-k7m2q4xa");
-        assert_eq!(
-            server_secret_name("k7m2q4xa"),
-            "dot-agent-deck-k7m2q4xa-link-server"
-        );
-        assert_eq!(
-            client_secret_name("k7m2q4xa"),
-            "dot-agent-deck-k7m2q4xa-link-client"
-        );
         assert_eq!(
             spiffe_id("team-a", "k7m2q4xa"),
             "spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-k7m2q4xa"

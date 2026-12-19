@@ -20,18 +20,11 @@ use serde_json::json;
 
 use super::{LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, Target, shell_quote};
 
-/// The deck's certificate, in the deck's Secret.
-pub const SERVER_CERT_KEY: &str = "tls.crt";
-/// The deck's private key (PKCS#8), in the deck's Secret.
-pub const SERVER_KEY_KEY: &str = "tls.key";
-/// The one client certificate the deck accepts, in the deck's Secret.
-pub const ACCEPTED_CLIENT_KEY: &str = "client.crt";
-/// The client's certificate, in the client's Secret.
-pub const CLIENT_CERT_KEY: &str = "tls.crt";
-/// The client's private key (PKCS#8), in the client's Secret.
-pub const CLIENT_KEY_KEY: &str = "tls.key";
-/// The one deck certificate the client accepts, in the client's Secret.
-pub const ACCEPTED_DECK_KEY: &str = "deck.crt";
+// The Secrets' keys are the link's (`crate::cluster_link`), which reads them.
+use crate::cluster_link::{
+    ACCEPTED_CLIENT_FILE as ACCEPTED_CLIENT_KEY, ACCEPTED_DECK_KEY, CLIENT_CERT_KEY,
+    CLIENT_KEY_KEY, SERVER_CERT_FILE as SERVER_CERT_KEY, SERVER_KEY_FILE as SERVER_KEY_KEY,
+};
 
 /// The name the client's certificate carries. Nothing checks it: the deck
 /// accepts that one certificate, whatever it names.
@@ -89,7 +82,7 @@ impl LinkKeys {
     /// New keys for deck `id`.
     pub fn new(id: &str) -> Result<Self, String> {
         Ok(Self {
-            deck: certificate(&super::workload_name(id))?,
+            deck: certificate(&crate::cluster_link::deck_server_name(id))?,
             client: certificate(CLIENT_NAME)?,
         })
     }
