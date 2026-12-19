@@ -375,6 +375,7 @@ fn install_impl(root: &mut Value, command: &str, binary_path: &str, mode: Instal
         crate::agent_hook_config::auto_install_kept_entry(
             rules,
             binary_path,
+            HOOK_SHELL,
             |cmd| command_is_deck_install(cmd, binary_path),
             deck_command_executable,
             |exe| crate::agent_hook_config::build_command(exe, HOOK_COMMAND_SUFFIX, HOOK_SHELL),
@@ -694,13 +695,27 @@ fn configured_pins_in(config_dir: &Path) -> Option<Vec<crate::hook_binary::HookP
     )
 }
 
+/// Why [`install`] and [`uninstall`] found no config dir. On Windows that is a
+/// documented gap (PRD #164 item 7), not an unset variable: Devin runs hooks
+/// there, but its docs do not say through which shell, and the deck has to know
+/// that to write a command the shell can run.
+fn no_config_dir() -> String {
+    if cfg!(windows) {
+        "the deck does not install Devin's hooks on Windows yet, so Devin's card \
+         shows no status: Devin's docs do not say which shell runs a hook on \
+         Windows, and the deck has to know that to write a command it can run"
+            .to_string()
+    } else {
+        "no Devin config dir resolves (HOME is unset)".to_string()
+    }
+}
+
 /// `dot-agent-deck hooks install --agent devin` — the explicit, chatty install.
 /// Unlike [`auto_install`] this does NOT require `devin` on `PATH`: the user
 /// asked for it by name, so a missing binary (not yet installed, or installed
 /// only inside a devbox/container shell) must not silently do nothing.
 pub fn install() -> Result<(), String> {
-    let config_dir = devin_config_dir()
-        .ok_or_else(|| "no Devin config dir resolves (HOME is unset)".to_string())?;
+    let config_dir = devin_config_dir().ok_or_else(no_config_dir)?;
     install_to(&config_dir, &crate::platform::paths::durable_binary_path()?)
         .map_err(|e| e.to_string())?;
 
@@ -712,8 +727,7 @@ pub fn install() -> Result<(), String> {
 /// `dot-agent-deck hooks uninstall --agent devin` — remove only the deck's own
 /// hooks, leaving the user's hooks and every unrelated Devin setting intact.
 pub fn uninstall() -> Result<(), String> {
-    let config_dir = devin_config_dir()
-        .ok_or_else(|| "no Devin config dir resolves (HOME is unset)".to_string())?;
+    let config_dir = devin_config_dir().ok_or_else(no_config_dir)?;
     let removed = uninstall_from(&config_dir).map_err(|e| e.to_string())?;
 
     if removed.is_empty() {

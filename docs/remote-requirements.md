@@ -22,7 +22,7 @@ What a host must provide before DOT Deck (`dot-agent-deck`) can register it with
 | Linux on aarch64 / arm64 | Yes | `linux-arm64` |
 | macOS on Apple Silicon | Yes ([macOS as a remote host](#macos-as-a-remote-host)) | `darwin-arm64` |
 | macOS on Intel | Yes ([macOS as a remote host](#macos-as-a-remote-host)) | `darwin-amd64` |
-| Windows | No: `remote add` refuses a native Windows host. Windows can be the laptop, through WSL. | none |
+| Windows | No: native Windows is not supported as a remote host. Windows can be the laptop, through WSL. | none |
 
 #### Which Linux distribution
 

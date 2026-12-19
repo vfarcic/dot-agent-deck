@@ -241,6 +241,8 @@ pub use unix::{
 pub(crate) use unix::{answer_signal_request, signal_group};
 #[cfg(windows)]
 pub(crate) use windows::ProbeJob;
+#[cfg(windows)]
+pub(crate) use windows::join_wrap_job;
 #[cfg(all(test, windows))]
 pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]

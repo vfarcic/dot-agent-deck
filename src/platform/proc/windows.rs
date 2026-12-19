@@ -839,6 +839,72 @@ fn creation_time(pid: u32) -> Option<u64> {
     ok.then(|| (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
 }
 
+/// The Job Object `dot-agent-deck wrap` puts itself in before it starts the
+/// agent (PRD #164 item 6), so the agent, and what it starts without asking to
+/// break away, does not outlive the wrapper: the job kills what is left in it
+/// once its last handle closes, which happens when the wrapper exits by any
+/// route, `TerminateProcess` included. Nobody else holds a handle to it.
+///
+/// The wrapper joins it itself, so the agent is born in it (job membership is
+/// inherited at `CreateProcess`), which leaves none of the post-spawn window
+/// [`AgentProcessGroup::adopt`] has. Inside a deck pane the job nests in the
+/// pane's own (Windows 8 and later), so the pane's teardown still reaches
+/// everything in it.
+///
+/// It sets `JOB_OBJECT_LIMIT_BREAKAWAY_OK` beside the kill-on-close limit, so a
+/// daemon the agent starts can leave it the way it leaves a Unix wrapper's
+/// process group ([`crate::platform::detach`] asks for the breakaway).
+pub struct WrapJob(#[allow(dead_code)] OwnedHandle);
+
+// SAFETY: as for `AgentProcessGroup`: a job handle has no thread affinity, and
+// this one is owned by the struct alone and closed once, on drop.
+unsafe impl Send for WrapJob {}
+unsafe impl Sync for WrapJob {}
+
+/// Create the [`WrapJob`] and put the calling process in it.
+pub fn join_wrap_job() -> std::io::Result<WrapJob> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: NULL attributes and name: an anonymous job with the default
+    // security descriptor, reachable only through this handle. A null return is
+    // failure, checked below.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let job = OwnedHandle(job);
+    // SAFETY: a plain-old-data struct of integers and nested structs of
+    // integers, for which all zeroes is a valid value.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    // SAFETY: `job.0` is the live handle created above; the struct and its true
+    // size are passed together, and the call copies it.
+    let set = unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no
+    // closing; `job.0` is live. The call records membership in the kernel and
+    // keeps neither handle.
+    if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(WrapJob(job))
+}
+
 /// The orphan watchdog has no Windows analogue (`getppid`/pid-1-reparent is
 /// POSIX) and is test-only / OFF in production. Returns a sentinel so
 /// `should_exit_orphaned` never triggers.

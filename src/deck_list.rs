@@ -497,11 +497,23 @@ pub fn address_key(entry: &RemoteEntry) -> (String, Option<String>, u16) {
 /// Applied in [`DeckDocument::replace`], which every edit of an existing row
 /// goes through — the CLI's [`update`] and the desktop's saves and migration
 /// alike — so no writer can move a row and keep its install.
+///
+/// The recorded `windows_binary` goes with the install (PRD #164), and the
+/// host's recorded `platform` goes too, for the same reason: a row moved to
+/// another machine may have moved to another operating system, and
+/// `remote test` learns it again.
 pub fn forget_install_if_moved(before: &RemoteEntry, after: &mut RemoteEntry) {
-    let records_new_install = after.install != before.install || after.binary != before.binary;
-    if address_key(before) != address_key(after) && !records_new_install {
+    let moved = address_key(before) != address_key(after);
+    let records_new_install = after.install != before.install
+        || after.binary != before.binary
+        || after.windows_binary != before.windows_binary;
+    if moved && !records_new_install {
         after.install = None;
         after.binary = None;
+        after.windows_binary = None;
+    }
+    if moved && after.platform == before.platform {
+        after.platform = None;
     }
 }
 
@@ -1459,6 +1471,8 @@ mod tests {
             user: None,
             jump_host: None,
             socket: None,
+            platform: None,
+            windows_binary: None,
         }
     }
 
@@ -1525,6 +1539,148 @@ mod tests {
         assert_eq!(old.remotes[1].kind, "ssh");
         assert_eq!(old.remotes[1].version, UNMANAGED_VERSION);
         assert_eq!(old.remotes[1].key.as_deref(), Some("~/.ssh/id_ed25519"));
+    }
+
+    /// PRD #164: a row recording its host's platform still loads in a build
+    /// that predates the key, which ignores it.
+    #[test]
+    fn a_row_with_a_platform_parses_under_the_pre_1350_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        add(
+            &path,
+            RemoteEntry {
+                platform: Some("windows-amd64".to_string()),
+                ..entry("win-box", "me@win.example.com")
+            },
+        )
+        .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("platform = \"windows-amd64\""),
+            "{written}"
+        );
+        let old: pre_1350::RemotesFile = toml::from_str(&written).expect("old CLI parses");
+        assert_eq!(old.remotes[0].name, "win-box");
+    }
+
+    /// PRD #164: a row `remote add` wrote for a Windows host, with both
+    /// `platform` and `windows_binary`, still loads in a build that predates
+    /// both keys, and in this one. The binary has its own key because the
+    /// `binary` key's type refuses a Windows path, and refusing one row's
+    /// value refuses the whole file.
+    #[test]
+    fn a_windows_row_parses_under_the_pre_1350_shape_and_keeps_binary_unix_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+        add(
+            &path,
+            RemoteEntry {
+                platform: Some("windows-amd64".to_string()),
+                windows_binary: Some(
+                    crate::remote::WindowsBinaryPath::try_from(shim.to_string()).unwrap(),
+                ),
+                ..entry("win-box", "me@win.example.com")
+            },
+        )
+        .unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("windows_binary = "), "{written}");
+        assert!(!written.contains("\nbinary = "), "{written}");
+        let old: pre_1350::RemotesFile = toml::from_str(&written).expect("old CLI parses");
+        assert_eq!(old.remotes[0].name, "win-box");
+        let now = crate::remote::RemotesFile::load(&path).expect("this build parses");
+        assert_eq!(
+            now.remotes[0].windows_binary.as_ref().map(|b| b.as_str()),
+            Some(shim)
+        );
+
+        let in_binary = written.replace("windows_binary = ", "binary = ");
+        assert!(
+            toml::from_str::<crate::remote::RemotesFile>(&in_binary).is_err(),
+            "a Windows path under `binary` must be what makes a build refuse the file"
+        );
+        let hostile = written.replace("scoop", "scoop\" & calc & \"");
+        assert!(
+            toml::from_str::<crate::remote::RemotesFile>(&hostile).is_err(),
+            "a windows_binary that cmd.exe could not quote is refused on load"
+        );
+    }
+
+    /// A row moved to another machine forgets the platform recorded for the
+    /// old one, unless the same edit records a new one.
+    #[test]
+    fn a_moved_row_forgets_its_platform() {
+        let before = RemoteEntry {
+            platform: Some("windows-amd64".to_string()),
+            ..entry("box", "me@one.example.com")
+        };
+        let mut moved = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut moved);
+        assert_eq!(moved.platform, None);
+
+        let mut relearned = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            platform: Some("linux-amd64".to_string()),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut relearned);
+        assert_eq!(relearned.platform.as_deref(), Some("linux-amd64"));
+
+        let mut renamed = RemoteEntry {
+            name: "other".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut renamed);
+        assert_eq!(renamed.platform.as_deref(), Some("windows-amd64"));
+    }
+
+    /// PRD #164: a row moved to another machine forgets the deck binary
+    /// recorded on the old Windows host, as it forgets any other install,
+    /// unless the same edit records a new one; a rename keeps it.
+    #[test]
+    fn a_moved_row_forgets_its_windows_binary() {
+        let binary = |path: &str| crate::remote::WindowsBinaryPath::try_from(path.to_string()).ok();
+        let before = RemoteEntry {
+            platform: Some("windows-amd64".to_string()),
+            windows_binary: binary(r"C:\Users\me\scoop\shims\dot-agent-deck.exe"),
+            ..entry("box", "me@one.example.com")
+        };
+        assert!(before.windows_binary.is_some());
+
+        let mut moved = RemoteEntry {
+            port: 2222,
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut moved);
+        assert_eq!(moved.windows_binary, None);
+        assert_eq!(moved.platform, None);
+
+        let mut reinstalled = RemoteEntry {
+            host: "me@two.example.com".to_string(),
+            windows_binary: binary(r"D:\tools\dot-agent-deck.exe"),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut reinstalled);
+        assert_eq!(
+            reinstalled
+                .windows_binary
+                .as_ref()
+                .map(crate::remote::WindowsBinaryPath::as_str),
+            Some(r"D:\tools\dot-agent-deck.exe")
+        );
+
+        let mut renamed = RemoteEntry {
+            name: "other".to_string(),
+            ..before.clone()
+        };
+        forget_install_if_moved(&before, &mut renamed);
+        assert_eq!(renamed.windows_binary, before.windows_binary);
+        assert_eq!(renamed.platform, before.platform);
     }
 
     #[test]
@@ -2901,5 +3057,55 @@ added_at = "2026-01-01T00:00:00+00:00"
             })
             .starts_with("its jump_host is ")
         );
+    }
+
+    /// PRD #164 review R1: on a Windows client the identity a row stores is a
+    /// native absolute path, `C:\…` or `C:/…`, which `remote add --key`
+    /// records and Windows' ssh reads. `remote test` reads the row through
+    /// `ssh_destination`, so it must take that path and hand it to ssh as
+    /// `-i <path>` unchanged, and still refuse what it refuses elsewhere: a
+    /// relative or drive-relative path, a leading dash, a control character,
+    /// and the `"` that would end the argument.
+    #[cfg(windows)]
+    #[test]
+    fn ssh_destination_takes_a_windows_clients_absolute_identity_path() {
+        for key in [
+            r"C:\Users\dev\.ssh\id_ed25519",
+            "C:/Users/dev/.ssh/id_ed25519",
+        ] {
+            let destination = ssh_destination(&RemoteEntry {
+                key: Some(key.to_string()),
+                ..entry("vm", "deck@vm.example")
+            })
+            .unwrap_or_else(|reason| panic!("{key}: the row was refused: {reason}"));
+            assert_eq!(
+                destination.key().map(|key| key.as_str()),
+                Some(key),
+                "{key}"
+            );
+            let args = crate::remote_tunnel::destination_args(&destination);
+            let at = args.iter().position(|arg| arg == "-i");
+            assert_eq!(
+                at.and_then(|at| args.get(at + 1)).map(String::as_str),
+                Some(key),
+                "{args:?}"
+            );
+        }
+        for key in [
+            "id_ed25519",
+            r".\id_ed25519",
+            r"C:id_ed25519",
+            "-oProxyCommand=calc",
+            "C:\\Users\\dev\\id\u{7}",
+            r#"C:\Users\dev\id" -oProxyCommand=calc "x"#,
+        ] {
+            let refused = ssh_destination(&RemoteEntry {
+                key: Some(key.to_string()),
+                ..entry("vm", "deck@vm.example")
+            })
+            .map(|destination| destination.describe())
+            .expect_err(key);
+            assert!(refused.starts_with("its key is "), "{key}: {refused}");
+        }
     }
 }

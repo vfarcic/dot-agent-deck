@@ -623,7 +623,9 @@ pub fn binary_name() -> String {
 /// kernel walks to reach it, and every symlink on the way — the link's own
 /// directories and its target's — must be owned by the current user or root,
 /// and writable by no one else, a sticky directory and a group the user alone
-/// is in excepted ([`TrustedWriters`]). A candidate failing that at step 1,
+/// is in excepted ([`TrustedWriters`]). On Windows the same question is asked
+/// of owners and DACLs, with SYSTEM, Administrators and TrustedInstaller in
+/// root's place (PRD #164). A candidate failing that at step 1,
 /// 1b, 2a or 2b is skipped and resolution continues; step 3 failing it is a
 /// refusal. The candidates skipped this way are named in the refusal, and in a
 /// warning whenever another candidate is pinned instead, so an install the
@@ -693,6 +695,69 @@ pub fn binary_name() -> String {
 /// take that pin over. No candidate this function returns is executed.
 pub fn durable_binary_path() -> Result<String, String> {
     durable_binary_resolution().map(|resolved| resolved.path)
+}
+
+/// What a path [`durable_binary_path`] resolves is pinned into, which decides
+/// how its refusals and warnings are worded and the command they end by
+/// asking for (PRD #164 review R9). The resolution itself is the same for
+/// both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinPurpose {
+    /// Agent hook commands (`hooks install`, the automatic installer).
+    Hooks,
+    /// The daemon's login service (`daemon install`): a systemd unit, a
+    /// launchd agent or a Windows logon task.
+    Service,
+}
+
+impl PinPurpose {
+    /// Where the path is written, after "into".
+    fn target(self) -> &'static str {
+        match self {
+            Self::Hooks => "agent hook config",
+            Self::Service => "the daemon's login service",
+        }
+    }
+
+    /// What runs the pinned path, for the trust refusal.
+    fn runner(self) -> &'static str {
+        match self {
+            Self::Hooks => "every hook would run it as you",
+            Self::Service => "the daemon's login service would run it as you",
+        }
+    }
+
+    /// The command that writes the pin again once the deck is installed.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Hooks => "dot-agent-deck hooks install",
+            Self::Service => "dot-agent-deck daemon install",
+        }
+    }
+
+    /// What a pin to a path that will not exist is worse than.
+    fn worse_than(self) -> &'static str {
+        match self {
+            Self::Hooks => {
+                "a hook command pointing at a path that will not exist is worse than no hook at all"
+            }
+            Self::Service => {
+                "a service pointing at a path that will not exist is worse than no service at all"
+            }
+        }
+    }
+}
+
+/// [`durable_binary_path`] for `purpose`, worded for it.
+pub fn durable_binary_path_for(purpose: PinPurpose) -> Result<String, String> {
+    durable_binary_resolution_for(
+        effective_current_exe(),
+        &home_dir(),
+        std::env::var_os("PATH").as_deref(),
+        &TrustedWriters::current(),
+        purpose,
+    )
+    .map(|resolved| resolved.path)
 }
 
 /// Which arm of [`durable_binary_path_with`] produced a path (issue #1637), so
@@ -771,6 +836,17 @@ fn durable_binary_resolution_judged(
     path_value: Option<&std::ffi::OsStr>,
     writers: &TrustedWriters,
 ) -> Result<Resolved, String> {
+    durable_binary_resolution_for(current_exe, home, path_value, writers, PinPurpose::Hooks)
+}
+
+/// [`durable_binary_resolution_judged`] worded for `purpose` ([`PinPurpose`]).
+fn durable_binary_resolution_for(
+    current_exe: std::io::Result<PathBuf>,
+    home: &Path,
+    path_value: Option<&std::ffi::OsStr>,
+    writers: &TrustedWriters,
+    purpose: PinPurpose,
+) -> Result<Resolved, String> {
     let name = durable_binary_file_name();
     let installed = home.join(".local").join("bin").join(&name);
     // Issue #732: every candidate that existed but failed the trust policy,
@@ -796,10 +872,10 @@ fn durable_binary_resolution_judged(
         let passed_over = passed_over.borrow();
         if arm != ResolutionArm::LastResort && !passed_over.is_empty() {
             tracing::warn!(
-                "pinning `{path}` into agent hook config instead of a copy the trust policy \
-                 refused.{} {}",
+                "pinning `{path}` into {} instead of a copy the trust policy refused.{} {}",
+                purpose.target(),
                 passed_over_note(&passed_over, Some(Path::new(&path))),
-                trust_repair_advice(&installed)
+                trust_repair_advice(&installed, purpose)
             );
         }
         Ok(Resolved { path, arm })
@@ -811,11 +887,11 @@ fn durable_binary_resolution_judged(
         // name. See the doc comment above.
         Err(e) => {
             return Err(format!(
-                "refusing to write a dot-agent-deck hook command: the running executable's own \
-                 path is unavailable ({e}), so there is no absolute path to write and a bare \
-                 command name would be resolved by whatever `$PATH` the agent's `/bin/sh` \
-                 happens to have. {}",
-                repair_advice(&installed)
+                "refusing to write dot-agent-deck into {}: the running executable's own path is \
+                 unavailable ({e}), so there is no absolute path to write, and a bare command \
+                 name would be resolved by whatever `$PATH` it happens to run with. {}",
+                purpose.target(),
+                repair_advice(&installed, purpose)
             ));
         }
     };
@@ -915,10 +991,11 @@ fn durable_binary_resolution_judged(
     // next starts.
     if is_mounted_or_translocated(&absolute) {
         return Err(format!(
-            "refusing to write `{}` into agent hook config: it is running from a mounted disk \
-             image or a temporary App Translocation location, so the path stops working when \
-             the image is ejected or the app is relaunched. {MOVE_TO_APPLICATIONS_ADVICE}",
-            absolute.display()
+            "refusing to write `{}` into {}: it is running from a mounted disk image or a \
+             temporary App Translocation location, so the path stops working when the image is \
+             ejected or the app is relaunched. {MOVE_TO_APPLICATIONS_ADVICE}",
+            absolute.display(),
+            purpose.target()
         ));
     }
     // Issue #732: the last resort is held to the same trust policy as every
@@ -929,36 +1006,40 @@ fn durable_binary_resolution_judged(
     let last_resort = !is_build_artifact_path(&absolute) && is_executable_file(&absolute);
     if last_resort && let Some(reason) = untrusted_writer(&absolute, writers) {
         return Err(format!(
-            "refusing to write `{}` into agent hook config: {reason}, and every hook would run \
-             it as you, so it must be a file only you and root can change.{} {}",
+            "refusing to write `{}` into {}: {reason}, and {}, so it must be a file only \
+             {ONLY_TRUSTED_WRITERS} can change.{} {}",
             absolute.display(),
+            purpose.target(),
+            purpose.runner(),
             passed_over_note(&passed_over.borrow(), Some(&absolute)),
-            trust_repair_advice(&installed)
+            trust_repair_advice(&installed, purpose)
         ));
     }
     if last_resort && let Some(path) = durable_path_string(&absolute) {
         // Not silent: "silently" is half of what issue #1140 is about, and this
         // is the one branch that persists a path the resolver cannot vouch for.
         tracing::warn!(
-            "pinning `{path}` into agent hook config as a last resort: it is not an installed \
-             dot-agent-deck (neither `{}` nor any absolute `$PATH` entry holds one the deck can \
-             use), so it will stop working if that file is removed.{} {}",
+            "pinning `{path}` into {} as a last resort: it is not an installed dot-agent-deck \
+             (neither `{}` nor any absolute `$PATH` entry holds one the deck can use), so it \
+             will stop working if that file is removed.{} {}",
+            purpose.target(),
             installed.display(),
             passed_over_note(&passed_over.borrow(), None),
-            repair_advice(&installed)
+            repair_advice(&installed, purpose)
         );
         return resolved(path, ResolutionArm::LastResort);
     }
 
     Err(format!(
-        "refusing to write `{}` into agent hook config: {}. No durable dot-agent-deck was found \
-         at `{}` or on `$PATH`, and a hook command pointing at a path that will not exist is \
-         worse than no hook at all.{} {}",
+        "refusing to write `{}` into {}: {}. No durable dot-agent-deck was found at `{}` or on \
+         `$PATH`, and {}.{} {}",
         absolute.display(),
+        purpose.target(),
         rejection_reason(&absolute),
         installed.display(),
+        purpose.worse_than(),
         passed_over_note(&passed_over.borrow(), None),
-        repair_advice(&installed)
+        repair_advice(&installed, purpose)
     ))
 }
 
@@ -976,21 +1057,47 @@ fn passed_over_note(passed_over: &[(PathBuf, String)], except: Option<&Path>) ->
         return String::new();
     }
     format!(
-        " Passed over because someone other than you or root can change them: {}.",
+        " Passed over because someone other than {TRUSTED_WRITERS} can change them: {}.",
         named.join("; ")
     )
 }
 
 /// The actionable half of a trust refusal (issue #732): what to fix, and the
 /// install that sidesteps it.
-fn trust_repair_advice(installed: &Path) -> String {
+#[cfg(not(windows))]
+fn trust_repair_advice(installed: &Path, purpose: PinPurpose) -> String {
     format!(
         "Make the file and every directory above it owned by you or root and writable by no one \
-         else (`chmod go-w`), or install the deck to `{}` — then run `dot-agent-deck hooks \
-         install`.",
-        installed.display()
+         else (`chmod go-w`), or install the deck to `{}` — then run `{}`.",
+        installed.display(),
+        purpose.command()
     )
 }
+
+/// [`trust_repair_advice`] on Windows, where the judge is owners and DACLs
+/// rather than mode bits (PRD #164).
+#[cfg(windows)]
+fn trust_repair_advice(installed: &Path, purpose: PinPurpose) -> String {
+    format!(
+        "Keep the deck on a local disk in a folder only you and administrators can change, such \
+         as your user profile (a Scoop install without `--global`), or install it to `{}` — then \
+         run `{}`.",
+        installed.display(),
+        purpose.command()
+    )
+}
+
+/// Who a trust refusal says may change a pinned binary (issue #732; PRD #164
+/// on Windows), so the message names the policy the judge applied.
+#[cfg(not(windows))]
+const TRUSTED_WRITERS: &str = "you or root";
+#[cfg(windows)]
+const TRUSTED_WRITERS: &str = "you, SYSTEM or administrators";
+/// [`TRUSTED_WRITERS`] after "only".
+#[cfg(not(windows))]
+const ONLY_TRUSTED_WRITERS: &str = "you and root";
+#[cfg(windows)]
+const ONLY_TRUSTED_WRITERS: &str = "you, SYSTEM and administrators";
 
 /// The file the running binary canonically is (issue #1637): what takeover
 /// eligibility checks beside the installed name, so an installed link to a
@@ -1067,11 +1174,12 @@ fn rejection_reason(exe: &Path) -> String {
 }
 
 /// The actionable half of every refusal message: what the operator can do.
-fn repair_advice(installed: &Path) -> String {
+fn repair_advice(installed: &Path, purpose: PinPurpose) -> String {
     format!(
         "Install the deck to a durable location — `cargo install --path .`, or copy the binary to \
-         `{}` — or put `dot-agent-deck` on your `PATH`, then run `dot-agent-deck hooks install`.",
-        installed.display()
+         `{}` — or put `dot-agent-deck` on your `PATH`, then run `{}`.",
+        installed.display(),
+        purpose.command()
     )
 }
 
@@ -1671,8 +1779,9 @@ impl TrustedWriters {
         Self { uid, groups }
     }
 
-    /// Off Unix nothing is judged ([`untrusted_writer`]), so the value is
-    /// never consulted.
+    /// Off Unix the value is never consulted: Windows judges owners and DACLs
+    /// instead ([`untrusted_writer`]'s Windows arm), and elsewhere nothing is
+    /// judged.
     #[cfg(not(unix))]
     fn current() -> Self {
         Self {
@@ -1707,7 +1816,7 @@ impl TrustedWriters {
 /// candidate for the next, which costs nothing when the candidate is fine.
 /// Mode bits only — an ACL granting another account write is not seen.
 ///
-/// Off Unix there is no cheap equivalent, so nothing is refused.
+/// Mode bits are Unix's; Windows has its own judge below.
 #[cfg(unix)]
 fn untrusted_writer(path: &Path, writers: &TrustedWriters) -> Option<String> {
     use std::collections::VecDeque;
@@ -1824,7 +1933,63 @@ fn untrusted_writer(path: &Path, writers: &TrustedWriters) -> Option<String> {
     Some(format!("`{}` does not name a file", path.display()))
 }
 
-#[cfg(not(unix))]
+/// The Windows counterpart (PRD #164): who besides the user, SYSTEM,
+/// Administrators and TrustedInstaller could change what running `path` runs,
+/// judged by owners and DACLs along the whole path
+/// ([`crate::platform::fsperm::untrusted_path_writer`], the same judge
+/// `daemon install` puts its logon task's program to). `writers` is a Unix
+/// notion and is not consulted.
+#[cfg(windows)]
+fn untrusted_writer(path: &Path, _writers: &TrustedWriters) -> Option<String> {
+    untrusted_program_writer(path, crate::platform::fsperm::untrusted_path_writer)
+}
+
+/// Why someone `untrusted` names could change what running the program at
+/// `path` runs: the file itself and the folders leading to it, and, for a
+/// Scoop shim (a `<name>.shim` beside it), that file and the program it names.
+/// `None` when `untrusted` finds no such writer for any of them.
+///
+/// The Windows judge both `daemon install`'s logon task and the agent hook
+/// installers' pin ([`untrusted_writer`]) go through (PRD #164), with
+/// `untrusted` injected so the shim half is tested on every platform. A shim
+/// that cannot be read, or that names no program, is refused: what it starts
+/// is then unknown.
+pub(crate) fn untrusted_program_writer(
+    path: &Path,
+    untrusted: impl Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    if let Some(reason) = untrusted(path) {
+        return Some(reason);
+    }
+    let shim = path.with_extension("shim");
+    let text = match std::fs::read_to_string(&shim) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("`{}` cannot be read ({e})", shim.display())),
+    };
+    if let Some(reason) = untrusted(&shim) {
+        return Some(reason);
+    }
+    match shim_target(&text) {
+        Some(target) => untrusted(&target),
+        None => Some(format!("`{}` names no program", shim.display())),
+    }
+}
+
+/// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
+pub(crate) fn shim_target(shim: &str) -> Option<PathBuf> {
+    shim.trim_start_matches('\u{feff}')
+        .lines()
+        .find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("path")
+                .then(|| PathBuf::from(value.trim().trim_matches('"')))
+        })
+}
+
+/// Neither Unix nor Windows: no judge exists, so nothing is refused.
+#[cfg(not(any(unix, windows)))]
 fn untrusted_writer(_path: &Path, _writers: &TrustedWriters) -> Option<String> {
     None
 }
@@ -2985,6 +3150,10 @@ fn state_dir_platform_root() -> PathBuf {
 #[cfg(all(test, unix))]
 #[path = "paths_trust_tests.rs"]
 mod trust_tests;
+
+#[cfg(all(test, windows))]
+#[path = "paths_trust_windows_tests.rs"]
+mod trust_windows_tests;
 
 #[cfg(test)]
 mod tests {
