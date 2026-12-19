@@ -11,6 +11,7 @@ scripts/substrate-kind.sh up       # create the cluster, install Substrate, expo
 scripts/substrate-kind.sh status   # is it up, did this script create it, and what are its addresses
 scripts/substrate-kind.sh env      # print the env file
 scripts/substrate-kind.sh image    # rebuild the agent and deck images from this checkout and record their digests (cargo xtask images runs this)
+scripts/substrate-kind.sh image --e2e    # the same, plus the deck image from an e2e build, for the install tests (cargo xtask images --e2e)
 scripts/substrate-kind.sh helm     # fetch the pinned helm into .substrate-kind/bin and print its path
 scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents run on
 scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
@@ -71,6 +72,8 @@ target/debug/dot-agent-deck cluster-deck owner-commands --context "$CTX" --names
 ```
 
 The chart renders a ServiceAccount, the install ConfigMap and a one-replica StatefulSet, and nothing else; `tests/chart_render.rs` (`substrate/install/007`, `substrate/install/008`) holds it to that list.
+
+`tests/e2e_substrate_kind_install.rs` runs this install itself, from a fresh namespace each time, and opens the deck from the host: `substrate/kind/031` (the whole first install, then an agent started through `connect` in a PTY and one through the desktop's connection path), `substrate/kind/033` (a killed `kubectl port-forward` and a deleted deck pod), `substrate/kind/042` (a tcpdump sidecar on the pod's loopback sees only TLS) and `substrate/kind/050` (certificate-request grants in `ate-system` and the deck's namespace warn by name). They need `image --e2e`, `secret --dummy` and `stub`: the deck runs the e2e deck image (`DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE`, built with debug assertions on, as an e2e build must be), and the test sets `DOT_AGENT_DECK_E2E_CREDENTIAL_STUB` on its StatefulSet so the agents clone the stub's repository. Step 4's `kubectl edit` gets a scripted `KUBE_EDITOR`. Each test writes a cleanup script, `.substrate-kind/cleanup/cluster-install-<namespace>.sh`, before its first change and runs it at the end: it uninstalls the deck, deletes its actors, templates and atespace, takes its SPIFFE ID out of the router's allow-list and its entry out of the credential provider's namespace policy (restarting both), and deletes the namespace. The script is deleted once it succeeds; a cleanup that failed, or a run nextest killed, leaves it behind: run it by hand. kind/042 builds `localhost:5001/dad-loopback-capture` (pinned alpine plus tcpdump) with the host's Docker, which needs network access for `apk`.
 
 ## What it sets up
 

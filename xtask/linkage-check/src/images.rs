@@ -16,26 +16,29 @@ use std::process::{Command, ExitCode};
 /// The script, relative to the repository root.
 const SCRIPT: &str = "scripts/substrate-kind.sh";
 
-const USAGE: &str = "usage: cargo xtask images
+const USAGE: &str = "usage: cargo xtask images [--e2e]
 
 Builds the deck's daemon image and its agent image from images/Dockerfile,
 pushes both to the development KinD cluster's local registry and writes them
 as the chart's images values. Runs `scripts/substrate-kind.sh image`, whose
-cluster must exist (`scripts/substrate-kind.sh up`).";
+cluster must exist (`scripts/substrate-kind.sh up`). With --e2e it also builds
+the deck's daemon from an e2e build, for the KinD tests that install the chart.";
 
-/// The command `cargo xtask images` runs in `root`.
-fn command(root: &Path) -> Command {
+/// The command `cargo xtask images` runs in `root`, with `--e2e` when `e2e`.
+fn command(root: &Path, e2e: bool) -> Command {
     let mut command = Command::new("bash");
     command
         .arg(root.join(SCRIPT))
         .arg("image")
+        .args(e2e.then_some("--e2e"))
         .current_dir(root);
     command
 }
 
 pub fn run(root: &Path, args: &[String]) -> ExitCode {
-    match args {
-        [] => {}
+    let e2e = match args {
+        [] => false,
+        [flag] if flag == "--e2e" => true,
         [flag] if flag == "-h" || flag == "--help" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -44,8 +47,8 @@ pub fn run(root: &Path, args: &[String]) -> ExitCode {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
-    }
-    match command(root).status() {
+    };
+    match command(root, e2e).status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => {
             eprintln!("images: {SCRIPT} image failed ({status})");
@@ -67,11 +70,21 @@ mod tests {
     #[test]
     fn images_runs_the_scripts_image_command_from_the_root() {
         let root = Path::new("/repo");
-        let command = command(root);
+        let command = command(root, false);
         assert_eq!(command.get_program(), "bash");
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, [root.join(SCRIPT).as_os_str(), "image".as_ref()]);
         assert_eq!(command.get_current_dir(), Some(root));
+        let e2e = super::command(root, true);
+        let args: Vec<_> = e2e.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                root.join(SCRIPT).as_os_str(),
+                "image".as_ref(),
+                "--e2e".as_ref()
+            ]
+        );
     }
 
     /// The script names the Dockerfile both images come from, so an image

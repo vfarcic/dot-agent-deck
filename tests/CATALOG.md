@@ -22181,6 +22181,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the in-flight CreateActor/crash race, which needs a controllable provisioner boundary, or held RPC replay suppression.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/031 — A first install from an empty namespace opens in the TUI and through the desktop's connection path, and both start agents.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-ins in the deck's agent image; dummy git credential only.
+- **Asserts:** `cluster-deck prepare`, the `helm` command it prints and every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor) succeed in order; `remote add --kubernetes` records the deck's id; `connect` in a PTY shows the dashboard, the New agent form's approval words, and an agent cloned from the stub repository that answers typed input; `EndpointConnection::open_cluster` from the registry entry starts and attaches a second agent that shows the clone and answers.
+- **Does not assert:** the desktop app's UI itself (the Tauri crate is not driven), a published chart, or the release's images.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/033 — A dropped port-forward and a deleted deck pod each leave the agent working.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** killing the TUI's `kubectl port-forward` shows that the port-forward ended and is being started again, a new one starts and typed input is answered; deleting the pod brings up a new pod, the pane shows `DOT Deck restarted:`, typed input is answered, and the deck lists the same agent id.
+- **Does not assert:** a node loss, a forced deletion racing the old pod, or the desktop UI's banner.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/036 — A repository clone receives the chosen size and closing deletes its actor.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
 - **Agent:** shell stand-in; dummy git credential only.
@@ -22193,6 +22207,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** shell stand-ins, dummy git credentials only.
 - **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start's terminal displays the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and closing it removes its record. The shared fixture guard closes every filler and deletes its actors.
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/042 — A sidecar capturing the deck pod's loopback sees only TLS ciphertext.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** a root tcpdump sidecar on `lo` captures packets on the link port holding TLS application-data records, while a typed line, the agent's answer, protocol frame text, PEM text and the tails of the deck's and the client's private keys are absent from the capture.
+- **Does not assert:** traffic on other interfaces, or what an attacker with exec rights in the deck container can read.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/050 — Certificate-request grants in ate-system and in the deck's namespace each warn by name, and agents still start.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** the connection check passes the `certificate_requests` line on a fresh install; after Roles granting `create` on PodCertificateRequests in `ate-system` and in the deck's namespace, the line warns naming both places, the settings' problems list the warning, and a new agent starts.
+- **Does not assert:** a ClusterRole grant, a CertificateSigningRequests grant, or a grant removed again.
 - **Platform coverage:** Linux with KinD.
 
 #### substrate/secret

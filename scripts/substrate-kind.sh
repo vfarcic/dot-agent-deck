@@ -5,7 +5,7 @@
 # runs it, and the deck never installs Substrate for a user.
 #
 # Usage: scripts/substrate-kind.sh up|down [--purge]|status|env
-#                                   |image|workerpool|secret [--dummy]
+#                                   |image [--e2e]|workerpool|secret [--dummy]
 #                                   |secret-delete [--dummy]|stub|stub-delete
 #                                   |cluster-dir <dir>|helm
 #
@@ -20,13 +20,18 @@
 #   status    say whether the cluster exists, whether this script created it,
 #             and print the env file
 #   env       print the env file
-#   image     build the deck's two images from images/Dockerfile: the one an
+#   image [--e2e]
+#             build the deck's two images from images/Dockerfile: the one an
 #             agent runs in (target agent) and the deck's daemon (target
 #             deck), push both to the local registry, record their digests in
 #             the env file (DAD_SUBSTRATE_KIND_IMAGE, DAD_SUBSTRATE_KIND_DECK_IMAGE)
 #             and write them as the chart's images values
 #             (images-<cluster>.yaml beside the env file, for helm's -f);
-#             up runs it too, and so does `cargo xtask images`
+#             up runs it too, and so does `cargo xtask images`. With --e2e
+#             it also builds a third, the deck's daemon from an e2e build
+#             (DAD_FEATURES=e2e), which the KinD tests that install the chart
+#             use, and records it as DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE; the
+#             chart's images values keep the ordinary deck image
 #   helm      download the pinned helm into the tools directory and print its
 #             path (needs only curl and tar; no cluster): the chart's render
 #             test runs it, in CI too
@@ -626,6 +631,7 @@ cmd_status() {
 # --- the deck's own pieces (PRD #2662 M2) ---------------------------------
 AGENT_IMAGE="dot-agent-deck-agent"
 DECK_IMAGE="dot-agent-deck-deck"
+DECK_E2E_IMAGE="dot-agent-deck-deck-e2e"
 IMAGES_VALUES="${DIR}/images-${CLUSTER}.yaml"
 WORKER_NAMESPACE="dad-workers"
 WORKER_POOL="dot-agent-deck"
@@ -694,11 +700,11 @@ registry_digest() {
 # push it, and print the reference by digest. Both targets share the stage
 # that compiles the deck, so the second build reuses the first one's.
 build_image() {
-  local target="$1" repo="$2" version="$3" tag ref
+  local target="$1" repo="$2" version="$3" features="${4:-}" tag ref
   tag="localhost:${REGISTRY_PORT}/${repo}:dev"
-  log "building ${tag} from images/Dockerfile (target ${target}), version ${version:-unknown}"
+  log "building ${tag} from images/Dockerfile (target ${target}), version ${version:-unknown}${features:+, features ${features}}"
   DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
-    --build-arg "DAD_VERSION=${version}" --target "${target}" \
+    --build-arg "DAD_VERSION=${version}" --build-arg "DAD_FEATURES=${features}" --target "${target}" \
     -f "${CHECKOUT}/images/Dockerfile" -t "${tag}" "${CHECKOUT}" >&2
   docker push --quiet "${tag}" >/dev/null
   ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
@@ -708,8 +714,15 @@ build_image() {
 }
 
 cmd_image() {
+  local e2e=false arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --e2e) e2e=true ;;
+      *) die "image takes only --e2e, not ${arg}" ;;
+    esac
+  done
   require_owned_cluster "build an image for"
-  local version agent deck
+  local version agent deck deck_e2e
   # The build context carries no .git, so the image's binary learns its
   # version from the checkout's tag, as a local build does; without it the
   # binary reports the 0.1.0 placeholder and the deck warns that its hooks
@@ -726,6 +739,11 @@ cmd_image() {
   log "the agent image is ${agent}"
   log "the deck image is ${deck}"
   log "wrote the chart's images values to ${IMAGES_VALUES}"
+  if [[ "${e2e}" == true ]]; then
+    deck_e2e="$(build_image deck "${DECK_E2E_IMAGE}" "${version}" e2e)"
+    set_env_line DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE "${deck_e2e}"
+    log "the e2e deck image is ${deck_e2e}"
+  fi
 }
 
 cmd_workerpool() {
@@ -1290,7 +1308,7 @@ case "${1:-}" in
   down) shift; cmd_down "$@" ;;
   status) cmd_status ;;
   env) [[ -f "${ENV_FILE}" ]] || die "no env file at ${ENV_FILE}; run up first"; grep -v '^#' "${ENV_FILE}" ;;
-  image) cmd_image ;;
+  image) shift; cmd_image "$@" ;;
   workerpool) cmd_workerpool ;;
   secret | secret-delete)
     if [[ "${2:-}" == "--dummy" ]]; then

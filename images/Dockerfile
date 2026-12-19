@@ -31,14 +31,28 @@ WORKDIR /src
 COPY . .
 ARG DAD_VERSION=""
 ENV DAD_VERSION=${DAD_VERSION}
+# Cargo features for the binary; empty for every image a user runs. The
+# KinD tests' deck image is built with `e2e` (scripts/substrate-kind.sh
+# image --e2e), which lets a test point the deck at its stub git server;
+# such a build keeps debug assertions on (below).
+ARG DAD_FEATURES=""
 # The cache mounts keep the registry and the target directory across builds
 # (on the Docker host's disk), so a rebuild after a source change is
 # incremental. The binary is copied out of the cached target directory,
 # which the next stage cannot see.
+# A build with features (the KinD tests' e2e deck) keeps debug assertions
+# on, as the crate requires of an e2e build, in a target directory of its
+# own so it does not rebuild the release one.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p dot-agent-deck \
-    && install -m 0755 target/release/dot-agent-deck /usr/local/bin/dot-agent-deck
+    if [ -n "$DAD_FEATURES" ]; then \
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release --locked -p dot-agent-deck \
+        --features "$DAD_FEATURES" --target-dir target/features \
+      && install -m 0755 target/features/release/dot-agent-deck /usr/local/bin/dot-agent-deck; \
+    else \
+      cargo build --release --locked -p dot-agent-deck \
+      && install -m 0755 target/release/dot-agent-deck /usr/local/bin/dot-agent-deck; \
+    fi
 
 FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS agent
 # setpriv (util-linux) drops the agent to its own user; procps for the

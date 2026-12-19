@@ -1110,6 +1110,19 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [test-groups]
 substrate-kind = { max-threads = 1 }
 
+# PRD #2662 M9b: `tests/e2e_substrate_kind_install.rs` installs a deck into
+# the KinD cluster (prepare, helm, the Substrate owner's commands, whose
+# router and credential-provider rollouts are bounded at 300 s each), waits
+# up to 300 s for an agent's first start, and kind/033 waits up to 240 s for
+# a replaced pod. Its cleanup uninstalls the deck and rolls those two
+# deployments back (300 s each). The tests share the KinD WorkerPool and
+# change cluster-wide Substrate objects, so they run in the KinD group, one
+# at a time.
+[[profile.default.overrides]]
+filter = 'binary(e2e_substrate_kind_install)'
+test-group = 'substrate-kind'
+slow-timeout = { period = "60s", terminate-after = 30 }
+
 [[profile.default.overrides]]
 filter = 'binary(e2e_substrate_kind) | binary(e2e_substrate_live)'
 test-group = 'substrate-kind'
