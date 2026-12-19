@@ -45,15 +45,13 @@ fn new_pane_007_schedule_authoring_option_visually_separated() {
     // current dir (no quiescence wait — the deck repaints on a periodic tick).
     deck.send_keys(b"\x0e"); // Ctrl+n
     deck.send_keys(b" "); // Space → confirm dir → new-pane form
-    deck.wait_for_string("No mode"); // Mode field is up (cycler at "No mode")
+    deck.wait_for_string("No mode"); // Mode field is up
 
-    // Saturate the cycler (it caps at the last option), then step back ONE.
-    // PRD #220: the built-in "schedule" option is no longer last — the
-    // "dispatcher" option sits after it — so saturating alone lands on the
-    // wrong one. Saturate-then-Left is stable against the orchestration counts of
-    // whatever fixture this runs on, which is why the Rights are not just counted.
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → dispatcher (cap)
-    deck.send_keys(b"\x1b[D"); // Left ×1 → schedule
+    // Saturate the cycler (it caps at the last option). Issue #2895 moved
+    // "dispatcher" to the front, so the built-in "schedule" option is the last
+    // one again; saturating is stable against the orchestration counts of
+    // whatever fixture this runs on, and against where the form opens.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → schedule (cap)
 
     // Wait until selection actually LANDS on the schedule option before
     // snapshotting. The dialog title becomes "… — schedule mode" only when
@@ -141,11 +139,10 @@ fn new_pane_008_schedule_authoring_opens_as_dashboard_card() {
     // mirroring `new_pane_007`'s drive.
     deck.send_keys(b"\x0e"); // Ctrl+n → directory picker
     deck.send_keys(b" "); // Space → confirm current dir → new-pane form
-    deck.wait_for_string("No mode"); // Mode field is up (cycler at "No mode")
-    // Right ×8 saturates the cycler on "dispatcher" (PRD #220: it graduated and is
-    // now the last slot); Left ×1 steps back to "schedule".
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → dispatcher (cap)
-    deck.send_keys(b"\x1b[D"); // Left ×1 → schedule
+    deck.wait_for_string("No mode"); // Mode field is up
+    // Right ×8 saturates the cycler on "schedule", the last slot since issue
+    // #2895 moved "dispatcher" to the front.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → schedule (cap)
     deck.wait_for_string("schedule mode"); // selection landed on the schedule mode
 
     // Force an EXPLICIT stand-in command instead of letting the blank Command
@@ -199,8 +196,8 @@ fn new_pane_008_schedule_authoring_opens_as_dashboard_card() {
 /// terminal to 80×24, so the New Agent dialog's Mode chip row is wider than the
 /// modal's 90%-of-terminal cap. Open the new-pane form (Ctrl+n → Space confirms
 /// the dir), cycle the Mode field onto the built-in `[schedule]` option, and
-/// assert that every chip — `[No mode]`, both `[Orch: …]` chips, `[schedule]`
-/// and `[dispatcher]` — renders whole between the modal's borders, the chips
+/// assert that every chip — `[dispatcher]`, `[No mode]`, both `[Orch: …]`
+/// chips and `[schedule]` — renders whole between the modal's borders, the chips
 /// spread over more than one row (PRD #168: the row wraps instead of clipping).
 #[spec("prompt/new-pane/009")]
 #[test]
@@ -215,15 +212,13 @@ fn new_pane_009_schedule_chip_contained_when_row_overflows() {
     // current dir → the new-pane form.
     deck.send_keys(b"\x0e"); // Ctrl+n
     deck.send_keys(b" "); // Space → confirm dir → new-pane form
-    deck.wait_for_string("No mode"); // Mode field is up (cycler at "No mode")
+    deck.wait_for_string("No mode"); // Mode field is up
 
     // Cycle the Mode field to the end of its options so the built-in `schedule`
     // authoring option is selected (`select_next_mode` caps at the last option,
-    // so an over-count of Rights is safe).
-    // Right ×8 saturates the cycler on "dispatcher" (PRD #220: it graduated and is
-    // now the last slot); Left ×1 steps back to "schedule".
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → dispatcher (cap)
-    deck.send_keys(b"\x1b[D"); // Left ×1 → schedule
+    // so an over-count of Rights is safe). Issue #2895: "schedule" is the last
+    // slot, after the orchestrations; "dispatcher" leads the row.
+    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8 → schedule (cap)
 
     // Wait until selection actually LANDS on the schedule option before
     // snapshotting. The dialog title becomes "… — schedule mode" only when
@@ -249,11 +244,11 @@ fn new_pane_009_schedule_chip_contained_when_row_overflows() {
         })
         .collect();
     let chips = [
+        "[dispatcher]",
         "[No mode]",
         "[Orch: ci-deployment-alpha]",
         "[Orch: ci-deployment-bravo]",
         "[schedule]",
-        "[dispatcher]",
     ];
     for chip in chips {
         assert!(
@@ -294,7 +289,8 @@ fn new_pane_010_no_issue_dispatch_option_even_with_the_flag() {
     // "No mode" alone, so a frame caught mid-paint cannot read as a missing chip.
     let matched = std::cell::RefCell::new(String::new());
     deck.wait_until_grid("the new-pane form with its Mode chips", |grid| {
-        let complete = grid.contains("No mode") && grid.contains("[dispatcher]");
+        // Issue #2895: `[schedule]` is the row's last chip.
+        let complete = grid.contains("[dispatcher]") && grid.contains("[schedule]");
         if complete {
             *matched.borrow_mut() = grid.to_string();
         }

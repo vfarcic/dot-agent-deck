@@ -412,6 +412,8 @@ export interface FixtureDirectory {
   path: string;
   parent?: string;
   entries: DeckDirectoryEntry[];
+  /** Issue #2895 — the deck reports this directory inside a git working tree. */
+  inGitRepo?: boolean;
 }
 
 /**
@@ -424,6 +426,9 @@ export interface FixtureDirectory {
  * symlink (`latest`, leading to `demo-project`), which a deck lists only when
  * asked — so by default `notes` still has no subdirectories.
  *
+ * Issue #2895: `demo-project` is a git repository, as a real project is, so
+ * the New agent form opens on `dispatcher` there; every other directory is not.
+ *
  * Every path here is the fixture DECK's answer, the way a daemon answers with
  * its own canonical spelling. The dialog never builds one of these itself.
  */
@@ -434,7 +439,7 @@ export function fixtureDirectoryTree(home: string): Map<string, FixtureDirectory
     { path: "/", entries: [entry("/home")] },
     { path: "/home", parent: "/", entries: [entry(`/home/${user}`)] },
     { path: home, parent: "/home", entries: [entry(`${home}/demo-project`, true), entry(`${home}/scratch`)] },
-    { path: `${home}/demo-project`, parent: home, entries: [] },
+    { path: `${home}/demo-project`, parent: home, entries: [], inGitRepo: true },
     { path: `${home}/scratch`, parent: home, entries: [entry(`${home}/scratch/notes`), entry(`${home}/scratch/twin-project`, true)] },
     { path: `${home}/scratch/notes`, parent: `${home}/scratch`, entries: [entry(`${home}/scratch/notes/.drafts`), { path: `${home}/demo-project`, displayName: "latest", isProject: true, isSymlink: true }] },
     { path: `${home}/scratch/notes/.drafts`, parent: `${home}/scratch/notes`, entries: [] },

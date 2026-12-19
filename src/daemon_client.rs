@@ -9550,6 +9550,7 @@ mod tests {
                                 entries: Vec::new(),
                                 truncated: false,
                                 options_applied: false,
+                                in_git_repo: false,
                             });
                             resp
                         }

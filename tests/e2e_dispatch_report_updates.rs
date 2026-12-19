@@ -129,8 +129,9 @@ os.execvp("cat", ["cat"])
         self.deck.send_keys(b"\x0e");
         self.deck.send_keys(b" ");
         self.deck.wait_for_string("No mode");
+        // Issue #2895: dispatcher is the first chip; Left ×8 saturates onto it.
         self.deck
-            .send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+            .send_keys(b"\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
         self.deck.wait_for_string("dispatcher mode");
         let (col, row) = self.deck.wait_for_in_grid("[Submit]");
         self.deck.click(col, row);

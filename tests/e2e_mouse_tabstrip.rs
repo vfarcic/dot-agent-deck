@@ -33,7 +33,10 @@ fn open_orchestration_tab(deck: &TuiDeck, right_presses: usize, selected: &str) 
     deck.wait_for_string("Select Directory");
     deck.send_bytes(b" "); // Space: choose current dir → new-pane form
     deck.wait_for_string("Mode:");
-    for _ in 0..right_presses {
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one extra Right passes No mode, and `right_presses` keeps
+    // counting from there.
+    for _ in 0..right_presses + 1 {
         deck.send_bytes(b"\x1b[C");
     }
     deck.wait_for_string(selected);

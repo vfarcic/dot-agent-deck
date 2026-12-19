@@ -165,6 +165,8 @@ fn login_path_001_new_pane_resolves_login_shell_command() {
     deck.send_keys(b"\x0e"); // Ctrl+n
     deck.send_keys(b" "); // Space → confirm dir → new-pane form
     deck.wait_for_string("┌ New Agent"); // the form is up
+    // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
+    deck.send_keys(b"\x1b[C");
 
     // Submit via the [Submit] button (layout-robust: located on the grid, so the
     // PRD #170 agent-command picker addition can't break this drive).

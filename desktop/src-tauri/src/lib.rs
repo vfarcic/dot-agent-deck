@@ -3348,6 +3348,7 @@ async fn list_directories_on(
             .into_iter()
             .map(|entry| (entry.name, entry.path, entry.is_project, entry.is_symlink)),
         listing.truncated,
+        listing.in_git_repo,
     ))
 }
 

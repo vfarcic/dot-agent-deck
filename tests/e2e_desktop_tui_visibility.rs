@@ -446,6 +446,7 @@ fn start_plain_from_tui(deck: &TuiDeck) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the fixture cwd
     deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(PLAIN_LABEL.as_bytes());
     deck.send_keys(b"\r"); // Name -> Command
@@ -481,7 +482,9 @@ fn start_orchestration_from_tui(deck: &TuiDeck) {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the fixture cwd
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // select the fixture's only orchestration
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the fixture's only orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // select the fixture's only orchestration
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(b"\r"); // keep the default title and submit
 }
@@ -1041,6 +1044,7 @@ fn visibility_001_desktop_started_plain_agent_surfaces_into_attached_dashboard()
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" "); // confirm the fixture cwd
     deck.wait_for_string("No mode");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: the work dir is a git repository, so the form opens on dispatcher; Right → No mode.
     deck.send_keys(b"\r"); // Mode -> Name
     deck.send_keys(TUI_AFTER_DESKTOP_LABEL.as_bytes());
     deck.send_keys(b"\r"); // Name -> Command

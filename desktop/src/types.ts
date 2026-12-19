@@ -588,6 +588,12 @@ export type DeckDirectoryListing =
     entries: DeckDirectoryEntry[];
     /** The deck's entry cap or time budget cut the listing short. */
     truncated: boolean;
+    /**
+     * Issue #2895 — the deck reports {@link path} inside a git working tree,
+     * where a dispatcher can work, so the form preselects it there. Absent or
+     * `false` (a deck that predates it, too) keeps No mode the default.
+     */
+    inGitRepo?: boolean;
   }
   | { kind: "unsupported" };
 

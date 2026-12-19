@@ -37,7 +37,7 @@ const CROWDED_FEW_DIRECTORY_NAMES = [
 ];
 
 /** The home listing is long; `folder-01` holds three long names and every other child folder is empty, so browsing remains deterministic. */
-export function crowdedNewAgentDirectory(path: string): { path: string; parent?: string; entries: DeckDirectoryEntry[] } | undefined {
+export function crowdedNewAgentDirectory(path: string): { path: string; parent?: string; entries: DeckDirectoryEntry[]; inGitRepo?: boolean } | undefined {
   if (path === CROWDED_HOME) return {
     path,
     parent: "/home",
