@@ -30,19 +30,17 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The first `claude` on `PATH` this user can execute, so the launcher execs
-/// the same agent `check_claude_available` found.
+/// The first real `claude` on `PATH` this user can execute, so the launcher
+/// execs the agent `check_claude_available` found, past a deck's telemetry
+/// shim ([`common::real_agent_on_path`] says why that matters).
 fn real_claude_path() -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
-    let path = std::env::var("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("claude"))
-        .find(|candidate| {
-            candidate
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
-        })
-        .expect("`claude` on PATH — `check_claude_available` already passed")
+    common::real_agent_on_path("claude", |candidate| {
+        candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
+    })
+    .expect("`claude` on PATH — `check_claude_available` already passed")
 }
 
 /// An interactive Haiku Claude Code with the tools the turn needs.

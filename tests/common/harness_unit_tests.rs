@@ -3772,6 +3772,79 @@ fn a_second_trust_seeding_keeps_the_paths_the_first_one_trusted() {
     );
 }
 
+/// Scenario: Give a fabricated host `~/.claude.json` a pending full-screen
+/// start beside its onboarding state, seed trust into a fresh test HOME, and
+/// check the written document drops the pending start and keeps the rest.
+///
+/// A stale `fullscreenBootPending` entry on the host (a host launch of Claude
+/// Code killed while it started) made every lane-2 Claude run take the classic
+/// renderer, whose notice above the start-up header leaves the deck reading
+/// no release, so typed delivery was off for the run.
+#[test]
+fn the_host_rebase_drops_a_pending_fullscreen_start() {
+    // SAFETY: see "Environment writes" in this file's header.
+    unsafe {
+        std::env::remove_var(ANTHROPIC_API_KEY_ENV);
+        std::env::remove_var("OPENAI_API_KEY");
+    }
+    let source_home = harness_tempdir().expect("fabricated host home");
+    std::fs::write(
+        source_home.path().join(".claude.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "hasCompletedOnboarding": true,
+            "fullscreenUpsellSeenCount": 3,
+            "fullscreenBootPending": {
+                "4242": {
+                    "startedAt": 1_797_665_763_492_u64,
+                    "version": "2.1.353",
+                    "host": "fabricated-host",
+                    "platform": "linux",
+                },
+            },
+        }))
+        .expect("serialize the fabricated ~/.claude.json"),
+    )
+    .expect("write the fabricated ~/.claude.json");
+    let restore_home = std::env::var_os("HOME");
+    // SAFETY: as above.
+    unsafe { std::env::set_var("HOME", source_home.path()) };
+
+    let test_home = harness_tempdir().expect("isolated test HOME");
+    let seeded = seed_claude_project_trust(
+        test_home.path(),
+        &[test_home.path().to_string_lossy().into_owned()],
+    );
+    // SAFETY: as above.
+    unsafe {
+        match &restore_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+    seeded.expect("the fabricated ~/.claude.json seeds cleanly");
+
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(test_home.path().join(".claude.json"))
+            .expect("the seeding wrote a ~/.claude.json into the isolated HOME"),
+    )
+    .expect("the seeded ~/.claude.json is valid JSON");
+    assert!(
+        written.get("fullscreenBootPending").is_none(),
+        "the host's pending full-screen start reached the test HOME, so its \
+         Claude Code starts on the classic renderer:\n{written:#}"
+    );
+    assert_eq!(
+        written["hasCompletedOnboarding"],
+        serde_json::json!(true),
+        "the re-base dropped the host onboarding flag:\n{written:#}"
+    );
+    assert_eq!(
+        written["fullscreenUpsellSeenCount"],
+        serde_json::json!(3),
+        "the re-base dropped more than the pending start:\n{written:#}"
+    );
+}
+
 /// Scenario: Leave a `~/.claude.json` in the test HOME that is valid JSON but
 /// not an object, then seed trust into that HOME and check it re-bases from the
 /// host and trusts the path rather than panicking.
