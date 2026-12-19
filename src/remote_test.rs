@@ -876,12 +876,14 @@ fn record_platform(
 fn tunnel_probe(
     destination: &crate::remote_tunnel::SshDestination,
     stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+    ssh: Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError>,
+    hello_timeout: std::time::Duration,
 ) -> Probe {
     use crate::daemon_client::{DaemonClient, RemoteEndpoint};
     use crate::remote_tunnel::{EndpointConnection, RemoteTunnel};
 
     let mut probe = Probe::default();
-    let ssh = match resolve_ssh() {
+    let ssh = match ssh {
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
@@ -940,7 +942,7 @@ fn tunnel_probe(
         }
     };
     let reply = runtime
-        .block_on(async { tokio::time::timeout(HELLO_TIMEOUT, client.hello_response()).await });
+        .block_on(async { tokio::time::timeout(hello_timeout, client.hello_response()).await });
     match reply {
         Ok(Ok(resp)) => {
             probe.state = Some(state_from_hello(&resp));
@@ -954,7 +956,7 @@ fn tunnel_probe(
             probe.state = Some(EndpointTestState::DeckNotAnswering);
             probe.detail = Some(format!(
                 "the daemon did not answer within {} seconds",
-                HELLO_TIMEOUT.as_secs()
+                hello_timeout.as_secs()
             ));
         }
     }
@@ -1291,18 +1293,33 @@ fn jump_refusal(row_jump: Option<&str>, dump: Result<String, String>) -> Option<
     ))
 }
 
-/// Reach the deck over `daemon proxy-stdio` and classify what came back.
-fn proxy_probe(
-    name: &str,
-    entry: &RemoteEntry,
+/// The argv for one exec of the remote `command` from a client with no
+/// generated ssh config, or why it may not run: SEC-1's jump-route check,
+/// resolved with that exec's own remote command, which a user's
+/// `Match command` or `Match sessiontype` reads, right before it runs.
+#[cfg(not(unix))]
+fn checked_exec_args(
+    ssh: &std::path::Path,
     destination: &crate::remote_tunnel::SshDestination,
-    host: crate::remote::HostPlatform,
-) -> Probe {
-    proxy_probe_with(name, entry, destination, host, resolve_ssh(), HELLO_TIMEOUT)
+    command: &str,
+) -> Result<Vec<String>, String> {
+    let row_jump = destination.jump().map(|jump| jump.as_str());
+    let dump = match row_jump {
+        Some(_) => Err(String::new()),
+        None => proxy_jump_dump(ssh, destination, command),
+    };
+    match jump_refusal(row_jump, dump) {
+        Some(refusal) => Err(refusal),
+        None => Ok(crate::remote_tunnel::proxy_command_args(
+            destination,
+            command,
+        )),
+    }
 }
 
-/// [`proxy_probe`] with the `ssh` it runs and the `Hello` deadline given, so a
-/// test can stand in for ssh on every platform, Windows included.
+/// Reach the deck over `daemon proxy-stdio` with the `ssh` and the `Hello`
+/// deadline given, and classify what came back. A test can stand in for ssh
+/// on every platform, Windows included.
 fn proxy_probe_with(
     name: &str,
     entry: &RemoteEntry,
@@ -1345,22 +1362,10 @@ fn proxy_probe_with(
         ))
     };
     // SEC-1: each exec is checked for a jump route with its own remote
-    // command, which a user's `Match command` or `Match sessiontype` reads,
-    // right before it runs.
+    // command right before it runs.
     #[cfg(not(unix))]
     let args_for = |command: &str| -> Result<Vec<String>, String> {
-        let row_jump = destination.jump().map(|jump| jump.as_str());
-        let dump = match row_jump {
-            Some(_) => Err(String::new()),
-            None => proxy_jump_dump(ssh.path(), destination, command),
-        };
-        match jump_refusal(row_jump, dump) {
-            Some(refusal) => Err(refusal),
-            None => Ok(crate::remote_tunnel::proxy_command_args(
-                destination,
-                command,
-            )),
-        }
+        checked_exec_args(ssh.path(), destination, command)
     };
     let refused = |mut probe: Probe, refusal: &str| {
         probe.state = Some(EndpointTestState::TransportFailed);
@@ -1481,7 +1486,6 @@ fn proxy_probe_with(
 }
 
 /// What [`probe_host_platform`] learned about a host.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostProbe {
     /// `uname -s -m` named a platform the deck runs on as Unix, with its tag.
@@ -1494,42 +1498,44 @@ enum HostProbe {
     Unknown,
 }
 
+/// What one of [`probe_host_platform`]'s execs on the host produced.
+#[derive(Debug)]
+struct HostExec {
+    /// `None` when the deadline killed it.
+    status: Option<i32>,
+    /// Captured stdout, lossily decoded. Remote-controlled.
+    stdout: String,
+    /// The deadline fired.
+    timed_out: bool,
+}
+
 /// Ask the host what it is: `uname -s -m` first, so a Unix host costs one
 /// round trip as it always has, then, when that names no Unix platform,
-/// [`crate::remote::WINDOWS_PLATFORM_PROBE`]. Each is one bounded ssh exec
-/// through the same generated config as discovery.
-#[cfg(unix)]
+/// [`crate::remote::WINDOWS_PLATFORM_PROBE`]. Each is one bounded ssh exec,
+/// [`host_exec`]: `run` is that exec, and answers `Ok(None)` for one that
+/// could not run and `Err` with the refusal for one that may not (a Windows
+/// client's jump check, SEC-1), which ends the probe there.
 fn probe_host_platform(
-    ssh: &crate::remote_tunnel::SshProgram,
-    destination: &crate::remote_tunnel::SshDestination,
-) -> HostProbe {
-    use crate::remote_tunnel::{ProbeConfig, remote_command_args, run_probe};
-    let run = |command: &str| {
-        ProbeConfig::create().and_then(|config| {
-            run_probe(
-                ssh,
-                &remote_command_args(destination, config.path(), command),
-            )
-        })
-    };
-    match run("uname -s -m") {
-        Ok(output)
+    mut run: impl FnMut(&str) -> Result<Option<HostExec>, String>,
+) -> Result<HostProbe, String> {
+    match run("uname -s -m")? {
+        Some(output)
             if output.status == Some(0) && !crate::remote::uname_names_windows(&output.stdout) =>
         {
-            return match crate::remote::detect_platform(&output.stdout) {
+            return Ok(match crate::remote::detect_platform(&output.stdout) {
                 Some(tag) => HostProbe::Unix(tag),
                 None => HostProbe::Unknown,
-            };
+            });
         }
         // ssh itself failed: the second probe would fail the same way.
-        Ok(output) if output.status == Some(255) || output.timed_out => {
-            return HostProbe::Unknown;
+        Some(output) if output.status == Some(255) || output.timed_out => {
+            return Ok(HostProbe::Unknown);
         }
-        Ok(_) => {}
-        Err(_) => return HostProbe::Unknown,
+        Some(_) => {}
+        None => return Ok(HostProbe::Unknown),
     }
-    match run(crate::remote::WINDOWS_PLATFORM_PROBE) {
-        Ok(output) if output.status == Some(0) => {
+    Ok(match run(crate::remote::WINDOWS_PLATFORM_PROBE)? {
+        Some(output) if output.status == Some(0) => {
             match crate::remote::detect_windows_platform(&output.stdout) {
                 crate::remote::WindowsProbe::Cmd(tag) => HostProbe::Windows(tag),
                 crate::remote::WindowsProbe::PowerShell => HostProbe::PowerShell,
@@ -1537,7 +1543,53 @@ fn probe_host_platform(
             }
         }
         _ => HostProbe::Unknown,
-    }
+    })
+}
+
+/// One bounded exec of the remote `command` for [`probe_host_platform`],
+/// through the same generated config as discovery.
+#[cfg(unix)]
+fn host_exec(
+    ssh: &crate::remote_tunnel::SshProgram,
+    destination: &crate::remote_tunnel::SshDestination,
+    command: &str,
+) -> Result<Option<HostExec>, String> {
+    use crate::remote_tunnel::{ProbeConfig, remote_command_args, run_probe};
+    let output = ProbeConfig::create().and_then(|config| {
+        run_probe(
+            ssh,
+            &remote_command_args(destination, config.path(), command),
+        )
+    });
+    Ok(output.ok().map(|output| HostExec {
+        status: output.status,
+        stdout: output.stdout,
+        timed_out: output.timed_out,
+    }))
+}
+
+/// One bounded exec of the remote `command` for [`probe_host_platform`], from
+/// a client with no generated ssh config: over the proxy probe's options,
+/// after SEC-1's jump check for this exec ([`checked_exec_args`]), and bounded
+/// as [`locate_windows_deck`]'s exec is.
+#[cfg(not(unix))]
+fn host_exec(
+    ssh: &crate::remote_tunnel::SshProgram,
+    destination: &crate::remote_tunnel::SshDestination,
+    command: &str,
+) -> Result<Option<HostExec>, String> {
+    let args = checked_exec_args(ssh.path(), destination, command)?;
+    let mut exec = std::process::Command::new(ssh.path());
+    exec.args(&args);
+    let Ok(capture) = crate::remote::run_local_bounded(&mut exec, WHERE_DECK_SECS, WHERE_DECK_CAP)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(HostExec {
+        status: capture.status.and_then(|status| status.code()),
+        stdout: String::from_utf8_lossy(&capture.stdout).into_owned(),
+        timed_out: capture.timed_out,
+    }))
 }
 
 /// What [`locate_windows_deck`] found.
@@ -1576,16 +1628,17 @@ fn locate_windows_deck(ssh: &std::path::Path, args: &[String]) -> DeckLookup {
     }
 }
 
-/// How long [`locate_windows_deck`]'s exec may run.
+/// How long [`locate_windows_deck`]'s exec, and a Windows client's
+/// [`host_exec`], may run.
 const WHERE_DECK_SECS: u64 = 20;
-/// The most of its output [`locate_windows_deck`] reads.
+/// The most of its output [`locate_windows_deck`], and a Windows client's
+/// [`host_exec`], reads.
 const WHERE_DECK_CAP: usize = 64 * 1024;
 
 /// What `remote test` says about a Windows host whose ssh shell is PowerShell.
 pub const POWERSHELL_HOST_NOTE: &str = "the host is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there: remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH on the host, or set it to C:\\Windows\\System32\\cmd.exe";
 
 /// What a probe of the host says to do about the platform its row records.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Relearned {
     /// The host is what the row says, or the probe could not tell: the
@@ -1605,7 +1658,6 @@ enum Relearned {
 /// whose row records no platform is not written, and a different Unix tag
 /// (another chip) changes no command line `remote test` sends, so neither is
 /// relearned here.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn relearn(recorded: crate::remote::HostPlatform, probed: HostProbe) -> Relearned {
     use crate::remote::HostPlatform;
     match (recorded, probed) {
@@ -1622,73 +1674,105 @@ fn relearn(recorded: crate::remote::HostPlatform, probed: HostProbe) -> Relearne
 
 /// Reach the deck the way its row and this client call for
 /// ([`transport_for`]). When that fails at the transport, or a tunnel to the
-/// socket the row recorded finds no daemon answering (review R6), a Unix
-/// client probes the host ([`probe_host_platform`]); a host whose shell is not
-/// the one the row's platform implies ([`relearn`]) is tried once more over
-/// the transport its real platform picks, as [`apply_relearned`] changes the
-/// row (a Windows host's proxy probe asks it for its deck,
-/// [`locate_windows_deck`]), and that platform is recorded. A row recording no platform is tried as a Unix
-/// host first.
+/// socket the row recorded finds no daemon answering (review R6), the client
+/// probes the host ([`probe_host_platform`]); a host whose shell is not the
+/// one the row's platform implies ([`relearn`]) is tried once more over the
+/// transport its real platform picks, as [`apply_relearned`] changes the row
+/// (a Windows host's proxy probe asks it for its deck,
+/// [`locate_windows_deck`]), and that platform is recorded. A row recording no
+/// platform is tried as a Unix host first. A Windows client does the same,
+/// with each exec, the host probe's included, jump-checked first (SEC-1).
 fn probe(
     name: &str,
     entry: &RemoteEntry,
     destination: &crate::remote_tunnel::SshDestination,
     stored: Option<crate::remote_tunnel::RemoteSocketPath>,
 ) -> Probe {
+    probe_with(
+        name,
+        entry,
+        destination,
+        stored,
+        resolve_ssh(),
+        HELLO_TIMEOUT,
+    )
+}
+
+/// [`probe`] with the `ssh` it runs and the `Hello` deadline given, as
+/// [`proxy_probe_with`] is for one proxy probe, so a test can stand in for
+/// ssh on every platform, Windows included.
+fn probe_with(
+    name: &str,
+    entry: &RemoteEntry,
+    destination: &crate::remote_tunnel::SshDestination,
+    stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+    ssh: Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError>,
+    hello_timeout: std::time::Duration,
+) -> Probe {
     let host = entry.host_platform();
-    #[cfg(unix)]
-    {
-        let attempt =
-            |row: &RemoteEntry, stored: Option<crate::remote_tunnel::RemoteSocketPath>| {
-                let host = row.host_platform();
-                match transport_for(cfg!(windows), host) {
-                    Transport::Tunnel => tunnel_probe(destination, stored),
-                    Transport::ProxyStdio => proxy_probe(name, row, destination, host),
-                }
-            };
-        // Review R6: a local forward can come up before the remote socket
-        // has been checked, because ssh binds the local end before the host
-        // is asked for the channel; a Windows host refuses that channel only
-        // when the Hello uses it, which reads as a deck not answering.
-        let tunnel_to_recorded_socket =
-            transport_for(cfg!(windows), host) == Transport::Tunnel && stored.is_some();
-        let mut first = attempt(entry, stored.clone());
-        let relearnable = match first.state {
-            Some(EndpointTestState::TransportFailed | EndpointTestState::NoRemoteSocket) => true,
-            Some(EndpointTestState::DeckNotAnswering) => tunnel_to_recorded_socket,
-            _ => false,
-        };
-        if !relearnable {
-            return first;
-        }
-        let Ok(ssh) = resolve_ssh() else {
-            return first;
-        };
-        match relearn(host, probe_host_platform(&ssh, destination)) {
-            Relearned::Nothing => first,
-            Relearned::PowerShell => {
-                first.detail = Some(match first.detail.take() {
-                    Some(detail) => format!("{POWERSHELL_HOST_NOTE} ({detail})"),
-                    None => POWERSHELL_HOST_NOTE.to_string(),
-                });
-                first
+    let attempt =
+        |row: &RemoteEntry,
+         stored: Option<crate::remote_tunnel::RemoteSocketPath>,
+         ssh: Result<crate::remote_tunnel::SshProgram, crate::remote_tunnel::TunnelError>| {
+            let host = row.host_platform();
+            #[cfg(unix)]
+            if transport_for(cfg!(windows), host) == Transport::Tunnel {
+                return tunnel_probe(destination, stored, ssh, hello_timeout);
             }
-            Relearned::Platform(_, tag) => {
-                let mut relearned = entry.clone();
-                apply_relearned(&mut relearned, tag, None);
-                // A socket the row recorded names an endpoint of the
-                // platform it no longer has.
-                let stored = stored.filter(|_| relearned.socket.is_some());
-                let mut retried = attempt(&relearned, stored);
-                retried.learned_platform = Some(tag);
-                retried
-            }
-        }
+            let _ = stored;
+            proxy_probe_with(name, row, destination, host, ssh, hello_timeout)
+        };
+    let ssh = match ssh {
+        Ok(ssh) => ssh,
+        // No ssh to run: the attempt says so, and there is nothing to probe
+        // the host with.
+        Err(error) => return attempt(entry, stored, Err(error)),
+    };
+    // Review R6: a local forward can come up before the remote socket has
+    // been checked, because ssh binds the local end before the host is asked
+    // for the channel; a Windows host refuses that channel only when the
+    // Hello uses it, which reads as a deck not answering.
+    let tunnel_to_recorded_socket =
+        cfg!(unix) && transport_for(cfg!(windows), host) == Transport::Tunnel && stored.is_some();
+    let mut first = attempt(entry, stored.clone(), Ok(ssh.clone()));
+    let relearnable = match first.state {
+        Some(EndpointTestState::TransportFailed | EndpointTestState::NoRemoteSocket) => true,
+        Some(EndpointTestState::DeckNotAnswering) => tunnel_to_recorded_socket,
+        _ => false,
+    };
+    if !relearnable {
+        return first;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = stored;
-        proxy_probe(name, entry, destination, host)
+    let probed = match probe_host_platform(|command| host_exec(&ssh, destination, command)) {
+        Ok(probed) => probed,
+        // SEC-1: an exec of the host probe the jump check refused never ran,
+        // and the test fails with why.
+        Err(refusal) => {
+            first.state = Some(EndpointTestState::TransportFailed);
+            first.remedy = None;
+            first.detail = Some(strip_control_and_bidi(&refusal, false));
+            return first;
+        }
+    };
+    match relearn(host, probed) {
+        Relearned::Nothing => first,
+        Relearned::PowerShell => {
+            first.detail = Some(match first.detail.take() {
+                Some(detail) => format!("{POWERSHELL_HOST_NOTE} ({detail})"),
+                None => POWERSHELL_HOST_NOTE.to_string(),
+            });
+            first
+        }
+        Relearned::Platform(_, tag) => {
+            let mut relearned = entry.clone();
+            apply_relearned(&mut relearned, tag, None);
+            // A socket the row recorded names an endpoint of the platform it
+            // no longer has.
+            let stored = stored.filter(|_| relearned.socket.is_some());
+            let mut retried = attempt(&relearned, stored, Ok(ssh));
+            retried.learned_platform = Some(tag);
+            retried
+        }
     }
 }
 
@@ -2779,6 +2863,253 @@ mod tests {
             missing.state,
             Some(EndpointTestState::SshUnavailable),
             "{missing:?}"
+        );
+    }
+
+    /// A batch file standing in for a Windows client's `ssh` that appends
+    /// each call's whole argument line to `calls.log`. An `ssh -G` exits 0,
+    /// reporting `proxyjump bastion` when its arguments contain `jump_when`.
+    /// Any other call runs the batch body of the first of `answers` whose
+    /// text its arguments contain, or `otherwise`. Returns the program and the
+    /// log's path.
+    #[cfg(windows)]
+    fn scripted_ssh(
+        dir: &std::path::Path,
+        jump_when: Option<&str>,
+        answers: &[(&str, &str)],
+        otherwise: &str,
+    ) -> (crate::remote_tunnel::SshProgram, std::path::PathBuf) {
+        let log = dir.join("calls.log");
+        let path = dir.join("ssh.cmd");
+        let jump = jump_when
+            .map(|text| {
+                format!("@if not \"!ARGS:{text}=!\"==\"!ARGS!\" (echo proxyjump bastion)\r\n")
+            })
+            .unwrap_or_default();
+        let answers: String = answers
+            .iter()
+            .map(|(text, body)| format!("@if not \"!ARGS:{text}=!\"==\"!ARGS!\" ({body})\r\n"))
+            .collect();
+        std::fs::write(
+            &path,
+            format!(
+                "@setlocal EnableDelayedExpansion\r\n\
+                 @set \"ARGS=%*\"\r\n\
+                 @>>\"{log}\" echo(!ARGS!\r\n\
+                 @if not \"%~1\"==\"-G\" goto exec\r\n\
+                 {jump}@exit /b 0\r\n\
+                 :exec\r\n\
+                 {answers}@{otherwise}\r\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        (crate::remote_tunnel::SshProgram::at(path).unwrap(), log)
+    }
+
+    /// The lines of a [`scripted_ssh`] log, and a check that each exec in it
+    /// came right after an `ssh -G` whose arguments are the exec's own plus
+    /// `-G` (SEC-1): the jump check ran for that exec, with its own remote
+    /// command. Returns the execs, in order.
+    #[cfg(windows)]
+    fn execs_each_jump_checked(log: &std::path::Path) -> Vec<String> {
+        let is_check = |line: &str| line.split(' ').any(|word| word == "-G");
+        let without_g = |line: &str| {
+            line.split(' ')
+                .filter(|word| *word != "-G")
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let calls: Vec<String> = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let mut execs = Vec::new();
+        for (at, call) in calls.iter().enumerate() {
+            if is_check(call) {
+                continue;
+            }
+            let check = at.checked_sub(1).map(|before| calls[before].as_str());
+            assert_eq!(
+                check.filter(|check| is_check(check)).map(without_g),
+                Some(call.clone()),
+                "the exec {call:?} was not checked with its own arguments and remote command: {calls:#?}"
+            );
+            execs.push(call.clone());
+        }
+        execs
+    }
+
+    /// PRD #164 (PR #2908 review): a Windows client testing a row that
+    /// records no platform, whose host is Windows with `cmd.exe` as its ssh
+    /// shell, first gets cmd.exe's "is not recognized" for the POSIX proxy
+    /// line, then asks the host what it is. `uname` is not recognized either,
+    /// and `%OS%:%PROCESSOR_ARCHITECTURE%` answers `Windows_NT:AMD64`, so the
+    /// row is relearned as `windows-amd64` and the proxy is tried again with
+    /// the `cmd.exe` line. Every exec, the host probe's included, came right
+    /// after its own jump check.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_probe_relearns_an_untagged_windows_host() {
+        let row = entry("prod", None);
+        assert_eq!(row.platform, None);
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (ssh, log) = scripted_ssh(
+            dir.path(),
+            None,
+            &[
+                (
+                    "PROCESSOR_ARCHITECTURE",
+                    "echo Windows_NT:AMD64:$PSEdition:& exit /b 0",
+                ),
+                (
+                    "uname",
+                    "echo 'uname' is not recognized as an internal or external command, 1>&2& exit /b 1",
+                ),
+            ],
+            "echo 'dot-agent-deck' is not recognized as an internal or external command, 1>&2& exit /b 1",
+        );
+
+        let probe = probe_with("prod", &row, &destination, None, Ok(ssh), HELLO_TIMEOUT);
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            probe.learned_platform,
+            Some("windows-amd64"),
+            "{probe:?}\n{calls}"
+        );
+        let execs = execs_each_jump_checked(&log);
+        assert!(
+            execs
+                .iter()
+                .any(|exec| exec.contains("PROCESSOR_ARCHITECTURE")),
+            "the host was not asked what it is: {calls}"
+        );
+        let last_proxy = execs
+            .iter()
+            .rfind(|exec| exec.contains("daemon proxy-stdio"))
+            .unwrap_or_else(|| panic!("no proxy ran: {calls}"));
+        assert!(
+            last_proxy.contains("dot-agent-deck.exe")
+                && !last_proxy.contains("dot-agent-deck daemon proxy-stdio"),
+            "the retry was not the cmd.exe line: {last_proxy:?}\n{calls}"
+        );
+    }
+
+    /// PRD #164 (PR #2908 review): a Windows client testing a row tagged
+    /// `windows-amd64`, with a recorded `windows_binary`, whose host is
+    /// really Unix: the `cmd.exe` proxy line gets `sh`'s "not found" (127),
+    /// `uname` answers `Linux x86_64`, so the row is relearned as
+    /// `linux-amd64` and the proxy is tried again with the POSIX line, which
+    /// finds nothing listening. Every exec, the host probe's included, came
+    /// right after its own jump check.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_probe_relearns_a_stale_windows_tag_on_a_unix_host() {
+        let mut row = entry("prod", None);
+        row.platform = Some("windows-amd64".to_string());
+        row.windows_binary = Some(
+            crate::remote::WindowsBinaryPath::try_from(
+                r"C:\Users\deck\scoop\shims\dot-agent-deck.exe".to_string(),
+            )
+            .unwrap(),
+        );
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (ssh, log) = scripted_ssh(
+            dir.path(),
+            None,
+            &[
+                ("uname", "echo Linux x86_64& exit /b 0"),
+                (
+                    ".exe",
+                    "echo sh: 1: C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe: not found 1>&2& exit /b 127",
+                ),
+            ],
+            "exit /b 3",
+        );
+
+        let probe = probe_with("prod", &row, &destination, None, Ok(ssh), HELLO_TIMEOUT);
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            probe.learned_platform,
+            Some("linux-amd64"),
+            "{probe:?}\n{calls}"
+        );
+        let execs = execs_each_jump_checked(&log);
+        assert!(
+            execs.iter().any(|exec| exec.contains("uname")),
+            "the host was not asked what it is: {calls}"
+        );
+        let last_proxy = execs
+            .iter()
+            .rfind(|exec| exec.contains("daemon proxy-stdio"))
+            .unwrap_or_else(|| panic!("no proxy ran: {calls}"));
+        assert!(
+            !last_proxy.contains(".exe"),
+            "the retry was not the POSIX line: {last_proxy:?}\n{calls}"
+        );
+        assert_eq!(
+            probe.state,
+            Some(EndpointTestState::DeckNotAnswering),
+            "{probe:?}"
+        );
+    }
+
+    /// PRD #164 SEC-1, for the host probe: a user's ssh config that adds a
+    /// jump host only for the `%OS%:%PROCESSOR_ARCHITECTURE%` command is seen
+    /// by that exec's own jump check. A Windows client testing an untagged
+    /// row on a cmd.exe host is refused as TransportFailed naming the jump
+    /// host, and the host probe's command never runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_clients_host_probe_through_a_jump_host_never_runs() {
+        let row = entry("prod", None);
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (ssh, log) = scripted_ssh(
+            dir.path(),
+            Some("PROCESSOR_ARCHITECTURE"),
+            &[
+                (
+                    "PROCESSOR_ARCHITECTURE",
+                    "echo Windows_NT:AMD64:$PSEdition:& exit /b 0",
+                ),
+                (
+                    "uname",
+                    "echo 'uname' is not recognized as an internal or external command, 1>&2& exit /b 1",
+                ),
+            ],
+            "echo 'dot-agent-deck' is not recognized as an internal or external command, 1>&2& exit /b 1",
+        );
+
+        let probe = probe_with("prod", &row, &destination, None, Ok(ssh), HELLO_TIMEOUT);
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            probe.state,
+            Some(EndpointTestState::TransportFailed),
+            "{probe:?}\n{calls}"
+        );
+        assert!(
+            probe
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("jump host bastion")),
+            "{probe:?}\n{calls}"
+        );
+        assert_eq!(probe.learned_platform, None, "{probe:?}");
+        assert!(
+            calls
+                .lines()
+                .any(|call| call.contains("-G") && call.contains("PROCESSOR_ARCHITECTURE")),
+            "the host probe's jump check never ran: {calls}"
+        );
+        assert!(
+            !execs_each_jump_checked(&log)
+                .iter()
+                .any(|exec| exec.contains("PROCESSOR_ARCHITECTURE")),
+            "the host probe ran through the jump the check refused: {calls}"
         );
     }
 
