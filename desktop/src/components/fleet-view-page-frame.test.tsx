@@ -259,6 +259,34 @@ describe("desktop/fleet-view — a press is never sent twice while it is unsettl
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
+  /// Scenario: press a page button, have the deck queue it as waiting, then leave the Dashboard and come back to Fleet. The button still shows Waiting, pressing it again sends nothing and says the first press is still waiting, and the page's other button still sends.
+  it("desktop/fleet-view/050: the hold on a waiting button survives leaving and reopening the overview", async () => {
+    const views = pageViews('<button id="go" data-fleet-prompt="Merge #41">Merge</button><button id="other" data-fleet-prompt="Rerun CI on #42">Rerun</button>');
+    const runtime = runtimeFor(views);
+    const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
+    const drawn = render(tree(views));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const first = livePage(frame());
+    await act(async () => { first.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    const queued = listed(views, (row) => { row.deliveries = [waiting(requestId, "Merge #41", "t-go")]; });
+    await act(async () => { drawn.rerender(tree(queued)); });
+    expect(first.element("#go")).toHaveAttribute("data-fleet-stage", "waiting");
+    first.stop();
+    drawn.unmount();
+    vi.restoreAllMocks();
+    render(tree(queued));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    await waitFor(() => expect(page.element("#go"), "back on Fleet, the button still shows its waiting press").toHaveAttribute("data-fleet-stage", "waiting"));
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl, "a waiting button sends nothing after the overview is drawn again").toHaveBeenCalledTimes(1);
+    expect(`${dispatcher().textContent ?? ""} ${page.doc.body.textContent ?? ""}`).toMatch(/still waiting/i);
+    await act(async () => { page.click("#other"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Rerun CI on #42");
+  });
+
   /// Scenario: press a page button and press it again while the first press is still sending, or after its answer was lost. Nothing more is sent either way.
   it.each(["sending", "not confirmed"] as const)("desktop/fleet-view/050: pressing again while the first press is %s sends nothing", async (stage) => {
     const { runtime } = draw(pageViews(PAGE));
