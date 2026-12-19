@@ -109,15 +109,21 @@ pub fn row_from_entry(entry: &RemoteEntry) -> Result<RemoteEndpointSettings, Str
 /// Carries everything an older CLI requires of a row — `type`, `version`,
 /// `added_at` — with [`deck_list::UNMANAGED_VERSION`] as the version, since no
 /// binary was installed by `remote add`. The name is the row's own when it
-/// carries one no row in `taken` holds (issue #1426), and otherwise derived
-/// from the host (and user) and unique among `taken` — so a row added without
-/// a name gets exactly the name it always did. [`apply`] refuses a chosen
-/// name that is taken before it gets here; the migration's legacy rows carry
-/// none.
-fn new_entry(row: &RemoteEndpointSettings, taken: &[RemoteEntry]) -> RemoteEntry {
+/// carries one no row in `taken` and no deck in `in_clusters` holds (issue
+/// #1426, PRD #2662 M9b), and otherwise derived from the host (and user) and
+/// unique among both — so a row added without a name gets exactly the name
+/// it always did. [`apply`] refuses a chosen name that is taken before it
+/// gets here; the migration's legacy rows carry none.
+fn new_entry(
+    row: &RemoteEndpointSettings,
+    taken: &[RemoteEntry],
+    in_clusters: &[String],
+) -> RemoteEntry {
     let user = row.user.as_ref().map(SshUser::as_str);
     let (host, user_field) = deck_list::host_fields(row.host.as_str(), user);
-    let is_taken = |name: &str| taken.iter().any(|entry| entry.name == name);
+    let is_taken = |name: &str| {
+        taken.iter().any(|entry| entry.name == name) || in_clusters.iter().any(|held| held == name)
+    };
     let name = match &row.name {
         Some(name) if !is_taken(name.as_str()) => name.as_str().to_string(),
         _ => deck_list::derive_deck_name(row.host.as_str(), user, is_taken),
@@ -328,6 +334,10 @@ pub fn apply(path: &Path, edits: &[DeckEdit]) -> Result<(), ApplyError> {
         return Ok(());
     }
     deck_list::edit(path, |document| {
+        // PRD #2662 M9b re-audit 2 R3: read under the lock a cluster deck's
+        // registration takes, so a name registered after the form checked it
+        // is still refused here.
+        let in_clusters = dot_agent_deck::cluster_link::registry::cluster_deck_names(path)?;
         for edit in edits {
             let entries = document.entries()?;
             let position = |id: &EndpointId| {
@@ -352,13 +362,14 @@ pub fn apply(path: &Path, edits: &[DeckEdit]) -> Result<(), ApplyError> {
                     }
                     None => {
                         if let Some(name) = &row.name
-                            && entries.iter().any(|entry| entry.name == name.as_str())
+                            && (entries.iter().any(|entry| entry.name == name.as_str())
+                                || in_clusters.iter().any(|held| held == name.as_str()))
                         {
                             return Err(ApplyError::DuplicateName {
                                 name: name.as_str().to_string(),
                             });
                         }
-                        document.push(&new_entry(row, &entries))?
+                        document.push(&new_entry(row, &entries, &in_clusters))?
                     }
                 },
                 DeckEdit::Update { before, after } => {
@@ -520,10 +531,11 @@ pub fn migrate(
     legacy: &[RemoteEndpointSettings],
 ) -> Result<Vec<(EndpointId, EndpointId)>, RemoteConfigError> {
     deck_list::edit(path, |document| {
+        let in_clusters = dot_agent_deck::cluster_link::registry::cluster_deck_names(path)?;
         let mut remap = Vec::new();
         for row in legacy {
             let entries = document.entries()?;
-            let mut candidate = new_entry(row, &entries);
+            let mut candidate = new_entry(row, &entries, &in_clusters);
             let address = deck_list::address_key(&candidate);
             let holder = entries
                 .iter()
@@ -640,6 +652,39 @@ mod tests {
             user: Some(SshUser::parse("dev").unwrap()),
             ..row(id, host)
         }
+    }
+
+    /// Scenario: The desktop's add form checked that the name team was free, and before the save a deck in a cluster named team is registered from a terminal. The save is refused with the duplicate-name message and writes nothing; a deck added without a name, on a host that would derive team, gets another name.
+    #[spec::spec("cluster/registry/009")]
+    #[test]
+    fn registry_009_a_desktop_save_does_not_take_a_cluster_decks_name() {
+        use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, path_beside};
+        let (_dir, path) = registry("");
+        let mut clusters = ClusterDecksFile::default();
+        clusters
+            .decks
+            .push(crate::cluster_decks::tests::deck("team", "abcdefgh"));
+        clusters.save(&path_beside(&path)).unwrap();
+
+        let named = RemoteEndpointSettings {
+            name: Some(DeckName::parse("team").unwrap()),
+            ..row("0123456789abcdef", "build.example.com")
+        };
+        assert!(matches!(
+            apply(&path, &[DeckEdit::Add(named)]),
+            Err(ApplyError::DuplicateName { name }) if name == "team"
+        ));
+        assert!(RemotesFile::load(&path).unwrap().remotes.is_empty());
+
+        apply(&path, &[DeckEdit::Add(row("fedcba9876543210", "team"))]).unwrap();
+        let names: Vec<_> = RemotesFile::load(&path)
+            .unwrap()
+            .remotes
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names.len(), 1);
+        assert_ne!(names[0], "team", "a derived name skips the cluster deck's");
     }
 
     fn registry(contents: &str) -> (tempfile::TempDir, PathBuf) {

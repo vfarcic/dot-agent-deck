@@ -321,8 +321,13 @@ fn secret_refusal(
     context: &str,
     namespace: &str,
 ) -> String {
-    let said = String::from_utf8_lossy(stderr);
-    let has = |needle: &str| said.contains(needle);
+    // Matched on the bytes as captured, so no copy of what kubectl said is
+    // made outside the erasing buffer it was read into (M9b recheck 2).
+    let has = |needle: &str| {
+        stderr
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
     if has("(NotFound)") {
         format!(
             "the Secret {secret} is not in namespace {namespace}: the deck is not installed there, or its link Secrets were not created"
@@ -628,6 +633,34 @@ mod tests {
     /// The Secret's output lands in one buffer that is never reallocated, so
     /// no earlier, unerased copy of it is left behind; past the capacity the
     /// rest is read, dropped and reported.
+    /// A refusal is classified on kubectl's bytes as they are, invalid UTF-8
+    /// beside the cause included, and repeats none of them.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_refusal_is_classified_on_the_bytes_kubectl_wrote() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let mut said = b"Error from server (Forbidden): \xff\xfe FAKEKEYMATERIAL".to_vec();
+        let refusal = secret_refusal(
+            &said,
+            std::process::ExitStatus::from_raw(256),
+            "dot-agent-deck-k7m2q4xa-link-client",
+            "kind-deck",
+            "team-a",
+        );
+        assert!(refusal.starts_with("your Kubernetes account may not read the Secret"));
+        assert!(!refusal.contains("FAKEKEYMATERIAL"));
+        said.clear();
+        said.extend_from_slice(b"\xc3 error: no context exists with the name");
+        let refusal = secret_refusal(
+            &said,
+            std::process::ExitStatus::from_raw(256),
+            "dot-agent-deck-k7m2q4xa-link-client",
+            "kind-deck",
+            "team-a",
+        );
+        assert_eq!(refusal, "your kubeconfig has no context named kind-deck");
+    }
+
     #[tokio::test]
     async fn a_secret_read_keeps_one_buffer_and_never_grows_it() {
         let written: Vec<u8> = (0..20_000u32).map(|n| (n % 251) as u8).collect();

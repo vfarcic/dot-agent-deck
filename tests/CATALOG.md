@@ -21345,6 +21345,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real stalled mount; the read is a closure that blocks.
 - **Platform coverage:** mac+linux.
 
+##### substrate/check/012 — Repeated checks on a stalled mount hold one read.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** while a mounted-file read stalls past its limit, later reads through the same slot are refused at once as still reading and start no read of their own, so one thread is held however often it is asked; once the stalled read returns, the next read runs.
+- **Does not assert:** a real stalled mount; the stall is a closure that blocks until released.
+- **Platform coverage:** mac+linux.
+
 #### substrate/deck
 
 ##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
@@ -22924,8 +22931,29 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/registry/007 — The window keeps the newest cluster-deck list.
 - **Layer:** Vitest (`desktop/src/lib/clusterDecks.test.ts`).
 - **Agent:** none.
-- **Asserts:** a cluster-deck event is kept over replies to settings reads sent before it; a window whose cluster-deck listener is installed late reads the list again, so a deck registered before the listener existed is shown.
-- **Does not assert:** the backend's event, which `cluster/registry/004` covers.
+- **Asserts:** the window orders cluster-deck lists by the revision the backend put them into force at, which settings reads and change events both carry: an event is kept over replies to older reads, a read sent first but answered last with the newer revision is kept over later-sent older replies, and an older event arriving late does not replace a newer list; a late cluster-deck listener makes the window read the list again; one listener of each kind is kept over re-renders and removed on close, a late registration included; the bridge passes the list and its revision through, an empty list included.
+- **Does not assert:** the backend's revisions, which `cluster/registry/004` and `cluster/registry/008` cover.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/008 — A settings read does not apply a cluster deck the poll has not.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** after a deck in a cluster is registered and before the next poll, a settings read answers the list in force with its revision, without the new deck, and puts nothing into force; the next poll then puts the deck into force with the settings and sends the window a later revision.
+- **Does not assert:** a real Tauri window reading its settings; the read is `load_snapshot_at`, which the settings command calls.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/009 — A desktop save does not take a cluster deck's name.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/decks.rs`).
+- **Agent:** none.
+- **Asserts:** with a deck in a cluster named `team` registered after the add form checked the name, the desktop's save of an SSH deck named `team` is refused as a duplicate and writes nothing, and a deck added without a name, on a host that would derive `team`, gets another name.
+- **Does not assert:** two processes racing; the check runs under the lock the cluster registration takes, which `cluster/registry/005` races.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/010 — A settings read does not apply a correction or removal the poll has not.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** with a deck in a cluster in force, a correction of its context and then its removal, each read by a settings read before the next poll, leave the list in force unchanged until the poll; each poll then puts the change into force with the settings, so the deck resolves to the corrected context and then to nothing, and tells the window under a later revision.
+- **Does not assert:** a real Tauri window; the read is `load_snapshot_at`, which the settings command calls.
 - **Platform coverage:** linux, macOS.
 
 ##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.

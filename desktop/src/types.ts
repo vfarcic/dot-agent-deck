@@ -2403,7 +2403,7 @@ export interface DeckRuntimeState {
    * runtime without it lists the decks it loaded with the settings.
    */
   subscribeClusterDecks?: (
-    listener: (decks: import("./lib/bridge").ClusterDeckDto[]) => void,
+    listener: (update: import("./lib/bridge").ClusterDecksUpdate) => void,
   ) => Promise<() => void>;
   /**
    * Test one deck end to end and resolve with a named state (PRD #741 M10).

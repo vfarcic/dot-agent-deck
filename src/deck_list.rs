@@ -1076,15 +1076,19 @@ where
     Ok(value)
 }
 
-/// Run `f` holding the lock every [`edit`] of the registry at `remotes`
-/// holds, in this process and across processes.
+/// Run `f` holding the locks every [`edit`] of the registry at `remotes`
+/// holds: the in-process lock, then the cross-process file lock
+/// ([`acquire_edit_lock`]), with that lock's policy unchanged.
 ///
 /// PRD #2662 M9b recheck P2-4: the list of decks in clusters beside the
 /// registry (`crate::cluster_link::registry`) is checked and written under
-/// it, as [`add`] and [`rename`] check that list under it, so a remote deck
-/// and a deck in a cluster cannot both take one name, however their writers
-/// interleave. `f` must not call [`edit`]: the in-process lock is not
-/// reentrant.
+/// them, as [`add`] and [`rename`] check that list under them, so writers in
+/// one process, and writers in several processes on a filesystem that can
+/// lock, check and write one at a time and cannot both take one name. On a
+/// filesystem that cannot lock, [`acquire_edit_lock`] goes ahead without the
+/// file lock and says so on stderr; writers in different processes can then
+/// still interleave there, as they can for every other edit of the registry.
+/// `f` must not call [`edit`]: the in-process lock is not reentrant.
 pub fn while_locked<T>(remotes: &Path, f: impl FnOnce() -> T) -> Result<T, RemoteConfigError> {
     let _guard = EDIT_LOCK
         .lock()

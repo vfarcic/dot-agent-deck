@@ -36,10 +36,12 @@ impl std::fmt::Debug for LinkIdentity {
 }
 
 /// The key is erased when the identity is dropped (PRD #2662 M9b audit L4).
-/// That covers the identity's own copy only: a TLS configuration built from
-/// it ([`server_config`], [`client_config`]) is handed a copy of the key,
-/// which rustls drops once it has loaded it, without erasing it, and the
-/// PEM parser's working copies are its own.
+/// That covers the identity's own copy. A TLS configuration built from it
+/// ([`server_config`], [`client_config`]) is handed a copy of the key, which
+/// the AWS-LC provider ([`provider`]) wraps in `Zeroizing` as it loads it, in
+/// the rustls this tree pins (0.23.49), so that copy is erased once loaded.
+/// The signing key AWS-LC builds from it, and the PEM parser's working
+/// copies, are theirs and not covered here.
 impl Drop for LinkIdentity {
     fn drop(&mut self) {
         use zeroize::Zeroize as _;
