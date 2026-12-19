@@ -20749,10 +20749,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent bridge event behavior.
 
 ##### desktop/fleet-view/041 — Page actions keep waiting and unresolved receipts, and early refusals are visible.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-typed.test.tsx`), real overview and send hook; the refusal cases click buttons through the frame's own bridge (`livePage`), so each press carries the button key the bridge sends.
 - **Agent:** none; iframe bridge messages, pending send and typed-delivery listings.
-- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; a still-sending or uncertain early refusal sends nothing further and appears in the dock, and leaves the dock once the earlier press's send answers or its unconfirmed press is cleared.
-- **Does not assert:** real dispatcher typing or browser script execution.
+- **Asserts:** after button A waits, button B's sending or delivered receipt preserves A's exact text, waiting reason and working Cancel; A's failed, unconfirmed and view-replaced outcomes stay visible with their text when B is pending or the page revision advances, even when A and B have identical text but distinct request IDs; while A is still sending or not confirmed, B sends its own text, and A's own re-press sends nothing and its refusal, naming A, appears in the dock; that refusal leaves the dock once the deck lists A as delivered or A's unconfirmed press is cleared, and A then sends again; a press the bridge cannot key (a button id longer than the frame reads) still meets the page-wide guard, so B sends nothing while A is sending and the dock says so.
+- **Does not assert:** real dispatcher typing, browser script execution beyond jsdom's run of the bridge, or buttons grouped by `data-fleet-decision` (desktop/fleet-view/051).
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/042 — The page's own policy permits the bridge and blocks agent scripts and app resources.
