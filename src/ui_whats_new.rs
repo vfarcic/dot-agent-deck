@@ -9,14 +9,17 @@
 //!   due, puts the hint in the footer: `What's new in DOT Deck v<running>
 //!   since v<from>.` with `[What's new W]` and `[Dismiss H]`;
 //! - `W` ([`KbAction::WhatsNew`]) opens the list at any time, from command
-//!   mode or Help. While the hint shows it lists what is due, and closing it
-//!   marks that seen; otherwise it lists what changed since the version run
-//!   before this one, as `dot-agent-deck whats-new` does, and closing it
-//!   records nothing;
+//!   mode or Help. While the hint shows it lists what is due; otherwise it
+//!   lists what changed since the version run before this one, as
+//!   `dot-agent-deck whats-new` does. Closing it, however it was opened (its
+//!   `Dismiss` button, Escape, `q`, `W` or `H`), marks the list seen through
+//!   the running version, as the desktop app's does;
 //! - `H` ([`KbAction::DismissWhatsNew`]) dismisses the hint without opening
 //!   the list;
 //! - `a` in the list starts the deck's default agent in the home folder,
-//!   seeded with [`whats_new::ask_seed`] for the selected item.
+//!   seeded with [`whats_new::ask_seed`] for the selected item, and closes the
+//!   list as closing it would. With no home folder it starts nothing and says
+//!   so ([`whats_new::ASK_NO_HOME`]).
 
 use super::*;
 use crate::whats_new::{self, Entry, ReleaseNotes, Since, WhatsNewState};
@@ -39,8 +42,8 @@ pub(super) struct WhatsNewUi {
 struct List {
     notes: Vec<ReleaseNotes>,
     selected: usize,
-    /// Opened from the hint: closing the list marks it seen.
-    dismisses: bool,
+    /// The range the list covers, for its empty state.
+    since: Since,
 }
 
 /// Record this launch in the shared seen-state and show the hint when a list
@@ -182,25 +185,27 @@ pub(super) fn open(ui: &mut UiState) {
             return;
         }
     };
-    let (since, dismisses) = match ui.whats_new.hint.clone() {
-        Some(since) => (since, true),
-        None => (WhatsNewState::load().default_since(), false),
+    let since = match ui.whats_new.hint.clone() {
+        Some(since) => since,
+        None => WhatsNewState::load().default_since(&running),
     };
     ui.whats_new.list = Some(List {
         notes: whats_new::select(&file, &since, &running),
         selected: 0,
-        dismisses,
+        since,
     });
     ui.mode = UiMode::WhatsNew;
 }
 
-/// Close the list; a list opened from the hint is marked seen.
+/// Close the list and dismiss it: however it was opened, closing marks the
+/// list seen through the running version and takes the hint down, as the
+/// desktop app's Dismiss does.
 pub(super) fn close(ui: &mut UiState) {
     let list = ui.whats_new.list.take();
     if ui.mode == UiMode::WhatsNew {
         ui.mode = UiMode::Normal;
     }
-    if list.is_some_and(|list| list.dismisses) {
+    if list.is_some() {
         dismiss(ui);
     }
 }
@@ -226,17 +231,34 @@ pub(super) fn step(ui: &mut UiState, forward: bool) {
 }
 
 /// The start of Ask your agent on the selected item: the deck's default agent
-/// (`whats_new::ask_command`), in the home folder, seeded with
-/// `whats_new::ask_seed`. `None` when the list is closed or empty.
-pub(super) fn ask_request(ui: &UiState) -> Option<NewPaneRequest> {
+/// (`whats_new::ask_command`), in the home folder (`whats_new::ask_dir`),
+/// seeded with `whats_new::ask_seed`. `None` when the list is closed or
+/// empty, and when the home folder cannot be determined, which the status
+/// line then says, leaving the list open.
+pub(super) fn ask_request(ui: &mut UiState) -> Option<NewPaneRequest> {
+    ask_request_in(ui, whats_new::ask_dir())
+}
+
+/// [`ask_request`] with the home folder `ask_dir` answered.
+fn ask_request_in(
+    ui: &mut UiState,
+    home: Result<std::path::PathBuf, &'static str>,
+) -> Option<NewPaneRequest> {
     let list = ui.whats_new.list.as_ref()?;
-    let entry = *items(&list.notes).get(list.selected)?;
+    let seed = whats_new::ask_seed(items(&list.notes).get(list.selected)?);
+    let dir = match home {
+        Ok(dir) => dir,
+        Err(message) => {
+            ui.status_message = Some((message.to_string(), std::time::Instant::now()));
+            return None;
+        }
+    };
     Some(NewPaneRequest {
-        dir: crate::platform::paths::home_dir(),
+        dir,
         name: String::new(),
         command: whats_new::ask_command(Some(&ui.config.default_command)),
         orchestration_config: None,
-        seed_prompt: Some(whats_new::ask_seed(entry)),
+        seed_prompt: Some(seed),
         authoring_kind: None,
         remember_command: false,
     })
@@ -267,9 +289,12 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
 
 /// Draw the open list over `area`, answering its buttons' click targets.
 pub(super) fn render_overlay(frame: &mut Frame, area: Rect, ui: &UiState) -> Vec<(Action, Rect)> {
-    match ui.whats_new.list.as_ref() {
-        Some(list) => render_list(frame, area, &list.notes, list.selected),
-        None => Vec::new(),
+    match (ui.whats_new.list.as_ref(), ui.whats_new.running.as_ref()) {
+        (Some(list), Some(running)) => {
+            let empty = whats_new::empty_message(&list.since, running);
+            render_list(frame, area, &list.notes, &empty, list.selected)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -289,11 +314,13 @@ fn clean(text: &str) -> String {
 /// The list: each release as a heading, its new and changed items, then its
 /// removals under a "Removed" heading, each removal naming what to use
 /// instead. The selected item is marked `>`, shown whole and followed by the
-/// docs command that explains it.
+/// docs command that explains it. With no releases it says `empty`
+/// (`whats_new::empty_message`, the words every client uses).
 pub(super) fn render_list(
     frame: &mut Frame,
     area: Rect,
     notes: &[ReleaseNotes],
+    empty: &str,
     selected: usize,
 ) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(4));
@@ -350,7 +377,7 @@ pub(super) fn render_list(
         }
     }
     if notes.is_empty() {
-        lines.push(Line::from("  Nothing new to show."));
+        lines.push(Line::from(format!("  {}", clean(empty))));
     }
 
     // Two rows below the list: the keys, then the buttons.
@@ -395,14 +422,14 @@ pub(super) fn render_list(
     };
     frame.render_widget(
         Paragraph::new(Line::styled(
-            " j/k select · a ask your agent · Esc close",
+            " j/k select · a ask your agent · Esc dismiss",
             dim,
         )),
         keys_row,
     );
     let buttons = [
         Button::new("Ask your agent", "", Action::AskWhatsNew, !notes.is_empty()),
-        Button::new("Close", "", Action::CloseWhatsNew, true),
+        Button::new(whats_new::DISMISS_LABEL, "", Action::CloseWhatsNew, true),
     ];
     let button_row = Rect {
         y: inner.y + inner.height - 1,
@@ -410,4 +437,89 @@ pub(super) fn render_list(
         ..inner
     };
     render_modal_button_row(frame, &buttons, button_row, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(text: &str) -> semver::Version {
+        semver::Version::parse(text).unwrap()
+    }
+
+    fn screen(buffer: &ratatui::buffer::Buffer) -> String {
+        let area = buffer.area();
+        let mut out = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn one_item_list() -> List {
+        List {
+            notes: vec![ReleaseNotes {
+                version: v("2.0.0"),
+                entries: vec![Entry {
+                    kind: whats_new::EntryKind::New,
+                    text: "A new view.".into(),
+                    page: "dashboard".into(),
+                    instead: None,
+                }],
+            }],
+            selected: 0,
+            since: Since::After(v("1.0.0")),
+        }
+    }
+
+    /// Scenario: an empty list names its range in the words the CLI and the
+    /// desktop app use, and its close button reads Dismiss.
+    #[test]
+    fn whats_new_tui_001_an_empty_list_names_its_range_and_offers_dismiss() {
+        for (since, want) in [
+            (Since::After(v("1.0.0")), "Nothing new since v1.0.0."),
+            (Since::RunningOnly, "Nothing new in v2.0.0."),
+        ] {
+            let empty = whats_new::empty_message(&since, &v("2.0.0"));
+            let text = screen(&draw_to_buffer(80, 12, |frame| {
+                let area = frame.area();
+                render_list(frame, area, &[], &empty, 0);
+            }));
+            assert!(text.contains(want), "{want:?} missing:\n{text}");
+            assert!(text.contains("[Dismiss]"), "{text}");
+            assert!(!text.contains("[Close]"), "{text}");
+            assert!(text.contains("Esc dismiss"), "{text}");
+        }
+    }
+
+    /// Scenario: Ask your agent with no home folder starts nothing, says why
+    /// on the status line and leaves the list open; with one it starts in it.
+    #[test]
+    fn whats_new_tui_002_ask_without_a_home_folder_starts_nothing() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.whats_new.list = Some(one_item_list());
+        ui.mode = UiMode::WhatsNew;
+
+        assert!(ask_request_in(&mut ui, Err(whats_new::ASK_NO_HOME)).is_none());
+        assert_eq!(
+            ui.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some(whats_new::ASK_NO_HOME)
+        );
+        assert!(ui.whats_new.list.is_some(), "the list stays open");
+        assert_eq!(ui.mode, UiMode::WhatsNew);
+
+        let home = std::env::temp_dir();
+        let req = ask_request_in(&mut ui, Ok(home.clone())).expect("a request");
+        assert_eq!(req.dir, home);
+        assert!(
+            req.seed_prompt
+                .as_deref()
+                .is_some_and(|seed| seed.contains("A new view.")),
+            "{:?}",
+            req.seed_prompt
+        );
+    }
 }

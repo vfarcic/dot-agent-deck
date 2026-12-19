@@ -24,7 +24,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-pub use ask::{ask_command, ask_seed};
+pub use ask::{ASK_NO_HOME, ask_command, ask_dir, ask_dir_from, ask_seed};
 pub use entries::{
     ENTRIES_PATH, EntriesError, EntriesFile, Entry, EntryKind, Release, ReleaseVersion, UNRELEASED,
 };
@@ -139,6 +139,40 @@ pub enum Since {
     Beginning,
 }
 
+impl Since {
+    /// The range's name in `dot-agent-deck whats-new --json`'s `range`:
+    /// `since` (after a version), `running` (the running version only) or
+    /// `all` (every release).
+    pub fn range_name(&self) -> &'static str {
+        match self {
+            Since::After(_) => "since",
+            Since::RunningOnly => "running",
+            Since::Beginning => "all",
+        }
+    }
+}
+
+/// The label of the list's button that closes it, in both clients. Closing
+/// the list, however it was opened, marks it seen through the running
+/// version ([`WhatsNewState::dismiss`]), so the button says so.
+pub const DISMISS_LABEL: &str = "Dismiss";
+
+/// What an empty list of every release says ([`empty_message`] for
+/// [`Since::Beginning`]): the CLI's `--all` when the file has no entries.
+pub const NO_ENTRIES_YET: &str = "No What's new entries yet.";
+
+/// The one line a list with nothing in its range shows, the same in the CLI,
+/// the TUI and the desktop app: `Nothing new since v<from>.` for a range after
+/// a version, `Nothing new in v<running>.` for the running version only, and
+/// [`NO_ENTRIES_YET`] for every release.
+pub fn empty_message(since: &Since, running: &semver::Version) -> String {
+    match since {
+        Since::After(from) => format!("Nothing new since v{from}."),
+        Since::RunningOnly => format!("Nothing new in v{running}."),
+        Since::Beginning => NO_ENTRIES_YET.to_string(),
+    }
+}
+
 /// The entries of the releases `since` covers, up to and including `running`,
 /// grouped by release, newest first. Entries written under `unreleased`
 /// belong to `running`. Empty when nothing in range has entries.
@@ -223,8 +257,8 @@ pub fn earlier_version_ran_from(star_launches: Option<u64>, files: &[PathBuf]) -
 pub struct WhatsNewState {
     /// The newest version a client has run on this machine.
     last_run: Option<String>,
-    /// The version run before `last_run`: where `dot-agent-deck whats-new`'s
-    /// default range starts.
+    /// The version run before `last_run`: where the default range starts
+    /// once the running version is the last run ([`Self::default_since`]).
     previous: Option<String>,
     /// The version through which the list has been dismissed.
     seen_through: Option<String>,
@@ -240,11 +274,30 @@ enum Read {
     Nothing,
 }
 
+/// The most of the state file a client reads. The record is three version
+/// strings, well under a KiB; a file larger than this is not one, and reads
+/// as no record without being read whole.
+const MAX_STATE_BYTES: u64 = 4 * 1024;
+
 fn read_state(path: &Path) -> Read {
-    std::fs::read_to_string(path)
-        .ok()
+    read_capped(path)
         .and_then(|text| serde_json::from_str::<WhatsNewState>(&text).ok())
         .map_or(Read::Nothing, Read::State)
+}
+
+/// The file's text, or `None` when it is missing, unreadable, not UTF-8 or
+/// longer than [`MAX_STATE_BYTES`]. Reads at most one byte past the cap.
+fn read_capped(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -340,9 +393,20 @@ impl WhatsNewState {
         }
     }
 
-    /// `dot-agent-deck whats-new`'s default range: after the version run
-    /// before the current one, else the running version only.
-    pub fn default_since(&self) -> Since {
+    /// The default range of a list opened on demand at `running`
+    /// (`dot-agent-deck whats-new` with no flag, the TUI's `W`, the desktop's
+    /// Show what's new): what changed since the version run before this one.
+    ///
+    /// When `running` is newer than the record's last run, that last run is
+    /// the version before this one: the CLI records nothing, so right after
+    /// an upgrade it runs ahead of the record. Otherwise the record's previous
+    /// version, else the running version only.
+    pub fn default_since(&self, running: &semver::Version) -> Since {
+        if let Some(last) = self.last_run()
+            && newer(running, &last)
+        {
+            return Since::After(last);
+        }
         match self.previous() {
             Some(from) => Since::After(from),
             None => Since::RunningOnly,
@@ -644,7 +708,91 @@ page = "p"
         state.observe(&v("0.53.0"), false);
         let due = state.due(&v("0.53.0"), &file()).expect("due");
         assert_eq!(due.since, Since::After(v("0.52.0")));
-        assert_eq!(state.default_since(), Since::After(v("0.52.5")));
+        assert_eq!(state.default_since(&v("0.53.0")), Since::After(v("0.52.5")));
+    }
+
+    /// Scenario: the CLI runs 0.54.0 right after an upgrade, before any client
+    /// recorded it, against a record of 0.53.0 run after 0.52.0. Its default
+    /// range starts after 0.53.0, the version run before this one, not after
+    /// 0.52.0; once 0.54.0 is recorded, it starts after the recorded previous
+    /// version, and with no record it is the running version only.
+    #[test]
+    fn whats_new_state_009_the_default_range_starts_after_the_last_run_when_running_is_newer() {
+        let mut state = WhatsNewState::default();
+        assert_eq!(state.default_since(&v("0.54.0")), Since::RunningOnly);
+        state.observe(&v("0.52.0"), false);
+        state.observe(&v("0.53.0"), false);
+        assert_eq!(state.default_since(&v("0.54.0")), Since::After(v("0.53.0")));
+        assert_eq!(
+            versions(&select(
+                &file(),
+                &state.default_since(&v("0.54.0")),
+                &v("0.54.0")
+            )),
+            ["0.54.0"],
+            "0.53.0, already run, is not listed again"
+        );
+        assert_eq!(state.default_since(&v("0.53.0")), Since::After(v("0.52.0")));
+        assert_eq!(
+            state.default_since(&v("0.52.5")),
+            Since::After(v("0.52.0")),
+            "an older client keeps the recorded range"
+        );
+        state.observe(&v("0.54.0"), false);
+        assert_eq!(state.default_since(&v("0.54.0")), Since::After(v("0.53.0")));
+    }
+
+    /// Scenario: a state file larger than the cap is not read whole and reads
+    /// as no record; a launch then replaces it with a small one. A record
+    /// just under the cap still reads.
+    #[test]
+    fn whats_new_state_010_an_oversized_file_reads_as_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let record = "{\"last_run\": \"0.53.0\"}";
+        let padded = format!(
+            "{record}{}",
+            " ".repeat(MAX_STATE_BYTES as usize - record.len())
+        );
+        std::fs::write(&path, &padded).unwrap();
+        assert_eq!(
+            WhatsNewState::load_from(&path).last_run(),
+            Some(v("0.53.0"))
+        );
+
+        std::fs::write(&path, format!("{padded} ")).unwrap();
+        let mut state = WhatsNewState::load_from(&path);
+        assert!(!state.has_record(), "one byte over the cap is no record");
+        state.record_launch(&v("0.54.0"), false).unwrap();
+        let len = std::fs::metadata(&path).unwrap().len();
+        assert!(len < MAX_STATE_BYTES, "the save replaced it: {len} bytes");
+        assert_eq!(
+            WhatsNewState::load_from(&path).last_run(),
+            Some(v("0.54.0"))
+        );
+    }
+
+    /// Scenario: every empty range says the same line in every client, and
+    /// each range has its JSON name.
+    #[test]
+    fn whats_new_words_001_empty_messages_and_range_names() {
+        let running = v("1.1.0");
+        assert_eq!(
+            empty_message(&Since::After(v("1.0.0")), &running),
+            "Nothing new since v1.0.0."
+        );
+        assert_eq!(
+            empty_message(&Since::RunningOnly, &running),
+            "Nothing new in v1.1.0."
+        );
+        assert_eq!(
+            empty_message(&Since::Beginning, &running),
+            "No What's new entries yet."
+        );
+        assert_eq!(Since::After(v("1.0.0")).range_name(), "since");
+        assert_eq!(Since::RunningOnly.range_name(), "running");
+        assert_eq!(Since::Beginning.range_name(), "all");
+        assert_eq!(DISMISS_LABEL, "Dismiss");
     }
 
     #[test]

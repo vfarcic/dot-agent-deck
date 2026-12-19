@@ -323,13 +323,21 @@ fn parse_entry(item: &toml::Value, where_: &str) -> Result<Entry, EntriesError> 
 }
 
 /// A line of the list: non-empty, one line, no control characters, no
-/// surrounding whitespace, at most [`MAX_LINE_CHARS`] characters.
+/// format characters, no surrounding whitespace, at most [`MAX_LINE_CHARS`]
+/// characters.
 fn check_line(value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err("is empty".to_string());
     }
     if value.chars().any(char::is_control) {
         return Err("must be a single line with no control characters".to_string());
+    }
+    if let Some(c) = value.chars().find(|&c| is_format_char(c)) {
+        return Err(format!(
+            "contains the invisible format character U+{:04X}; an entry is plain visible text, \
+             so what a reviewer reads is what every client shows and what an agent is asked about",
+            u32::from(c)
+        ));
     }
     if value.trim() != value {
         return Err("has leading or trailing whitespace".to_string());
@@ -341,6 +349,40 @@ fn check_line(value: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether `c` is a Unicode format character (general category Cf): bidi
+/// overrides, embeddings, isolates and marks, zero-width spaces and joiners,
+/// the word joiner and invisible operators, the byte-order mark, soft hyphen,
+/// interlinear annotation and tag characters, and the rest of the category.
+/// None of them shows as itself, so in an entry each could hide or reorder
+/// what a reviewer reads. The list is the category as of Unicode 15.1, written
+/// out here because this file depends on nothing a build script lacks.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 #[cfg(test)]
@@ -485,6 +527,43 @@ page = "orchestration"
             &format!("{head}kind = \"new\"\ntext = \"x\"\npage = \"p\"\nextra = 1\n"),
             "unknown key `extra`",
         );
+    }
+
+    /// Scenario: an entry whose text, `instead` or page carries a bidi
+    /// override (U+202E), a zero-width space (U+200B), a word joiner or a
+    /// byte-order mark is refused with the character named, so a build cannot
+    /// ship text that reads differently from what a reviewer approved; plain
+    /// non-ASCII text such as an accent or a dash still parses.
+    #[test]
+    fn whats_new_entries_003_format_characters_are_refused() {
+        let head = "[[release]]\nversion = \"0.1.0\"\n[[release.entry]]\n";
+        rejects(
+            &format!("{head}kind = \"new\"\ntext = \"safe \\u202Eeulav\"\npage = \"p\"\n"),
+            "U+202E",
+        );
+        rejects(
+            &format!("{head}kind = \"new\"\ntext = \"zero\\u200Bwidth\"\npage = \"p\"\n"),
+            "U+200B",
+        );
+        rejects(
+            &format!(
+                "{head}kind = \"removed\"\ntext = \"x\"\npage = \"p\"\ninstead = \"y\\u2060z\"\n"
+            ),
+            "`instead` contains the invisible format character U+2060",
+        );
+        rejects(
+            &format!("{head}kind = \"new\"\ntext = \"x\"\npage = \"p\\uFEFF\"\n"),
+            "`page` contains the invisible format character U+FEFF",
+        );
+        rejects(
+            &format!("{head}kind = \"new\"\ntext = \"tag\\U000E0041\"\npage = \"p\"\n"),
+            "U+E0041",
+        );
+        let plain = parse(&format!(
+            "{head}kind = \"new\"\ntext = \"Café — naïve résumé.\"\npage = \"p\"\n"
+        ))
+        .expect("visible non-ASCII text parses");
+        assert_eq!(plain.releases[0].entries[0].text, "Café — naïve résumé.");
     }
 
     #[test]

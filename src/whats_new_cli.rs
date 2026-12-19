@@ -10,7 +10,7 @@ use crate::whats_new::{self, EntriesFile, Entry, ReleaseNotes, Since, WhatsNewSt
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Range {
     /// No flag: after the version run before this one, as the seen-state
-    /// records it ([`WhatsNewState::default_since`]).
+    /// and the running version give it ([`WhatsNewState::default_since`]).
     Default,
     /// `--since <version>`: every release after it.
     Since(semver::Version),
@@ -28,7 +28,7 @@ pub fn run(range: Range, json: bool) -> Result<String, String> {
     })?;
     let file = whats_new::entries().map_err(|e| format!("error: {e}"))?;
     let since = match range {
-        Range::Default => WhatsNewState::load().default_since(),
+        Range::Default => WhatsNewState::load().default_since(&running),
         Range::Since(version) => Since::After(version),
         Range::All => Since::Beginning,
     };
@@ -50,11 +50,7 @@ pub fn render(file: &EntriesFile, since: &Since, running: &semver::Version, json
 /// `dot-agent-deck docs` command that explains it.
 pub fn render_text(notes: &[ReleaseNotes], since: &Since, running: &semver::Version) -> String {
     if notes.is_empty() {
-        return match since {
-            Since::After(from) => format!("Nothing new since v{from}.\n"),
-            Since::RunningOnly => format!("Nothing new in v{running}.\n"),
-            Since::Beginning => "No What's new entries yet.\n".to_string(),
-        };
+        return format!("{}\n", whats_new::empty_message(since, running));
     }
     let mut out = match since {
         Since::After(from) => format!("What's new in DOT Deck (dot-agent-deck) since v{from}\n"),
@@ -86,17 +82,27 @@ fn entry_line(entry: &Entry) -> String {
     let instead = entry
         .instead
         .as_deref()
-        .map(|instead| format!("  Instead: {instead}"))
+        .map(|instead| format!("  Instead: {}", clean(instead)))
         .unwrap_or_default();
     format!(
         "  - {}{instead}  (docs: dot-agent-deck docs {})\n",
-        entry.text, entry.page
+        clean(&entry.text),
+        clean(&entry.page)
     )
+}
+
+/// A field as the terminal gets it: no control characters and no bidi marks,
+/// as the TUI draws the list. The parser already refuses both; this is the
+/// text output's own guard. The JSON carries the fields as they are, escaped
+/// by serde.
+fn clean(text: &str) -> String {
+    crate::untrusted_text::strip_control_and_bidi(text, false)
 }
 
 #[derive(Serialize)]
 struct JsonList<'a> {
     running: String,
+    range: &'static str,
     since: Option<String>,
     releases: Vec<JsonRelease<'a>>,
 }
@@ -115,12 +121,14 @@ struct JsonEntry<'a> {
     instead: Option<&'a str>,
 }
 
-/// One JSON document: the running version, the version the range starts
-/// after (`null` for `--all` and for a range of the running version only),
-/// and each release newest first with its entries in file order.
+/// One JSON document: the running version, the range (`since`, `running` or
+/// `all`, [`Since::range_name`]), the version the range starts after (`null`
+/// for `all` and for `running`), and each release newest first with its
+/// entries in file order.
 pub fn render_json(notes: &[ReleaseNotes], since: &Since, running: &semver::Version) -> String {
     let list = JsonList {
         running: running.to_string(),
+        range: since.range_name(),
         since: match since {
             Since::After(from) => Some(from.to_string()),
             Since::RunningOnly | Since::Beginning => None,
@@ -225,6 +233,7 @@ page = "orchestration"
         let text = render(&file(), &Since::Beginning, &v("1.1.0"), true);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(json["running"], "1.1.0");
+        assert_eq!(json["range"], "all");
         assert_eq!(json["since"], serde_json::Value::Null);
         assert_eq!(json["releases"][0]["entries"][0]["kind"], "removed");
         assert_eq!(
@@ -232,5 +241,45 @@ page = "orchestration"
             serde_json::Value::Null
         );
         assert_eq!(json["releases"][1]["version"], "1.0.0");
+    }
+
+    /// The JSON names each range, so `--all` and a running-only range, both
+    /// with `since: null`, can be told apart.
+    #[test]
+    fn whats_new_cli_004_json_names_the_range() {
+        let range = |since: &Since| {
+            let text = render(&file(), since, &v("1.1.0"), true);
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            (json["range"].clone(), json["since"].clone())
+        };
+        assert_eq!(
+            range(&Since::After(v("1.0.0"))),
+            ("since".into(), "1.0.0".into())
+        );
+        assert_eq!(
+            range(&Since::RunningOnly),
+            ("running".into(), serde_json::Value::Null)
+        );
+        assert_eq!(
+            range(&Since::Beginning),
+            ("all".into(), serde_json::Value::Null)
+        );
+    }
+
+    /// The text output drops control characters and bidi marks from every
+    /// field before they reach the terminal.
+    #[test]
+    fn whats_new_cli_005_text_output_strips_control_and_bidi() {
+        let entry = Entry {
+            kind: crate::whats_new::EntryKind::Removed,
+            text: "safe\u{202E}txet\u{1b}[2J".into(),
+            page: "dash\u{2066}board".into(),
+            instead: Some("use\u{200F} this\u{7}".into()),
+        };
+        let line = entry_line(&entry);
+        assert_eq!(
+            line,
+            "  - safetxet[2J  Instead: use this  (docs: dot-agent-deck docs dashboard)\n"
+        );
     }
 }

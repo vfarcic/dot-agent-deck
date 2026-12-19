@@ -22,6 +22,6 @@ expression: screen
      │ v1.5.0                                                                                           │     
      │  New and changed                                                                                 │     
      │     Schedules can run on a cron expression.                                                      │     
-     │ j/k select · a ask your agent · Esc close                                                        │     
-     │ [Ask your agent] [Close]                                                                         │     
+     │ j/k select · a ask your agent · Esc dismiss                                                      │     
+     │ [Ask your agent] [Dismiss]                                                                       │     
      └──────────────────────────────────────────────────────────────────────────────────────────────────┘

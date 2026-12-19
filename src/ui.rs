@@ -15162,8 +15162,9 @@ fn dispatch_action(
         Action::WhatsNewMove(forward) => whats_new_view::step(ui, forward),
         Action::AskWhatsNew => {
             if let Some(req) = whats_new_view::ask_request(ui) {
-                // Asking about an item is reading the list: it closes, and a
-                // list the hint opened is marked seen, as closing it would.
+                // Asking about an item is reading the list: it closes and is
+                // marked seen, as closing it would. With no home folder
+                // `ask_request` said so and the list stays open.
                 whats_new_view::close(ui);
                 // Not a form submit: nothing to record as the last command.
                 ui.pending_last_command = None;
@@ -32693,7 +32694,9 @@ where
 
 /// L1 test seam (PRD #2905): draw the What's new list for `notes` with the
 /// item at `selected` (in display order) selected, over a `width`×`height`
-/// frame.
+/// frame. An empty `notes` reads as a list of every release
+/// (`whats_new::NO_ENTRIES_YET`); [`render_whats_new_range_to_buffer`] draws
+/// the empty state of another range.
 #[doc(hidden)]
 pub fn render_whats_new_list_to_buffer(
     notes: &[crate::whats_new::ReleaseNotes],
@@ -32701,9 +32704,34 @@ pub fn render_whats_new_list_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    let running = notes
+        .first()
+        .map_or_else(|| semver::Version::new(0, 0, 0), |n| n.version.clone());
+    render_whats_new_range_to_buffer(
+        notes,
+        &crate::whats_new::Since::Beginning,
+        &running,
+        selected,
+        width,
+        height,
+    )
+}
+
+/// L1 test seam (PRD #2905): [`render_whats_new_list_to_buffer`] for a list
+/// of the range `since` at `running`, whose empty state names that range.
+#[doc(hidden)]
+pub fn render_whats_new_range_to_buffer(
+    notes: &[crate::whats_new::ReleaseNotes],
+    since: &crate::whats_new::Since,
+    running: &semver::Version,
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    let empty = crate::whats_new::empty_message(since, running);
     draw_to_buffer(width, height, |frame| {
         let area = frame.area();
-        whats_new_view::render_list(frame, area, notes, selected);
+        whats_new_view::render_list(frame, area, notes, &empty, selected);
     })
 }
 
