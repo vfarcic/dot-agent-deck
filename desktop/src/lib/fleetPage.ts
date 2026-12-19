@@ -236,7 +236,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   /*
    * What keeps a stage label or icon shown and readable under the page's own rules, set on the element itself and
    * important: an inline important declaration wins over any rule of the page's, important or not, for the properties
-   * listed here. What these lists leave out a page's rule can still change.
+   * listed here, though a transition under way still runs over it (the pressed button's own is turned off by PAINT).
+   * What these lists leave out a page's rule can still change.
    */
   var LABEL_STYLE = [
     ["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"], ["position", "static"], ["float", "none"],
@@ -257,11 +258,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     ["display", "inline"], ["visibility", "visible"], ["opacity", "1"], ["fill", "none"], ["stroke", "currentColor"],
     ["stroke-width", "2.25"], ["stroke-opacity", "1"], ["stroke-linecap", "round"], ["stroke-linejoin", "round"], ["stroke-dasharray", "none"]
   ];
-  /* Each stage's colours on the pressed button, background and edge: set on the button itself, important, and the page's own given back when the mark goes. */
+  /* Each stage's background colour, edge colour and edge style on the pressed button: set on the button itself, important, with PAINT's other properties, and the page's own given back when the mark goes. */
   var FILL = {
-    sending: ["accent-soft", "accent"], working: ["accent-soft", "accent"], waiting: ["attention-soft", "attention"],
-    "needs-you": ["attention-soft", "attention"], "not-confirmed": ["attention-soft", "attention"], delivered: ["ok-soft", "ok"],
-    "finished-no-update": ["sunken", "muted"], "not-sent": ["danger-soft", "danger"]
+    sending: ["accent-soft", "accent", "solid"], working: ["accent-soft", "accent", "solid"], waiting: ["attention-soft", "attention", "dashed"],
+    "needs-you": ["attention-soft", "attention", "solid"], "not-confirmed": ["attention-soft", "attention", "solid"], delivered: ["ok-soft", "ok", "solid"],
+    "finished-no-update": ["sunken", "muted", "solid"], "not-sent": ["danger-soft", "danger", "solid"]
   };
   var LABEL_TONE = { "needs-you": "attention", "finished-no-update": "muted", "not-sent": "danger", "not-confirmed": "attention" };
   /*
@@ -324,10 +325,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var described = new Map();
   /* Each marked button's own inline colours, given back when its mark goes, unless the page changed them since. */
   var painted = new Map();
-  var PAINT = ["background-color", "border-color"];
+  /* No transition, so a page's cannot hold its own colour on the button for its duration, and no background image over the colour. */
+  var PAINT = ["background-color", "border-color", "border-style", "background-image", "transition"];
   function paint(el, fill) {
     var was = PAINT.map(function (name) { return [el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]; });
-    var set = fill.map(function (tone) { return "var(--deck-" + tone + ")"; });
+    var set = ["var(--deck-" + fill[0] + ")", "var(--deck-" + fill[1] + ")", fill[2], "none", "none"];
     PAINT.forEach(function (name, at) { el.style.setProperty(name, set[at], "important"); });
     painted.set(el, { was: was, set: PAINT.map(function (name) { return el.style.getPropertyValue(name); }) });
   }
@@ -361,7 +363,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (!el) return;
       /* A mark kept across pages lands only on a button that still sends what was pressed: a page may give its id to another button. */
       var prompt = el.getAttribute("data-fleet-prompt");
-      if (typeof stage.text === "string" && stage.text !== "" && prompt !== null && prompt !== stage.text) return;
+      if (typeof stage.text === "string" && stage.text !== "" && prompt !== stage.text) return;
       el.setAttribute("data-fleet-stage", stage.stage);
       var fill = own(FILL, stage.stage);
       if (fill) paint(el, fill);
@@ -597,7 +599,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-3UTe2WVJipf2SE1CytwwpUyKBd9hc3YrP25FqsOppl8='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-0LI0BOKKXBcz0pSHkfdWqbghpG772HOaVwDfr047OYI='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -772,9 +774,8 @@ function fleetPageOpenTitle(target: string): string {
 const FLEET_PAGE_MARKS_CSS = [
   "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: 999px; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
   /* The pressed button itself takes its stage's colour, so the state reads at a glance beside its icon. */
-  "[data-fleet-stage] { border-style: solid !important; border-width: max(1px, .1em) !important; color: var(--deck-text) !important; }",
-  /* Its background and edge colours are set on the button itself by the bridge's `mark` (`FILL`); the edge's style is here: waiting's dashed, so it reads lighter than needs-you's solid edge and ring, and finished's ringed, so it stands apart from a button never pressed. */
-  "[data-fleet-stage=waiting] { border-style: dashed !important; }",
+  "[data-fleet-stage] { border-width: max(1px, .1em) !important; color: var(--deck-text) !important; }",
+  /* Its background and edge colours and edge style are set on the button itself by the bridge's `mark` (`FILL`, `PAINT`): waiting's edge is dashed, so it reads lighter than needs-you's solid edge and ring. Finished's ring sets it apart from a button never pressed. */
   "[data-fleet-stage=needs-you], [data-fleet-stage=not-confirmed] { box-shadow: 0 0 0 1px var(--deck-attention) !important; }",
   "[data-fleet-stage=finished-no-update] { box-shadow: 0 0 0 1px var(--deck-muted) !important; }",
   "[data-deck-icon] g { transform-box: fill-box; transform-origin: center; }",

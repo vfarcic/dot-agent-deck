@@ -9,7 +9,7 @@ import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingComm
 import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePrompts, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
 import { newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
-import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetPageAnswers } from "../lib/fleetPageAnswer";
+import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetPageAnswers } from "../lib/fleetPageAnswer";
 import { FLEET_UPDATED_VIEW_LINE, inboxHandoffUncertainWords, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
@@ -995,8 +995,9 @@ interface DrawContext {
   pageHover?: ReadonlyMap<string, FleetPageHovered>;
   setPageHover?: (componentId: string, hovered: FleetPageHovered | undefined) => void;
   /** PRD #2737 — why each pressed page button is where it is, by page and then by the button's key: what the hover preview says beside the text a button sends. */
-  pageReasons?: ReadonlyMap<string, ReadonlyMap<string, string>>;
-  setPageReasons?: (componentId: string, reasons: ReadonlyMap<string, string> | undefined) => void;
+  /** Each pressed button's reason, by key, with the text its press sent: the hover shows it only over a button that sends that text. */
+  pageReasons?: ReadonlyMap<string, ReadonlyMap<string, PageReason>>;
+  setPageReasons?: (componentId: string, reasons: ReadonlyMap<string, PageReason> | undefined) => void;
   /** PRD #2737 — a page press refused before anything was sent, by the page's component id, drawn in the dock. */
   pageRefused?: ReadonlyMap<string, string>;
   setPageRefused?: (componentId: string, why: string | undefined) => void;
@@ -1020,6 +1021,7 @@ interface FleetPageElements {
 /** PRD #2737 — a page button under the pointer or focus: the exact prompt it sends, or the address it opens. */
 /* `preview` names the preview the page asked for (PR #2759 review, deferred to PRD #2737): the frame's word about whether it scrolls names it back. */
 /* `key` is the button's key in the page, by which the preview finds why a pressed button is where it is. */
+type PageReason = { reason: string; text: string };
 type FleetPageHovered = ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number; key?: string };
 
 /** The latest delivery of the text a control sent. */
@@ -1367,10 +1369,11 @@ function waitingStage(reason: string | undefined): PageStage {
 function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, phase: "sending" | "uncertain" | undefined, listingAt: number | undefined): PageStage | undefined {
   if (press.answer === "refused") return { ...NOT_SENT, reason: "Not sent: the deck refused it. The line under the page says why." };
   if (listed !== undefined) {
+    /* One rule with the press store's (`fleetPageAnswers`): a typed state this build does not know reads by its `state`. */
+    if (fleetListedDelivered(listed)) return DELIVERED;
     switch (listed.typedState) {
       case "waiting": return waitingStage(listed.waitReason);
       case "typing": return { ...SENDING, reason: `Sending: ${typedStatus(listed, "the dispatcher")?.text ?? "Typing into its input box…"}` };
-      case "delivered": return DELIVERED;
       case "failed": return { ...NOT_SENT, reason: typedFailWords(listed.failReason, "the dispatcher") };
       case "cancelled": return { stage: "not-sent", words: "Not sent: cancelled", reason: "Not sent: cancelled before anything was typed." };
       case "unconfirmed": {
@@ -1379,7 +1382,6 @@ function pageListedStageOf(press: PagePress, listed: FleetDelivery | undefined, 
       }
       default: break;
     }
-    if (listed.state === "delivered") return DELIVERED;
     if (listed.state === "not_delivered") return NOT_SENT;
     if (listed.state === "uncertain") return NOT_CONFIRMED;
     if (listed.state === "queued") return { stage: "waiting", words: "", reason: "Waiting in the dispatcher's inbox." };
@@ -1412,7 +1414,7 @@ function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase:
   const stage = pageListedStageOf(press, listed, phase, listingAt);
   if (stage?.stage !== "delivered") return stage;
   const finished: PageStage = { stage: "finished-no-update", words: "Finished without an update: press Refresh", reason: "Finished without an update: the dispatcher stopped working without sending a new view. Press Refresh to ask it for one.", taken: true };
-  if (press.answered === true) return press.view !== view ? undefined : finished;
+  if (press.answered === true) return press.view !== view ? undefined : press.worked === true ? finished : { ...stage, taken: true };
   if (fleetDispatcherBusy(status)) return { stage: "working", words: "", reason: "Delivered: the dispatcher is working on it.", taken: true };
   const blocked = fleetDispatcherBlocked(status);
   if (blocked !== undefined) return { stage: "needs-you", ...blocked, taken: true };
@@ -1661,9 +1663,9 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const marksNow = useRef(marks);
   marksNow.current = marks;
   /* Why each pressed button is where it is, for the dock's hover preview, which names the button by its key. */
-  const reasonsKey = JSON.stringify([...stages].map(([key, stage]) => [key, stage.reason]));
+  const reasonsKey = JSON.stringify([...stages].map(([key, stage]) => [key, { reason: stage.reason, text: presses.get(key)?.text ?? "" }]));
   useEffect(() => {
-    latest.current.setPageReasons?.(node.id, new Map(JSON.parse(reasonsKey) as [string, string][]));
+    latest.current.setPageReasons?.(node.id, new Map(JSON.parse(reasonsKey) as [string, PageReason][]));
   }, [reasonsKey, node.id]);
   useEffect(() => () => latest.current.setPageReasons?.(node.id, undefined), [node.id]);
   /* What the frame's document holds now: the page it was loaded with until its bridge says it runs, then each page posted to it. */
@@ -2169,7 +2171,9 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
   if (hovered === undefined) return null;
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   /* A pressed button's preview says first where its press is: the button shows that as an icon and a colour. */
-  const reason = hovered.key !== undefined ? ctx.pageReasons?.get(node.id)?.get(hovered.key) : undefined;
+  /* As the bridge draws a kept mark: only over a button that sends what was pressed, never one that took its id since. */
+  const pressed = hovered.key !== undefined ? ctx.pageReasons?.get(node.id)?.get(hovered.key) : undefined;
+  const reason = pressed !== undefined && (pressed.text === "" || (hovered.kind === "prompt" && hovered.text === pressed.text)) ? pressed.reason : undefined;
   return (
     <div
       ref={box}
@@ -2846,8 +2850,8 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   }, [values, view.data]);
   const [pageHover, setPageHoverMap] = useState<ReadonlyMap<string, FleetPageHovered>>(() => new Map());
   const setPageHover = (componentId: string, hovered: FleetPageHovered | undefined) => setPageHoverMap((current) => keyedSet(current, componentId, hovered));
-  const [pageReasons, setPageReasonsMap] = useState<ReadonlyMap<string, ReadonlyMap<string, string>>>(() => new Map());
-  const setPageReasons = (componentId: string, reasons: ReadonlyMap<string, string> | undefined) => setPageReasonsMap((current) => keyedSet(current, componentId, reasons !== undefined && reasons.size > 0 ? reasons : undefined));
+  const [pageReasons, setPageReasonsMap] = useState<ReadonlyMap<string, ReadonlyMap<string, PageReason>>>(() => new Map());
+  const setPageReasons = (componentId: string, reasons: ReadonlyMap<string, PageReason> | undefined) => setPageReasonsMap((current) => keyedSet(current, componentId, reasons !== undefined && reasons.size > 0 ? reasons : undefined));
   const pageElements = useRef<FleetPageElements>({ frames: new Map(), previews: new Map(), pressAgain: new Map(), pressSettled: new Map() }).current;
   const [pageRefused, setPageRefusedMap] = useState<ReadonlyMap<string, string>>(() => new Map());
   const setPageRefused = (componentId: string, why: string | undefined) => setPageRefusedMap((current) => keyedSet(current, componentId, why));

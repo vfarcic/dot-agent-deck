@@ -446,15 +446,16 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     }
   });
 
-  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones; the label, the icon, the icon's svg, groups and paths, and the pressed button's colours carry their own important styles, which go again with the mark, so no page rule hides the label or blanks the drawing.
+  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones; the label, the icon, the icon's svg, groups and paths, and the pressed button's colours, with no transition, no background image and a border style, carry their own important styles, which go again with the mark and give back the button's own inline transition, so no page rule hides the label or blanks the drawing.
   it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word or icon on a pressed button", () => {
     const HIDE = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
-    const html = `<!doctype html><html><head><style>${HIDE}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it">Ship</button></body></html>`;
+    const REPAINT = "button { transition: background-color 1000000s, border-color 1000000s !important; background-image: linear-gradient(rgb(1,2,3),rgb(1,2,3)) !important; } html body button#go[data-fleet-stage] { border-style: none !important; }"; // theme-invariant: a page's own repaint the deck must override, never drawn in the app's theme
+    const html = `<!doctype html><html><head><style>${HIDE} ${REPAINT}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it" style="transition: background-color 2s">Ship</button></body></html>`;
     const lastInHead = (doc: Document) => Array.from(doc.head.children).filter((el) => el.localName === "style").at(-1)!;
     expect(lastInHead(new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html")).getAttribute("data-deck"), "the deck's marks come after the page's own styles").toBe("marks");
     const page = framedPage(html);
     try {
-      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent" }], holds: [], refs: {} });
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent", text: "Ship it" }], holds: [], refs: {} });
       const label = page.doc.querySelector<HTMLElement>("#go > [data-deck=stage]")!;
       expect(label).toHaveTextContent("Not sent");
       for (const [property, value] of [["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"]]) {
@@ -491,10 +492,20 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
       const button = page.doc.querySelector<HTMLElement>("#go")!;
       important(button, "background-color", "the pressed button");
       important(button, "border-color", "the pressed button");
+      /* Round 4 (the reviewer's N-4, the auditor's N3): a page's transition cannot delay the deck's colour, nor a background image or a removed border style hide it. */
+      const transition = ["transition", "transition-property"].find((property) => button.style.getPropertyValue(property) === "none");
+      expect(transition, `the pressed button has no transition while marked (inline: ${button.getAttribute("style")})`).toBeDefined();
+      expect(button.style.getPropertyPriority(transition!), "the button's transition: none is important").toBe("important");
+      expect(important(button, "background-image", "the pressed button"), "no page image paints over the deck's colour").toBe("none");
+      expect(important(button, "border-style", "the pressed button"), "the deck's edge has a border style").not.toMatch(/^(none|hidden)$/);
       page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs: {} });
       expect(button.style.getPropertyValue("background-color"), "the button's own colour comes back once the mark goes").toBe("");
       expect(button.style.getPropertyValue("border-color")).toBe("");
-      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent" }], holds: [], refs: {} });
+      expect(button.style.getPropertyValue("transition"), "the page's own inline transition comes back once the mark goes").toBe("background-color 2s");
+      expect(button.style.getPropertyPriority("transition")).toBe("");
+      expect(button.style.getPropertyValue("background-image"), "the page set no inline image: none is left").toBe("");
+      expect(button.style.getPropertyValue("border-style")).toBe("");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent", text: "Ship it" }], holds: [], refs: {} });
       page.send(fleetPageUpdate(html.replace("</head>", "<style>button { color: red; }</style></head>"), "page", THEME));
       expect(lastInHead(page.doc).getAttribute("data-deck"), "a merged page's styles go before the deck's marks").toBe("marks");
       expect(page.doc.querySelectorAll("head style:not([data-deck])")).toHaveLength(2);

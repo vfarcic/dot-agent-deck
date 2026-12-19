@@ -493,7 +493,7 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expect(page.element(B), "the page's text is not the button's description").not.toHaveAccessibleDescription(/fake/);
   });
 
-  /// Scenario: press the page's #go button, which sends "Merge #41", and have it delivered while the dispatcher works; the dispatcher's next page reuses the id #go for a button that sends "Close #41". That button carries no mark: a kept mark is checked against the text its button sends.
+  /// Scenario: press the page's #go button, which sends "Merge #41", and have it delivered while the dispatcher works; the dispatcher's next page reuses the id #go for a button that sends "Close #41". That button carries no mark, and hovering it shows only what it sends, with no stage reason: a kept mark and its reason are checked against the text the button sends.
   it("desktop/fleet-view/049: a working mark does not move to a different button that reuses the id", async () => {
     const views = pageViews('<button id="go" data-fleet-prompt="Merge #41">Merge</button>');
     const { runtime, update } = draw(views);
@@ -505,6 +505,100 @@ describe("desktop/fleet-view — a press is staged on the button pressed (PRD #2
     expectStage(page, "#go", "Merge", "working", /working/i);
     await update(nextPage(taken, '<button id="go" data-fleet-prompt="Close #41">Close</button>' + WORKING_ON));
     expectUnmarked(page, "#go");
+    const preview = await hover(page, "#go");
+    expect(preview, "the hover shows what the new button sends").toHaveTextContent("Close #41");
+    expect(preview, "and no stage of the old press").not.toHaveTextContent(/working|delivered|finished/i);
+  });
+
+  /// Scenario: press the page's #go button ("Merge #41") and have it delivered while the dispatcher works; the next page reuses #go for an open-in-browser link with no prompt. The link carries no stage, no icon and no stage reason in its description.
+  it("desktop/fleet-view/049: a working mark does not move to an open link that reuses the id", async () => {
+    const views = pageViews('<button id="go" data-fleet-prompt="Merge #41">Merge</button>');
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Merge #41", "t-go")]; });
+    await update(taken);
+    expectStage(page, "#go", "Merge", "working", /working/i);
+    await update(nextPage(taken, '<a id="go" href="https://example.com/pr/41" data-fleet-open="https://example.com/pr/41">Open #41</a>' + WORKING_ON));
+    const link = page.element("#go");
+    expect(link, "the link is not marked").not.toHaveAttribute("data-fleet-stage");
+    expect(link.querySelector("[data-deck-icon]"), "the link carries no icon").toBeNull();
+    expect(link.querySelector("[data-deck=stage]"), "the link carries no stage words").toBeNull();
+    expect(link, "the link's description carries no stage").not.toHaveAccessibleDescription(/working|delivered|finished|dispatcher/i);
+  });
+
+  /*
+   * Round 4 (the reviewer's N-2, the auditor's N1): only the press being worked on shows the gear. A delivered press the
+   * deck never saw worked on is answered as soon as a later press of the same dispatcher is delivered, or the dispatcher
+   * is seen idle while a view newer than the press's own is shown; it never reads working or needs-you after that.
+   */
+
+  /// Scenario: with the dispatcher idle, press one page button and have it delivered (it reads Delivered), then press another and have that delivered too; the dispatcher then works. Only the second button shows the working gear: the first never reads working.
+  it("desktop/fleet-view/049: a later delivered press takes the gear from an earlier one never seen worked", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const first = lastRequest(runtime).requestId;
+    const one = listed(views, (row) => { row.deliveries = [delivered(first, "Ship B", "t-b")]; });
+    await update(one);
+    expectStage(page, B, "B", "delivered", /Delivered/);
+    await act(async () => { page.click("#a"); });
+    const second = lastRequest(runtime).requestId;
+    const both = listed(one, (row) => { row.deliveries = [delivered(first, "Ship B", "t-b"), delivered(second, "Ship A", "t-a")]; });
+    await update(both);
+    const busy = listed(both, (row) => { row.status = "working"; });
+    await update(busy);
+    expectStage(page, "#a", "A", "working", /working/i);
+    expect(page.element(B), "the earlier press never reads working").not.toHaveAttribute("data-fleet-stage", "working");
+    expect(page.element(B).querySelector("[data-deck-icon=gear]"), "the earlier press shows no gear").toBeNull();
+    expect(page.doc.querySelectorAll("[data-fleet-stage=working]"), "one button shows the gear").toHaveLength(1);
+    await update(listed(busy, (row) => { row.status = "waiting_for_input"; }));
+    expect(page.element(B), "nor needs-you").not.toHaveAttribute("data-fleet-stage", "needs-you");
+  });
+
+  /// Scenario: press a page button while the dispatcher is idle, then switch to Table; meanwhile the press is delivered and the dispatcher answers with a new page without the deck ever seeing it work. Back on Fleet, the dispatcher works on something else: the button carries no mark.
+  it("desktop/fleet-view/049: a press answered while unseen does not read working on later work", async () => {
+    const views = pageViews(PAGE);
+    views.dispatchers[0].status = "idle";
+    const { runtime, update } = draw(views);
+    const first = livePage(frame());
+    await act(async () => { first.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    first.stop();
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    const taken = listed(views, (row) => { row.deliveries = [delivered(requestId, "Ship B", "t-b")]; });
+    await update(taken);
+    const answered = nextPage(taken, PAGE + WORKING_ON);
+    await update(answered);
+    vi.restoreAllMocks();
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const page = livePage(frame());
+    await update(listed(answered, (row) => { row.status = "working"; }));
+    expectUnmarked(page, B);
+    expect(page.doc.querySelectorAll("[data-fleet-stage]"), "no button of the page carries the old press").toHaveLength(0);
+  });
+
+  /// Scenario: press a page button and have the deck list it delivered in a typed state this build does not know (state "delivered"); the dispatcher works on it, answers on its page and goes idle. When the dispatcher works again, the button stays unmarked, as for a press listed delivered.
+  it("desktop/fleet-view/049: a press delivered in a typed state this build does not know is answered like a delivered one", async () => {
+    const views = pageViews(PAGE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(B); });
+    const requestId = lastRequest(runtime).requestId;
+    const taken = listed(views, (row) => { row.deliveries = [pagePress(requestId, "Ship B", { state: "delivered", typedState: "handed_over", messageId: "t-b" })]; });
+    await update(taken);
+    expectStage(page, B, "B", "working", /working/i);
+    const answered = nextPage(taken, PAGE + WORKING_ON);
+    await update(answered);
+    expectStage(page, B, "B", "working", /working/i);
+    const idle = listed(answered, (row) => { row.status = "idle"; });
+    await update(idle);
+    expectUnmarked(page, B);
+    await update(listed(idle, (row) => { row.status = "working"; }));
+    expectUnmarked(page, B);
   });
 
   /// Scenario: press a page button, have it delivered while the dispatcher works, then have its status become unknown or empty (the listing always carries a status, so an empty one stands for none), with no new page since the press. The button reads "Finished without an update", as for an idle dispatcher.
