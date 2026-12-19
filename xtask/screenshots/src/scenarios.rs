@@ -498,7 +498,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-page",
-        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, with the Message the dispatcher box docked under it (PRD #2737).",
+        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, under the deck's line saying the view was composed 2m ago, with the deck's own badges for pull request #412 and the unit at work filled in and the Message the dispatcher box docked under it (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -507,8 +507,23 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-page-review",
+        description: "The same page after Merge #412, a button the page marks for review, was pressed: nothing is sent yet, and the deck's own confirm step in the dock, outside the page, shows the exact text with Send this text and Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "fleet-view-page-pressed",
-        description: "The same page after Merge #412 was pressed while the dispatcher was working: the dock says the press waits because the dispatcher is busy, with the exact text that went out and a Cancel (PRD #2737).",
+        description: "The same page after Merge #412 was confirmed and sent while the dispatcher was working: the button itself says Waiting: the dispatcher is busy, Hold, the other choice of its decision, is held, and the dock says the press waits, with the exact text that went out and a Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-open-agent",
+        description: "The agent's pane open over Fleet after the page's Open its pane was pressed, a button whose target is that unit's agent (agent:2) (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-replies",
+        description: "The same page with the dispatcher's two replies from Fleet beside the Message the dispatcher box, oldest first and newest last (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {
