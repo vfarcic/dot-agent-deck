@@ -47,13 +47,6 @@
 
 set -euo pipefail
 export LC_ALL=C
-# Written for bash 3.2 as well as 5: `xtask-linkage-check` runs this script on
-# every machine its tests run on, and macOS's /bin/bash is 3.2. So no
-# associative arrays (`declare -A` is bash 4), and an array that may be empty
-# is expanded as `${a[@]+"${a[@]}"}`: before bash 4.4, `"${a[@]}"` of an empty
-# array is an unbound variable under `set -u`. And a `refuse` inside a
-# `( … )` is followed by `|| exit 1`: some bash 3.2 builds do not apply `set -e`
-# to a failed subshell, and would go on to publish.
 
 # What a release carries. The CLI matrix in release.yml's `build` job, the
 # collector it packages on its Linux legs, and finalize's manifest. Keep in
@@ -69,9 +62,20 @@ DESKTOP_PACKAGES="desktop-macos-arm64=dot-agent-deck-desktop-macos-arm64.dmg des
 # The manifests `desktop-publish` writes whenever it publishes a package.
 DESKTOP_MANIFESTS="checksums-desktop.txt checksums-desktop-alpha.txt"
 
+# This script runs on Linux runners, but its tests also run on macOS, whose
+# /bin/bash is 3.2 (issue #2921): so no associative arrays, no expansion of an
+# array that may be empty without the `${a[@]+…}` guard (`set -u` calls it
+# unbound there), and no `refuse` inside `( … )`, whose `exit` would leave only
+# the subshell where a Bash 3.2 build does not let `set -e` act on it.
 refuse() {
   echo "REFUSE $*"
   exit 1
+}
+
+# The arguments joined by commas.
+commas() {
+  local IFS=,
+  printf '%s' "$*"
 }
 
 package_of() {
@@ -182,40 +186,36 @@ while IFS= read -r name; do
   grep -qxF "$name" <<<"$present" || missing+=("$name")
 done < <(expected_assets)
 if [ "${#missing[@]}" -gt 0 ]; then
-  (IFS=,; refuse "$tag lacks ${missing[*]}. It stays a draft until a rerun uploads them, or until a person publishes it without that platform (release-publish.yml's leave_out)") || exit 1
+  refuse "$tag lacks $(commas "${missing[@]}"). It stays a draft until a rerun uploads them, or until a person publishes it without that platform (release-publish.yml's leave_out)"
 fi
 
 # Every asset on the release, whether expected or not, carries provenance: the
 # release body says so of every asset (desktop-publish's note), and a file that
 # reached the release some other way is exactly the one to stop on.
-# Each digest is looked up once: byte-identical copies share one. The digests
-# looked up so far, space-separated, by answer.
-attested=" "
-not_attested=" "
+# The digests already looked up, each `<digest> ` in one string or the other.
+attested_yes=" "
+attested_no=" "
 unattested=()
 while IFS=$'\x1f' read -r name digest; do
   if [[ ! "$digest" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
     unattested+=("$name (no digest)")
     continue
   fi
-  case "$attested$not_attested" in
+  case "$attested_yes$attested_no" in
     *" $digest "*) ;;
     *)
       count="$(gh api "repos/$repo/attestations/$digest" --jq '.attestations | length' 2>/dev/null)" || count=0
       if [[ "$count" =~ ^[0123456789]+$ ]] && [ "$count" -gt 0 ]; then
-        attested="$attested$digest "
+        attested_yes="$attested_yes$digest "
       else
-        not_attested="$not_attested$digest "
+        attested_no="$attested_no$digest "
       fi
       ;;
   esac
-  case "$attested" in
-    *" $digest "*) ;;
-    *) unattested+=("$name") ;;
-  esac
+  case "$attested_yes" in *" $digest "*) ;; *) unattested+=("$name") ;; esac
 done < <(jq -r '.assets[] | [.name, (.digest // "")] | join("\u001f")' <<<"$release")
 if [ "${#unattested[@]}" -gt 0 ]; then
-  (IFS=,; refuse "no provenance attestation found for ${unattested[*]}; rerun release.yml's attest job") || exit 1
+  refuse "no provenance attestation found for $(commas "${unattested[@]}"); rerun release.yml's attest job"
 fi
 
 # The platforms left out that are in fact missing: those are what the release
