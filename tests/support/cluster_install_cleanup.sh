@@ -8,15 +8,21 @@
 # to run again by hand, and the test fails.
 #
 # The router's allow-list and the credential provider's policy are shared by
-# every deck on the cluster. They are changed under a lock that every KinD
-# install test on this machine takes, in a directory private to this user, and
-# each change carries a JSON-patch test of the exact value it read, so a change
-# someone else made since is never overwritten. Every grant of the deck's goes,
-# in any form the owner's commands or YAML allow; each object is read again
-# afterwards, and one that still names the deck fails the script. A change is
-# recorded in a file named from PENDING until the router has rolled out, or
-# the provider has restarted, with it, so a run after one that failed
-# there finishes it even though the grant is already gone.
+# every deck on the cluster. The install records exactly what it added to each,
+# in files named from PENDING: <PENDING>.router-entry (the router argument) and
+# <PENDING>.policy-entry (the policy entry's bytes). This script takes out
+# exactly that, never anything else: when the recorded bytes are not in the
+# object as they were written, it changes nothing and fails, saying what to
+# check by hand. Each change carries a JSON-patch test of the exact value it
+# read, so a change someone else made since is never overwritten, and is made
+# under a lock that every KinD install test on this machine takes, in a
+# directory private to this user. A record is deleted once its change is made;
+# a change is also recorded in <PENDING>.router-pending or .policy-pending
+# until the router has rolled out, or the provider has restarted, with it, so
+# a run after one that failed there finishes it. Whether the policy's other
+# entries are unchanged and no grant for the atespace is left is checked with a
+# YAML decoder by the test, after this script (<PENDING>.policy-patched holds
+# the policy before and after the change); a run by hand does not check it.
 export PATH="${BIN}:${PATH}"
 k() { kubectl --request-timeout=60s --kubeconfig "${KC}" --context "${CTX}" "$@"; }
 ate() { timeout 120 kubectl-ate --kubeconfig "${KC}" --context "${CTX}" "$@"; }
@@ -44,355 +50,51 @@ atespace_state() {
   fi
 }
 
-# The grant editor and the lock's checks, in Python's standard library (the
-# KinD tooling has no YAML module, so it carries a reader for the YAML a policy
-# is written in; a form it does not read is a failure, not absence).
-#   grants router-patch SPIFFE    < Deployment JSON
-#   grants policy-patch ATESPACE  < ConfigMap JSON
-#       print the JSON patch that takes every grant out, or nothing when none
-#       is left; exit 3 when the object still names the deck in a form this
-#       does not take out, 1 when it cannot be read.
+# The recorded changes' removal and the lock's checks:
+#   grants router RECORD SPIFFE   < Deployment JSON
+#   grants policy RECORD STAGED   < ConfigMap JSON
+#       print the JSON patch that takes out exactly what RECORD holds, or
+#       nothing when it is not there; exit 3 when the object holds it in any
+#       other form (the router), or does not hold it byte for byte (the
+#       policy, whose STAGED file then gets the policy before and after).
 #   grants lock PATH       make PATH's directory, private to this user, or
-#                          refuse one that is not; create PATH, never through
-#                          a symbolic link.
+#                          refuse one that is not; open PATH without following
+#                          a symbolic link or waiting on a FIFO, and refuse
+#                          anything but a file of this user's.
 #   grants lock-held PATH  check that descriptor 9 is PATH, opened.
 GRANTS_PY="$(
   cat <<'PY'
 import json, os, re, stat, sys
 
-FLAG = "--ingress-allowed-spiffe-ids"
 ARGS = "/spec/template/spec/containers/0/args"
 POLICY = "/data/namespace-policy.yaml"
 
 
-class Unsupported(Exception):
-    pass
-
-
-def uncomment(line):
-    """The line without its comment; a # inside quotes is kept."""
-    out, quote, i = [], None, 0
-    while i < len(line):
-        c = line[i]
-        if quote == "'":
-            if c == "'" and line[i + 1 : i + 2] == "'":
-                out.append("''")
-                i += 2
-                continue
-            if c == "'":
-                quote = None
-        elif quote == '"':
-            if c == "\\":
-                out.append(line[i : i + 2])
-                i += 2
-                continue
-            if c == '"':
-                quote = None
-        elif c == "#" and (i == 0 or line[i - 1] in " \t"):
-            break
-        elif c in "'\"" and (i == 0 or line[i - 1] in " \t[{,"):
-            quote = c
-        out.append(c)
-        i += 1
-    return "".join(out).rstrip()
-
-
-def quoted(s, i):
-    """The quoted string at s[i], and where it ends."""
-    q, j, out = s[i], i + 1, []
-    escapes = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0", " ": " "}
-    while j < len(s):
-        c = s[j]
-        if q == "'" and c == "'":
-            if s[j + 1 : j + 2] == "'":
-                out.append("'")
-                j += 2
-                continue
-            return "".join(out), j + 1
-        if q == '"' and c == "\\":
-            e = s[j + 1 : j + 2]
-            if e == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", s[j + 2 : j + 6]):
-                out.append(chr(int(s[j + 2 : j + 6], 16)))
-                j += 6
-                continue
-            if e not in escapes:
-                raise Unsupported("the escape \\" + e)
-            out.append(escapes[e])
-            j += 2
-            continue
-        if q == '"' and c == '"':
-            return "".join(out), j + 1
-        out.append(c)
-        j += 1
-    raise Unsupported("a quoted string that does not end on its line")
-
-
-def plain(s):
-    if s in ("", "~", "null", "Null", "NULL"):
-        return None
-    if s in ("true", "True", "TRUE"):
-        return True
-    if s in ("false", "False", "FALSE"):
-        return False
-    if re.fullmatch(r"[-+]?[0-9]+", s):
-        return int(s)
-    if re.fullmatch(r"[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?", s):
-        return float(s)
-    return s
-
-
-def skip(s, i):
-    while i < len(s) and s[i] == " ":
-        i += 1
-    return i
-
-
-def flow(s, i):
-    """The flow node at s[i] ([...], {...} or a scalar), and where it ends."""
-    i = skip(s, i)
-    c = s[i : i + 1]
-    if c in ("[", "{"):
-        close = "]" if c == "[" else "}"
-        result = [] if c == "[" else {}
-        i = skip(s, i + 1)
-        while s[i : i + 1] != close:
-            if c == "[":
-                value, i = flow(s, i)
-                result.append(value)
-            else:
-                key, i = flow_scalar(s, i, True)
-                i = skip(s, i)
-                if s[i : i + 1] != ":" or key in result:
-                    raise Unsupported("a flow mapping: " + s)
-                result[key], i = flow(s, i + 1)
-            i = skip(s, i)
-            if s[i : i + 1] == ",":
-                i = skip(s, i + 1)
-            elif s[i : i + 1] != close:
-                raise Unsupported("a flow collection that does not end on its line: " + s)
-        return result, i + 1
-    return flow_scalar(s, i)
-
-
-def flow_scalar(s, i, key=False):
-    if i >= len(s) or s[i] in "]},&*!|>%@`":
-        raise Unsupported("a flow collection: " + s)
-    if s[i] in "'\"":
-        return quoted(s, i)
-    j = i
-    while j < len(s) and s[j] not in ",[]{}" and not (s[j] == ":" and s[j + 1 : j + 2] in ("", " ", ",", "]", "}")):
-        j += 1
-    text = s[i:j].strip()
-    return (text if key else plain(text)), j
-
-
-def inline(s):
-    """A node written on the rest of its line."""
-    if s[0] in "[{'\"":
-        value, end = flow(s, 0) if s[0] in "[{" else quoted(s, 0)
-        if s[end:].strip():
-            raise Unsupported("more after a value: " + s)
-        return value
-    if s[0] in "&*!|>%@`" or re.search(r":( |$)", s):
-        raise Unsupported("a value this does not read: " + s)
-    return plain(s)
-
-
-def is_item(content):
-    return content == "-" or content.startswith("- ")
-
-
-def key_of(content):
-    """(key, the rest of the line) of a mapping line, or None."""
-    if content.startswith("? "):
-        raise Unsupported("a complex key")
-    if content[0] in "[{":
-        return None
-    if content[0] in "'\"":
-        key, end = quoted(content, 0)
-        rest = content[end:]
-        if rest == ":" or rest.startswith(": "):
-            return key, rest[1:].strip()
-        return None
-    m = re.search(r":( |$)", content)
-    if m is None:
-        return None
-    return content[: m.start()].rstrip(), content[m.end() :].strip()
-
-
-class Reader:
-    """Block YAML with flow collections and quoted scalars on one line; the
-    line span of each item of each block sequence, by the list's id."""
-
-    def __init__(self, text):
-        self.lines, self.spans = [], {}
-        for number, raw in enumerate(text.split("\n")):
-            body = uncomment(raw)
-            content = body.lstrip(" ")
-            if not content:
-                continue
-            if content.startswith("\t"):
-                raise Unsupported("a tab in the indentation")
-            if content == "---" and not self.lines:
-                continue
-            if content in ("---", "...") or content.startswith("%"):
-                raise Unsupported("more than one document")
-            self.lines.append([number, len(body) - len(content), content])
-
-    def read(self):
-        if not self.lines:
-            return None
-        value, i = self.node(0, self.lines[0][1])
-        if i != len(self.lines):
-            raise Unsupported("line %d" % (self.lines[i][0] + 1))
-        return value
-
-    def node(self, i, indent):
-        content = self.lines[i][2]
-        if is_item(content):
-            return self.sequence(i, indent)
-        if key_of(content) is not None:
-            return self.mapping(i, indent)
-        return inline(content), i + 1
-
-    def child(self, i, indent, sequence_here):
-        """The node under the line before i, or None."""
-        if i < len(self.lines):
-            deeper = self.lines[i][1] > indent
-            if deeper or (sequence_here and self.lines[i][1] == indent and is_item(self.lines[i][2])):
-                return self.node(i, self.lines[i][1])
-        return None, i
-
-    def sequence(self, i, indent):
-        items, spans = [], []
-        while i < len(self.lines) and self.lines[i][1] == indent and is_item(self.lines[i][2]):
-            number, _, content = self.lines[i]
-            rest = content[1:].lstrip(" ")
-            if rest:
-                self.lines[i] = [number, indent + len(content) - len(rest), rest]
-                value, j = self.node(i, self.lines[i][1])
-            else:
-                value, j = self.child(i + 1, indent, False)
-            items.append(value)
-            spans.append((number, self.lines[j - 1][0]))
-            i = j
-        self.spans[id(items)] = spans
-        return items, i
-
-    def mapping(self, i, indent):
-        result = {}
-        while i < len(self.lines) and self.lines[i][1] == indent:
-            split = key_of(self.lines[i][2])
-            if split is None:
-                raise Unsupported("line %d" % (self.lines[i][0] + 1))
-            key, rest = split
-            if key in result:
-                raise Unsupported("the key %s twice" % key)
-            if rest:
-                result[key], i = inline(rest), i + 1
-            else:
-                result[key], i = self.child(i + 1, indent, True)
-        return result, i
-
-
-def reads_as(text, expected):
-    try:
-        return Reader(text).read() == expected
-    except Unsupported:
-        return False
-
-
-def scalar(v):
-    if v is None:
-        return "null"
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (int, float)):
-        return repr(v)
-    if re.fullmatch(r"[A-Za-z0-9_./][A-Za-z0-9_./-]*", v) and plain(v) == v:
-        return v
-    return json.dumps(v)
-
-
-def dump(value, indent=0):
-    """Block YAML lines for value."""
-    pad = " " * indent
-    if isinstance(value, dict) and value:
-        out = []
-        for key, v in value.items():
-            if isinstance(v, (dict, list)) and v:
-                out.append(pad + scalar(key) + ":")
-                out.extend(dump(v, indent if isinstance(v, list) else indent + 2))
-            else:
-                out.append(pad + scalar(key) + ": " + dump(v)[0])
-        return out
-    if isinstance(value, list) and value:
-        out = []
-        for v in value:
-            inner = dump(v, indent + 2)
-            out.append(pad + "- " + inner[0][indent + 2 :])
-            out.extend(inner[1:])
-        return out
-    if value == {}:
-        return [pad + "{}"]
-    if value == []:
-        return [pad + "[]"]
-    return [pad + scalar(value)]
-
-
-def router_patch(document, spiffe):
+def router(document, record, spiffe):
+    value = open(record).read()
     args = document["spec"]["template"]["spec"]["containers"][0].get("args", [])
-    new, changed = [], False
-    for arg in args:
-        if arg.startswith(FLAG + "="):
-            values = arg[len(FLAG) + 1 :].split(",")
-            kept = [v for v in values if v.strip() != spiffe]
-            if len(kept) != len(values):
-                changed = True
-                if not any(v.strip() for v in kept):
-                    continue
-                arg = FLAG + "=" + ",".join(kept)
-        new.append(arg)
-    if changed:
-        return [{"op": "test", "path": ARGS, "value": args}, {"op": "replace", "path": ARGS, "value": new}]
-    if any(spiffe in re.split(r"[=,\s]+", arg) for arg in args):
+    kept = [arg for arg in args if arg != value]
+    if any(spiffe in re.split(r"[=,\s]+", arg) for arg in kept):
         sys.exit(3)
+    if len(kept) != len(args):
+        return [{"op": "test", "path": ARGS, "value": args}, {"op": "replace", "path": ARGS, "value": kept}]
     return None
 
 
-def policy_patch(document, atespace):
-    text = (document.get("data") or {}).get("namespace-policy.yaml")
-    if text is None:
-        return None
-    reader = Reader(text)
-    root = reader.read()
-    policies = root.get("policies") if isinstance(root, dict) else None
-    if root is not None and not isinstance(root, dict) or not isinstance(policies, (list, type(None))):
-        raise Unsupported("the policy is not a mapping with a list of policies")
-    ours = [n for n, entry in enumerate(policies or []) if isinstance(entry, dict) and entry.get("atespace") == atespace]
-    if not ours:
-        if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(atespace) + r"(?![A-Za-z0-9_.-])", text):
-            sys.exit(3)
-        return None
-    expected = dict(root, policies=[e for n, e in enumerate(policies) if n not in ours])
-    new = None
-    spans = reader.spans.get(id(policies))
-    if spans:
-        gone = {line for n in ours for line in range(spans[n][0], spans[n][1] + 1)}
-        candidate = "\n".join(line for n, line in enumerate(text.split("\n")) if n not in gone)
-        if not expected["policies"]:
-            candidate = re.sub(r"(?m)^policies:[ \t]*$", "policies: []", candidate, count=1)
-        if reads_as(candidate, expected):
-            new = candidate
-    if new is None:
-        new = "\n".join(dump(expected)) + ("\n" if text.endswith("\n") else "")
-        if not reads_as(new, expected):
-            raise Unsupported("the policy could not be written back")
+def policy(document, record, staged):
+    entry = open(record).read()
+    text = (document.get("data") or {}).get("namespace-policy.yaml") or ""
+    found = [m.start() for m in re.finditer(re.escape(entry) + r"(?=\n|\Z)", text)]
+    if len(found) != 1:
+        sys.exit(3)
+    new = text[: found[0]] + text[found[0] + len(entry) :]
+    with open(staged, "w") as f:
+        json.dump({"before": text, "after": new}, f)
     return [{"op": "test", "path": POLICY, "value": text}, {"op": "replace", "path": POLICY, "value": new}]
 
 
 def refuse(why):
-    print("%s" % why, file=sys.stderr)
+    print(why, file=sys.stderr)
     sys.exit(1)
 
 
@@ -415,7 +117,7 @@ def lock(path):
     if st.st_mode & 0o022:
         refuse("others can write to %s" % directory)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError as e:
         refuse("%s could not be opened: %s" % (path, e.strerror))
     own_file(os.fstat(fd), path)
@@ -429,25 +131,24 @@ def lock_held(path):
         refuse("%s changed while it was opened" % path)
 
 
-command, argument = sys.argv[1], sys.argv[2]
+command = sys.argv[1]
 try:
     if command == "lock":
-        lock(argument)
+        lock(sys.argv[2])
     elif command == "lock-held":
-        lock_held(argument)
+        lock_held(sys.argv[2])
     else:
-        edit = router_patch if command == "router-patch" else policy_patch
-        patch = edit(json.load(sys.stdin), argument)
+        edit = router if command == "router" else policy
+        patch = edit(json.load(sys.stdin), sys.argv[2], sys.argv[3])
         if patch is not None:
             print(json.dumps(patch))
-except (Unsupported, ValueError, KeyError, IndexError, TypeError, AttributeError, OSError) as e:
+except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError) as e:
     print("cleanup: %s" % (e,), file=sys.stderr)
     sys.exit(1)
 PY
 )"
 grants() { python3 -c "${GRANTS_PY}" "$@"; }
 
-# The two shared objects: read_<what>, patch_<what> PATCH, and what is said.
 read_router() { k -n ate-system get deployment atenet-router -o json; }
 patch_router() { k -n ate-system patch deployment atenet-router --type json --patch "$1" >/dev/null; }
 read_policy() { k -n ate-system get configmap k8s-credential-provider-namespace-policy -o json; }
@@ -458,42 +159,69 @@ patch_policy() { k -n ate-system patch configmap k8s-credential-provider-namespa
 pending() { [[ -e "${PENDING}.${1}-pending" ]]; }
 unmark() { rm -f "${PENDING}.${1}-pending"; }
 
-# Take every grant of the deck's out of $1 (router or policy), which names it
-# as $2: done when a read finds none left, a failure said otherwise.
-remove_grants() {
-  local what="$1" grant="$2" describe still attempt current patch rc
-  case "${what}" in
-    router)
-      describe="the router's Deployment"
-      still="the router's arguments still name ${grant}"
-      ;;
-    policy)
-      describe="the credential provider's namespace policy"
-      still="the credential provider's policy still names atespace ${grant}"
-      ;;
-  esac
+# Take the recorded argument out of the router's allow-list (every copy of it:
+# two owner runs at once can add it twice). Done when a read finds none left.
+remove_router_entry() {
+  local record="${PENDING}.router-entry" attempt current patch rc
+  [[ -e "${record}" ]] || return 0
   for attempt in 1 2 3 4 5 6; do
-    current="$("read_${what}")" || { fail "${describe} could not be read"; return 1; }
-    patch="$(grants "${what}-patch" "${grant}" <<<"${current}")"
+    current="$(read_router)" || { fail "the router's Deployment could not be read"; return 1; }
+    patch="$(grants router "${record}" "${SPIFFE}" <<<"${current}")"
     rc=$?
     case "${rc}" in
       0) ;;
       3)
-        fail "${still}, in a form this script does not take out"
+        fail "the router's arguments name ${SPIFFE} other than as the argument this install added ($(cat "${record}")), so they were left as they are: take it out of deployment atenet-router's arguments in ate-system by hand, then delete ${record} and run this script again"
         return 1
         ;;
       *)
-        fail "${describe} could not be parsed"
+        fail "the router's Deployment could not be parsed"
         return 1
         ;;
     esac
-    [[ -z "${patch}" ]] && return 0
+    if [[ -z "${patch}" ]]; then
+      rm -f "${record}"
+      return 0
+    fi
     ((attempt == 6)) && break
-    : >"${PENDING}.${what}-pending" || { fail "${PENDING}.${what}-pending could not be written"; return 1; }
-    "patch_${what}" "${patch}" ||
-      echo "cleanup: ${describe} changed while it was edited (attempt ${attempt}); reading it again" >&2
+    : >"${PENDING}.router-pending" || { fail "${PENDING}.router-pending could not be written"; return 1; }
+    patch_router "${patch}" ||
+      echo "cleanup: the router's Deployment changed while it was edited (attempt ${attempt}); reading it again" >&2
   done
-  fail "${still}: it changed under each of 5 attempts"
+  fail "the router's allow-list still holds ${SPIFFE}: it changed under each of 5 attempts"
+  return 1
+}
+
+# Take the recorded entry out of the credential provider's policy, byte for
+# byte, or change nothing.
+remove_policy_entry() {
+  local record="${PENDING}.policy-entry" staged="${PENDING}.policy-staged" attempt current patch rc
+  [[ -e "${record}" ]] || return 0
+  for attempt in 1 2 3 4 5; do
+    current="$(read_policy)" || { fail "the credential provider's namespace policy could not be read"; return 1; }
+    patch="$(grants policy "${record}" "${staged}" <<<"${current}")"
+    rc=$?
+    case "${rc}" in
+      0) ;;
+      3)
+        fail "the credential provider's policy does not hold the entry this install added (${record}) byte for byte, so it was left as it is: take atespace ${ATESPACE}'s entry out of namespace-policy.yaml in configmap k8s-credential-provider-namespace-policy in ate-system by hand, restart deployment/k8s-credential-provider, then delete ${record} and run this script again"
+        return 1
+        ;;
+      *)
+        fail "the credential provider's namespace policy could not be parsed"
+        return 1
+        ;;
+    esac
+    : >"${PENDING}.policy-pending" || { fail "${PENDING}.policy-pending could not be written"; return 1; }
+    if patch_policy "${patch}"; then
+      mv -f "${staged}" "${PENDING}.policy-patched" && rm -f "${record}" ||
+        fail "the records in ${PENDING}.policy-* could not be updated"
+      return 0
+    fi
+    echo "cleanup: the credential provider's policy changed while it was edited (attempt ${attempt}); reading it again" >&2
+  done
+  rm -f "${staged}"
+  fail "the credential provider's policy still holds atespace ${ATESPACE}'s entry: it changed under each of 5 attempts"
   return 1
 }
 
@@ -588,14 +316,14 @@ if [[ -n "${ATESPACE}" ]]; then
 
   # The objects every deck on the cluster shares, one KinD run at a time.
   if take_lock; then
-    remove_grants router "${SPIFFE}"
+    remove_router_entry
     finish_router
-    remove_grants policy "${ATESPACE}"
+    remove_policy_entry
     finish_provider
     flock -u 9
     exec 9>&-
   else
-    fail "so the router's allow-list and the credential provider's policy were not cleaned"
+    fail "the router's allow-list and the credential provider's policy were not cleaned: the grant lock was not taken"
   fi
 
   # The roles the owner's step 5 and the certificate test made there.

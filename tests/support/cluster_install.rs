@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use dot_agent_deck::cluster_deck_cli::owner;
+
 use super::common;
 use super::substrate_kind::{KindCluster, kind_cluster, read_env};
 
@@ -235,16 +237,30 @@ impl Install {
         let held = GrantLock::take(&install.lock);
         let editor = install.home.path().join("policy-editor.py");
         std::fs::write(&editor, POLICY_EDITOR).unwrap();
+        // What the install adds to the two shared objects is recorded beside
+        // the cleanup script, which takes out exactly that: the editor
+        // records the policy entry's bytes as it inserts them, and the router
+        // argument is recorded before the command that adds it.
         let editor_command = format!(
-            "python3 {} {} {}",
+            "python3 {} {} {} {}",
             editor.display(),
             install.atespace(),
-            install.secret_namespace()
+            install.secret_namespace(),
+            quote(install.record("policy-entry").to_str().unwrap()),
         );
         for line in String::from_utf8_lossy(&owner.stdout).lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
+            }
+            if line.contains(&format!("patch deployment {}", owner::ROUTER)) {
+                let spiffe =
+                    dot_agent_deck::cluster_deck_cli::spiffe_id(&install.namespace, &install.id);
+                std::fs::write(
+                    install.record("router-entry"),
+                    format!("{}={spiffe}", owner::ALLOW_FLAG),
+                )
+                .unwrap();
             }
             let out = install.shell(line, &[("KUBE_EDITOR", editor_command.as_str())]);
             assert!(out.status.success(), "owner command {line}: {}", text(&out));
@@ -529,6 +545,112 @@ impl Install {
     pub fn script_path(&self) -> &Path {
         &self.script
     }
+
+    /// The cleanup's record `what` (`router-entry`, `policy-entry`,
+    /// `policy-patched`, `router-pending`, `policy-pending`), beside its
+    /// script.
+    fn record(&self, what: &str) -> PathBuf {
+        PathBuf::from(format!("{}.{what}", self.script.display()))
+    }
+
+    /// After the cleanup script succeeded: with a YAML decoder, the
+    /// credential provider's policy grants the deck's atespace nothing and
+    /// the router does not name its SPIFFE ID, and the script's change to the
+    /// policy took out only the deck's entries.
+    fn verify_cleanup(&self) -> Result<(), String> {
+        if self.id.is_empty() {
+            return Ok(());
+        }
+        let read = |jsonpath: &str, what: &str| {
+            let out = self.kubectl(&[
+                "-n",
+                owner::SUBSTRATE_NAMESPACE,
+                "get",
+                what,
+                "-o",
+                &format!("jsonpath={jsonpath}"),
+            ]);
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            } else {
+                Err(format!("{what} could not be read: {}", text(&out)))
+            }
+        };
+        let policy = read(
+            "{.data.namespace-policy\\.yaml}",
+            &format!("configmap/{}", owner::NAMESPACE_POLICY),
+        )?;
+        policy_grants_nothing(&policy, &self.atespace())?;
+        let args = read(
+            "{.spec.template.spec.containers[0].args}",
+            &format!("deployment/{}", owner::ROUTER),
+        )?;
+        let spiffe = dot_agent_deck::cluster_deck_cli::spiffe_id(&self.namespace, &self.id);
+        router_names_nothing(&args, &spiffe)?;
+        let patched = self.record("policy-patched");
+        if patched.exists() {
+            let edit: serde_json::Value = std::fs::read_to_string(&patched)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .ok_or_else(|| format!("{} could not be read", patched.display()))?;
+            policy_edit_took_out_only(
+                edit["before"].as_str().unwrap_or_default(),
+                edit["after"].as_str().unwrap_or_default(),
+                &self.atespace(),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// `Ok` when the credential provider's `policy` grants `atespace` no
+/// namespace, read as the deck's own connection check reads it.
+pub fn policy_grants_nothing(policy: &str, atespace: &str) -> Result<(), String> {
+    let granted = dot_agent_deck::substrate::check::granted_namespaces(policy, atespace)?;
+    if granted.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the credential provider's policy still grants atespace {atespace} {granted:?}"
+        ))
+    }
+}
+
+/// `Ok` when the router's arguments (`args`, as text) do not name `spiffe`.
+pub fn router_names_nothing(args: &str, spiffe: &str) -> Result<(), String> {
+    let named = args
+        .split(|c: char| matches!(c, '=' | ',' | '"' | '[' | ']') || c.is_whitespace())
+        .any(|token| token == spiffe);
+    if named {
+        Err(format!(
+            "the router's arguments still name {spiffe}: {args}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// `Ok` when the policy `after` is `before` without its entries for
+/// `atespace`, read as YAML documents: every other entry and key unchanged.
+pub fn policy_edit_took_out_only(before: &str, after: &str, atespace: &str) -> Result<(), String> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let load = |text: &str| {
+        YamlLoader::load_from_str(text).map_err(|e| format!("a policy is not YAML: {e}"))
+    };
+    let mut expected = load(before)?;
+    let after = load(after)?;
+    if let Some(Yaml::Hash(root)) = expected.first_mut()
+        && let Some(Yaml::Array(policies)) = root.get_mut(&Yaml::String("policies".into()))
+    {
+        policies.retain(|entry| entry["atespace"].as_str() != Some(atespace));
+    }
+    if expected == after {
+        Ok(())
+    } else {
+        Err(format!(
+            "the cleanup's change to the policy did more than take out atespace {atespace}'s entries:\nbefore:\n{before}\nafter:\n{after:?}"
+        ))
+    }
 }
 
 impl Drop for Install {
@@ -538,9 +660,16 @@ impl Drop for Install {
             .stdin(Stdio::null())
             .output();
         match out {
-            Ok(out) if out.status.success() => {
-                let _ = std::fs::remove_file(&self.script);
-            }
+            Ok(out) if out.status.success() => match self.verify_cleanup() {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(self.record("policy-patched"));
+                    let _ = std::fs::remove_file(&self.script);
+                }
+                Err(e) => fail_or_warn(format!(
+                    "cluster install cleanup ran, but {e}; check by hand, then delete {}",
+                    self.script.display()
+                )),
+            },
             Ok(out) => fail_or_warn(format!(
                 "cluster install cleanup failed; run {} again: {}",
                 self.script.display(),
@@ -593,7 +722,8 @@ impl GrantLock {
     /// [`Self::take`], or why the lock was not taken. The lock's directory
     /// is made private to this user when it is missing, and refused when it
     /// is a symbolic link, not this user's, or writable by others; the lock
-    /// file is never opened through a symbolic link.
+    /// file is never opened through a symbolic link nor waited on as a FIFO,
+    /// and must be a file of this user's.
     pub fn try_take(path: &Path) -> Result<Self, String> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -625,7 +755,7 @@ impl GrantLock {
             .create(true)
             .append(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(|e| refused(format!("it could not be opened: {e}")))?;
         let meta = file
@@ -666,26 +796,23 @@ pub fn text(out: &Output) -> String {
 }
 
 /// The editor step 4's `kubectl edit` runs: it adds the deck's grant under
-/// `policies:` in the ConfigMap's namespace-policy.yaml, keeping the rest.
-const POLICY_EDITOR: &str = r#"import sys
-path, atespace, namespace = sys.argv[3], sys.argv[1], sys.argv[2]
+/// `policies:` in the ConfigMap's namespace-policy.yaml, keeping the rest,
+/// and records the bytes it inserted for the cleanup script. The editor sees
+/// the policy as a block scalar inside the ConfigMap, indented as deep as its
+/// `policies:` line; the policy itself holds the lines without that indent,
+/// so they are recorded without it.
+pub const POLICY_EDITOR: &str = r#"import sys
+atespace, namespace, record, path = sys.argv[1:5]
 lines = open(path).read().split("\n")
-out = []
-done = False
-for line in lines:
-    stripped = line.strip()
-    if not done and stripped in ("policies:", "policies: []"):
+for n, line in enumerate(lines):
+    if line.strip() == "policies:":
         indent = line[: len(line) - len(line.lstrip())]
-        out.append(indent + "policies:")
-        out.append(indent + "- atespace: " + atespace)
-        out.append(indent + "  allowedNamespaces:")
-        out.append(indent + "  - " + namespace)
-        done = True
-        continue
-    out.append(line)
-if not done:
-    sys.exit("no policies: line in " + path)
-open(path, "w").write("\n".join(out))
+        entry = ["- atespace: " + atespace, "  allowedNamespaces:", "  - " + namespace]
+        open(record, "w").write("".join("\n" + e for e in entry))
+        lines[n + 1 : n + 1] = [indent + e for e in entry]
+        open(path, "w").write("\n".join(lines))
+        sys.exit(0)
+sys.exit("no policies: line in " + path)
 "#;
 
 /// The cleanup script's body, after its variables.

@@ -58,7 +58,7 @@ def unreachable():
 
 
 def apply_patch(document, patch):
-    """A JSON patch of test, remove and replace ops; False when a test fails."""
+    """A JSON patch of test and replace ops; False when a test fails."""
     for op in patch:
         keys = op["path"].strip("/").split("/")
         parent = document
@@ -68,8 +68,6 @@ def apply_patch(document, patch):
         if op["op"] == "test":
             if parent[last] != op["value"]:
                 return False
-        elif op["op"] == "remove":
-            del parent[last]
         elif op["op"] == "replace":
             parent[last] = op["value"]
     return True
