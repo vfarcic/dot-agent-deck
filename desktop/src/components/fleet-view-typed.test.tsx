@@ -221,8 +221,8 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(runtime.sendFleetControl.mock.calls[2][0].text).toBe("Button A");
   });
 
-  /// Scenario: a page's two buttons carry ids too long for the frame to read as their keys, so their presses arrive with no key. Click A, and while A is still sending click B: B sends nothing, and the dock says the earlier press is still waiting, as any control's presses do.
-  it("desktop/fleet-view/041: a press the page cannot place on a button is held by an earlier press", async () => {
+  /// Scenario: a page's two buttons carry ids too long for the frame to post as their keys, so the frame keys each by a digest of its id. Click A, and while A is still sending click A again and then B: A sends nothing twice, and the dock says A's first press is still waiting for the deck's answer, while B, a button of its own, sends.
+  it("desktop/fleet-view/041: a button whose id is too long to be its key is guarded on its own", async () => {
     const long = (name: string) => name.repeat(201);
     const views = htmlPageViews();
     views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: `<button id="${long("a")}" data-fleet-prompt="Button A">A</button><button id="${long("b")}" data-fleet-prompt="Button B">B</button>` }]);
@@ -232,11 +232,14 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     runtime.sendFleetControl.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     try {
       await act(async () => { page.click(`#${long("a")}`); });
-      await act(async () => { page.click(`#${long("b")}`); });
-      expect(runtime.sendFleetControl, "a keyless press meets the page-wide guard").toHaveBeenCalledTimes(1);
+      await act(async () => { page.click(`#${long("a")}`); });
+      expect(runtime.sendFleetControl, "A's own press holds A").toHaveBeenCalledTimes(1);
       const refusal = within(dispatcher().querySelector(".fleet-dock")! as HTMLElement).queryByRole("alert");
-      expect(refusal, "the keyless refusal must appear in the dock").not.toBeNull();
+      expect(refusal, "the refusal must appear in the dock").not.toBeNull();
       expect(refusal).toHaveTextContent(/nothing was sent.*still waiting/i);
+      await act(async () => { page.click(`#${long("b")}`); });
+      expect(runtime.sendFleetControl, "B is a button of its own").toHaveBeenCalledTimes(2);
+      expect(runtime.sendFleetControl.mock.calls[1][0].text).toBe("Button B");
     } finally {
       await act(async () => { finish({ messageId: "t-a" }); });
     }

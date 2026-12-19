@@ -104,8 +104,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     return web(hrefOf(el)) === null ? null : el;
   }
   /*
-   * Each pressed button's own key, so the frame marks the button pressed and no other: its id, else what it sends and its
-   * place among the buttons with no id that send the same. That is the same button in the same page drawn again, whatever
+   * Each pressed button's own key, so the frame marks the button pressed and no other: its id, or a digest of an id too
+   * long to post, else what it sends and its place among the buttons with no id that send the same. That is the same button in the same page drawn again, whatever
    * the user clicked first, so a press the deck kept finds its own button after the overview is left and opened again.
    */
   function declared(el) { return el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open"); }
@@ -115,13 +115,20 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     for (var at = 0; at < text.length; at++) hash = ((hash << 5) + hash + text.charCodeAt(at)) | 0;
     return (hash >>> 0).toString(36);
   }
-  /* Every declared button with no id, by its key, and each one's key. */
+  /* Every declared button with no id, or with an id too long to be its key, by its key, and each one's key. */
   function unnamed() {
     var byKey = new Map();
     var ofEl = new Map();
     var counts = new Map();
     each("[data-fleet-prompt], [data-fleet-open]", function (el) {
-      if (el.id) return;
+      /* An id too long to post as a key (the frame reads one of at most FLEET_PAGE_MAX_NAME, 200, characters) is keyed by its digest, so its button still keeps its own press. */
+      if (el.id) {
+        if (el.id.length < 200) return;
+        var long = "^" + digest(el.id);
+        if (!byKey.has(long)) byKey.set(long, el);
+        ofEl.set(el, long);
+        return;
+      }
       /* Counted by digest, not by text: two texts whose digests collide still get keys of their own. */
       var hash = digest(sends(el));
       var seen = counts.get(hash) || 0;
@@ -133,7 +140,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     return { byKey: byKey, ofEl: ofEl };
   }
   function keyOf(el, known) {
-    if (el.id) return "#" + el.id;
+    if (el.id && el.id.length < 200) return "#" + el.id;
     return (known || unnamed()).ofEl.get(el) || "";
   }
   function byKey(key, known) {
@@ -431,7 +438,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-bfA2bSMNau3n7zTeTQs2yPCpKpApe4w+BeMubo1LZZE='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-URb2dyycz+j+6J0NI2N+c6pYeDyVB22PDU+ERYMJSUA='";
 
 /**
  * The page's own content security policy, the first element of its head:

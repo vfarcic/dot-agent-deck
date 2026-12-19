@@ -1319,6 +1319,8 @@ function pageStageOf(press: PagePress, listed: FleetDelivery | undefined, phase:
     if (listed.state === "not_delivered") return { stage: "not-sent", words: "Not sent" };
     if (listed.state === "uncertain") return { stage: "not-confirmed", words: "Not confirmed" };
     if (listed.state === "queued") return { stage: "waiting", words: "Waiting in the dispatcher's inbox" };
+    /* A state this build does not know, from a newer deck: the press is listed, so it is neither dropped nor settled. It reads as on its way, in the deck's own words where it has some, and its button sends nothing twice. */
+    return { stage: "sending", words: firstSentence(typedStatus(listed, "the dispatcher")?.text ?? "") || "Sending…" };
   }
   if (phase === "uncertain") return { stage: "not-confirmed", words: "Not confirmed" };
   if (phase === "sending" || press.answer === "sending") return { stage: "sending", words: "Sending…" };

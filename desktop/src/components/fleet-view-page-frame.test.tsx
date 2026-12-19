@@ -834,4 +834,37 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     await act(async () => { page.click("#open"); });
     expect(screen.getByTestId("agent-pane-overlay")).toHaveTextContent("Owned unit must not be listed");
   });
+
+  /// Scenario: press a page button, and have a newer deck list the press with a delivery state this build does not know. The button reads as on its way, not as a press the deck no longer lists; nothing is listed under the page to clear, and pressing it again sends nothing.
+  it("desktop/fleet-view/049: a press listed in a state this build does not know reads as on its way", async () => {
+    const views = pageViews(ONE);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click("#go"); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [pagePress(requestId, "Merge #41", { state: "relayed", typedState: "relayed", messageId: "t-go" } as never)]; }));
+    expect(page.element("#go")).toHaveAttribute("data-fleet-stage", "sending");
+    expect(screen.queryByTestId("fleet-view-page-forgotten-page"), "a listed press is not one the deck dropped").toBeNull();
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a page button's id is too long for the frame to read as its key. Press it and have the deck queue the press as waiting: the button is marked waiting, pressing it again sends nothing, and another long-id button still sends.
+  it("desktop/fleet-view/050: a button whose id is too long to be its key keeps its own press while it waits", async () => {
+    const long = (name: string) => name.repeat(201);
+    const views = pageViews(`<button id="${long("a")}" data-fleet-prompt="Button A">A</button><button id="${long("b")}" data-fleet-prompt="Button B">B</button>`);
+    const { runtime, update } = draw(views);
+    const page = livePage(frame());
+    await act(async () => { page.click(`#${long("a")}`); });
+    const requestId = lastRequest(runtime).requestId;
+    await update(listed(views, (row) => { row.deliveries = [waiting(requestId, "Button A", "t-a")]; }));
+    expect(page.element(`#${long("a")}`)).toHaveAttribute("data-fleet-stage", "waiting");
+    expect(page.element(`#${long("b")}`)).not.toHaveAttribute("data-fleet-stage");
+    await act(async () => { page.click(`#${long("a")}`); });
+    expect(runtime.sendFleetControl, "its waiting press is not sent twice").toHaveBeenCalledTimes(1);
+    expect(dispatcher()).toHaveTextContent(/still waiting to reach the dispatcher/);
+    await act(async () => { page.click(`#${long("b")}`); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(lastRequest(runtime).text).toBe("Button B");
+  });
 });
