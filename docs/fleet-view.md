@@ -36,7 +36,7 @@ A dispatcher usually sends a **page** it designed for what is going on, laid out
 The page acts through its buttons and links, and nothing else in it runs:
 
 - **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** box laid over the foot of the page, beside the button and never over it. A long text shows whole. When it is longer than the window has room for, the box says so: move the pointer onto it and scroll, or press Page Down and Page Up while the button has focus. Pressing the button sends that text to the dispatcher, the way any [press](#act-on-it) goes.
-- **A button for something hard to undo**, such as a merge or a release, is checked first: pressing it opens a step under the page that reads **The page asks you to check this before it is sent to** the dispatcher, with the exact text, **Send this text** and **Cancel**. Nothing is sent until you press **Send this text**.
+- **A button the dispatcher marks for review**, which the catalog asks for on anything hard to undo such as a merge or a release, is checked first: pressing it opens a step under the page that reads **The page asks you to check this before it is sent to** the dispatcher, with the exact text, **Send this text** and **Cancel**. Nothing is sent until you press **Send this text**.
 - **Buttons that are one decision**, such as Merge and Hold for the same pull request: once you press one, the others are dimmed and send nothing until the dispatcher answers, or until your press turns out not sent. Buttons that are not grouped stay independent.
 - **A button that opens something in the app**: a pull request or issue opens in the app's own browser, and an agent's button opens that agent's pane. It opens only what the deck checked itself; otherwise it opens nothing and says why under the page, such as **Nothing was opened: the deck has not checked** that pull request.
 - **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
@@ -130,7 +130,7 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 
 Nothing for your agents unless you open Fleet: no agent is asked anything, and no tokens are spent, while Fleet is closed. The deck only keeps checking the pull requests, issues and CI that a dispatcher's latest view names.
 
-When you open Fleet, the last view shows at once. A dispatcher sends a new page only when the deck asks, or in answer to your press or message, never on its own. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
+When you open Fleet, the last view shows at once. The catalog asks a dispatcher to send a new page only when the deck asks for one, or in answer to your press or message. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
 
 ## How a dispatcher composes its view
 
@@ -160,7 +160,7 @@ These need a daemon from the same release; an older one refuses them with exit c
 
 Which dispatchers compose a view:
 
-- **Claude Code, Codex, OpenCode, Pi and Devin** compose a view on request and act on what you press; catching up, section updates and replies are the same commands, so each of them can use them.
+- **Claude Code, Codex, OpenCode, Pi and Devin** compose a view on request and act on what you press; catching up, section updates and replies are `dot-agent-deck` commands like `fleet send`, so each of them can use them wherever it can run `fleet send`.
 - **Devin** takes the request, and each press and message, only when you ask it in its pane to run `dot-agent-deck inbox fetch` ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)).
 - **Codex** in its `workspace-write` sandbox needs network access for `fleet send`: start it with `-c "sandbox_workspace_write.network_access=true"` ([Codex as a role or worker](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access)).
 - **Antigravity** takes the request too, but has not been checked composing a view.

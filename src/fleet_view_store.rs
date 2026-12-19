@@ -2261,69 +2261,117 @@ pub async fn handle_send(
 }
 
 /// PRD #2737: `messages` with each of `sections` replacing the element of
-/// its `HtmlPage` that has its `id`, as a string splice
-/// ([`crate::fleet_page_html::splice`]); every reason it cannot, otherwise.
-/// An id must name exactly one element across the view's pages.
+/// its `HtmlPage` that has its `id`, as a string splice; every reason it
+/// cannot, otherwise. Each page is scanned once ([`IdIndex`]), every id is
+/// checked before anything is spliced, and an id must name exactly one
+/// element across the view's pages, before the update and after it, as must
+/// every id inside a new section (review finding 7). Two sections, one
+/// inside the other, are refused.
+///
+/// [`IdIndex`]: crate::fleet_page_html::IdIndex
 fn merge_sections(
     messages: &Value,
     sections: &[crate::fleet_page_html::Section],
 ) -> Result<Value, Vec<String>> {
-    use crate::fleet_page_html::{SpliceRefusal, id_count, splice};
-    let mut merged = messages.clone();
-    let mut pointers = Vec::new();
+    use crate::fleet_page_html::{IdIndex, SpliceRefusal, splice_all};
+    let mut pages: Vec<(String, &str)> = Vec::new();
     for (i, message) in messages.as_array().into_iter().flatten().enumerate() {
         let components = message
             .pointer("/updateComponents/components")
             .and_then(Value::as_array);
         for (j, component) in components.into_iter().flatten().enumerate() {
-            if component.get("component").and_then(Value::as_str) == Some("HtmlPage")
-                && component.get("html").is_some_and(Value::is_string)
-            {
-                pointers.push(format!("/{i}/updateComponents/components/{j}/html"));
+            if component.get("component").and_then(Value::as_str) != Some("HtmlPage") {
+                continue;
+            }
+            if let Some(html) = component.get("html").and_then(Value::as_str) {
+                pages.push((format!("/{i}/updateComponents/components/{j}/html"), html));
             }
         }
     }
-    let html_at = |merged: &Value, pointer: &str| {
-        merged
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
+    let total =
+        |indexes: &[IdIndex], id: &str| indexes.iter().map(|ix| ix.count(id)).sum::<usize>();
+    let indexes: Vec<IdIndex> = pages.iter().map(|(_, html)| IdIndex::of(html)).collect();
     let mut problems = Vec::new();
+    let mut edits: Vec<Vec<((usize, usize), &crate::fleet_page_html::Section)>> =
+        pages.iter().map(|_| Vec::new()).collect();
     for section in sections {
         let id = &section.id;
-        let hits: Vec<(&String, usize)> = pointers
-            .iter()
-            .map(|p| (p, id_count(&html_at(&merged, p), id)))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-        let total: usize = hits.iter().map(|(_, n)| n).sum();
-        if total == 0 {
-            problems.push(format!(
-                "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
-            ));
-            continue;
-        }
-        if total > 1 {
-            problems.push(format!(
-                "section `{id}` names {total} elements of the page; an id names one element"
-            ));
-            continue;
-        }
-        let pointer = hits[0].0;
-        match splice(&html_at(&merged, pointer), section) {
-            Ok(html) => {
-                if let Some(slot) = merged.pointer_mut(pointer) {
-                    *slot = Value::String(html);
-                }
+        match total(&indexes, id) {
+            0 => {
+                problems.push(format!(
+                    "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
+                ));
+                continue;
             }
+            1 => {}
+            more => {
+                problems.push(format!(
+                    "section `{id}` names {more} elements of the page; an id names one element"
+                ));
+                continue;
+            }
+        }
+        let Some(page) = indexes.iter().position(|ix| ix.count(id) > 0) else {
+            continue;
+        };
+        match indexes[page].span(id) {
+            Ok(span) => edits[page].push((span, section)),
             Err(SpliceRefusal::Unclosed) => problems.push(format!(
                 "the page's element `{id}` has no end tag, so it cannot be replaced: send the whole view with `fleet send --file`"
             )),
             Err(SpliceRefusal::Missing | SpliceRefusal::Ambiguous(_)) => problems.push(format!(
                 "section `{id}` could not be found once in the page"
             )),
+        }
+    }
+    for page_edits in &mut edits {
+        page_edits.sort_by_key(|((start, _), _)| *start);
+        for pair in page_edits.windows(2) {
+            let (((_, outer_end), outer), ((inner_start, _), inner)) = (&pair[0], &pair[1]);
+            if inner_start < outer_end {
+                problems.push(format!(
+                    "section `{}` is inside section `{}`; send `{}` alone, with `{}` in it",
+                    inner.id, outer.id, outer.id, inner.id
+                ));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let mut merged = messages.clone();
+    let mut after: Vec<IdIndex> = Vec::with_capacity(pages.len());
+    for (((pointer, html), index), page_edits) in pages.iter().zip(indexes).zip(&edits) {
+        if page_edits.is_empty() {
+            after.push(index);
+            continue;
+        }
+        let html = splice_all(
+            html,
+            page_edits
+                .iter()
+                .map(|(span, section)| (*span, section.html.as_str()))
+                .collect(),
+        );
+        after.push(IdIndex::of(&html));
+        if let Some(slot) = merged.pointer_mut(pointer) {
+            *slot = Value::String(html);
+        }
+    }
+    let mut checked: Vec<String> = Vec::new();
+    for section in sections {
+        let inside = IdIndex::of(&section.html);
+        for id in std::iter::once(&section.id).chain(inside.ids()) {
+            if checked.contains(id) {
+                continue;
+            }
+            checked.push(id.clone());
+            let count = total(&after, id);
+            if count != 1 {
+                problems.push(format!(
+                    "after this update the id `{id}` would name {count} elements of the page; an id names one element, so give it another id or replace the element that has it"
+                ));
+            }
         }
     }
     if problems.is_empty() {
@@ -2333,6 +2381,10 @@ fn merge_sections(
     }
 }
 
+/// How often a section update is merged again because the page it was
+/// merged against changed before it could be kept.
+const SECTION_ATTEMPTS: usize = 3;
+
 /// PRD #2737: `fleet send --sections`: replace each section of `fragment`
 /// in the `HtmlPage` the deck holds for `agent_id` in `pane_id`, validate
 /// the merged view against the dispatcher's catalog version, and keep it as
@@ -2340,6 +2392,12 @@ fn merge_sections(
 /// nothing changed, when the deck holds no page for it, when an id is not
 /// in the page (the reason names it), or when the merged view fails the
 /// validator.
+///
+/// The merge and the validation run outside the store's lock, against the
+/// view read before the turn, as [`store`] validates outside it (audit
+/// finding 1); inside the turn the update is kept only when that view is
+/// still the one held, at the same catalog version, and is merged again
+/// otherwise, at most [`SECTION_ATTEMPTS`] times.
 pub async fn store_sections(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -2369,67 +2427,102 @@ pub async fn store_sections(
             );
         }
     };
-    let store = registry.fleet_views();
-    let outcome = store
-        .turn(
-            gather_with_deliveries(registry, state),
-            |(deck, states), inner| {
-                if !deck.is_live_dispatcher(pane_id, agent_id) {
-                    return Err(not_dispatcher_reply());
-                }
-                let slot = inner
-                    .slots
-                    .get(pane_id)
-                    .filter(|s| s.agent_id == agent_id);
-                let held = slot
-                    .and_then(|s| s.view.as_ref())
-                    .filter(|v| !v.view.html_pages.is_empty());
-                let Some(held) = held else {
-                    return Err(FleetViewSendReply::refused(
-                        CODE_NO_VIEW,
-                        "the deck holds no page for this dispatcher to update; send the whole view with `fleet send --file` first",
-                        Vec::new(),
-                    ));
-                };
-                let version = slot.map_or(crate::fleet_view::CATALOG_VERSION_FIRST, |s| {
-                    s.catalog_version
-                });
-                let merged = merge_sections(&held.view.messages, &sections).map_err(|reasons| {
-                    FleetViewSendReply::refused(
-                        CODE_SECTIONS_INVALID,
-                        "the section update was not accepted; nothing was changed",
-                        reasons,
-                    )
-                })?;
-                let text = serde_json::to_string(&merged).unwrap_or_default();
-                let validated = crate::fleet_view::validate_view_at(text.as_bytes(), version)
-                    .map_err(|refusals| {
-                        FleetViewSendReply::refused(
-                            CODE_VIEW_INVALID,
-                            "the page with these sections was not accepted; nothing was changed",
-                            refusals.iter().map(ToString::to_string).collect(),
-                        )
-                    })?;
-                let revision = inner
-                    .publish(&deck, pane_id, agent_id, validated)
-                    .ok_or_else(not_dispatcher_reply)?;
-                compute(registry, &deck, inner, &states);
-                Ok(revision)
-            },
-        )
-        .await
-        .unwrap_or_else(|stalled| Err(busy_reply(stalled)));
-    match outcome {
-        Ok(revision) => {
-            ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
-            FleetViewSendReply {
-                accepted: true,
-                revision: Some(revision),
-                ..Default::default()
-            }
-        }
-        Err(reply) => reply,
+    enum Kept {
+        Revision(u64),
+        Refused(FleetViewSendReply),
+        Moved,
     }
+    // The page this dispatcher's update is merged against: its revision,
+    // its catalog version and the view, when the deck holds a page for it.
+    let held_page = |inner: &Inner| {
+        let slot = inner
+            .slots
+            .get(pane_id)
+            .filter(|s| s.agent_id == agent_id)?;
+        let stored = slot
+            .view
+            .as_ref()
+            .filter(|v| !v.view.html_pages.is_empty())?;
+        Some((
+            stored.revision,
+            slot.catalog_version,
+            Arc::clone(&stored.view),
+        ))
+    };
+    let store = registry.fleet_views();
+    for _ in 0..SECTION_ATTEMPTS {
+        let held = held_page(&store.lock());
+        let based_on = held
+            .as_ref()
+            .map(|(revision, version, _)| (*revision, *version));
+        let prepared = held.map(|(_, version, view)| {
+            let merged = merge_sections(&view.messages, &sections).map_err(|reasons| {
+                FleetViewSendReply::refused(
+                    CODE_SECTIONS_INVALID,
+                    "the section update was not accepted; nothing was changed",
+                    reasons,
+                )
+            })?;
+            let text = serde_json::to_string(&merged).unwrap_or_default();
+            crate::fleet_view::validate_view_at(text.as_bytes(), version).map_err(|refusals| {
+                FleetViewSendReply::refused(
+                    CODE_VIEW_INVALID,
+                    "the page with these sections was not accepted; nothing was changed",
+                    refusals.iter().map(ToString::to_string).collect(),
+                )
+            })
+        });
+        let kept = store
+            .turn(
+                gather_with_deliveries(registry, state),
+                |(deck, states), inner| {
+                    if !deck.is_live_dispatcher(pane_id, agent_id) {
+                        return Kept::Refused(not_dispatcher_reply());
+                    }
+                    let now = held_page(inner).map(|(revision, version, _)| (revision, version));
+                    if now != based_on {
+                        return Kept::Moved;
+                    }
+                    let validated = match prepared {
+                        None => {
+                            return Kept::Refused(FleetViewSendReply::refused(
+                                CODE_NO_VIEW,
+                                "the deck holds no page for this dispatcher to update; send the whole view with `fleet send --file` first",
+                                Vec::new(),
+                            ));
+                        }
+                        Some(Err(reply)) => return Kept::Refused(reply),
+                        Some(Ok(validated)) => validated,
+                    };
+                    match inner.publish(&deck, pane_id, agent_id, validated) {
+                        Some(revision) => {
+                            compute(registry, &deck, inner, &states);
+                            Kept::Revision(revision)
+                        }
+                        None => Kept::Refused(not_dispatcher_reply()),
+                    }
+                },
+            )
+            .await
+            .unwrap_or_else(|stalled| Kept::Refused(busy_reply(stalled)));
+        match kept {
+            Kept::Revision(revision) => {
+                ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
+                return FleetViewSendReply {
+                    accepted: true,
+                    revision: Some(revision),
+                    ..Default::default()
+                };
+            }
+            Kept::Refused(reply) => return reply,
+            Kept::Moved => {}
+        }
+    }
+    FleetViewSendReply::refused(
+        CODE_DECK_BUSY,
+        "the page changed while these sections were applied; read it again with `fleet get` and send the sections again",
+        Vec::new(),
+    )
 }
 
 /// PRD #2737: `fleet send --reply`: keep `text` as the newest of the
@@ -3611,6 +3704,54 @@ mod tests {
             let reasons = merge_sections(&messages, &update).unwrap_err();
             assert!(reasons.iter().any(|r| r.contains(named)), "{reasons:?}");
         }
+    }
+
+    /// Audit finding 1 and review finding 7: every id is checked before
+    /// anything is spliced, two sections one inside the other are refused,
+    /// and an update that would leave an id naming two elements (its own,
+    /// or one inside it) is refused naming the id; a refusal changes nothing.
+    #[test]
+    fn a_section_update_is_checked_whole_before_and_after_the_splice() {
+        let messages = serde_json::json!([
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "page", "component": "HtmlPage", "html": "<section id=\"a\"><p id=\"a1\">1</p></section><section id=\"b\">B</section><i id=\"c\"></i>"}
+            ]}}
+        ]);
+        let refused = |fragment: &str| {
+            let update = crate::fleet_page_html::sections(fragment).unwrap();
+            merge_sections(&messages, &update).unwrap_err()
+        };
+        let reasons = refused("<section id=\"b\">new B</section><p id=\"zz\">x</p>");
+        assert!(reasons.iter().any(|r| r.contains("`zz`")), "{reasons:?}");
+        let reasons = refused("<section id=\"a\">A</section><p id=\"a1\">2</p>");
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("`a1` is inside section `a`")),
+            "{reasons:?}"
+        );
+        let reasons = refused("<section id=\"b\"><i id=\"c\"></i></section>");
+        assert!(
+            reasons.iter().any(|r| r.contains("`c` would name 2")),
+            "{reasons:?}"
+        );
+        let reasons = refused("<section id=\"b\"><i id=\"n\"></i><i id=\"n\"></i></section>");
+        assert!(
+            reasons.iter().any(|r| r.contains("`n` would name 2")),
+            "{reasons:?}"
+        );
+        // Several sections of one page, applied together.
+        let update = crate::fleet_page_html::sections(
+            "<i id=\"c\">C</i><section id=\"a\"><p id=\"a1\">one</p></section>",
+        )
+        .unwrap();
+        let merged = merge_sections(&messages, &update).unwrap();
+        assert_eq!(
+            page_htmls(&merged),
+            [
+                "<section id=\"a\"><p id=\"a1\">one</p></section><section id=\"b\">B</section><i id=\"c\">C</i>"
+            ]
+        );
     }
 
     /// PRD #2737: the targets of every page of a view, each once, are what a

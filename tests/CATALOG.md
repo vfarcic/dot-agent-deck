@@ -20263,6 +20263,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the answers field, desktop drawing, or replies captured without the CLI (none are).
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/send/010 — A section update is checked whole, and 64 sections of a large page apply at once.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_010_a_section_update_is_checked_whole_and_scales`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** on a page of 64 sections full of `<title></title>` raw text, an update pairing a held section with an unknown id, or planting an id the page already has, is refused naming that id with the held view unchanged; one update of all 64 sections is accepted as revision 2 with every section replaced and no old one left.
+- **Does not assert:** a time bound (the merge's cost is pinned by the single-scan unit tests in `src/fleet_page_html.rs`), a page changing between the merge and the turn, or desktop drawing.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/refs
 
 ##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
@@ -20273,7 +20280,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/refs/002 — A page's deck targets are checked like DeckRef and AgentRef components.
-- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_refs_002_page_targets_are_checked_like_deck_and_agent_refs`).
 - **Agent:** recording stand-in dispatcher and worker; stand-in gh answers one PR and one issue lookup without credentials.
 - **Asserts:** a catalog-three page's `data-fleet-ref` and `data-fleet-open` deck targets (`pr:41`, `issue:7`, `agent:<agent id>`, an absent agent) each get exactly one checked fact keyed by the target string, resolved against the dispatcher folder's origin (PR and issue state, review, the worker's pane, agent id and status, `not_found`); a web address and an unparseable target get none; the stored page is unchanged.
 - **Does not assert:** the per-page target cap (unit test in `src/fleet_page_html.rs`), refresh or retirement of page targets (shared with fleet-view/refs/001's DeckRef path), or desktop rendering.

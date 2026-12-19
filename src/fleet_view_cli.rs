@@ -178,6 +178,17 @@ pub fn send_output(sent: crate::hook::Gated) -> CliOutput {
 }
 
 /// [`send_output`] for a send of `kind`; `json` prints a read view as JSON.
+/// What a `fleet_view_send` of `kind` sent, as its messages name it.
+fn sent_what(kind: crate::event::FleetViewSendKind) -> &'static str {
+    use crate::event::FleetViewSendKind;
+    match kind {
+        FleetViewSendKind::View => "this fleet view",
+        FleetViewSendKind::Sections => "this section update",
+        FleetViewSendKind::Reply => "this reply",
+        FleetViewSendKind::Get => "`fleet get`",
+    }
+}
+
 pub fn send_output_for(
     kind: crate::event::FleetViewSendKind,
     json: bool,
@@ -191,7 +202,7 @@ pub fn send_output_for(
             ..
         } => {
             return error(
-                format!("the daemon did not accept this fleet view: {message}"),
+                format!("the daemon did not accept {}: {message}", sent_what(kind)),
                 &code,
                 EXIT_REFUSED,
             );
@@ -218,8 +229,15 @@ pub fn send_output_for(
             );
         }
         Gated::Unconfirmed(why) => {
+            let what = match kind {
+                FleetViewSendKind::View | FleetViewSendKind::Sections => {
+                    format!("did not confirm {} was accepted", sent_what(kind))
+                }
+                FleetViewSendKind::Reply => "did not confirm this reply was posted".to_string(),
+                FleetViewSendKind::Get => "did not answer `fleet get`".to_string(),
+            };
             return error(
-                format!("the deck daemon did not confirm this fleet view was accepted ({why})"),
+                format!("the deck daemon {what} ({why})"),
                 CODE_UNCONFIRMED,
                 EXIT_REFUSED,
             );
@@ -327,10 +345,19 @@ pub fn run_send_sections(file: &str, stdin: impl Read) -> CliOutput {
 }
 
 fn run_send_kind(kind: crate::event::FleetViewSendKind, file: &str, stdin: impl Read) -> CliOutput {
-    let (what, max) = if kind.is_view() {
-        ("the view is", crate::fleet_view::MAX_VIEW_BYTES)
+    // The daemon's own code for the same refusal.
+    let (what, max, code) = if kind.is_view() {
+        (
+            "the view is",
+            crate::fleet_view::MAX_VIEW_BYTES,
+            crate::fleet_view_store::CODE_VIEW_INVALID,
+        )
     } else {
-        ("the sections are", crate::fleet_view::MAX_HTML_BYTES)
+        (
+            "the sections are",
+            crate::fleet_view::MAX_HTML_BYTES,
+            crate::fleet_view_store::CODE_SECTIONS_INVALID,
+        )
     };
     let content = match crate::bounded_read::read_task_input(file, stdin) {
         Ok(content) => content,
@@ -343,7 +370,7 @@ fn run_send_kind(kind: crate::event::FleetViewSendKind, file: &str, stdin: impl 
                 content.len().div_ceil(1024),
                 max / 1024
             ),
-            crate::fleet_view_store::CODE_VIEW_INVALID,
+            code,
             EXIT_REFUSED,
         );
     }
@@ -570,5 +597,28 @@ mod tests {
         assert_eq!(lost.code, EXIT_REFUSED);
         let garbled = send_output(Gated::Reply("not json".into()));
         assert_eq!(garbled.code, EXIT_REFUSED);
+    }
+
+    /// Review finding 10: an unconfirmed send names what was sent, and an
+    /// oversized section update is refused with the daemon's own code.
+    #[test]
+    fn each_kind_is_named_and_refused_with_the_daemons_code() {
+        use crate::event::FleetViewSendKind;
+        for (kind, words) in [
+            (FleetViewSendKind::View, "this fleet view was accepted"),
+            (
+                FleetViewSendKind::Sections,
+                "this section update was accepted",
+            ),
+            (FleetViewSendKind::Reply, "this reply was posted"),
+            (FleetViewSendKind::Get, "did not answer `fleet get`"),
+        ] {
+            let lost = send_output_for(kind, false, Gated::Unconfirmed("no answer"));
+            assert!(lost.stderr.contains(words), "{kind:?}: {}", lost.stderr);
+        }
+        let big = vec![b'a'; crate::fleet_view::MAX_HTML_BYTES + 1];
+        let out = run_send_kind(FleetViewSendKind::Sections, "-", std::io::Cursor::new(big));
+        assert_eq!(out.code, EXIT_REFUSED);
+        assert!(out.stderr.contains("[sections_invalid]"), "{}", out.stderr);
     }
 }

@@ -3,12 +3,18 @@
 //! the page's `data-fleet-open` and `data-fleet-ref` attributes name.
 //!
 //! This is a tag scanner, not an HTML parser: it finds start tags, end tags,
-//! comments and the raw text of `script`, `style`, `textarea` and `title`,
-//! and reads attributes. An element ends at the end tag that balances its own
-//! name ([`element_end`]), so an element whose end tag the page leaves
-//! implicit (an unclosed `<p>`) cannot be a section; the refusal says so. A
-//! section update is a string splice: every byte outside the replaced
-//! element stays as the dispatcher sent it.
+//! comments and the raw text of the elements a scripted frame reads as raw
+//! text ([`RAW_TEXT`]), and reads attributes. `/>` closes a void element or
+//! one in SVG or MathML content, and is ignored elsewhere, as a browser
+//! ignores it. An element ends at the end tag that balances its own name
+//! ([`element_ends`]), so an element whose end tag the page leaves implicit
+//! (an unclosed `<p>`) cannot be a section; the refusal says so. A known
+//! limit: a `<p id="a">` that holds a `<div>` and then `</p>` is one element
+//! here, while a browser closes the `<p>` at the `<div>`. A section update is
+//! a string splice: every byte outside the replaced elements stays as the
+//! dispatcher sent it.
+
+use std::collections::HashMap;
 
 /// The most sections one update may carry.
 pub const MAX_SECTIONS_PER_UPDATE: usize = 64;
@@ -59,18 +65,30 @@ const VOID: &[&str] = &[
     "wbr",
 ];
 
-/// Elements whose content is raw text, up to their own end tag.
-const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title"];
+/// Elements whose content is raw text, up to their own end tag, in a frame
+/// that runs scripts (the Fleet page's does). Not in SVG or MathML content,
+/// where these names are ordinary elements.
+const RAW_TEXT: &[&str] = &[
+    "script", "style", "textarea", "title", "noscript", "xmp", "iframe", "noembed",
+];
+
+/// Elements that start SVG or MathML content, where `/>` closes any element.
+const FOREIGN: &[&str] = &["svg", "math"];
 
 fn is_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b':' | b'_' | b'.')
 }
 
 /// Every tag of `html`, in order, skipping comments, doctypes and raw text.
+/// One pass over `html`: each byte is read a bounded number of times.
 fn tags(html: &str) -> Vec<Tag> {
     let bytes = html.as_bytes();
+    // Lowercased once: an ASCII case change keeps every byte offset.
+    let lower = html.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut at = 0;
+    // How deep the scan is inside SVG or MathML content.
+    let mut foreign = 0usize;
     while let Some(offset) = html[at..].find('<') {
         let start = at + offset;
         let rest = &html[start..];
@@ -94,9 +112,12 @@ fn tags(html: &str) -> Vec<Tag> {
         while bytes.get(name_to).copied().is_some_and(is_name_byte) {
             name_to += 1;
         }
-        let name = html[name_from..name_to].to_ascii_lowercase();
-        let (attrs, self_closing, end) = attributes(html, name_to);
+        let name = lower[name_from..name_to].to_string();
+        let (attrs, slash, end) = attributes(html, name_to);
         if closing {
+            if foreign > 0 && FOREIGN.contains(&name.as_str()) {
+                foreign -= 1;
+            }
             out.push(Tag {
                 kind: TagKind::End { name },
                 start,
@@ -105,27 +126,50 @@ fn tags(html: &str) -> Vec<Tag> {
             at = end;
             continue;
         }
-        let raw = RAW_TEXT.contains(&name.as_str()) && !self_closing;
+        let opens_foreign = FOREIGN.contains(&name.as_str());
+        let self_closing = slash && (foreign > 0 || opens_foreign || VOID.contains(&name.as_str()));
+        let raw = foreign == 0 && !self_closing && RAW_TEXT.contains(&name.as_str());
+        if opens_foreign && !self_closing {
+            foreign += 1;
+        }
+        at = end;
+        if raw {
+            // Up to its own end tag, which is then read as a tag.
+            at = raw_text_end(&lower, at, &name);
+        }
         out.push(Tag {
             kind: TagKind::Start {
-                name: name.clone(),
+                name,
                 attrs,
                 self_closing,
             },
             start,
             end,
         });
-        at = end;
-        if raw {
-            // Up to its own end tag, which is then read as a tag.
-            let close = format!("</{name}");
-            at = html[at..]
-                .to_ascii_lowercase()
-                .find(&close)
-                .map_or(html.len(), |e| at + e);
-        }
     }
     out
+}
+
+/// Where the raw text of a `name` element that starts at `from` ends: the
+/// `<` of its end tag, matched in any case, or the end of `lower`, which is
+/// the page lowercased.
+fn raw_text_end(lower: &str, from: usize, name: &str) -> usize {
+    let mut at = from;
+    while let Some(offset) = lower[at..].find("</") {
+        let start = at + offset;
+        let after = start + 2 + name.len();
+        if lower[start + 2..].starts_with(name)
+            && !lower
+                .as_bytes()
+                .get(after)
+                .copied()
+                .is_some_and(is_name_byte)
+        {
+            return start;
+        }
+        at = start + 2;
+    }
+    lower.len()
 }
 
 /// The attributes of a tag whose name ends at `from`, whether it closes
@@ -199,37 +243,33 @@ fn attributes(html: &str, from: usize) -> (Vec<(String, String)>, bool, usize) {
     }
 }
 
-/// Where the element opened by `tags[index]` ends: just past the end tag
-/// that balances its name, or the start tag itself for a void or
-/// self-closing element. `None` when the page never closes it.
-fn element_end(tags: &[Tag], index: usize) -> Option<usize> {
-    let TagKind::Start {
-        name, self_closing, ..
-    } = &tags[index].kind
-    else {
-        return None;
-    };
-    if *self_closing || VOID.contains(&name.as_str()) {
-        return Some(tags[index].end);
-    }
-    let mut depth = 0usize;
-    for tag in &tags[index + 1..] {
+/// Where each element of `tags` ends, by the index of its start tag: just
+/// past the end tag that balances its name, or the start tag itself for a
+/// void or self-closing element; `None` for an end tag, and for an element
+/// the page never closes. One pass, pairing each end tag with the nearest
+/// open element of its name.
+fn element_ends(tags: &[Tag]) -> Vec<Option<usize>> {
+    let mut ends = vec![None; tags.len()];
+    let mut open: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, tag) in tags.iter().enumerate() {
         match &tag.kind {
             TagKind::Start {
-                name: other,
-                self_closing: false,
-                ..
-            } if other == name => depth += 1,
-            TagKind::End { name: other } if other == name => {
-                if depth == 0 {
-                    return Some(tag.end);
+                name, self_closing, ..
+            } => {
+                if *self_closing || VOID.contains(&name.as_str()) {
+                    ends[index] = Some(tag.end);
+                } else {
+                    open.entry(name.as_str()).or_default().push(index);
                 }
-                depth -= 1;
             }
-            _ => {}
+            TagKind::End { name } => {
+                if let Some(opened) = open.get_mut(name.as_str()).and_then(Vec::pop) {
+                    ends[opened] = Some(tag.end);
+                }
+            }
         }
     }
-    None
+    ends
 }
 
 /// One section of an update: its id and its whole element, as sent.
@@ -244,6 +284,7 @@ pub struct Section {
 /// reason it is not that, otherwise.
 pub fn sections(fragment: &str) -> Result<Vec<Section>, Vec<String>> {
     let tags = tags(fragment);
+    let ends = element_ends(&tags);
     let mut out: Vec<Section> = Vec::new();
     let mut problems = Vec::new();
     let mut at = 0;
@@ -270,7 +311,7 @@ pub fn sections(fragment: &str) -> Result<Vec<Section>, Vec<String>> {
             index += 1;
             continue;
         };
-        let Some(end) = element_end(&tags, index) else {
+        let Some(end) = ends[index] else {
             problems.push(format!(
                 "a `<{name}>` that is never closed; close every section with its end tag"
             ));
@@ -329,9 +370,59 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
+/// Where each `id` names an element of one page, read in one scan.
+#[derive(Debug, Default)]
+pub struct IdIndex {
+    /// Each id's elements, in page order: `(start, end)`, or `None` for one
+    /// the page never closes.
+    spans: HashMap<String, Vec<Option<(usize, usize)>>>,
+    /// The ids, in the order they first appear.
+    order: Vec<String>,
+}
+
+impl IdIndex {
+    /// The index of `html`.
+    pub fn of(html: &str) -> Self {
+        let tags = tags(html);
+        let ends = element_ends(&tags);
+        let mut index = IdIndex::default();
+        for (at, tag) in tags.iter().enumerate() {
+            let Some(id) = tag.id() else { continue };
+            let span = ends[at].map(|end| (tag.start, end));
+            match index.spans.get_mut(id) {
+                Some(spans) => spans.push(span),
+                None => {
+                    index.spans.insert(id.to_string(), vec![span]);
+                    index.order.push(id.to_string());
+                }
+            }
+        }
+        index
+    }
+
+    /// How many elements `id` names.
+    pub fn count(&self, id: &str) -> usize {
+        self.spans.get(id).map_or(0, Vec::len)
+    }
+
+    /// The ids, in the order they first appear.
+    pub fn ids(&self) -> &[String] {
+        &self.order
+    }
+
+    /// The bytes of the one element `id` names.
+    pub fn span(&self, id: &str) -> Result<(usize, usize), SpliceRefusal> {
+        match self.spans.get(id).map(Vec::as_slice) {
+            None | Some([]) => Err(SpliceRefusal::Missing),
+            Some([one]) => one.ok_or(SpliceRefusal::Unclosed),
+            Some(more) => Err(SpliceRefusal::Ambiguous(more.len())),
+        }
+    }
+}
+
 /// How often `id` names an element of `html`.
 pub fn id_count(html: &str, id: &str) -> usize {
-    tags(html).iter().filter(|t| t.id() == Some(id)).count()
+    IdIndex::of(html).count(id)
 }
 
 /// Why `section` cannot replace its element in `page`.
@@ -345,28 +436,29 @@ pub enum SpliceRefusal {
     Unclosed,
 }
 
+/// `page` with the bytes of each `(span, html)` replaced by `html`, and
+/// every other byte unchanged. The spans come from one [`IdIndex`] of
+/// `page` and do not overlap; the result is built in one pass, in offset
+/// order, so no splice moves another's offsets.
+pub fn splice_all(page: &str, mut edits: Vec<((usize, usize), &str)>) -> String {
+    edits.sort_by_key(|((start, _), _)| *start);
+    let added: usize = edits.iter().map(|(_, html)| html.len()).sum();
+    let mut out = String::with_capacity(page.len() + added);
+    let mut at = 0;
+    for ((start, end), html) in edits {
+        out.push_str(&page[at..start]);
+        out.push_str(html);
+        at = end;
+    }
+    out.push_str(&page[at..]);
+    out
+}
+
 /// `page` with the element whose `id` is `section.id` replaced by
 /// `section.html`, byte for byte; everything else unchanged.
 pub fn splice(page: &str, section: &Section) -> Result<String, SpliceRefusal> {
-    let tags = tags(page);
-    let found: Vec<usize> = tags
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.id() == Some(section.id.as_str()))
-        .map(|(i, _)| i)
-        .collect();
-    let index = match found.as_slice() {
-        [] => return Err(SpliceRefusal::Missing),
-        [one] => *one,
-        more => return Err(SpliceRefusal::Ambiguous(more.len())),
-    };
-    let end = element_end(&tags, index).ok_or(SpliceRefusal::Unclosed)?;
-    let start = tags[index].start;
-    let mut out = String::with_capacity(page.len() - (end - start) + section.html.len());
-    out.push_str(&page[..start]);
-    out.push_str(&section.html);
-    out.push_str(&page[end..]);
-    Ok(out)
+    let span = IdIndex::of(page).span(&section.id)?;
+    Ok(splice_all(page, vec![(span, section.html.as_str())]))
 }
 
 /// A deck target a page names in `data-fleet-open` or `data-fleet-ref`.
@@ -562,5 +654,83 @@ mod tests {
             let _ = page_targets(html);
             let _ = sections(html);
         }
+    }
+
+    /// Audit finding 2: a page full of raw-text elements is scanned in one
+    /// pass, and an end tag closes raw text in any case but only as a whole
+    /// name.
+    #[test]
+    fn raw_text_ends_at_its_own_end_tag_in_one_pass() {
+        let count = crate::fleet_view::MAX_HTML_BYTES / "<title></title>".len();
+        let page = "<title></title>".repeat(count);
+        assert_eq!(tags(&page).len(), 2 * count);
+        let html = "<TITLE><p id=\"in\"></titlex></TiTlE><p id=\"out\"></p>";
+        assert_eq!(id_count(html, "in"), 0);
+        assert_eq!(id_count(html, "out"), 1);
+    }
+
+    /// Review finding 8: `noscript`, `xmp`, `iframe` and `noembed` hold raw
+    /// text, as a frame that runs scripts reads them; inside SVG, `title`
+    /// and `style` are ordinary elements.
+    #[test]
+    fn the_raw_text_elements_are_the_scripted_frames() {
+        for name in [
+            "noscript", "xmp", "iframe", "noembed", "script", "style", "textarea", "title",
+        ] {
+            let html = format!("<{name}><p id=\"hidden\"></p></{name}><p id=\"seen\"></p>");
+            assert_eq!(id_count(&html, "hidden"), 0, "{name}");
+            assert_eq!(id_count(&html, "seen"), 1, "{name}");
+        }
+        let svg = "<svg><title><g id=\"g\"></g></title></svg>";
+        assert_eq!(id_count(svg, "g"), 1);
+    }
+
+    /// Review finding 8: `/>` closes a void element or one in SVG or MathML
+    /// content, and is ignored on any other element, as a browser does.
+    #[test]
+    fn a_slash_closes_only_void_and_foreign_elements() {
+        let page = "<div id=\"x\"/><p>kept inside</p></div><i>after</i>";
+        let index = IdIndex::of(page);
+        let (start, end) = index.span("x").unwrap();
+        assert_eq!(&page[start..end], "<div id=\"x\"/><p>kept inside</p></div>");
+        let svg = "<svg id=\"s\"><path id=\"p\"/><circle id=\"c\"/></svg>";
+        let index = IdIndex::of(svg);
+        let (start, end) = index.span("p").unwrap();
+        assert_eq!(&svg[start..end], "<path id=\"p\"/>");
+        let (start, end) = index.span("s").unwrap();
+        assert_eq!(&svg[start..end], svg);
+        let closed = "<svg id=\"s\"/><b id=\"b\"></b>";
+        assert_eq!(IdIndex::of(closed).span("s").unwrap(), (0, 13));
+        // Past the SVG content, `/>` is ignored again.
+        let after = "<svg></svg><div id=\"d\"/></div>";
+        let (start, end) = IdIndex::of(after).span("d").unwrap();
+        assert_eq!(&after[start..end], "<div id=\"d\"/></div>");
+    }
+
+    /// Audit finding 1: one scan of a page finds every id's element, counts
+    /// an id that names several, and marks an unclosed one; the splices of
+    /// one update are applied together, every other byte unchanged.
+    #[test]
+    fn one_scan_indexes_every_id_and_the_splices_apply_together() {
+        let page = "<a id=\"one\">1</a><b id=\"two\">2</b><i id=\"dup\"></i><i id=\"dup\"></i><p id=\"open\">";
+        let index = IdIndex::of(page);
+        assert_eq!(index.ids(), ["one", "two", "dup", "open"]);
+        assert_eq!(index.count("dup"), 2);
+        assert_eq!(index.span("dup"), Err(SpliceRefusal::Ambiguous(2)));
+        assert_eq!(index.span("open"), Err(SpliceRefusal::Unclosed));
+        assert_eq!(index.span("none"), Err(SpliceRefusal::Missing));
+        let one = index.span("one").unwrap();
+        let two = index.span("two").unwrap();
+        let merged = splice_all(
+            page,
+            vec![
+                (two, "<b id=\"two\">TWO</b>"),
+                (one, "<a id=\"one\">ONE</a>"),
+            ],
+        );
+        assert_eq!(
+            merged,
+            "<a id=\"one\">ONE</a><b id=\"two\">TWO</b><i id=\"dup\"></i><i id=\"dup\"></i><p id=\"open\">"
+        );
     }
 }

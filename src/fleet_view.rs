@@ -1972,6 +1972,20 @@ fn check_messages(
                 );
                 continue;
             }
+            // PRD #2737 (audit finding 6): a page's `data-fleet-open` and
+            // `data-fleet-ref` name deck targets in this form, and the deck
+            // lists their facts under the target in the same map as the
+            // components' (`checked_refs`), so no component id may read as one.
+            Some(Value::String(id))
+                if version >= CATALOG_VERSION_HTML
+                    && crate::fleet_page_html::parse_target(id).is_some() =>
+            {
+                problems.component(
+                    id,
+                    "this id reads as a deck target (`pr:<number>`, `issue:<number>` or `agent:<id>`), the form a page's buttons and badges use; choose another, such as `pr-41`",
+                );
+                continue;
+            }
             Some(Value::String(id)) if valid_id(id) => id.as_str(),
             Some(Value::String(id)) => {
                 problems.component(
@@ -3675,6 +3689,42 @@ mod tests {
                {{"id": "{MESSAGE_SOURCE_ID}", "component": "PromptButton", "agent": "dispatcher", "text": "Merge"}}"#
         ));
         assert_refused_naming(&json, MESSAGE_SOURCE_ID, "keeps the id");
+    }
+
+    /// PRD #2737 (audit finding 6): from catalog version 3, a component id
+    /// that reads as a deck target is refused, so no component's fact can
+    /// answer for a page's target; earlier versions, which have no page,
+    /// keep accepting it.
+    #[test]
+    fn a_component_id_that_reads_as_a_deck_target_is_refused_from_version_3() {
+        for id in ["agent:x", "pr:41", "ISSUE:7"] {
+            let json = view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["{id}"]}},
+                   {{"id": "{id}", "component": "Text", "text": "x"}}"#
+            ));
+            let refused = validate_view_at(json.as_bytes(), CATALOG_VERSION_HTML).unwrap_err();
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.component_id.as_deref() == Some(id)
+                        && r.reason.contains("deck target")),
+                "{id}: {refused:?}"
+            );
+            assert!(
+                validate_view_at(json.as_bytes(), CATALOG_VERSION_HTML - 1).is_ok(),
+                "{id}"
+            );
+        }
+        for id in ["pr-41", "pr:abc", "agent:"] {
+            let json = view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["{id}"]}},
+                   {{"id": "{id}", "component": "Text", "text": "x"}}"#
+            ));
+            assert!(
+                validate_view_at(json.as_bytes(), CATALOG_VERSION_HTML).is_ok(),
+                "{id}"
+            );
+        }
     }
 
     /// The blocker of the 2026-11-28 review: twelve adjacent placeholders and

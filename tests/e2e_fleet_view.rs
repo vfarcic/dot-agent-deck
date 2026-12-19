@@ -793,6 +793,71 @@ fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
     );
 }
 
+/// Scenario: A dispatcher sends a large page of 64 sections, each full of raw-text elements, then updates all 64 sections at once, which the deck accepts as one new revision with every section replaced. An update that pairs a section of the page with an id the page lacks, or that would plant an id the page already has, is refused naming that id, and leaves the held page and revision unchanged.
+#[test]
+#[spec("fleet-view/send/010")]
+fn fleet_view_send_010_a_section_update_is_checked_whole_and_scales() {
+    const SECTIONS: usize = 64;
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-sections-large");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    let filler = "<title></title>".repeat(100);
+    let body: String = (0..SECTIONS)
+        .map(|i| format!("<section id=\"s{i}\">{filler}<p>old-2737-{i}</p></section>"))
+        .collect();
+    let page = format!("<!doctype html><html><body>{body}</body></html>");
+    accepted(&test, &dispatcher, &html_view(&page), 1);
+
+    let held = entry(&test, &dispatcher)["view"].clone();
+    for (fragment, named) in [
+        (
+            "<section id=\"s0\"><p>new</p></section><section id=\"zz-missing-2737\"></section>",
+            "zz-missing-2737",
+        ),
+        ("<section id=\"s1\"><i id=\"s2\"></i></section>", "s2"),
+    ] {
+        let refused = send_sections(&test, &dispatcher, fragment);
+        assert!(
+            !refused.status.success(),
+            "the update is refused whole: {}",
+            describe(&refused)
+        );
+        assert!(
+            describe(&refused).contains(named),
+            "the refusal names `{named}`: {}",
+            describe(&refused)
+        );
+        assert_eq!(
+            entry(&test, &dispatcher)["view"],
+            held,
+            "a refused update leaves the held page and revision unchanged"
+        );
+    }
+
+    let update: String = (0..SECTIONS)
+        .map(|i| format!("<section id=\"s{i}\"><p>new-2737-{i}</p></section>"))
+        .collect();
+    let updated = send_sections(&test, &dispatcher, &update);
+    assert_eq!(
+        updated.status.code(),
+        Some(0),
+        "a {SECTIONS}-section update: {}",
+        describe(&updated)
+    );
+    assert_eq!(entry(&test, &dispatcher)["view"]["revision"], 2);
+    let merged = stored_page_html(&test, &dispatcher);
+    for i in 0..SECTIONS {
+        assert!(
+            merged.contains(&format!("<p>new-2737-{i}</p>")),
+            "section s{i} is replaced"
+        );
+    }
+    assert!(!merged.contains("old-2737-"), "no old section is left");
+}
+
 /// Scenario: A dispatcher that has sent a view posts a reply through fleet send --reply, then forty more. The dispatcher's row in the fleet listing carries the replies newest last, each with its exact text and a timestamp, and keeps only a short bounded list, dropping the oldest.
 #[test]
 #[spec("fleet-view/send/009")]
