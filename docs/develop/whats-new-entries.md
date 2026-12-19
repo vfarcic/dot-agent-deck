@@ -70,11 +70,12 @@ The entries must be in the tree the release builds, and only a commit made befor
 
 ### The shared record
 
-One record per machine, `whats-new-state.json` in the config directory (`~/.config/dot-agent-deck/` on Unix, `%APPDATA%\dot-agent-deck\` on Windows), shared by the TUI and the desktop app like the star reminder's state. It holds three versions:
+One record per machine, `whats-new-state.json` in the config directory (`~/.config/dot-agent-deck/` on Unix, `%APPDATA%\dot-agent-deck\` on Windows), shared by the TUI and the desktop app like the star reminder's state. It holds up to four versions:
 
 - `last_run`: the newest version a client has run.
 - `previous`: the version run before `last_run`.
 - `seen_through`: the version through which the list was dismissed.
+- `unseen_from`: written only by an upgrade with no record (below): the running version, whose list is outstanding while nothing at or after it was dismissed. It is left out of the file when empty, and a build from before the field ignores it.
 
 ### The rules
 
@@ -84,8 +85,8 @@ One record per machine, `whats-new-state.json` in the config directory (`~/.conf
   - it is newer than `seen_through`;
   - at least one entry falls in the range.
 
-  The range starts after `seen_through`, or after `previous` when nothing was ever dismissed. So a list that was never dismissed carries into the next upgrade, and releases the user skipped come together, newest first.
-- **Closing any list dismisses it**, in either client, however it was opened: the startup dialog or hint, the TUI's `W`, the desktop's Settings → Show what's new, and the TUI's `a`, which closes its list. Dismissing sets `seen_through` to the higher of itself and the running version, which hides the list in both clients until the next upgrade. It never moves back. Reading the notes records nothing; only closing does.
+  The range starts after `seen_through`, or after `previous` when nothing was ever dismissed. So a list that was never dismissed carries into the next upgrade, and releases the user skipped come together, newest first. While `unseen_from` is outstanding, the range starts at it instead (`WhatsNewState::due_since`): the running version only when that is `unseen_from`, otherwise after the newest release in the entries file older than `unseen_from`, or every release when there is none. `previous` cannot carry that list, because the next upgrade moves it onto the version whose entries were never dismissed.
+- **Closing any list dismisses it**, in either client, however it was opened: the startup dialog or hint, the TUI's `W`, the desktop's Settings → Show what's new, and the TUI's `a`, which closes its list. Dismissing sets `seen_through` to the higher of itself and the running version, which hides the list in both clients until the next upgrade, and clears `unseen_from` once `seen_through` reaches it. It never moves back. Reading the notes records nothing; only closing does.
 - **A client older than the record** shows nothing and changes nothing. A CLI from Homebrew and a desktop app can be at different versions on one machine.
 - **A build that does not know its own version** (`version::own_version_known()` is false, the `+unknown` placeholder build) neither shows nor records anything.
 - **A corrupt or partial state file** reads as no record. The next save replaces it, atomically and under the lock the star reminder uses.
@@ -98,7 +99,7 @@ A record is missing on a first install, and also after an upgrade from a version
 - the desktop app's `desktop.toml`;
 - the TUI's `session.toml`.
 
-With a sign, it treats the launch as an upgrade and shows the running version's own entries. With none, it treats it as a first install: it records the version as seen and shows nothing.
+With a sign, it treats the launch as an upgrade and shows the running version's own entries, recording the running version as `unseen_from` so that a list not dismissed there still shows those entries after the next upgrade. With none, it treats it as a first install: it records the version as seen and shows nothing.
 
 TUI and desktop launches count star-reminder launches. So a client must call `launch()` before it counts its launch for the star reminder, or a first install would read as an upgrade.
 

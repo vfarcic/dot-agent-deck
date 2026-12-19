@@ -262,6 +262,14 @@ pub struct WhatsNewState {
     previous: Option<String>,
     /// The version through which the list has been dismissed.
     seen_through: Option<String>,
+    /// The first version whose list is still outstanding when no earlier
+    /// version is known: the running version of an upgrade from a version
+    /// before What's new. Its entries stay due, with every later release's,
+    /// until a list is dismissed at or after it; [`Self::previous`] cannot
+    /// carry them, because it moves on with the next upgrade. Older builds
+    /// ignore the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unseen_from: Option<String>,
     /// The file this state is read from and saved to. Not serialised.
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -329,6 +337,7 @@ impl WhatsNewState {
         self.last_run = keep(self.last_run);
         self.previous = keep(self.previous);
         self.seen_through = keep(self.seen_through);
+        self.unseen_from = keep(self.unseen_from);
         self
     }
 
@@ -351,6 +360,12 @@ impl WhatsNewState {
         self.seen_through.as_deref().and_then(parse_version)
     }
 
+    /// The first version whose list is outstanding with no earlier version
+    /// known, if any ([`Self::due`]).
+    pub fn unseen_from(&self) -> Option<semver::Version> {
+        self.unseen_from.as_deref().and_then(parse_version)
+    }
+
     /// Whether there is any record at all.
     pub fn has_record(&self) -> bool {
         self.last_run.is_some()
@@ -358,7 +373,8 @@ impl WhatsNewState {
 
     /// Record that `running` started, on the state in memory only:
     /// - no record and `earlier_version_ran`: an upgrade from a version
-    ///   before What's new; `running` becomes the last run, nothing is seen;
+    ///   before What's new; `running` becomes the last run, nothing is seen,
+    ///   and `running`'s list is outstanding until it is dismissed;
     /// - no record otherwise: a first install; `running` is the last run and
     ///   already seen, so nothing is shown;
     /// - `running` newer than the last run: the last run becomes the previous
@@ -369,10 +385,10 @@ impl WhatsNewState {
             None => {
                 self.last_run = Some(running.to_string());
                 self.previous = None;
-                self.seen_through = if earlier_version_ran {
-                    None
+                (self.seen_through, self.unseen_from) = if earlier_version_ran {
+                    (None, Some(running.to_string()))
                 } else {
-                    Some(running.to_string())
+                    (Some(running.to_string()), None)
                 };
             }
             Some(last) if newer(running, &last) => {
@@ -383,13 +399,43 @@ impl WhatsNewState {
         }
     }
 
-    /// Where the list due at `running` starts: after the version last
-    /// dismissed, else after the previous version, else the running version
-    /// only (an upgrade from a version before What's new).
-    pub fn due_since(&self) -> Since {
+    /// Where the list due at `running` starts:
+    /// - from [`Self::unseen_from`] on, when a list outstanding there was never
+    ///   dismissed: the running version only when that is the running
+    ///   version, else after the newest release in `file` older than it (every
+    ///   release when there is none), so the entries an upgrade from a version
+    ///   before What's new showed are not dropped by the next upgrade;
+    /// - else after the version last dismissed, else after the previous
+    ///   version, else the running version only.
+    pub fn due_since(&self, running: &semver::Version, file: &EntriesFile) -> Since {
+        if let Some(unseen) = self.outstanding_from() {
+            if !newer(running, &unseen) {
+                return Since::RunningOnly;
+            }
+            return file
+                .releases
+                .iter()
+                .filter_map(|release| match &release.version {
+                    ReleaseVersion::Released(version) if newer(&unseen, version) => {
+                        Some(version.clone())
+                    }
+                    _ => None,
+                })
+                .max_by(|a, b| a.cmp_precedence(b))
+                .map_or(Since::Beginning, Since::After);
+        }
         match self.seen_through().or_else(|| self.previous()) {
             Some(from) => Since::After(from),
             None => Since::RunningOnly,
+        }
+    }
+
+    /// [`Self::unseen_from`] while no list has been dismissed at or after it.
+    fn outstanding_from(&self) -> Option<semver::Version> {
+        let unseen = self.unseen_from()?;
+        match self.seen_through() {
+            Some(seen) if !newer(&unseen, &seen) => None,
+            _ => Some(unseen),
         }
     }
 
@@ -427,7 +473,7 @@ impl WhatsNewState {
         {
             return None;
         }
-        let since = self.due_since();
+        let since = self.due_since(running, file);
         let notes = select(file, &since, running);
         (!notes.is_empty()).then_some(Due { since, notes })
     }
@@ -437,6 +483,9 @@ impl WhatsNewState {
     pub fn mark_seen(&mut self, running: &semver::Version) {
         if self.seen_through().is_none_or(|seen| newer(running, &seen)) {
             self.seen_through = Some(running.to_string());
+        }
+        if self.outstanding_from().is_none() {
+            self.unseen_from = None;
         }
     }
 
@@ -454,6 +503,15 @@ impl WhatsNewState {
             if disk_newer {
                 self.last_run = disk.last_run.clone();
                 self.previous = disk.previous.clone();
+            }
+            // The earlier outstanding start wins; a dismissal at or after it,
+            // here or on disk, clears it below.
+            if let Some(disk_unseen) = disk.unseen_from()
+                && self
+                    .unseen_from()
+                    .is_none_or(|mine| newer(&mine, &disk_unseen))
+            {
+                self.unseen_from = disk.unseen_from.clone();
             }
             if let Some(seen) = disk.seen_through() {
                 self.mark_seen(&seen);
@@ -709,6 +767,73 @@ page = "p"
         let due = state.due(&v("0.53.0"), &file()).expect("due");
         assert_eq!(due.since, Since::After(v("0.52.0")));
         assert_eq!(state.default_since(&v("0.53.0")), Since::After(v("0.52.5")));
+    }
+
+    /// Scenario: an upgrade from a version before What's new runs 0.53.0 with
+    /// no record, and the list is not dismissed. The next upgrade, to 0.54.0,
+    /// still shows 0.53.0's entries with 0.54.0's (the range starts after
+    /// 0.52.5, the release before 0.53.0), not 0.54.0's alone; dismissing it
+    /// then hides it and ends the outstanding start. The CLI's default range
+    /// is still the version run before this one.
+    #[test]
+    fn whats_new_state_011_an_undismissed_no_record_list_carries_into_the_next_upgrade() {
+        let mut state = WhatsNewState::default();
+        state.observe(&v("0.53.0"), true);
+        let due = state.due(&v("0.53.0"), &file()).expect("due");
+        assert_eq!(due.since, Since::RunningOnly);
+        assert_eq!(versions(&due.notes), ["0.53.0"]);
+
+        state.observe(&v("0.54.0"), true);
+        assert_eq!(state.previous(), Some(v("0.53.0")));
+        let due = state.due(&v("0.54.0"), &file()).expect("due");
+        assert_eq!(due.since, Since::After(v("0.52.5")));
+        assert_eq!(versions(&due.notes), ["0.54.0", "0.53.0"]);
+        assert_eq!(state.default_since(&v("0.54.0")), Since::After(v("0.53.0")));
+
+        state.mark_seen(&v("0.54.0"));
+        assert_eq!(state.due(&v("0.54.0"), &file()), None);
+        assert_eq!(state.unseen_from(), None);
+    }
+
+    /// Scenario: the same no-record upgrade to 0.53.0, but the list is
+    /// dismissed there. The upgrade to 0.54.0 shows 0.54.0's entries only.
+    #[test]
+    fn whats_new_state_012_a_dismissed_no_record_list_does_not_come_back() {
+        let mut state = WhatsNewState::default();
+        state.observe(&v("0.53.0"), true);
+        state.mark_seen(&v("0.53.0"));
+        assert_eq!(state.unseen_from(), None);
+        state.observe(&v("0.54.0"), true);
+        let due = state.due(&v("0.54.0"), &file()).expect("due");
+        assert_eq!(due.since, Since::After(v("0.53.0")));
+        assert_eq!(versions(&due.notes), ["0.54.0"]);
+    }
+
+    /// Scenario: a no-record upgrade to the oldest release in the file, not
+    /// dismissed, then an upgrade: with no release before it, the list covers
+    /// every release up to the running one. The outstanding start survives a
+    /// save and a load, and a file from before the field reads without it.
+    #[test]
+    fn whats_new_state_013_the_outstanding_start_is_saved_and_old_files_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STATE_FILE_NAME);
+        let mut state = WhatsNewState::load_from(&path);
+        state.record_launch(&v("0.52.0"), true).unwrap();
+        let mut state = WhatsNewState::load_from(&path);
+        assert_eq!(state.unseen_from(), Some(v("0.52.0")));
+        state.record_launch(&v("0.53.0"), true).unwrap();
+        let state = WhatsNewState::load_from(&path);
+        let due = state.due(&v("0.53.0"), &file()).expect("due");
+        assert_eq!(due.since, Since::Beginning);
+        assert_eq!(versions(&due.notes), ["0.53.0", "0.52.5", "0.52.0"]);
+
+        std::fs::write(&path, r#"{"last_run": "0.53.0", "previous": "0.52.0"}"#).unwrap();
+        let state = WhatsNewState::load_from(&path);
+        assert_eq!(state.unseen_from(), None);
+        assert_eq!(
+            state.due(&v("0.53.0"), &file()).expect("due").since,
+            Since::After(v("0.52.0"))
+        );
     }
 
     /// Scenario: the CLI runs 0.54.0 right after an upgrade, before any client

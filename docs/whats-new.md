@@ -1,6 +1,6 @@
 # What's New
 
-After you upgrade, DOT Deck (`dot-agent-deck`) shows a short list of what is new, changed and removed since the version you last ran, in the TUI and the desktop app, at each start until you dismiss it. To see it again later, press **Show what's new** in the desktop app's **Settings → What's new**, press `W` in the TUI's command mode, or run `dot-agent-deck whats-new` in a terminal.
+After you upgrade, DOT Deck (`dot-agent-deck`) shows a short list of what is new, changed and removed since the version you last ran, in the desktop app and the TUI, at each start until you dismiss it. To see it again later, press **Show what's new** in the desktop app's **Settings → What's new**, press `W` in the TUI's command mode, or run `dot-agent-deck whats-new` in a terminal.
 
 ## When the list appears
 
@@ -51,7 +51,7 @@ dot-agent-deck whats-new --all            # every release up to the version you 
 dot-agent-deck whats-new --json           # the same list, as JSON
 ```
 
-With no flags, the list starts after the version you ran before this one: the version the TUI or the desktop app last ran, when you have not started this version in either of them yet, or else the version before that. When the version you ran before is not known, it covers the running version only.
+With no flags, the list starts after the version you ran before this one: the version the desktop app or the TUI last ran, when you have not started this version in either of them yet, or else the version before that. When the version you ran before is not known, it covers the running version only.
 
 The output names each release, newest first, with its new and changed items, then its removals, and each item's `dot-agent-deck docs <page>` command. When nothing falls in the range, it prints one line instead:
 
@@ -59,7 +59,7 @@ The output names each release, newest first, with its new and changed items, the
 - `Nothing new in v<version>.` for the running version only;
 - `No What's new entries yet.` for `--all` when there are no entries at all.
 
-The TUI's and the desktop app's lists use the same first two lines when they open with nothing in range. `--since` accepts a version with or without the leading `v`, and cannot be combined with `--all`; an invalid version is an error.
+The desktop app's and the TUI's lists use the same first two lines when they open with nothing in range. `--since` accepts a version with or without the leading `v`, and cannot be combined with `--all`; an invalid version is an error.
 
 `--json` prints `{"running": …, "range": …, "since": …, "releases": [{"version": …, "entries": [{"kind", "text", "page", "instead"}]}]}`, where:
 
