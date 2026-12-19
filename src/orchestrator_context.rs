@@ -6874,6 +6874,139 @@ mod hygiene_tests {
         assert!(!tmp.path().join(".git/info").exists());
     }
 
+    /// PRD #164 (PR #2908 review, Qodo item 4): a `.git` directory whose
+    /// `objects` and `refs` cannot be looked at, because they lie behind a
+    /// directory this account may not search, is not a `.git` confirmed
+    /// invalid. Discovery stops there rather than walking up to the
+    /// repository above, so nothing is written into that repository's
+    /// `info/exclude`. Once the entries can be looked at, the same `.git` is
+    /// the repository and gets the rule.
+    #[cfg(unix)]
+    #[test]
+    fn a_git_directory_that_cannot_be_inspected_stops_discovery() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // SAFETY: `geteuid` reads the calling process's effective uid.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("SKIP: root searches a mode-000 directory, so nothing here is unreadable");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fake_git_dir(&tmp.path().join(".git"));
+        let inner = tmp.path().join("inner");
+        let git = inner.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir_all(locked.join("objects")).unwrap();
+        std::fs::create_dir_all(locked.join("refs")).unwrap();
+        std::os::unix::fs::symlink(locked.join("objects"), git.join("objects")).unwrap();
+        std::os::unix::fs::symlink(locked.join("refs"), git.join("refs")).unwrap();
+
+        /// Gives the locked directory its mode back, panic or not, so the
+        /// temp directory can be removed.
+        struct Unlock(std::path::PathBuf);
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let unlock = Unlock(locked.clone());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::metadata(git.join("objects")).is_err(),
+            "the fixture did not make `objects` unreadable"
+        );
+
+        let outcome = ensure_git_excludes_context_dir(&inner);
+        assert!(
+            !tmp.path().join(".git/info").exists(),
+            "discovery walked past a .git it could not inspect and wrote into the repository above: {outcome:?}"
+        );
+        assert!(
+            !matches!(
+                outcome,
+                Ok(GitExcludeOutcome::Added | GitExcludeOutcome::AlreadyExcluded)
+            ),
+            "a .git that could not be inspected was taken past to a repository: {outcome:?}"
+        );
+
+        drop(unlock);
+        assert_eq!(
+            ensure_git_excludes_context_dir(&inner).unwrap(),
+            GitExcludeOutcome::Added,
+            "readable again, the inner .git is the repository"
+        );
+        assert!(git.join("info/exclude").exists());
+        assert!(!tmp.path().join(".git/info").exists());
+    }
+
+    /// PRD #164 (PR #2908 review, Qodo item 4), off Unix: a `.git` directory
+    /// this account is denied reading, inside a repository, stops discovery
+    /// rather than being walked past, so nothing is written into the outer
+    /// repository's `info/exclude`. Once the denial is lifted, the inner
+    /// `.git` is the repository and gets the rule.
+    #[cfg(windows)]
+    #[test]
+    fn a_git_directory_that_cannot_be_read_stops_discovery_on_windows() {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let icacls = std::path::Path::new(&system_root).join(r"System32\icacls.exe");
+        let tmp = tempfile::tempdir().unwrap();
+        fake_git_dir(&tmp.path().join(".git"));
+        let inner = tmp.path().join("inner");
+        let git = inner.join(".git");
+        fake_git_dir(&git);
+
+        /// Lifts the denial, panic or not, so the temp directory can be
+        /// removed. The owner may always rewrite an object's ACL.
+        struct Allow(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for Allow {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new(&self.0)
+                    .arg(&self.1)
+                    .args(["/remove:d", "*S-1-1-0", "/C", "/Q"])
+                    .output();
+            }
+        }
+        let allow = Allow(icacls.clone(), git.clone());
+        let denied = std::process::Command::new(&icacls)
+            .arg(&git)
+            .args(["/deny", "*S-1-1-0:(OI)(CI)(R)", "/C", "/Q"])
+            .output()
+            .unwrap();
+        assert!(
+            denied.status.success(),
+            "icacls could not deny reading the .git: {}",
+            String::from_utf8_lossy(&denied.stderr)
+        );
+        assert!(
+            std::fs::read_dir(&git).is_err()
+                && std::fs::symlink_metadata(git.join("HEAD")).is_err(),
+            "the fixture did not make the .git unreadable"
+        );
+
+        let outcome = ensure_git_excludes_context_dir(&inner);
+        assert!(
+            !tmp.path().join(".git").join("info").exists(),
+            "discovery walked past a .git it could not read and wrote into the repository above: {outcome:?}"
+        );
+        assert!(
+            !matches!(
+                outcome,
+                Ok(GitExcludeOutcome::Added | GitExcludeOutcome::AlreadyExcluded)
+            ),
+            "a .git that could not be read was taken past to a repository: {outcome:?}"
+        );
+
+        drop(allow);
+        assert_eq!(
+            ensure_git_excludes_context_dir(&inner).unwrap(),
+            GitExcludeOutcome::Added,
+            "readable again, the inner .git is the repository"
+        );
+        assert!(git.join("info").join("exclude").exists());
+        assert!(!tmp.path().join(".git").join("info").exists());
+    }
+
     /// Issue #2467: an empty `.git` directory above a project, the mount
     /// point Codex's `workspace-write` sandbox leaves in `/tmp` while a
     /// sandboxed command runs, is no repository: nothing is written into it,
