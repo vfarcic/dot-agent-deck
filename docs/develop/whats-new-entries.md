@@ -110,7 +110,7 @@ TUI and desktop launches count star-reminder launches. So a client must call `la
 
 ### One set of words
 
-The list's close button is `Dismiss` in both clients (`Esc` in both, and `q` in the TUI, do the same). An empty list reads the same in the CLI, the TUI and the desktop: `Nothing new since v<x>.` for a range that starts after a version, `Nothing new in v<running>.` for the running version only, and, for the CLI's `--all` with no entries at all, `No What's new entries yet.` The strings live in `src/whats_new/`, so every surface reads one copy; change them there.
+The list's close button is `Dismiss` in both clients (`Esc` in both, and `q` in the TUI, do the same). An empty list reads the same in the CLI, the TUI and the desktop: `Nothing new since v<x>.` for a range that starts after a version, `Nothing new in v<running>.` for the running version only, and, for the CLI's `--all` with no entries at all, `No What's new entries yet.` The empty-state lines are built in `src/whats_new/` (`empty_message`, `NO_ENTRIES_YET`): the CLI and the TUI read them from the crate, and the desktop receives the line from the crate in its notes, so change them there. The desktop's `Dismiss` label is a copy of `whats_new::DISMISS_LABEL`, kept in step by hand: change both.
 
 ## Ask your agent
 

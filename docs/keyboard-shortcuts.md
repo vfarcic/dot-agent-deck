@@ -202,7 +202,7 @@ In each dialog, `Up` / `Down` (or `k` / `j`) choose, `Enter` confirms, and a but
 | **Host of this deck** | `m` (or `Ctrl+M`) | `Esc`, `q`, `m` or `Ctrl+M` closes |
 | **Restart notice** | `a`, or `[Agents]` in the footer | `PageUp` / `PageDown` scroll · `c` dismisses the notice · `Esc`, `q` or `a` closes · `I` opens **Interrupted work** |
 | **Interrupted work** | `I`, or `[Show I]` | `Enter` opens an item's details (`n` / `p` page its reports) · `r` reclaims after a `y` / `n` question · `d` dismisses one, `D` all · `Esc` or `q` goes back · `X` hides the row ([Interrupted Work](interrupted-work.md)) |
-| **What's new** | `W`, `[What's new W]`, or startup after an upgrade | `j` / `k` or the arrow keys choose an item · `a` asks your agent about it · `Esc`, `q` or **[Dismiss]** closes. Closing it, `a` included, dismisses the list until the next upgrade ([What's New](whats-new.md#in-the-tui)) |
+| **What's new** | `W`, or `[What's new W]` on the line shown after an upgrade | `j` / `k` or the arrow keys choose an item · `a` asks your agent about it and closes the list · `Esc`, `q`, `W`, `H` or **[Dismiss]** closes and dismisses. However it closes, the list stays dismissed until the next upgrade ([What's New](whats-new.md#in-the-tui)) |
 
 The Quit, Close, Stop and configuration confirmations discard keys typed ahead before they opened. A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger. The Schedules manager's delete confirmation, the star prompt and the directory picker lack that protection, so enlarge a tiny terminal before answering them.
 
