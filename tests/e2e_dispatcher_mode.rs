@@ -62,8 +62,7 @@ const LAUNCHER_DELAY_SECS: u64 = 3;
 /// ahead of the real `claude` ([`common::real_agent_on_path`] says why that
 /// matters).
 fn real_claude_path() -> PathBuf {
-    common::real_agent_on_path("claude", this_user_can_exec)
-        .expect("`claude` on PATH — `check_claude_available` already passed")
+    common::real_agent_on_path("claude", this_user_can_exec).expect(common::NO_REAL_CLAUDE_ON_PATH)
 }
 
 /// Whether `candidate` is a regular file this user can actually execute — the

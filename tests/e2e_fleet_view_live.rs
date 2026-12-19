@@ -59,7 +59,7 @@ fn real_claude_path() -> PathBuf {
             .metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
     })
-    .expect("`claude` on PATH — `check_claude_available` already passed")
+    .expect(common::NO_REAL_CLAUDE_ON_PATH)
 }
 
 /// Start the ordinary interactive Haiku UI. Allow Bash (the

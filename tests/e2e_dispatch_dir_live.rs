@@ -40,7 +40,7 @@ fn real_claude_path() -> PathBuf {
             .metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
     })
-    .expect("`claude` on PATH — `check_claude_available` already passed")
+    .expect(common::NO_REAL_CLAUDE_ON_PATH)
 }
 
 /// An interactive Haiku Claude Code with the tools the turn needs.

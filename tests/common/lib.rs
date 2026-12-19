@@ -5942,6 +5942,14 @@ pub fn is_deck_telemetry_shim_dir(dir: &Path) -> bool {
     shims > 0
 }
 
+/// What a lane-2 test that launches `claude` by path says when
+/// [`real_agent_on_path`] finds none. Its credential preflight
+/// (`check_claude_available`) accepts a deck's telemetry shim as `claude`, so
+/// the likely cause is that every `claude` on `PATH` is such a shim, which a
+/// run from a deck pane puts first.
+#[allow(dead_code)]
+pub const NO_REAL_CLAUDE_ON_PATH: &str = "no real `claude` on PATH that this user can run: the likely cause is that the only `claude` there is a deck's telemetry shim, which a run from a deck pane puts first on PATH and this test cannot launch through. Set DAD_AGENT_BIN to an absolute directory holding a real `claude` (docs/develop/e2e-lanes.md)";
+
 /// The first `name` on this test process's `PATH` that `usable` accepts, for a
 /// test that launches a real agent by absolute path, passing over a deck's
 /// telemetry shim: a shim directory ([`is_deck_telemetry_shim_dir`]) and a
