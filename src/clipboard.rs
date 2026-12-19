@@ -756,19 +756,30 @@ mod tests {
         let opens = Arc::new(AtomicUsize::new(0));
         let written = Arc::new(Mutex::new(Vec::new()));
         let (release, gate) = mpsc::channel();
+        let (entered_tx, entered) = mpsc::channel();
         let sink = FakeSink {
             written: Arc::clone(&written),
             gate: Some(gate),
             fail: false,
-            entered: None,
+            entered: Some(entered_tx),
         };
         let wait = Duration::from_millis(20);
         let mut native = NativeClipboard::with_opener(counting_opener(&opens, Some(sink)), wait);
         // The worker blocks on the first write it takes; the copies behind it
-        // either wait in the one queue slot or find it full. Every one of them
-        // comes back unconfirmed while the gate is shut, and none is held
-        // until the gate opens (which would deadlock this test).
-        for text in ["a", "b", "c"] {
+        // wait in the one queue slot, each replacing the one before. Every one
+        // of them comes back unconfirmed while the gate is shut, and none is
+        // held until the gate opens (which would deadlock this test).
+        assert_eq!(native.write("a"), NativeWrite::NotConfirmed, "a");
+        // The worker can take longer than `wait` to start and pick "a" up, as
+        // on a loaded Windows runner: until it does, "a" is still in the slot
+        // and the copies below would replace it, so "a" would never be
+        // written. Wait until the write of "a" has started.
+        assert_eq!(
+            entered.recv_timeout(LONG).as_deref(),
+            Ok("a"),
+            "the worker takes the first copy"
+        );
+        for text in ["b", "c"] {
             assert_eq!(native.write(text), NativeWrite::NotConfirmed, "{text}");
         }
         assert!(written.lock().unwrap().is_empty());
