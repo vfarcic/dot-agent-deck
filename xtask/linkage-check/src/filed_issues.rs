@@ -24,6 +24,8 @@ const FORK: &str = "2026-12-19T16:00:00Z";
 const BEFORE_FORK: &str = "2026-12-19T15:59:59Z";
 const FILED: &str = "2026-12-19T17:00:00Z";
 const COMMITTED: &str = "2026-12-19T18:00:00Z";
+/// Where the stand-in keeps the PR's commits: the comparison of its two ends.
+const COMMITS: &str = "compare_main1...head1";
 const LATER_MAIN: &str = "2026-12-19T19:00:00Z";
 
 fn repo_root() -> PathBuf {
@@ -90,10 +92,7 @@ impl Sandbox {
             stub,
         };
         sb.pr("Closes #30", "some-branch");
-        sb.answer(
-            "pulls_42_commits",
-            &json!([commit("c1", "fix it", &["base"])]),
-        );
+        sb.commits(&[commit("c1", "fix it", &["base"])]);
         sb.base("base", FORK);
         for empty in [
             "issues_42_comments",
@@ -117,8 +116,18 @@ impl Sandbox {
             "pr",
             &json!({"url": "https://github.com/o/r/pull/42", "title": "fix: a thing",
                     "body": body, "headRefName": branch,
+                    "baseRefOid": "main1", "headRefOid": "head1",
                     "closingIssuesReferences": [{"number": 30}]}),
         );
+    }
+
+    /// The PR's commits, one to a page of the comparison.
+    fn commits(&self, commits: &[Value]) {
+        let pages: String = commits
+            .iter()
+            .map(|c| json!({"total_commits": commits.len(), "commits": [c]}).to_string())
+            .collect();
+        fs::write(self.stub.join(format!("{COMMITS}.json")), pages).unwrap();
     }
 
     fn base(&self, sha: &str, at: &str) {
@@ -132,10 +141,7 @@ impl Sandbox {
     /// event of another kind.
     fn linked_from(&self, to: u32, from: &[u32]) {
         let mut events = vec![json!({"event": "labeled"})];
-        events.extend(
-            from.iter()
-                .map(|n| json!({"event": "cross-referenced", "source": {"issue": {"number": n}}})),
-        );
+        events.extend(from.iter().map(|n| mention(*n, "o/r")));
         self.answer(&format!("issues_{to}_timeline"), &Value::Array(events));
     }
 
@@ -173,6 +179,12 @@ fn commit(sha: &str, message: &str, parents: &[&str]) -> Value {
         "commit": {"message": message, "author": {"date": COMMITTED}, "committer": {"date": COMMITTED}},
         "parents": parents.iter().map(|p| json!({"sha": p})).collect::<Vec<_>>(),
     })
+}
+
+/// GitHub's record that issue `number` of `repo` mentions the one it is on.
+fn mention(number: u32, repo: &str) -> Value {
+    json!({"event": "cross-referenced",
+           "source": {"issue": {"number": number, "repository": {"full_name": repo}}}})
 }
 
 fn issue(number: u32, created_at: &str) -> Value {
@@ -270,10 +282,7 @@ fn filed_issues_003_every_place_the_pr_can_name_an_issue_counts_and_lookalikes_d
         "See other/repo#57, it&#58;s <b style=\"color:#59abcd\">. Closes #30",
         "some-branch",
     );
-    sb.answer(
-        "pulls_42_commits",
-        &json!([commit("c1", "fix it\n\nthe rest is #51", &["base"])]),
-    );
+    sb.commits(&[commit("c1", "fix it\n\nthe rest is #51", &["base"])]);
     sb.answer("issues_42_comments", &json!([{"body": "filed o/r#52"}]));
     sb.answer(
         "pulls_42_comments",
@@ -303,13 +312,10 @@ fn filed_issues_004_merging_main_into_the_branch_does_not_move_when_it_began() {
         return;
     }
     let sb = Sandbox::new();
-    sb.answer(
-        "pulls_42_commits",
-        &json!([
-            commit("c1", "fix it", &["base"]),
-            commit("c2", "Merge main", &["c1", "newer"]),
-        ]),
-    );
+    sb.commits(&[
+        commit("c1", "fix it", &["base"]),
+        commit("c2", "Merge main", &["c1", "newer"]),
+    ]);
     sb.base("newer", LATER_MAIN);
     sb.linked_from(30, &[51]);
     sb.answer("issues", &json!([issue(51, FILED)]));
@@ -325,7 +331,7 @@ fn filed_issues_005_a_failed_read_is_an_error_not_an_empty_list() {
     }
     for surface in [
         "pr",
-        "pulls_42_commits",
+        COMMITS,
         "commits_base",
         "issues_42_comments",
         "pulls_42_comments",
@@ -343,11 +349,38 @@ fn filed_issues_005_a_failed_read_is_an_error_not_an_empty_list() {
     }
 }
 
+/// Both review apps raised these two on the script's first version.
+#[test]
+fn filed_issues_006_a_foreign_mention_and_a_truncated_history_are_not_taken_at_face_value() {
+    if !tools_present() {
+        return;
+    }
+    // other/repo#51 mentions the work; this repository's own #51 does not.
+    let sb = Sandbox::new();
+    sb.answer(
+        "issues_30_timeline",
+        &json!([mention(51, "other/repo"), mention(52, "o/r")]),
+    );
+    sb.answer("issues", &json!([issue(51, FILED), issue(52, FILED)]));
+    let text = sb.passes();
+    assert!(text.contains("FILED=#52 "), "{text}");
+    assert!(text.ends_with("FILED_COUNT=1\n"), "{text}");
+
+    sb.answer(
+        COMMITS,
+        &json!({"total_commits": 2, "commits": [commit("c1", "fix it", &["base"])]}),
+    );
+    let out = sb.run();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!text.contains("FILED_COUNT="), "{text}");
+}
+
 /// The rule is written once and the other skills link to its heading, and to
 /// the heading of the check. A renamed heading would leave those links pointing
 /// at nothing, with no error anywhere.
 #[test]
-fn filed_issues_006_the_skills_that_point_at_the_rule_and_the_check_resolve() {
+fn filed_issues_007_the_skills_that_point_at_the_rule_and_the_check_resolve() {
     let read = |skill: &str| {
         let path = repo_root().join(format!(".claude/skills/{skill}/SKILL.md"));
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))

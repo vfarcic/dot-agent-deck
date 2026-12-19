@@ -55,9 +55,17 @@ list() {
     die "cannot read $1"
 }
 
-gh pr view "$pr" --json url,title,body,headRefName,closingIssuesReferences >"$tmp/pr.json" 2>/dev/null ||
+gh pr view "$pr" --json url,title,body,headRefName,baseRefOid,headRefOid,closingIssuesReferences >"$tmp/pr.json" 2>/dev/null ||
   die "cannot read pull request #$pr"
-list "pulls/$pr/commits" commits
+slug=$(jq -re '.url | capture("github\\.com/(?<slug>[^/]+/[^/]+)/pull/").slug' "$tmp/pr.json" 2>/dev/null) ||
+  die "cannot tell the repository from pull request #$pr's url"
+range=$(jq -re '"\(.baseRefOid)...\(.headRefOid)"' "$tmp/pr.json" 2>/dev/null) ||
+  die "cannot read pull request #$pr's commits"
+# Not pulls/<n>/commits, which stops at 250 however it is paginated.
+gh api "repos/{owner}/{repo}/compare/$range?per_page=100" --paginate >"$tmp/commits.raw" 2>/dev/null &&
+  jq -se 'if (map(.commits | length) | add) == .[0].total_commits then map(.commits[]) else error("truncated") end' \
+    "$tmp/commits.raw" >"$tmp/commits.json" 2>/dev/null ||
+  die "cannot read pull request #$pr's commits"
 list "issues/$pr/comments" comments
 list "pulls/$pr/comments" threads
 list "pulls/$pr/reviews" reviews
@@ -92,7 +100,9 @@ jq -r --argjson pr "$pr" '
 : >"$tmp/linking"
 while IFS= read -r n; do
   list "issues/$n/timeline" timeline
-  jq -r '.[] | select(.event == "cross-referenced") | .source.issue.number // empty' \
+  # An issue of another repository can carry the number of one here.
+  jq -r --arg slug "$slug" '.[] | select(.event == "cross-referenced") | .source.issue
+    | select(.repository.full_name // "" | ascii_downcase == ($slug | ascii_downcase)) | .number' \
     "$tmp/timeline.json" >>"$tmp/linking" 2>/dev/null || die "cannot read issue #$n's references"
 done <"$tmp/work"
 
@@ -101,13 +111,12 @@ list "issues?state=all&per_page=100&since=$since" issues
 
 echo "SINCE=$since"
 echo "WORK=$(sed 's/^/#/' "$tmp/work" | paste -s -d ' ' -)"
-jq -r --arg since "$since" \
+jq -r --arg since "$since" --arg slug "$slug" \
   --slurpfile pr "$tmp/pr.json" --slurpfile commits "$tmp/commits.json" \
   --slurpfile comments "$tmp/comments.json" --slurpfile threads "$tmp/threads.json" \
   --slurpfile reviews "$tmp/reviews.json" --slurpfile linking "$tmp/linking" '
-  ($pr[0].url | capture("github\\.com/(?<slug>[^/]+/[^/]+)/pull/").slug) as $slug
   # Issue numbers of this repository in a text: #n, owner/repo#n or an issue url.
-  | def named:
+  def named:
       (. // "") | gsub("https?://github\\.com/\($slug)/issues/"; " #"; "i") | gsub("\($slug)#"; " #"; "i")
       | [ scan("(?<![\\w/&-])#([0-9]+)\\b") | .[0] | tonumber ];
   ($pr[0].body | named) as $body
