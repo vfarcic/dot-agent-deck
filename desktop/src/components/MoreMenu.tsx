@@ -4,8 +4,7 @@ import { Check, Ellipsis } from "lucide-react";
 /**
  * One item of a {@link MoreMenu}. With `checked` set it is a checkable item
  * (`menuitemcheckbox`, its state in `aria-checked`); otherwise a plain
- * `menuitem`. `onSelect` is what pressing it does, and the host routes it
- * through the action registry (CLAUDE.md rule 23).
+ * `menuitem`. `onSelect` is what pressing it does.
  */
 export interface MoreMenuItem {
   key: string;
@@ -100,8 +99,7 @@ function shownInItsContainers(node: Element): boolean {
  *   elsewhere, caught in the capture phase as the Columns menu does it (issue
  *   #957), without stopping that Escape.
  *
- * Opening and closing is a view toggle and stays off voice: voice reaches the
- * items' own registry entries directly. `open` and `onToggle` make the open
+ * `open` and `onToggle` make the open
  * state the host's (a Table row's menu, which the cards view holds); without
  * them the menu holds it.
  */

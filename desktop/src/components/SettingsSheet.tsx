@@ -60,7 +60,7 @@ interface SettingsSheetProps {
 
 export function SettingsSheet({ open, onClose, settings, onSave, saveError, path, problem, loaded, mode, sections = SETTINGS_SECTIONS }: SettingsSheetProps) {
   const [activeId, setActiveId] = useState(sections[0]?.id ?? "");
-  const sheet = useOverlaySheet<HTMLElement>(open, onClose);
+  const sheetRef = useOverlaySheet<HTMLElement>(open);
   if (!open) return null;
 
   const active = sections.find((section) => section.id === activeId) ?? sections[0];
@@ -70,9 +70,9 @@ export function SettingsSheet({ open, onClose, settings, onSave, saveError, path
   const withColumn = sections.length > 1;
 
   return (
-    <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
+    <div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
       <section
-        ref={sheet.ref}
+        ref={sheetRef}
         tabIndex={-1}
         className="config-sheet settings-sheet"
         role="dialog"

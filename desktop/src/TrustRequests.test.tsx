@@ -3,26 +3,22 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
-import { OVERLAY_LAYER, topmostOverlayClose, useInertBackground } from "./hooks/useInertBackground";
+import { OVERLAY_LAYER, useInertBackground } from "./hooks/useInertBackground";
 import {
-  approveShownReview,
   APPROVE,
   APPROVE_AND_START,
   ASKED_BY_LABEL,
   DENY,
-  NO_APPROVAL_WAITING,
   REQUEST_INTRO,
   REQUEST_KEYS_ARM_MS,
   requestAnsweredElsewhereNotice,
   requestApprovedNotice,
   requestDeniedNotice,
-  shownReviewToken,
   TRUST_TITLE,
   type ProjectTrust,
   type ProjectTrustTarget,
 } from "./lib/projectTrust";
-import { pendingTrustRequests, showHeldTrustRequest, TRUST_REQUEST_RETRY_MS, type TrustRequestRuntime } from "./lib/trustRequests";
-import { VOICE_ACTIONS } from "./lib/voiceActions";
+import { pendingTrustRequests, TRUST_REQUEST_RETRY_MS, type TrustRequestRuntime } from "./lib/trustRequests";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import type { DeckFleet, DeckRuntimeState, DeckSnapshot, TrustRequest } from "./types";
 
@@ -83,10 +79,10 @@ function Other() {
   return <div ref={ref} data-testid="other">other</div>;
 }
 
-function Gate({ runtime, fleet, other = false, ready = true, summonable = true, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; other?: boolean; ready?: boolean; summonable?: boolean; onNotice: (notice: { message: string }) => void }) {
+function Gate({ runtime, fleet, other = false, ready = true, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; other?: boolean; ready?: boolean; onNotice: (notice: { message: string }) => void }) {
   return <>
     {other && <Other />}
-    <TrustRequestGate runtime={runtime} fleet={fleet} ready={ready} summonable={summonable} onNotice={onNotice} />
+    <TrustRequestGate runtime={runtime} fleet={fleet} ready={ready} onNotice={onNotice} />
   </>;
 }
 
@@ -148,20 +144,6 @@ describe("an in-deck approval request", () => {
     expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
   });
 
-  /** Scenario: the user clicks the marker while voice's numbered choice is drawn over everything. No review opens beneath the choice and the marker stays; once the choice closes, the review opens. */
-  it("waits for voice's numbered choice before opening a review asked for", async () => {
-    const runtime = runtimeOf();
-    const fleet = [deck(LOCAL, [request(1)])];
-    const { rerender } = render(<Gate runtime={runtime} fleet={fleet} other summonable={false} onNotice={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^1 approval waiting/ }));
-    await act(async () => { await Promise.resolve(); });
-    expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
-    expect(runtime.projectTrustState).not.toHaveBeenCalled();
-    expect(screen.getByTestId("trust-waiting-marker")).toBeVisible();
-    rerender(<Gate runtime={runtime} fleet={fleet} other onNotice={vi.fn()} />);
-    expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
-  });
-
   /** Scenario: the user clicks the marker, but the deck does not answer when the app reads the review. The app says why, the marker comes back, and the retry after the back-off does not open the review over the dialog unasked. */
   it("asks once per click: a review that could not be read brings the marker back", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -188,19 +170,6 @@ describe("an in-deck approval request", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  /** Scenario: with a request held behind a dialog, the user says "show the approval": the review opens over the dialog. With none waiting, it answers that no approval is waiting. */
-  it("is reachable by voice while held: show the approval opens it", async () => {
-    expect(showHeldTrustRequest()).toBe(NO_APPROVAL_WAITING);
-    const runtime = runtimeOf();
-    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} other onNotice={vi.fn()} />);
-    await screen.findByTestId("trust-waiting-marker");
-    const reportRefused = vi.fn();
-    act(() => { VOICE_ACTIONS.showApprovalRequest.run({ showApprovalRequest: showHeldTrustRequest, reportRefused }); });
-    expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
-    expect(reportRefused).not.toHaveBeenCalled();
-    expect(VOICE_ACTIONS.showApprovalRequest.voice).toBe(true);
   });
 
   /** Scenario: the user approves a request. The approval carries the digest of the text shown, nothing is started, the review closes with the TUI's sentence, and a later snapshot still listing the request opens no second review. */
@@ -287,20 +256,6 @@ describe("an in-deck approval request", () => {
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(within(dialog).getByTestId("project-trust-orchestration")).toHaveTextContent("team");
     expect(runtime.projectTrustState).toHaveBeenCalledTimes(2);
-  });
-
-  /** Scenario: with a request's review open, the user says "approve project commands", then on the next request "cancel". The first approves exactly as the button does; the second is voice's close, which denies. */
-  it("is reachable by voice: approve approves, close denies", async () => {
-    const runtime = runtimeOf();
-    const onNotice = vi.fn();
-    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1), request(2, { orchestration: "other", digest: "cd34" })])]} onNotice={onNotice} />);
-    await screen.findByTestId("project-trust-dialog");
-    act(() => { expect(approveShownReview(shownReviewToken())).toBeUndefined(); });
-    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledExactlyOnceWith({ deckId: LOCAL, path: "/srv/demo", orchestration: "team" }, "ab12"));
-    await waitFor(() => expect(screen.getByTestId("project-trust-orchestration")).toHaveTextContent("other"));
-    act(() => { topmostOverlayClose()?.(); });
-    await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(LOCAL, 2, "cd34"));
-    expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
   });
 
   /** Scenario: a deck that is not connected, and a runtime that cannot decline, show no request. */

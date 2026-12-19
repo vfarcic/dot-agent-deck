@@ -28,8 +28,8 @@ export interface UpgradeTarget {
   offer?: UpgradeOffer;
 }
 
-/** Why voice's "close" leaves the dialog up while the upgrade runs (issue #1709). */
-export const UPGRADE_RUNNING_CLOSE_BLOCKED = "The upgrade is still running. The dialog can be closed once it has finished.";
+/** Why a close leaves the dialog up while the upgrade runs (issue #1709). */
+const UPGRADE_RUNNING_CLOSE_BLOCKED = "The upgrade is still running. The dialog can be closed once it has finished.";
 /** Why it leaves the dialog up while an answer to its question is on its way. */
 const UPGRADE_ANSWERING_CLOSE_BLOCKED = "Your answer is on its way. The dialog can be closed once it has arrived.";
 
@@ -155,11 +155,11 @@ export function UpgradeDialog({ target, runtime, onClose, autoStart = false }: {
   };
 
   /* On the overlay stack (issue #1709): the rest of the window is fenced, and
-     voice's "close" is `dismiss` below — a Keep while a question is open, and
+     Escape is `dismiss` below — a Keep while a question is open, and
      nothing while the upgrade is running — rather than closing whatever this
      is drawn over. Declared before `dismiss`, so it reads the one declared
      below through a call. */
-  const section = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, () => dismiss());
+  const section = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* Focus inside the dialog from the start, so Escape and Tab reach it: an
      autoStart dialog opens in its running phase, with no button to take it,
@@ -211,8 +211,8 @@ export function UpgradeDialog({ target, runtime, onClose, autoStart = false }: {
   };
 
   /**
-   * Escape, a click outside, voice's "close", or the dialog's own close. Never
-   * a restart. Answers why when it stays up, for voice to say.
+   * Escape, a click outside, or the dialog's own close. Never a restart.
+   * Answers why when it stays up.
    */
   const dismiss = (): string | undefined => {
     if (state.phase === "running") return UPGRADE_RUNNING_CLOSE_BLOCKED; // nothing to answer, and it is still working

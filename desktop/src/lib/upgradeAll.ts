@@ -81,7 +81,7 @@ export const UPGRADE_ALL_STOPPING = "Stopping after this daemon…";
 export const UPGRADE_ALL_WAITING = "Waiting to be upgraded.";
 /** The button that starts no deck after the current one. */
 export const UPGRADE_ALL_STOP = "Stop after this daemon";
-/** What voice's "close" answers while the batch runs. */
+/** What a close answers while the batch runs. */
 export const UPGRADE_ALL_RUNNING_CLOSE_BLOCKED = "Upgrade all is still running. The dialog can be closed once every daemon has its result.";
 
 /** A deck being upgraded, at `stage`: "Upgrading: restarting the daemon…". */

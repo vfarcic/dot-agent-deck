@@ -31,11 +31,6 @@ use std::time::Duration;
 pub enum FaultJobs {
     /// Every job that writes.
     Any,
-    /// Only a question answer's jobs (`PtyOp::Answer`). An answer is
-    /// written as one job per entry of [`crate::question::answer_keys`], one
-    /// at a time: a form's one digit per question, a menu's one key
-    /// sequence. So `skip` counts those jobs, not bytes or answers.
-    Answer,
 }
 
 /// A writer fault plan: after `skip` matching jobs are written untouched,
@@ -50,7 +45,7 @@ pub struct FaultPlan {
 }
 
 impl FaultPlan {
-    /// Parse `jobs=<any|answer>,skip=<K>,accept=<N>`; each key is optional
+    /// Parse `jobs=any,skip=<K>,accept=<N>`; each key is optional
     /// (`any`, 0 and 0 by default), and an unknown key or value is `None`.
     pub fn parse(spec: &str) -> Option<Self> {
         let mut plan = FaultPlan {
@@ -64,7 +59,6 @@ impl FaultPlan {
                 "jobs" => {
                     plan.jobs = match value {
                         "any" => FaultJobs::Any,
-                        "answer" => FaultJobs::Answer,
                         _ => return None,
                     }
                 }
@@ -161,13 +155,11 @@ impl WriterE2e {
         self.parked.store(false, Ordering::SeqCst);
     }
 
-    /// The thread starts writing a job; `answer` says whether it is an
-    /// answer's keys. Decides whether the fault plan applies to its writes.
-    pub fn begin_job(&self, answer: bool) {
+    /// The thread starts writing a job. Decides whether the fault plan
+    /// applies to its writes.
+    pub fn begin_job(&self) {
         let mut faults = self.faults.lock().unwrap_or_else(|e| e.into_inner());
-        let matches = faults
-            .plan
-            .is_some_and(|p| p.jobs == FaultJobs::Any || answer);
+        let matches = faults.plan.is_some_and(|p| p.jobs == FaultJobs::Any);
         faults.applies = false;
         if !matches {
             return;
@@ -292,9 +284,9 @@ mod tests {
     #[test]
     fn a_fault_plan_parses_and_refuses_unknown_keys() {
         assert_eq!(
-            FaultPlan::parse("jobs=answer,skip=1,accept=3"),
+            FaultPlan::parse("jobs=any,skip=1,accept=3"),
             Some(FaultPlan {
-                jobs: FaultJobs::Answer,
+                jobs: FaultJobs::Any,
                 skip: 1,
                 accept: 3
             })
@@ -308,6 +300,7 @@ mod tests {
             })
         );
         assert_eq!(FaultPlan::parse("jobs=probe"), None);
+        assert_eq!(FaultPlan::parse("jobs=answer"), None);
         assert_eq!(FaultPlan::parse("bytes=1"), None);
     }
 
@@ -329,19 +322,19 @@ mod tests {
             inner: Box::new(Sink(Arc::clone(&taken))),
             controls: Arc::clone(&controls),
         };
-        controls.set_faults(FaultPlan::parse("jobs=answer,skip=1,accept=2"));
-        controls.begin_job(false);
-        assert_eq!(w.write(b"user").unwrap(), 4, "not an answer");
-        controls.begin_job(true);
-        assert_eq!(w.write(b"a").unwrap(), 1, "the skipped first key");
-        controls.begin_job(true);
+        controls.begin_job();
+        assert_eq!(w.write(b"user").unwrap(), 4, "no plan yet");
+        controls.set_faults(FaultPlan::parse("jobs=any,skip=1,accept=2"));
+        controls.begin_job();
+        assert_eq!(w.write(b"a").unwrap(), 1, "the skipped first job");
+        controls.begin_job();
         assert_eq!(w.write(b"bcd").unwrap(), 2, "the budget's prefix");
         assert!(w.write(b"d").is_err());
-        controls.begin_job(true);
+        controls.begin_job();
         assert!(w.write(b"e").is_err(), "sticky until cleared");
         assert_eq!(controls.failed_writes(), 2);
         controls.set_faults(None);
-        controls.begin_job(true);
+        controls.begin_job();
         assert_eq!(w.write(b"f").unwrap(), 1);
         assert_eq!(&*taken.lock().unwrap(), b"userabcf");
     }
@@ -390,7 +383,7 @@ mod tests {
     fn a_short_inner_write_spends_only_what_it_took() {
         let (mut w, controls, taken) = scripted(vec![Ok(1), Ok(1)]);
         controls.set_faults(FaultPlan::parse("jobs=any,accept=3"));
-        controls.begin_job(false);
+        controls.begin_job();
         assert_eq!(w.write(b"abc").unwrap(), 1, "the PTY took one byte");
         assert_eq!(w.write(b"bc").unwrap(), 1, "the budget still offers two");
         assert_eq!(w.write(b"c").unwrap(), 1, "and then the last one");
@@ -409,7 +402,7 @@ mod tests {
             Err(std::io::ErrorKind::WouldBlock.into()),
         ]);
         controls.set_faults(FaultPlan::parse("jobs=any,accept=2"));
-        controls.begin_job(false);
+        controls.begin_job();
         assert_eq!(
             w.write(b"ab").unwrap_err().kind(),
             std::io::ErrorKind::Interrupted

@@ -3,7 +3,7 @@ import { useCallback, useRef, useState, type ComponentProps } from "react";
 import { AgentOverview } from "../components/AgentOverview";
 import { AgentCardPanel } from "../components/AgentCardPanel";
 import { createPaneCardsChannel, usePaneCards } from "../lib/paneCards";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { reportRefusal } from "../lib/appControls";
 import type { DeckView } from "../types";
 
 /**
@@ -38,9 +38,9 @@ export function OverviewWithCardPane({ onNavigate, ...props }: Omit<ComponentPro
       <AgentOverview {...props} onNavigate={navigate} agentPane={pane} agentPaneOpen={pane !== undefined} paneCards={channel} />
       {pane && cards && cards.shownFor(pane.deckId) && (
         <section data-testid="test-agent-pane" data-agent-id={pane.agentId} data-card-tab={view.kind === "agent" && view.cardTab ? "open" : undefined} data-card-section={view.kind === "agent" ? view.cardSection : undefined}>
-          <button type="button" aria-label="Previous agent" onClick={() => VOICE_ACTIONS.previousAgentCard.run(cards.controls)}>Previous</button>
-          <button type="button" aria-label="Next agent" onClick={() => VOICE_ACTIONS.nextAgentCard.run(cards.controls)}>Next</button>
-          <button type="button" aria-label="Next agent that needs you" onClick={() => VOICE_ACTIONS.nextNeedsYouCard.run(cards.controls)}>Next needing you</button>
+          <button type="button" aria-label="Previous agent" onClick={() => reportRefusal(cards.controls.stepAgentCard("previous"), cards.controls.reportRefused)}>Previous</button>
+          <button type="button" aria-label="Next agent" onClick={() => reportRefusal(cards.controls.stepAgentCard("next"), cards.controls.reportRefused)}>Next</button>
+          <button type="button" aria-label="Next agent that needs you" onClick={() => reportRefusal(cards.controls.stepAgentCard("needs-you"), cards.controls.reportRefused)}>Next needing you</button>
           <AgentCardPanel card={card} name={pane.agentId} results={card ? cards.resultsFor(card) : {}} tree={cards.treeFor(pane.deckId)} ended={card ? cards.endedFor(card) : undefined} notice={cards.notice} section={view.kind === "agent" ? view.cardSection : undefined} controls={cards.controls} cardActions={cards.cardActionsFor?.(pane.deckId) ?? false} />
         </section>
       )}

@@ -21,13 +21,8 @@ export type PullRequestBrowserSession = {
 /**
  * What counts as one of the app's dialogs: anything that says it is one. Every
  * dialog the app draws is mounted only while it is open, so a dialog in the
- * document is a dialog on screen.
- *
- * The role, not only `aria-modal`: the voice surface's "What you can say" list
- * is a `role="dialog"` drawn over the whole screen and deliberately NOT
- * `aria-modal` (it fences nothing, so it must not claim to — see its note in
- * `VoiceControlPanel`). It covers the page all the same, and the page drawn
- * over it would hide the list the user just asked for.
+ * document is a dialog on screen. The role counts as well as `aria-modal`, so a
+ * dialog that fences nothing still hides the page drawn under it.
  */
 const DIALOG_SELECTOR = "[role='dialog'], [role='alertdialog'], [aria-modal='true']";
 
@@ -38,10 +33,9 @@ const DIALOG_SELECTOR = "[role='dialog'], [role='alertdialog'], [aria-modal='tru
  *
  * Over it means what is PAINTED over it (PR #1680 review). An overlay on the
  * fence's stack is placed there by its layer: the agent's pane the browser was
- * opened over is beneath it, and so is a Settings or configuration sheet that
- * was open before it, which is drawn beneath the pane — while one opened over
- * the browser is raised above it. A dialog on no stack counts as over it: the
- * voice surface's list and the app's confirmations are, drawn above its layer.
+ * opened over is beneath it, and so is a Settings sheet that was open before
+ * it, which is drawn beneath the pane. A dialog on no stack counts as over it: the
+ * app's confirmations are, drawn above its layer.
  */
 function coveredByDialog(self: Element | null): boolean {
   if (overlayAbove(self)) return true;
@@ -103,8 +97,7 @@ export function PullRequestBrowser<S extends PullRequestBrowserSession>({ sessio
   /** The app's zoom level. Not a factor anything multiplies by (see `bounds`): a change of it moves the frame, which is reported again. */
   zoom: number;
   /**
-   * Why the last thing asked of the page did not happen — Back, a spoken
-   * scroll, or the hand-off to the system browser — in the host's own words.
+   * Why the last thing asked of the page did not happen — Back or the hand-off to the system browser — in the host's own words.
    * Shown under the toolbar rather than in the frame, because the page is drawn
    * over the frame and would hide it.
    */
@@ -273,9 +266,4 @@ export function PullRequestBrowser<S extends PullRequestBrowserSession>({ sessio
 
 function problemText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** Whether the open browser is hidden under one of the app's dialogs — read at voice dispatch time. */
-export function pullRequestBrowserCovered(): boolean {
-  return document.querySelector("[data-pr-browser][data-covered]") !== null;
 }

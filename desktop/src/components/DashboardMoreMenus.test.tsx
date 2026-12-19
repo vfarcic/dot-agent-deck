@@ -66,7 +66,7 @@ function runtime({ entries = TREE, remote, catalogEdit = true, cards = true, sta
     mode: "fixture", snapshot: fleet[0], fleet, terminalData: {}, clearError: vi.fn(), runAction: vi.fn(),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined), setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
-    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(),
+    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(),
     setZoom: vi.fn(async (level: number) => level), desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
     agentCards, invokeCardAction: vi.fn(), invokeCardActionBatch: vi.fn(),
     readCardCatalog: vi.fn(async () => ({ actions: [], errors: [], user_config: "/home/user/.config/dot-agent-deck/config.toml" })),

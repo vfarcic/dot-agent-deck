@@ -6,7 +6,6 @@
 //! the same connection. The daemon's own arm is in `src/daemon.rs`
 //! (`composer_invocation_tests`).
 
-use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::event::{
     COMPOSER_PROBE, ComposerClaim, ComposerDecision, ComposerInvocationReply,
     ComposerInvocationRequest, ComposerOutcome, DaemonMessage, ExportRead, HookCapabilitiesReply,
@@ -16,7 +15,7 @@ use dot_agent_deck::inbox_display::{
     CardInbox, HoldCause, HoldDetail, InputHeld, InputHeldCause, MAX_HOLD_DETAIL_CHARS, WakeHold,
 };
 use dot_agent_deck::inbox_hub::InboxSummary;
-use dot_agent_deck::question::{AnswerSettlement, PendingQuestion, SettlementOutcome};
+use dot_agent_deck::question::PendingQuestion;
 use dot_agent_deck::state::SessionSnapshot;
 use serde_json::{Value, json};
 use spec::spec;
@@ -35,20 +34,6 @@ mod test_temp;
 mod v049 {
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
-
-    #[derive(Debug, Serialize, Deserialize)]
-    #[serde(tag = "op", rename_all = "kebab-case")]
-    pub enum AttachRequest {
-        AnswerQuestion {
-            agent_id: String,
-            question_id: String,
-            answers: Vec<Value>,
-            #[serde(default)]
-            confirmed_always: bool,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            revision: Option<u64>,
-        },
-    }
 
     #[derive(Debug, Serialize, Deserialize)]
     pub struct PendingQuestion {
@@ -214,15 +199,6 @@ mod v049 {
     }
 }
 
-fn settlement(outcome: SettlementOutcome) -> AnswerSettlement {
-    AnswerSettlement {
-        question_id: "q-1".into(),
-        revision: 4,
-        client_token: 77,
-        outcome,
-    }
-}
-
 fn input_held(cause: InputHeldCause) -> InputHeld {
     InputHeld {
         generation: 3,
@@ -264,14 +240,6 @@ fn notice_json() -> Value {
     })
 }
 
-const EVERY_SETTLEMENT: [(SettlementOutcome, &str); 5] = [
-    (SettlementOutcome::Written, "written"),
-    (SettlementOutcome::Partial, "partial"),
-    (SettlementOutcome::Superseded, "superseded"),
-    (SettlementOutcome::Retired, "retired"),
-    (SettlementOutcome::WriteFailed, "write_failed"),
-];
-
 const EVERY_INPUT_HELD: [(InputHeldCause, &str); 6] = [
     (InputHeldCause::Checking, "checking"),
     (InputHeldCause::CheckNotOpened, "check_not_opened"),
@@ -290,25 +258,18 @@ const EVERY_HOLD_CAUSE: [(HoldCause, &str); 6] = [
     (HoldCause::Io, "io"),
 ];
 
-/// Scenario: This build writes a pane snapshot holding a question with a queued answer, every settlement outcome and every input-held cause, an inbox summary and an inbox notice holding each new hold reason with its detail, and a capabilities answer naming the composer probe; a v0.49.0 reader decodes every one of them, keeping what it knew and dropping the new keys.
+/// Scenario: This build writes a pane snapshot holding a question and every input-held cause, an inbox summary and an inbox notice holding each new hold reason with its detail, and a capabilities answer naming the composer probe; a v0.49.0 reader decodes every one of them, keeping what it knew and dropping the new keys.
 #[spec("inbox/probe/016")]
 #[test]
 fn probe_016_a_v049_reader_takes_every_new_value() {
     for (cause, _) in EVERY_INPUT_HELD {
         let mut snapshot: SessionSnapshot =
             serde_json::from_value(json!({"status": "Idle", "tool_count": 2})).unwrap();
-        let mut question: PendingQuestion = serde_json::from_value(question_json()).unwrap();
-        question.answer_queued = true;
+        let question: PendingQuestion = serde_json::from_value(question_json()).unwrap();
         snapshot.pending_question = Some(question);
         snapshot.input_held = Some(input_held(cause));
-        snapshot.answer_settlements = EVERY_SETTLEMENT
-            .iter()
-            .map(|(outcome, _)| settlement(*outcome))
-            .collect();
         let wire = serde_json::to_value(&snapshot).unwrap();
-        assert_eq!(wire["pending_question"]["answer_queued"], true);
         assert!(wire["input_held"].is_object(), "{wire}");
-        assert_eq!(wire["answer_settlements"].as_array().unwrap().len(), 5);
         let old: v049::SessionSnapshot = serde_json::from_value(wire).unwrap();
         assert_eq!(old.tool_count, 2);
         let old_question = old.pending_question.expect("the question survives");
@@ -354,7 +315,7 @@ fn probe_016_a_v049_reader_takes_every_new_value() {
     assert_eq!(old.task_scoped_completion, Some(1));
 }
 
-/// Scenario: A v0.49.0 daemon's pane snapshot, question, inbox summary, inbox notice and capabilities answer are read by this build: no answer is queued, no input is held, no settlement is listed, no hold detail is set and the composer probe is not served. Nothing is written for a new field left unset.
+/// Scenario: A v0.49.0 daemon's pane snapshot, question, inbox summary, inbox notice and capabilities answer are read by this build: no input is held, no hold detail is set and the composer probe is not served. Nothing is written for a new field left unset.
 #[spec("inbox/probe/016")]
 #[test]
 fn probe_016_this_build_takes_v049_payloads() {
@@ -382,18 +343,10 @@ fn probe_016_this_build_takes_v049_payloads() {
     let snapshot: SessionSnapshot =
         serde_json::from_value(serde_json::to_value(&old_snapshot).unwrap()).unwrap();
     assert_eq!(snapshot.input_held, None);
-    assert!(snapshot.answer_settlements.is_empty());
     let question = snapshot.pending_question.clone().expect("the question");
-    assert!(!question.answer_queued);
     assert_eq!(question.revision, Some(4));
     let rewritten = serde_json::to_value(&snapshot).unwrap();
-    for key in ["input_held", "answer_settlements"] {
-        assert!(rewritten.get(key).is_none(), "{key}: {rewritten}");
-    }
-    assert!(
-        rewritten["pending_question"].get("answer_queued").is_none(),
-        "{rewritten}"
-    );
+    assert!(rewritten.get("input_held").is_none(), "{rewritten}");
 
     let old_summary: v049::InboxSummary = serde_json::from_value(summary_json()).unwrap();
     let summary: InboxSummary =
@@ -434,80 +387,10 @@ fn probe_016_this_build_takes_v049_payloads() {
     );
 }
 
-/// Scenario: This build's answer request carrying a client token is read by a v0.49.0 daemon as the same answer, the token dropped; a request with no token writes no token key; and a v0.49.0 client's request is read with no token.
-#[spec("inbox/probe/016")]
-#[test]
-fn probe_016_an_old_daemon_ignores_the_answer_token() {
-    let answer = json!({"question_index": 0, "option_indices": [1]});
-    let tokened: AttachRequest = serde_json::from_value(json!({
-        "op": "answer-question",
-        "agent_id": "7",
-        "question_id": "q-1",
-        "answers": [answer],
-        "confirmed_always": true,
-        "revision": 4,
-        "client_token": 77,
-    }))
-    .unwrap();
-    let AttachRequest::AnswerQuestion { client_token, .. } = &tokened else {
-        panic!("{tokened:?}");
-    };
-    assert_eq!(*client_token, Some(77));
-    let wire = serde_json::to_value(&tokened).unwrap();
-    assert_eq!(wire["client_token"], 77);
-    let v049::AttachRequest::AnswerQuestion {
-        agent_id,
-        question_id,
-        answers,
-        confirmed_always,
-        revision,
-    } = serde_json::from_value(wire).unwrap();
-    assert_eq!(
-        (agent_id.as_str(), question_id.as_str()),
-        ("7", "q-1"),
-        "the answer is the same answer"
-    );
-    assert_eq!(answers, vec![answer.clone()]);
-    assert!(confirmed_always);
-    assert_eq!(revision, Some(4));
-
-    let old = v049::AttachRequest::AnswerQuestion {
-        agent_id: "7".into(),
-        question_id: "q-1".into(),
-        answers: vec![answer],
-        confirmed_always: false,
-        revision: Some(4),
-    };
-    let untokened: AttachRequest =
-        serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap();
-    let AttachRequest::AnswerQuestion {
-        client_token,
-        revision,
-        ..
-    } = &untokened
-    else {
-        panic!("{untokened:?}");
-    };
-    assert_eq!((*client_token, *revision), (None, Some(4)));
-    assert!(
-        serde_json::to_value(&untokened)
-            .unwrap()
-            .get("client_token")
-            .is_none()
-    );
-}
-
 /// Scenario: Every new outcome, cause, decision, read and hold reason keeps its wire spelling and reads back as itself; one a newer deck adds reads as unknown, inside a whole snapshot, notice or reply as well as alone; a client built before this commit reads the two new hold reasons as unknown; and a card carries each new hold reason through its journal.
 #[spec("inbox/probe/016")]
 #[test]
 fn probe_016_unknown_new_values_are_tolerated() {
-    for (outcome, spelling) in EVERY_SETTLEMENT {
-        assert_eq!(serde_json::to_value(outcome).unwrap(), json!(spelling));
-        assert_eq!(
-            serde_json::from_value::<SettlementOutcome>(json!(spelling)).unwrap(),
-            outcome
-        );
-    }
     for (cause, spelling) in EVERY_INPUT_HELD {
         assert_eq!(serde_json::to_value(cause).unwrap(), json!(spelling));
         let held: InputHeld =
@@ -529,26 +412,11 @@ fn probe_016_unknown_new_values_are_tolerated() {
             "generation": 3, "cause": "held_for_a_reason_from_later",
             "held_ops": 1, "held_bytes": 1, "since_ms": 0
         },
-        "answer_settlements": [
-            {"question_id": "q-1", "revision": 4, "client_token": 77, "outcome": "acknowledged"},
-            {"question_id": "q-1", "revision": 4, "client_token": 78, "outcome": "written"},
-        ],
     }))
     .unwrap();
     assert_eq!(
         snapshot.input_held.map(|held| held.cause),
         Some(InputHeldCause::Unknown)
-    );
-    assert_eq!(
-        snapshot
-            .answer_settlements
-            .iter()
-            .map(|s| (s.client_token, s.outcome))
-            .collect::<Vec<_>>(),
-        vec![
-            (77, SettlementOutcome::Unknown),
-            (78, SettlementOutcome::Written)
-        ]
     );
 
     let mut notice = notice_json();

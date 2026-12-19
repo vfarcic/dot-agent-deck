@@ -35,7 +35,7 @@
 //!
 //! # Ordered with saves
 //!
-//! It takes the saves' order (`VoiceState::saves`) before it reads the whole
+//! It takes the saves' order (`SettingsSaves::order`) before it reads the whole
 //! settings document and compares again, so it applies after a save in flight
 //! rather than beside it, and never applies a deck list a save just put into
 //! force a second time. The document it sends carries a revision stamped under
@@ -47,7 +47,7 @@ use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::VoiceState;
+use crate::SettingsSaves;
 use crate::settings::{DesktopSettings, RemoteEndpointSettings};
 use crate::terminal::DesktopState;
 
@@ -227,7 +227,7 @@ impl<'a> DeckListIo<'a> for AppDeckList {
     }
 
     async fn order(&'a self) -> Self::Order {
-        self.app.state::<VoiceState>().inner().saves.lock().await
+        self.app.state::<SettingsSaves>().inner().order.lock().await
     }
 
     async fn load_snapshot(&self) -> Result<DesktopSettings, String> {
@@ -244,8 +244,7 @@ impl<'a> DeckListIo<'a> for AppDeckList {
         // so the window can tell this document from a save's either side of it.
         let disk = crate::dto::RevisedSettings::stamp(settings);
         let state = self.app.state::<DesktopState>();
-        let voice_state = self.app.state::<VoiceState>();
-        crate::put_settings_in_force(&self.app, &state, &voice_state, order, &disk.settings).await;
+        crate::put_settings_in_force(&self.app, &state, order, &disk.settings).await;
         let _ = self.app.emit(DECK_LIST_CHANGED_EVENT, &disk);
     }
 }

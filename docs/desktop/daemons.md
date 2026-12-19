@@ -4,7 +4,7 @@ The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once
 
 The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature, and so is [Add a deck](#add-a-deck-on-another-machine); from a terminal, `dot-agent-deck remote setup` starts the same agent. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
 
-The **Add a deck** button, the selector's **Add a deck…** entry and the voice command "add a deck" use *deck* for a whole installation on a machine; elsewhere the app calls the process that runs your agents a *daemon*, as this page does.
+The **Add a deck** button and the selector's **Add a deck…** entry use *deck* for a whole installation on a machine; elsewhere the app calls the process that runs your agents a *daemon*, as this page does.
 
 ## Choose which daemons the Dashboard shows
 
@@ -18,7 +18,7 @@ Its last entry, **Add a deck…**, does what the Dashboard's **Add a deck** butt
 
 ## Add a deck on another machine
 
-Press **Add a deck** at the bottom of the Dashboard (it is always there), or say "add a deck" with [voice control](voice.md) on; "add a deck using codex" starts that agent without the picker when it is installed here. It opens no form: it starts an agent in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Which agent starts:
+Press **Add a deck** at the bottom of the Dashboard (it is always there). It opens no form: it starts an agent in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Which agent starts:
 
 - the daemon's `default_command`, when one is set ([Configuration](../configuration.md));
 - otherwise the one agent the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi);
@@ -189,7 +189,7 @@ When a remote daemon runs an older release than the app, the Dashboard's top bar
 4. **Stop after this daemon** lets the current remote finish and starts no other.
 5. The dialog ends with a headline such as `Upgrade all: 1 upgraded, 1 kept running, 1 failed of 3 remote decks.` and one line per remote with the reason. Press **Close**.
 
-A failed remote does not stop the others: fix what its line names and press its own **Upgrade**, or **Upgrade all** again. The daemon on this machine is not part of the batch. **Upgrade all** is not available by voice.
+A failed remote does not stop the others: fix what its line names and press its own **Upgrade**, or **Upgrade all** again. The daemon on this machine is not part of the batch.
 
 ### Restarted, but the new daemon did not answer
 

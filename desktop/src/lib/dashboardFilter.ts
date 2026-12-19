@@ -235,42 +235,6 @@ export function buildDashboardFilterHeader(filter: DashboardFilter, visibleCount
   };
 }
 
-/**
- * The key voice gives the Daemon selector's All daemons entry (`voice::ALL_DECKS_ID`
- * in the desktop crate). It is every daemon, so as a dashboard daemon it is no
- * daemon facet: no agent's daemon has that id.
- */
-const VOICE_ALL_DAEMONS_ID = "all-daemons";
-
-/**
- * Issue #1757: the voice status ids that stand for a SET of filter statuses
- * (`DASHBOARD_STATUSES` in the desktop crate's `voice/outcome.rs`). "Busy" is
- * every status whose work is not done — Working (whose column also holds
- * Compacting), Thinking and Waiting — the statuses voice's own "busy" names
- * an agent by.
- */
-const VOICE_STATUS_SETS: ReadonlyMap<string, readonly DashboardStatus[]> = new Map([
-  ["busy", ["working", "thinking", "waiting"]],
-]);
-
-/** The voice dispatch's facets, by the row's param names (`commands.toml`'s `filter_dashboard`). */
-export function dashboardFilterFromParams(params: readonly { name: string; value: string }[]): DashboardFilter {
-  const value = (name: string) => params.find((param) => param.name === name)?.value;
-  const one = <T extends string>(name: string, options: readonly { id: T }[]): T[] => {
-    const found = options.find((option) => option.id === value(name));
-    return found ? [found.id] : [];
-  };
-  const daemon = value("daemon");
-  const statusSet = VOICE_STATUS_SETS.get(value("status") ?? "");
-  return {
-    kinds: one("kind", DASHBOARD_KINDS),
-    statuses: statusSet ? [...statusSet] : one("status", DASHBOARD_STATUSES),
-    agentTypes: one("agent_type", DASHBOARD_AGENT_TYPES),
-    daemonIds: daemon && daemon !== VOICE_ALL_DAEMONS_ID ? [daemon] : [],
-    text: value("text") ?? "",
-  };
-}
-
 // -- the window session's filter -------------------------------------------
 
 /**
@@ -351,6 +315,15 @@ export function setDashboardFilter(filter: DashboardFilter): void {
     storageFailed = true;
   }
   for (const listener of listeners) listener();
+}
+
+/**
+ * The dashboard filter's Show all: clears the filter and shows the dashboard,
+ * whichever screen asked.
+ */
+export function clearDashboardFilterAndShowOverview(navigate: (view: { kind: "overview" }) => void): void {
+  setDashboardFilter(clearDashboardFilter());
+  navigate({ kind: "overview" });
 }
 
 function subscribe(listener: () => void): () => void {

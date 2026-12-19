@@ -395,20 +395,20 @@ test.describe("the fleet view (PRD #742 M4)", () => {
       }
     });
 
-    /// Scenario: in a window 330px tall the counters list opened from the button stops above the voice row and scrolls, so its last count, DAEMONS, can be scrolled to and read.
-    test("stops above the voice row in a short window and scrolls", async ({ page }) => {
+    /// Scenario: in a window 330px tall the counters list opened from the button stops above the window's bottom edge and scrolls, so its last count, DAEMONS, can be scrolled to and read.
+    test("stops above the window's bottom edge in a short window and scrolls", async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 330 });
       await openOverview(page, "fleet");
       await page.getByTestId("dashboard-counters-button").click();
       const popover = page.getByTestId("dashboard-counters-popover");
       await expect(popover).toBeVisible();
       const bottom = await popover.evaluate((element) => element.getBoundingClientRect().bottom);
-      const voiceTop = await page.locator(".voice-row").evaluate((element) => element.getBoundingClientRect().top);
-      expect(bottom, "the counters run under the voice row").toBeLessThanOrEqual(voiceTop);
+      const windowBottom = await page.evaluate(() => window.innerHeight);
+      expect(bottom, "the counters run past the window's bottom edge").toBeLessThanOrEqual(windowBottom);
       await page.getByTestId("overview-count-decks").scrollIntoViewIfNeeded();
       await expect(page.getByTestId("overview-count-decks")).toBeInViewport();
       const decksBottom = await page.getByTestId("overview-count-decks").evaluate((element) => element.getBoundingClientRect().bottom);
-      expect(decksBottom, "DAEMONS stays under the voice row").toBeLessThanOrEqual(voiceTop + 0.5);
+      expect(decksBottom, "DAEMONS stays inside the window").toBeLessThanOrEqual(windowBottom + 0.5);
     });
   });
 

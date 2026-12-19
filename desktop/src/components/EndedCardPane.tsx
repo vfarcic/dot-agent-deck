@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import { BellRing, ChevronLeft, ChevronRight, IdCard, SquareTerminal, Unplug, X } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { cardStatusClass, cardStatusLabel } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity } from "../lib/displayText";
 import { usePaneCards, type PaneCardsChannel } from "../lib/paneCards";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { reportRefusal } from "../lib/appControls";
 import type { DeckView, PanelTab } from "../types";
 import { AgentCardPanel } from "./AgentCardPanel";
 
@@ -32,14 +32,12 @@ import { AgentCardPanel } from "./AgentCardPanel";
  * While the card's daemon is not answering, the Card tab stays and says the
  * card is not available (J2), under the name it last showed.
  */
-export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, onClose }: {
+export function EndedCardPane({ view, paneCards, tab, onTabChange, onClose }: {
   view: Extract<DeckView, { kind: "agent" }>;
   paneCards: PaneCardsChannel;
   /** The shell's tab for this opening: Card unless the user switched to Terminal. */
   tab: PanelTab;
   onTabChange: (tab: PanelTab) => void;
-  /** Reports the tab shown, for voice's "close the card" (see `paneTab` in `DeckShell`). */
-  onTabShown?: (tab: PanelTab) => void;
   onClose: () => void;
 }) {
   const paneRef = useInertBackground<HTMLDivElement>(true, OVERLAY_LAYER.pane);
@@ -53,10 +51,6 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
   /* The panel's members with every card action refused (audit M1): the moves and the references still work. */
   const readOnlyControls = useMemo(() => (controls ? { ...controls, runCardAction: () => `${name} has ended, so nothing was sent.` } : undefined), [controls, name]);
   const shown: PanelTab = tab === "terminal" || !cards ? "terminal" : "card";
-  const tabShown = useRef(onTabShown);
-  tabShown.current = onTabShown;
-  useEffect(() => { tabShown.current?.(shown); }, [shown]);
-  useEffect(() => () => { tabShown.current?.("terminal"); }, []);
   const needsYou = card?.entry.needs_you === true;
   const tabButton = (id: "terminal" | "card", label: string, Icon: typeof IdCard) => {
     const named = id === "card" && needsYou ? "Card, needs you" : label;
@@ -84,9 +78,9 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onTabShown, o
           <div className="agent-header-actions">
             {controls && (
               <div className="agent-pane-card-nav" role="group" aria-label="Agents">
-                <button type="button" className="agent-pane-control" data-testid="agent-pane-previous" aria-label="Previous agent" title="Previous agent ([)" onMouseDown={(event) => event.stopPropagation()} onClick={() => VOICE_ACTIONS.previousAgentCard.run(controls)}><ChevronLeft size={14} /></button>
-                <button type="button" className="agent-pane-control" data-testid="agent-pane-next" aria-label="Next agent" title="Next agent (])" onMouseDown={(event) => event.stopPropagation()} onClick={() => VOICE_ACTIONS.nextAgentCard.run(controls)}><ChevronRight size={14} /></button>
-                <button type="button" className="agent-pane-needs-you" data-testid="agent-pane-next-needs-you" title="Next agent that needs you (n)" onMouseDown={(event) => event.stopPropagation()} onClick={() => VOICE_ACTIONS.nextNeedsYouCard.run(controls)}><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
+                <button type="button" className="agent-pane-control" data-testid="agent-pane-previous" aria-label="Previous agent" title="Previous agent ([)" onMouseDown={(event) => event.stopPropagation()} onClick={() => reportRefusal(controls.stepAgentCard("previous"), controls.reportRefused)}><ChevronLeft size={14} /></button>
+                <button type="button" className="agent-pane-control" data-testid="agent-pane-next" aria-label="Next agent" title="Next agent (])" onMouseDown={(event) => event.stopPropagation()} onClick={() => reportRefusal(controls.stepAgentCard("next"), controls.reportRefused)}><ChevronRight size={14} /></button>
+                <button type="button" className="agent-pane-needs-you" data-testid="agent-pane-next-needs-you" title="Next agent that needs you (n)" onMouseDown={(event) => event.stopPropagation()} onClick={() => reportRefusal(controls.stepAgentCard("needs-you"), controls.reportRefused)}><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
               </div>
             )}
             <button type="button" className="agent-pane-control" aria-label="Back to dashboard" title="Back to dashboard" onMouseDown={(event) => event.stopPropagation()} onClick={onClose}><X size={14} /></button>

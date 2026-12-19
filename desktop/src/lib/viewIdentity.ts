@@ -10,8 +10,7 @@ type AgentView = Extract<DeckView, { kind: "agent" }>;
  * An opener that has the record in hand (a tile, an overview row) passes its
  * `incarnation` itself, and that value is kept as it is — `undefined`
  * included, which is a deck that named no process. Only a view that carries no
- * `incarnation` key at all (a voice target resolved by number, an initial
- * view) is bound here, from the record `fleet` lists for it at the moment the
+ * `incarnation` key at all (an initial view) is bound here, from the record `fleet` lists for it at the moment the
  * user asked for it. A view whose agent is not listed yet stays unbound, and
  * is bound by the first record that lists it.
  */

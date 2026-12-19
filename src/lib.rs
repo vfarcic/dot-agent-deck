@@ -312,7 +312,6 @@ mod test_pty_wait;
 pub mod trust_cli;
 pub mod trust_prompt;
 pub mod trust_requests;
-pub mod turn_reply;
 pub mod typed_delivery;
 pub mod typed_delivery_daemon;
 pub mod ui;

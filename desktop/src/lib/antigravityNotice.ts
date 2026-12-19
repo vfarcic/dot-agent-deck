@@ -50,11 +50,6 @@ const NOTICE_VISIT = "Visit github.com/vfarcic/dot-agent-deck/issues to tell us 
  * into the new agent, so a key on its way to the agent must not answer it.
  */
 export const NOTICE_KEYS_ARM_MS = 400;
-/** What a spoken choice answers while the notice is not showing. */
-export const NO_ANTIGRAVITY_NOTICE = "The Antigravity notice is not showing.";
-/** What a spoken choice answers while something is drawn over the notice. */
-export const ANTIGRAVITY_NOTICE_COVERED = "Nothing was chosen: something is open over the Antigravity notice.";
-
 /** The three choices, as the bridge names them. */
 export type NoticeChoice = "open" | "later" | "dismiss";
 
@@ -80,33 +75,6 @@ export type AntigravityNoticeRuntime = {
   antigravityNoticeStart?: (command: string | undefined) => Promise<NoticeStart>;
   antigravityNoticeChoose?: (choice: NoticeChoice) => Promise<string | undefined>;
 };
-
-/** The notice on screen, as the voice surface reaches it. */
-type PublishedNotice = { choose: (choice: NoticeChoice) => string | undefined };
-
-let published: PublishedNotice | undefined;
-
-/**
- * A spoken choice: make it in the notice on screen, or say why not. With no
- * notice showing it does nothing and answers {@link NO_ANTIGRAVITY_NOTICE}.
- */
-export function chooseShownAntigravityNotice(choice: NoticeChoice): string | undefined {
-  if (!published) return NO_ANTIGRAVITY_NOTICE;
-  return published.choose(choice);
-}
-
-/** Whether the notice is on screen. */
-export function antigravityNoticeIsShown(): boolean {
-  return published !== undefined;
-}
-
-/** Publish the notice on screen; answers the unpublish, which only takes back its own. */
-export function publishAntigravityNotice(notice: PublishedNotice): () => void {
-  published = notice;
-  return () => {
-    if (published === notice) published = undefined;
-  };
-}
 
 /** Who hears of a New agent start: the shell's {@link useAntigravityNotice}. */
 const startListeners = new Set<(command: string | undefined) => void>();

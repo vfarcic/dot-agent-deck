@@ -16,13 +16,10 @@
  *
  * **Not every dialog here is fenced, and saying so is the honest version of
  * "a repo-wide convention".** `ConfirmDialog`, `UpgradeDialog`
- * and `SelfUpgradeDialog` are on the stack (issue #1709), with
- * their own way out as `close`, so voice's "close" dismisses them and no longer
- * reaches past one to the overlay beneath it.
- * `SettingsSheet` and `ConfigurationPanels`'s four sheets are on the stack
- * through {@link useOverlaySheet} (PR #1680 review), and fence only while
- * raised over the agent pane or the pull request browser;
- * otherwise they fence nothing, as before. PRD #1401's
+ * and `SelfUpgradeDialog` are on the stack (issue #1709).
+ * `SettingsSheet` is on the stack through {@link useOverlaySheet} (PR #1680
+ * review) and fences nothing: it is drawn beneath the agent pane and the pull
+ * request browser, whose fences make the rail that opens it inert. PRD #1401's
  * pull request browser is the third caller, and the first that opens over
  * another: it comes up over a still-mounted pane, so only the topmost open
  * caller fences (see `stack` below) and the pane beneath it is background like
@@ -31,9 +28,7 @@
  * browser, inside the deck it had fenced, so without a fence of their own they
  * came up inert. The rest are left alone deliberately — the surfaces wired up
  * are the ones whose PRDs came with the audit that found this, or that open
- * over one of them — rather than because they are exempt. `VoiceControlPanel` is the one
- * that is exempt: it omits `aria-modal` on purpose (see its own note), so it
- * claims nothing it does not do.
+ * over one of them — rather than because they are exempt.
  *
  * # Why `aria-modal` alone was a false claim
  *
@@ -75,45 +70,20 @@
  * Only elements this hook marked are unmarked on cleanup, so an element that
  * was already inert for some other reason keeps its own state.
  *
- * # The one exemption: the voice surface is a PEER, not background
+ * # The exemptions: peers, not background
  *
- * PRD #802's voice trigger and the report beside it are siblings of the screen
- * switch in `DeckShell`, so the walk above reaches them and marks them like any
- * other background region — which is what it should do for a region, and wrong
- * for a second surface the user is meant to reach. The cost was not cosmetic:
- * `inert` removes an element from hit testing as well as from the tab order, so
- * on the `agent` screen the trigger was unclickable behind the pane, and
- * `close` — the command that dismisses whatever is on top — was unreachable by the
- * surface that dispatches it. The report carries the marker for the same
- * reason and not by habit: the Undo inside it is a control, and an Undo that
- * cannot be clicked is a picture of one.
- *
- * **The exempt elements are no longer a dialog, and the exemption did not
- * widen when they stopped being one.** M6's voice surface was a trigger plus a
- * modal-looking dialog; then a trigger plus a transient report, because
- * continuous voice control cannot be gated behind something that has to be
- * dismissed between utterances; and now **one** element — the reserved
- * `.voice-row` holding both, which is what stopped the report overlapping the
- * pane it was reporting on. What is matched is the marker, not a role, so each
- * shape change cost nothing here.
- *
- * Read the count going from two to one as the exemption NARROWING rather than
- * moving: it is one marked sibling containing the same two controls, so what the
- * walk skips is the same subtree it skipped before. The trigger and the Undo
- * inside the report are the complete set of controls reachable outside an
- * open pane while no approval is waiting and no notice is shown, which
- * `AgentPaneDeckIdentity.test.tsx` asserts by equality rather than by a filter
- * (and, with a notice shown, that its dismiss is the one control added).
- *
- * So elements carrying {@link VOICE_PEER_PROPS} are skipped, and so, since
- * issue #2511, is the one element carrying {@link APPROVAL_PEER_PROPS}: the
- * marker saying an approval is waiting, whose only control opens that review.
- * Issue #2555 added the third, {@link NOTICE_PEER_PROPS}: the toast stack in the
- * corner, which is drawn over every overlay here and whose controls are each
- * safe to reach from behind one (see that constant). It is an allow-list of
- * markers rather than a rule about roles or dialogs: a fourth peer added later
- * has to be exempted here deliberately, which is the review this hook's audit
- * asked for.
+ * Two elements are siblings of the screen switch that the user is meant to
+ * reach while a pane is open, so the walk above skips them rather than marking
+ * them like any other background region: `inert` removes an element from hit
+ * testing as well as from the tab order, so a marked one would be a picture of
+ * a control. Since issue #2511 that is the one element carrying
+ * {@link APPROVAL_PEER_PROPS}: the marker saying an approval is waiting, whose
+ * only control opens that review. Issue #2555 added {@link NOTICE_PEER_PROPS}:
+ * the toast stack in the corner, which is drawn over every overlay here and
+ * whose controls are each safe to reach from behind one (see that constant).
+ * It is an allow-list of markers rather than a rule about roles or dialogs: a
+ * third peer added later has to be exempted here deliberately, which is the
+ * review this hook's audit asked for.
  *
  * **What the hook still guarantees is unchanged for everything else.** Every
  * element that is not an ancestor of the pane and does not carry one of those markers is
@@ -121,12 +91,6 @@
  * retargeting attack the audit found stays unreachable, and the exemption
  * cannot widen by accident: it is matched on the sibling itself, so a marked
  * element nested inside a background region is still inert with its region.
- *
- * The two surfaces do not fight over `Escape` either. The voice surface binds
- * no WINDOW key: its one keyboard surface is the numbered choice's dialog
- * (PRD #1261), which handles `Escape` and the digits on its own element and
- * stops them there, so `DeckShell`'s window listener for the pane sees an
- * `Escape` only when focus is outside that dialog.
  *
  * **`setAttribute` rather than the `inert` IDL property, and that is not
  * style.** Measured against this repo's jsdom (30.x): `"inert" in
@@ -141,26 +105,10 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 /**
- * The marker that makes an element a peer of the agent pane rather than
- * background, spread onto the voice trigger and its report in
- * {@link ../components/VoiceControlPanel!VoiceControlPanel}.
- *
- * Exported as props to spread rather than written as a literal attribute at
- * each site, so the two elements and the selector below cannot drift apart
- * under a rename — a drift that would silently restore the bug, since an
- * unmarked trigger is simply inert again.
- */
-export const VOICE_PEER_PROPS = { "data-modal-peer": "voice" } as const;
-
-/** The same marker, as the selector the walk tests each sibling against. */
-const VOICE_PEER_SELECTOR = `[data-modal-peer="${VOICE_PEER_PROPS["data-modal-peer"]}"]`;
-
-/**
- * Issue #2511 — the second peer: the marker saying an approval is waiting,
+ * Issue #2511 — a peer: the marker saying an approval is waiting,
  * which `TrustRequestGate` shows while something the user is in holds the
- * review back. It is a peer for the voice row's reason: it is a control the
- * user is meant to reach over the agent's pane, and an inert marker would be a
- * picture of one. Clicking it does one thing — opens the review a deck asked
+ * review back. It is a control the user is meant to reach over the agent's
+ * pane, and an inert marker would be a picture of one. Clicking it does one thing — opens the review a deck asked
  * for, which then goes on the stack itself and fences everything, the marker
  * included, since the marker is gone while the review is up — so exempting it
  * reaches nothing else behind the pane, the `DeckSelector` above all.
@@ -171,7 +119,7 @@ export const APPROVAL_PEER_PROPS = { "data-modal-peer": "approval" } as const;
 const APPROVAL_PEER_SELECTOR = `[data-modal-peer="${APPROVAL_PEER_PROPS["data-modal-peer"]}"]`;
 
 /**
- * Issue #2555 — the third peer: the toast stack, the notices in the corner
+ * Issue #2555 — the other peer: the toast stack, the notices in the corner
  * (`.toast-stack`). It paints above every overlay on the stack, the agent's
  * pane included, so while it was background it was a picture of a notice: its
  * X looked clickable over an open pane and did nothing.
@@ -185,25 +133,14 @@ const APPROVAL_PEER_SELECTOR = `[data-modal-peer="${APPROVAL_PEER_PROPS["data-mo
  * overlay above the agent's pane is open ({@link useNoOverlayAbove}), that
  * dialog included, so it is never the way past a dialog on the stack.
  * Nothing else behind the pane becomes reachable, the `DeckSelector` above
- * all: the marker is matched on the sibling itself, as the other two are, so
+ * all: the marker is matched on the sibling itself, as the approval's is, so
  * an overlay whose path to `<body>` does not pass beside the notices inerts
  * the region that holds them, the notices with it.
  */
 export const NOTICE_PEER_PROPS = { "data-modal-peer": "notices" } as const;
 
 /** Every peer marker, as one selector: what the walk skips and where focus is left alone. */
-const PEER_SELECTOR = [VOICE_PEER_SELECTOR, APPROVAL_PEER_SELECTOR, `[data-modal-peer="${NOTICE_PEER_PROPS["data-modal-peer"]}"]`].join(", ");
-
-/**
- * Whether `element` is inside the voice surface ({@link VOICE_PEER_PROPS}).
- * For a dialog the voice surface can host as well as a screen — `ConfirmDialog`
- * (issue #1709) — which stays off the stack there: the voice row is raised over
- * the stack's layers while it holds a dialog, and that dialog answers its own
- * "confirm" and "cancel", so ordering and fencing it here would contradict both.
- */
-export function insideVoicePeer(element: Element): boolean {
-  return element.closest(VOICE_PEER_SELECTOR) !== null;
-}
+const PEER_SELECTOR = [APPROVAL_PEER_SELECTOR, `[data-modal-peer="${NOTICE_PEER_PROPS["data-modal-peer"]}"]`].join(", ");
 
 /**
  * PR #1680 review (Qodo) — the layer each overlay on the stack paints in: the
@@ -223,14 +160,12 @@ export function insideVoicePeer(element: Element): boolean {
  * front, since jsdom paints nothing.
  */
 export const OVERLAY_LAYER = {
-  /** `.sheet-backdrop`: Settings and the configuration sheets, when not raised. */
+  /** `.sheet-backdrop`: Settings. */
   sheet: 80,
   /** `.agent-pane-overlay`. */
   pane: 90,
   /** `.pr-browser-overlay`. */
   pullRequest: 92,
-  /** `.sheet-backdrop.is-raised`: a sheet opened over the pane or the pull request browser, which the user just asked for. */
-  raisedSheet: 93,
   /** `.dialog-backdrop`: the New agent dialog, the command menu, the shortcut sheet, and the confirmation and upgrade dialogs. */
   dialog: 100,
 } as const;
@@ -239,14 +174,10 @@ export const OVERLAY_LAYER = {
  * One open overlay on the stack: whatever this hook was given, once it has
  * rendered, the layer it paints in, and when it opened (`0` while it is not on
  * the stack). The node is refreshed on every commit, so an overlay whose root
- * element was replaced is found by its new one. `close` is how voice's "close"
- * dismisses it when it has no member of its own; `fences` is false for a sheet
- * that is not raised, which fences nothing (see {@link useOverlaySheet}).
- * A `close` that cannot close right now returns the sentence saying why, which
- * voice reports instead of "Closed." (issue #1709).
+ * element was replaced is found by its new one. `fences` is false for a sheet,
+ * which fences nothing (see {@link useOverlaySheet}).
  */
-type OverlayClose = () => string | void;
-type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences: boolean; close?: OverlayClose };
+type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences: boolean };
 
 /**
  * PRD #1401 — every open overlay. The topmost FENCING one is the only one that
@@ -269,18 +200,14 @@ type Fenced = { node: HTMLElement | null; layer: number; opened: number; fences:
 const stack: Fenced[] = [];
 /** How many overlays have opened, so a sheet can tell what was already up when it opened. */
 let opens = 0;
-/** Bumped whenever an overlay comes onto the stack or leaves it, for the sheets that place themselves by it. */
-let stackVersion = 0;
 const stackListeners = new Set<() => void>();
 function stackChanged() {
-  stackVersion += 1;
   for (const listener of stackListeners) listener();
 }
 function subscribeToStack(listener: () => void) {
   stackListeners.add(listener);
   return () => { stackListeners.delete(listener); };
 }
-const readStackVersion = () => stackVersion;
 /** The elements the fence marked, and only those, so an element inert for some other reason keeps its own state. */
 let marked = new Set<Element>();
 
@@ -351,11 +278,6 @@ export function overlayStackIsEmpty(): boolean {
   return ordered().length === 0;
 }
 
-/** How to close the topmost open overlay, when it registered one (see `Fenced`). */
-export function topmostOverlayClose(): OverlayClose | undefined {
-  return ordered().at(-1)?.close;
-}
-
 /**
  * Mark everything that is not the topmost overlay or on its path to `<body>`,
  * and unmark what the previous pass marked and this one does not. Idempotent:
@@ -370,9 +292,8 @@ function fence() {
     while (parent) {
       for (const sibling of Array.from(parent.children)) {
         if (sibling === child) continue;
-        // The three exemptions, and the only ones: the voice surface (see the
-        // note above), the approval marker ({@link APPROVAL_PEER_PROPS}) and
-        // the notices ({@link NOTICE_PEER_PROPS}).
+        // The two exemptions, and the only ones: the approval marker
+        // ({@link APPROVAL_PEER_PROPS}) and the notices ({@link NOTICE_PEER_PROPS}).
         if (sibling.matches(PEER_SELECTOR)) continue;
         // Inert for a reason of its own, which is not ours to undo later.
         if (sibling.hasAttribute("inert") && !marked.has(sibling)) continue;
@@ -388,68 +309,29 @@ function fence() {
   marked = next;
 }
 
-/**
- * Fence the background while `open`, as the overlay of `layer`
- * ({@link OVERLAY_LAYER}). `close`, when given, is how voice's "close"
- * dismisses this overlay while it is the topmost one: for the overlays that
- * have no voice member of their own.
- */
-export function useInertBackground<T extends HTMLElement>(open: boolean, layer: number, close?: OverlayClose) {
-  return useOverlay<T>(open, layer, true, close).ref;
+/** Fence the background while `open`, as the overlay of `layer` ({@link OVERLAY_LAYER}). */
+export function useInertBackground<T extends HTMLElement>(open: boolean, layer: number) {
+  return useOverlay<T>(open, layer, true).ref;
 }
 
 /**
- * PR #1680 review (Qodo) — Settings and the configuration sheets on the stack.
- *
- * A sheet is drawn at {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane
- * and the pull request browser, and fences nothing — what it
- * did before it was on the stack — unless it opened over one of THOSE: the overlays a sheet is
- * otherwise painted under. Then it is what the user just asked for, so it is
- * `raised`: drawn above them (`.sheet-backdrop.is-raised`) and fencing them,
- * since it would otherwise be inert under their fence.
- *
- * **Decided from the stack, not from a render-time look at the topmost
- * overlay, and kept current** (PR #1680 review, finding 15). The command menu
- * runs its entry and closes itself in one batch, so the sheet it opens renders
- * while the menu is still on the stack: "is anything fenced up?" answered then
- * was "yes, the menu", and the answer was latched — Settings chosen from the
- * menu on a plain deck came up raised, fencing the deck, and a pane opened
- * after it drew underneath it. The menu, the shortcut guide and the other
- * dialogs are on a layer ABOVE a raised sheet, so they never call for raising
- * one, and are not asked. And the answer follows the stack: a pane or a page
- * opened after the sheet does not raise it (it is drawn over the sheet, as it
- * should be), and the one it was raised over closing lowers it again.
+ * PR #1680 review (Qodo) — Settings on the stack. A sheet is drawn at
+ * {@link OVERLAY_LAYER}'s `sheet`, beneath the agent's pane and the pull
+ * request browser, and fences nothing, as before it was on the stack. It can
+ * only be opened from the rail, which those two overlays leave inert, so it is
+ * never opened over them.
  */
-export function useOverlaySheet<T extends HTMLElement>(open: boolean, close: () => void): { ref: React.RefObject<T | null>; raised: boolean } {
-  useSyncExternalStore(subscribeToStack, readStackVersion);
-  const self = useRef<Fenced>(null);
-  const raised = open && opensOverPaneOrPage(self.current);
-  const { ref, entry } = useOverlay<T>(open, raised ? OVERLAY_LAYER.raisedSheet : OVERLAY_LAYER.sheet, raised, close);
-  self.current = entry;
-  return { ref, raised };
+export function useOverlaySheet<T extends HTMLElement>(open: boolean) {
+  return useOverlay<T>(open, OVERLAY_LAYER.sheet, false).ref;
 }
 
-/**
- * Whether one of the overlays a sheet is painted under (the pane, the pull
- * request browser) was already up when `sheet` opened. A
- * sheet not yet on the stack (`opened` 0, or no entry yet: the render that
- * opens it) counts everything up now.
- */
-function opensOverPaneOrPage(sheet: Fenced | null): boolean {
-  const opened = sheet?.opened ?? 0;
-  return stack.some((entry) => entry !== sheet
-    && entry.layer > OVERLAY_LAYER.sheet && entry.layer < OVERLAY_LAYER.raisedSheet
-    && (opened === 0 || entry.opened < opened));
-}
-
-function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences: boolean, close?: OverlayClose) {
+function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences: boolean) {
   const ref = useRef<T>(null);
   /** What had focus when this opened, so that closing can give it back. */
   const opener = useRef<Element | null>(null);
-  const entry = useRef<Fenced>({ node: null, layer, opened: 0, fences, close });
+  const entry = useRef<Fenced>({ node: null, layer, opened: 0, fences });
   entry.current.layer = layer;
   entry.current.fences = fences;
-  entry.current.close = close;
 
   /**
    * Captured FIRST — before the walk below, on the same commit, moves focus
@@ -507,12 +389,9 @@ function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences:
     // dialog behave like one. Only the topmost overlay does it: one beneath
     // must not take focus from the one the user is looking at.
     //
-    // Focus on a voice peer is left where it is: the numbered choice's dialog
-    // takes focus while it is open (PRD #1261), and this walk runs on every
-    // commit, so pulling focus back here would take it from the dialog mid-answer.
-    // The approval marker (issue #2511) and the notices (issue #2555) are
-    // peers for the same reason, so a keyboard user who tabbed to one keeps it
-    // through the pane's next commit.
+    // Focus on a peer is left where it is: this walk runs on every commit, so
+    // a keyboard user who tabbed to the approval marker (issue #2511) or a
+    // notice (issue #2555) keeps it through the pane's next commit.
     const active = document.activeElement;
     if (!node.contains(active) && !active?.closest(PEER_SELECTOR)) node.focus();
   });

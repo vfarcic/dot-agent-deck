@@ -1700,7 +1700,7 @@ async fn establish(
     // PRD #1666 part 2: and gated, with this module's own classification as the
     // admission. Every attach, agent listing, start and subscription this link
     // carries — the watcher's, the snapshot's, New agent's, an orchestration
-    // launch's, voice's — goes on a connection whose own `Hello` the daemon
+    // launch's — goes on a connection whose own `Hello` the daemon
     // answered and `classify_handshake` accepted, so a daemon that replaced
     // this one after the reply above is refused on that request exactly as it
     // would be at connect, contract breaks and `Connect anyway` included.
@@ -3931,7 +3931,6 @@ mod tests {
             live: None,
             spawned_at_ms: None,
             cli_name: None,
-            prompt_keys: None,
             crashed: None,
             orchestrator_context_path: None,
             authoring_kind: None,
@@ -9924,7 +9923,6 @@ start = true
     const PROTECTED_OPS: &[&str] = &[
         "list-agents",
         "subscribe-events",
-        "subscribe-turn-replies",
         "start-agent",
         "start-prepared-agent",
         "prepare-orchestration",

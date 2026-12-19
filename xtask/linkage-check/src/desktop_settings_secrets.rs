@@ -27,8 +27,8 @@
 //!
 //!    It is also the check that closes the "field serde omits" gap — an omitted
 //!    field still has to have an allowlisted type — and the one that will go
-//!    red when PRD #802 adds a `String`, which is exactly the moment somebody
-//!    has to route it through the `SecretStore` seam instead. A serde attribute
+//!    red when a feature adds a `String`, which is exactly the moment somebody
+//!    has to keep a credential out of this document instead. A serde attribute
 //!    that hides a field from the serialised document (`skip`, `flatten`) is
 //!    refused for the same reason: `settings.rs`'s sentinel sweep walks that
 //!    document, so a field missing from it is a field nothing follows a value
@@ -89,8 +89,8 @@
 //! still worth having: **nothing in this schema is free text** — every field is
 //! bounded and charset-restricted by a deserializer, no field can hold a PEM
 //! block or a padded base64 blob, and adding one that could means editing
-//! `ALLOWED_FIELD_TYPES` in a required gate. When #802 builds the store, check
-//! 1 is what forces the credential to go through it.
+//! `ALLOWED_FIELD_TYPES` in a required gate. If a store is ever built, check 1
+//! is what forces a credential to go through it.
 //!
 //! **Fails closed**, like `desktop_palette`: every filesystem error fails the
 //! test rather than removing a file from the scan, and a symlink is refused
@@ -119,7 +119,7 @@ const DESKTOP_SRC: &str = "desktop/src";
 /// **Read this list as the boundary, not as bookkeeping.** Adding an entry is
 /// the act of asserting, in writing, what values of that type can and cannot
 /// be — so `String`, `Option<String>`, `PathBuf`, `Vec<String>` and any map do
-/// not belong on it, whatever the field is called. If PRD #802 needs a
+/// not belong on it, whatever the field is called. If a feature needs a
 /// credential, the answer is the `SecretStore` seam, not a row here.
 ///
 /// **The entries are not all the same strength, and the reason column is where
@@ -134,7 +134,7 @@ const DESKTOP_SRC: &str = "desktop/src";
 /// layer. That is why `Option<String>` and `Vec<String>` still have no way in —
 /// they resolve to `String`, which is absent — and why there is no row for each
 /// container shape.
-const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 34] = [
+const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 18] = [
     (
         "u32",
         FieldKind::Scalar,
@@ -174,7 +174,7 @@ const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 34] = [
     // and the bound make unrepresentable, not that the field is proof against
     // every secret anyone could think of. What rules a credential out of these
     // rows is that every one of them is *used* as an ssh argument — a token
-    // stored in any of them reaches no authentication surface — and PRD #802's
+    // stored in any of them reaches no authentication surface — and a
     // `SecretStore` is still the answer if a credential ever genuinely needs
     // storing.
     (
@@ -289,228 +289,6 @@ const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 34] = [
         FieldKind::Section,
         "a section struct, whose own fields this check walks",
     ),
-    // PRD #802 M4: the `[voice]` section. This is the moment the module docs
-    // above predicted — "the one that will go red when PRD #802 adds a
-    // `String`" — and it went red, at all four of the fields below, which is
-    // the friction working rather than an obstacle. The resolution is the first
-    // of the two honest ones that test names: the values that could have been a
-    // `String` are closed enums instead, and the value that genuinely is a
-    // credential went behind the `SecretStore` seam
-    // (`desktop/src-tauri/src/secrets.rs`) rather than into this document.
-    //
-    // Read the three scalar reasons as the STRONG kind — no text is
-    // representable. Each is a Rust enum whose `Deserialize` folds an
-    // unrecognised token to the default and errors above MAX_VOICE_TOKEN_BYTES,
-    // so the value this crate reads out and writes back is one of the listed
-    // tokens and nothing else. That is `AppearanceMode`'s claim exactly, and it
-    // carries `AppearanceMode`'s caveat exactly: a hand-edited file can hold
-    // any string at one of these keys until the next save, which is why
-    // `settings.rs` follows a sentinel through the load as well.
-    (
-        "ActivationMode",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token — `toggle` today, with \
-         hold-to-talk and always-on deferred to PRD #802 D4. Its deserializer \
-         folds anything else to the default and refuses a token over \
-         MAX_VOICE_TOKEN_BYTES, so no text is representable",
-    ),
-    (
-        "IntentBackend",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `anthropic` or \
-         `openai_compatible` — WHICH wire protocol resolves an utterance, \
-         never how it authenticates. The set was `claude | opencode | remote`, \
-         and all three of those tokens are now withdrawn. PRD #802's \
-         landed-work security audit took `opencode` first: the agent-CLI \
-         backend hands a general-purpose coding agent a prompt built partly \
-         from untrusted input, so the child has to be containable, and \
-         `opencode run` has no no-tools flag and no no-persistence option (its \
-         sessions were confirmed locally to be resumable and to hold the \
-         utterance). `claude` had a flag for each and survived that audit, \
-         then went with PRD #802's provider work, which removed the \
-         subprocess backend outright — and `remote` went with it, because the \
-         one keyed backend became two protocol dialects and a token naming \
-         neither is not a choice a user can act on. Where a credential is \
-         needed it lives in the OS keychain under SecretId::VoiceIntent and \
-         has no field here at all; a loopback endpoint is asked for none. Same \
-         folding deserializer and same MAX_VOICE_TOKEN_BYTES bound, so no text \
-         is representable — and that folding is what makes a stale \
-         `intent = \"opencode\"`, `\"claude\"` or `\"remote\"` load as the \
-         default rather than fail",
-    ),
-    (
-        "TranscriptionBackend",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `local` or `remote`. Same as \
-         IntentBackend — it names a backend, and the keyed one's credential is \
-         in the OS keychain under SecretId::VoiceTranscription rather than \
-         anywhere in this document. The set was `off | remote` until PRD \
-         #802's provider work measured a keyless speech container on loopback: \
-         `off` was a setting whose whole function was to make the feature do \
-         nothing, so it went and `local` took the default. Same folding \
-         deserializer and same MAX_VOICE_TOKEN_BYTES bound, so no text is \
-         representable",
-    ),
-    (
-        "LabelSharing",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `shared` or `withheld` — \
-         whether a voice command request carries the names the app observed \
-         (PRD #1223, audit finding A1). A choice about what is SENT, never a \
-         value that is sent: no name, label or credential is stored here. A \
-         closed enum rather than a `bool`, which is not on this list. Same \
-         folding deserializer and same MAX_VOICE_TOKEN_BYTES bound as its \
-         three neighbours, so no text is representable",
-    ),
-    (
-        "SpeechSource",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `auto`, `provider` or `system` \
-         — where reading mode's voice comes from (PRD #1497 D9). A choice of \
-         source, never a value that is sent: no text, voice name or credential \
-         is stored here. Same folding deserializer and same \
-         MAX_VOICE_TOKEN_BYTES bound as its neighbours, so no text is \
-         representable",
-    ),
-    (
-        "ReadAloudRoute",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `auto`, `chat_audio` or \
-         `audio_speech` — which of the two routes beside the Commands endpoint \
-         reading's provider voice is asked on (issue #2538). Same folding \
-         deserializer and same MAX_VOICE_TOKEN_BYTES bound as its neighbours, \
-         so no text is representable",
-    ),
-    (
-        "ReadingConsent",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `off` or `on` — whether \
-         reading mode may be turned on (PRD #1497 D4). A consent, never a \
-         value that is sent: no reply, summary or credential is stored here. \
-         Same folding deserializer and same MAX_VOICE_TOKEN_BYTES bound as \
-         its neighbours, so no text is representable",
-    ),
-    (
-        "SpeechLanguage",
-        FieldKind::Scalar,
-        "a newtype in desktop/src-tauri/src/settings.rs serialised as one \
-         token: `auto` or the ISO-639-1 code of a language the speech services \
-         accept — which language a transcription request names (issue #1458). \
-         The value it holds is a `&'static str` taken from \
-         SPEECH_LANGUAGE_TOKENS, never a copy of what the document said, so \
-         the set is closed exactly as an enum's is: an unlisted token folds to \
-         English through the same folding deserializer and the same \
-         MAX_VOICE_TOKEN_BYTES bound as its neighbours, and no text is \
-         representable",
-    ),
-    (
-        "ReadingNotice",
-        FieldKind::Scalar,
-        "a closed enum serialised as one token: `pending` or `shown` — whether \
-         the one-time notice of where reading sends replies has been shown \
-         (PRD #1497, decision 5 of 2026-10-09). A record that a notice was \
-         shown, never the notice or anything it names. Same folding \
-         deserializer and same MAX_VOICE_TOKEN_BYTES bound as its neighbours, \
-         so no text is representable",
-    ),
-    // PRD #802's provider work: the two stages stopped being one token each
-    // and became a backend plus the coordinates it is reached at. The endpoint
-    // and the model are the values that COULD have been `String`s — this list
-    // is why they are not, and the two rows below are the written assertion of
-    // what each can hold. Read them as the ssh-argument kind of reason, not the
-    // `u32` kind: each says what this charset and this bound make
-    // unrepresentable, not that the field is proof against every secret anyone
-    // could think of.
-    (
-        "ServiceUrl",
-        FieldKind::Scalar,
-        "a newtype over String in desktop/src-tauri/src/model_service.rs \
-         holding the URL a voice stage's requests go to, bounded at 2048 bytes \
-         and restricted to printable ASCII with no space — so no control byte, \
-         no whitespace, no non-ASCII byte, and nothing multi-line, which rules \
-         out a PEM block and every wrapped token. Its deserializer runs the \
-         constructor's own check, so a hand-edited desktop.toml cannot smuggle \
-         past what the panel applies: it must parse as an absolute http or \
-         https URL naming a host, http ONLY when that host is loopback, and it \
-         REFUSES a user:password@ authority outright — which is the one place \
-         a URL carries a credential and the specific reason this type exists \
-         rather than a `String`. A single-line token would still fit the \
-         charset inside a path segment; what rules that out is that the value \
-         is handed to reqwest as a destination and reaches no authentication \
-         surface as text, the same argument KeyPath makes about `ssh -i`. The \
-         credential these endpoints authenticate with is in the OS keychain \
-         under SecretId::VoiceIntent / SecretId::VoiceTranscription and has no \
-         field here at all",
-    ),
-    (
-        "ModelId",
-        FieldKind::Scalar,
-        "a newtype over String in desktop/src-tauri/src/model_service.rs \
-         naming which model a service is asked for, bounded at 128 bytes and \
-         restricted to ASCII alphanumerics plus '.', '/', '-', '_', ':' and \
-         '+' — the charset the three ecosystems PRD #802 touches actually \
-         publish identifiers in. That refuses every control byte, every \
-         whitespace byte and every non-ASCII byte, so a multi-line or padded \
-         blob is unrepresentable, and 128 bytes is far below anything that \
-         could carry a key. Its deserializer runs the constructor's own check. \
-         It is a label sent as one field of a request body and authenticates \
-         nothing",
-    ),
-    (
-        "TokenCeiling",
-        FieldKind::Scalar,
-        "a newtype over u32 in desktop/src-tauri/src/model_service.rs holding \
-         how many tokens one command answer may cost, bounded at 64..=32768 by \
-         a deserializer that runs the constructor's own check. It is an \
-         integer; there is no text for a credential to be, which is `u32`'s \
-         reason and means the guard would have passed a bare integer here. \
-         Read the newtype as being about the RANGE rather than about this \
-         list: `max_tokens = 0` is a stage that can never answer and \
-         `max_tokens = 4000000000` is a bill, and both are perfectly good \
-         `u32`s. It is sent as one field of a request body and authenticates \
-         nothing",
-    ),
-    (
-        "VoiceSettings",
-        FieldKind::Section,
-        "a section struct, whose own fields this check walks. It holds one \
-         enum and two nested stage sections, and deliberately NOT a boolean \
-         saying whether a key is stored — which PRD #803's rule would have \
-         allowed: the panel asks the SecretStore itself, so the answer cannot \
-         go stale against the keychain, and `bool` stays off this list",
-    ),
-    (
-        "TranscriptionSettings",
-        FieldKind::Section,
-        "a section struct — the speech stage — whose own fields this check \
-         walks: which backend, the ServiceUrl it is reached at, the ModelId it \
-         is asked for, the SpeechLanguage it is told. Nested rather than flattened into VoiceSettings because \
-         this struct serialises to both TOML and JSON and every field name has \
-         to stay one snake_case word on both sides; `speech_endpoint` and \
-         `commands_endpoint` would be two spellings waiting to drift",
-    ),
-    (
-        "ReadAloudSettings",
-        FieldKind::Section,
-        "a section struct — reading's provider voice (issue #2538) — whose own \
-         fields this check walks: the ReadAloudRoute, and an Option<ModelId> \
-         each for the model and the voice name, a voice name being the same \
-         kind of short server-defined identifier. It has no endpoint and no \
-         key: the server and the credential are the Commands connection's",
-    ),
-    (
-        "IntentSettings",
-        FieldKind::Section,
-        "a section struct — the command stage — whose own fields this check \
-         walks, in TranscriptionSettings' shape plus one field: the answer \
-         ceiling, which the speech stage has no counterpart for because a \
-         transcription is as long as the audio was. Both of its backends are \
-         HTTP, so the endpoint and the model are live under either one and the \
-         panel shows them always — the backend picks which preset they default \
-         to, not whether they are read. They were ignored under the withdrawn \
-         agent-CLI backend, which spawned a process rather than making a \
-         request; nothing in the enum does that now",
-    ),
 ];
 
 /// The type an allowlist lookup is really performed on: one `Option<…>` or
@@ -553,8 +331,8 @@ fn allowlisted_as(ty: &str) -> &str {
 ///
 /// The distinction is what stops the allowlist being a way around itself: a
 /// [`FieldKind::Section`] entry must resolve to a struct this scan actually
-/// reads, so `voice: VoiceConfig` cannot be waved through by adding
-/// `VoiceConfig` to the list and leaving its fields unscanned.
+/// reads, so `plugin: PluginConfig` cannot be waved through by adding
+/// `PluginConfig` to the list and leaving its fields unscanned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldKind {
     Scalar,
@@ -579,7 +357,7 @@ const KEYLESS_MEMBERS: [&str; 3] = ["clear", "key", "length"];
 /// name scan on this side would repeat the mistake #827 is about: `endpoint:
 /// string` passes any name check and is a free-text field. A diff here is the
 /// review prompt.
-const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
+const PINNED_TS_FIELDS: [(&str, &str, &str); 21] = [
     ("DesktopSettingsDto", "version", "number"),
     (
         "DesktopSettingsDto",
@@ -592,11 +370,6 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
     // section over a user's decks. A required field here would make the
     // normaliser fabricate one.
     ("DesktopSettingsDto", "endpoints?", "EndpointSettingsDto"),
-    // PRD #802 M4. `?` is load-bearing for the reason `endpoints?` is: the Rust
-    // field is an `Option<VoiceSettings>` whose `None` means *unspecified*, and
-    // a required field here would make the normaliser fabricate a section that
-    // the merge then writes over the user's choices.
-    ("DesktopSettingsDto", "voice?", "VoiceSettingsDto"),
     ("DesktopSettingsDto", "zoom", "{ level: number }"),
     ("DesktopSettingsDto", "questions?", "QuestionSettingsDto"),
     // Issue #2663: the order the core stamps on each settings snapshot it hands
@@ -627,66 +400,7 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 38] = [
     ("RemoteEndpointDto", "port", "number"),
     ("RemoteEndpointDto", "socket?", "string"),
     ("RemoteEndpointDto", "user?", "string"),
-    // Scanned as its own interface rather than left an opaque name, for the
-    // reason the endpoint ones are: a credential riding in through a nested
-    // shape would otherwise be invisible to this pin. `activation` is a token
-    // naming a MODE and the two stages are nested objects, whose own interface
-    // is pinned below. The credential those backends authenticate with is in
-    // the OS keychain and has no field here — `SecretStatusDto` below is a
-    // boolean plus a sentence, and is the whole of what this side ever learns
-    // about one.
-    ("VoiceSettingsDto", "activation", "string"),
-    ("VoiceSettingsDto", "intent", "VoiceIntentStageDto"),
-    (
-        "VoiceSettingsDto",
-        "transcription",
-        "VoiceTranscriptionStageDto",
-    ),
-    // PRD #1223, audit finding A1: a closed token (`VOICE_LABEL_SHARING`) —
-    // whether names are SENT, never a name.
-    ("VoiceSettingsDto", "labels", "string"),
-    // PRD #1497 D9: a closed token (`VOICE_SPEECH_SOURCES`) — where reading
-    // mode's voice comes from, never a voice name or a key.
-    ("VoiceSettingsDto", "speech", "string"),
-    // PRD #1497 D4: a closed token (`VOICE_READING_CONSENT`) — whether reading
-    // may be turned on, never a reply or a summary.
-    // Issue #2538: reading's provider voice, a nested interface pinned below.
-    ("VoiceSettingsDto", "read_aloud", "VoiceReadAloudDto"),
-    ("VoiceSettingsDto", "reading", "string"),
-    // PRD #1497, decision 5 of 2026-10-09: a closed token
-    // (`VOICE_READING_NOTICE`) — whether the notice was shown, never its text.
-    ("VoiceSettingsDto", "reading_notice", "string"),
-    // Issue #2538. A closed token (`VOICE_READ_ALOUD_ROUTES`) and two
-    // identifiers whose Rust counterpart is an `Option<ModelId>` each: which
-    // model reads aloud and the voice name it is asked for, `null` for the
-    // route's default. No endpoint and no key: both are the Commands stage's.
-    ("VoiceReadAloudDto", "route", "string"),
-    ("VoiceReadAloudDto", "model", "string | null"),
-    ("VoiceReadAloudDto", "voice", "string | null"),
     ("QuestionSettingsDto", "notify", "number"),
-    // PRD #802's provider work. One interface for both stages, because both
-    // hold the same three values and a second copy would be a second place to
-    // forget a field. Every one is a REFERENCE — which backend, where it is,
-    // which model to ask it for — and the Rust counterpart of each is either a
-    // closed enum or a validating newtype on ALLOWED_FIELD_TYPES. There is
-    // still no key field, on either stage, in either direction.
-    ("VoiceStageDto", "backend", "string"),
-    ("VoiceStageDto", "endpoint", "string"),
-    ("VoiceStageDto", "model", "string"),
-    // PRD #802's ceiling fix. The command stage is the shared interface plus
-    // one number, so it extends rather than copies — `ts_interface_fields`
-    // reads the declared members of each block, so the three inherited names
-    // are pinned once above and `max_tokens` is pinned here. It is snake_case
-    // because these keys are the wire's own spelling and nothing renames. A
-    // ceiling on the answer is not a credential in any reading: it is an
-    // integer, and the Rust counterpart is a newtype bounded at 64..=32768.
-    ("VoiceIntentStageDto", "max_tokens", "number"),
-    // Issue #1458. The speech stage extends the shared interface the same way,
-    // with the language each request names: `auto` or a code from the closed
-    // list in `speechLanguages.json`, whose Rust counterpart `SpeechLanguage`
-    // holds only the table's own `&'static str`. A language code is not a
-    // credential in any reading.
-    ("VoiceTranscriptionStageDto", "language", "string"),
     (
         "DesktopSettingsSnapshotDto",
         "settings",
@@ -753,7 +467,7 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
     ),
     // Issue #1496 — `sessionStorage`, not `localStorage`: the dashboard
     // filter lasts for the window session. It holds the selected facet ids
-    // and the search text the user supplied, by typing or by voice, and
+    // and the search text the user typed, and
     // does not automatically serialize settings credentials or agent
     // prompts — though text a user types can be anything.
     (
@@ -846,7 +560,7 @@ struct SchemaScan {
 /// failure rather than a skip:
 ///
 /// - a struct **not** named `*Settings` is not scanned, which is why an
-///   unrecognised field *type* is a failure — so a `voice: VoiceConfig` field
+///   unrecognised field *type* is a failure — so a `plugin: PluginConfig` field
 ///   cannot escape by naming its struct something else;
 /// - a field spelled in a way this scanner does not handle is not silently
 ///   dropped, which is why [`SchemaScan::unparsed`] exists.
@@ -1341,8 +1055,8 @@ mod tests {
     /// survives; the mechanism this test enforces is unchanged.
     ///
     /// This is the check that makes "a credential cannot be stored here" a
-    /// statement about types rather than about names, and the one PRD #802
-    /// will trip. A failure has exactly two honest resolutions: put the value
+    /// statement about types rather than about names, and the one a new
+    /// free-text field will trip. A failure has exactly two honest resolutions: put the value
     /// behind the `SecretStore` seam PRD #803 M5 names, or add the new type to
     /// [`ALLOWED_FIELD_TYPES`] with a reason saying why it cannot hold a
     /// credential — and "the field is not called `api_key`" is not such a
@@ -1421,7 +1135,7 @@ mod tests {
     #[test]
     fn the_field_type_scan_catches_a_free_text_field_however_it_is_named() {
         let source = "\
-pub struct VoiceSettings {
+pub struct SampleSettings {
     pub backend: AppearanceMode,
     pub endpoint: String,
     #[serde(skip_serializing_if = \"Option::is_none\")]
@@ -1522,7 +1236,7 @@ pub struct VoiceSettings {
             "pub(in crate::a) ",
         ] {
             let source =
-                format!("pub struct VoiceSettings {{\n    {visibility}endpoint: String,\n}}\n");
+                format!("pub struct SampleSettings {{\n    {visibility}endpoint: String,\n}}\n");
             let SchemaScan { fields, unparsed } = rust_settings_fields(&source);
             assert!(unparsed.is_empty(), "{visibility:?}: {unparsed:#?}");
             assert_eq!(
@@ -1538,17 +1252,17 @@ pub struct VoiceSettings {
         // `pub` must be a whole word, or a field legitimately named
         // `public_thing` would be mangled.
         let SchemaScan { fields, .. } =
-            rust_settings_fields("pub struct VoiceSettings {\n    pub public_id: u32,\n}\n");
+            rust_settings_fields("pub struct SampleSettings {\n    pub public_id: u32,\n}\n");
         assert_eq!(fields[0].name, "public_id");
 
         // And anything genuinely unreadable is reported, not dropped: an
         // unclosed visibility, a multi-line type, and a line with no colon.
         let SchemaScan { fields, unparsed } = rust_settings_fields(
-            "pub struct VoiceSettings {\n    pub(crate endpoint: String,\n    pub keys: Vec<\n    nonsense\n}\n",
+            "pub struct SampleSettings {\n    pub(crate endpoint: String,\n    pub keys: Vec<\n    nonsense\n}\n",
         );
         assert!(fields.is_empty(), "{fields:#?}");
         assert_eq!(unparsed.len(), 3, "{unparsed:#?}");
-        assert!(unparsed.iter().all(|(name, _, _)| name == "VoiceSettings"));
+        assert!(unparsed.iter().all(|(name, _, _)| name == "SampleSettings"));
 
         // TypeScript side: a member terminator is optional, so requiring `;`
         // dropped a perfectly valid `apiKey: string`. All three spellings are
@@ -1593,12 +1307,7 @@ pub struct VoiceSettings {
             "DesktopSettingsDto",
             "EndpointSettingsDto",
             "RemoteEndpointDto",
-            "VoiceSettingsDto",
-            "VoiceReadAloudDto",
             "QuestionSettingsDto",
-            "VoiceStageDto",
-            "VoiceIntentStageDto",
-            "VoiceTranscriptionStageDto",
             "DesktopSettingsSnapshotDto",
         ] {
             let body = block_after(&source, &format!("export interface {interface} "))
@@ -1645,21 +1354,6 @@ pub struct VoiceSettings {
             "export function normalizeDesktopSettings(value: unknown): DesktopSettingsDto ",
             "function normalizeEndpointSettings(value: unknown): EndpointSettingsDto | undefined ",
             "function normalizeRemoteEndpoint(value: unknown): RemoteEndpointDto | undefined ",
-            // PRD #802 M4's section normaliser. It is on this list for the same
-            // reason the endpoint ones are: a spread inside it would carry an
-            // undeclared field into the document just as surely as one in the
-            // parent, and this document is written to `localStorage` verbatim
-            // by the fixture bridge.
-            "function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined ",
-            // And the command stage's own normaliser, which builds on
-            // `normalizeVoiceStage` rather than spreading it — the field this
-            // list is about would ride in just as easily through a nested
-            // builder as through the parent.
-            "function normalizeVoiceIntentStage(value: unknown): VoiceIntentStageDto ",
-            // And the speech stage's, for the same reason (issue #1458).
-            "function normalizeVoiceTranscriptionStage(value: unknown): VoiceTranscriptionStageDto ",
-            // And reading's provider voice, for the same reason (issue #2538).
-            "function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto ",
         ] {
             let body = block_after(&source, signature)
                 .unwrap_or_else(|| panic!("no `{signature}` in {BRIDGE_TS}"));
@@ -1694,7 +1388,6 @@ pub struct VoiceSettings {
                 "questions",
                 "revision",
                 "version",
-                "voice",
                 "zoom"
             ],
             "unexpected normaliser result shape:\n{returned}"
@@ -1914,7 +1607,7 @@ localStorage.setItem(modeScopedKey("dot-agent-deck.desktop.new.v1"), token);
     fn an_aliased_or_destructured_localstorage_is_refused_and_prose_is_not() {
         let hostile = r#"
 const store = window.localStorage;
-store.setItem("dot-agent-deck.desktop.voice.v1", token);
+store.setItem("dot-agent-deck.desktop.plugin.v1", token);
 const { setItem } = window.localStorage;
 "#;
         let masked = mask_comments(hostile);
@@ -1976,11 +1669,11 @@ window.localStorage.getItem(OVERVIEW_COLUMNS_STORAGE_KEY);
         // A struct whose name does not end in `Settings` is not scanned, which
         // is the scan's one documented blind spot — and the reason an
         // unrecognised field *type* is a failure rather than a skip, so
-        // `voice: VoiceConfig` still goes red from the field that references
+        // `plugin: PluginConfig` still goes red from the field that references
         // it. (`NotSettings` would be a poor fixture for this: it ends in
         // `Settings`.)
         assert_eq!(
-            rust_settings_fields("pub struct VoiceConfig {\n    pub a: String,\n}\n"),
+            rust_settings_fields("pub struct PluginConfig {\n    pub a: String,\n}\n"),
             SchemaScan::default()
         );
     }

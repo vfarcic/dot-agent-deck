@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Activity } from "lucide-react";
 
-/** The gap kept between the popover and the window's edges, and the voice row. */
+/** The gap kept between the popover and the window's edges. */
 const POPOVER_MARGIN = 12;
 
 /**
@@ -13,12 +13,12 @@ const POPOVER_MARGIN = 12;
  * counts its agents. So the top bar keeps a button that reads the total and
  * names only what someone has to act on — agents waiting for input, agents
  * in error, daemons that are not answering — and the full set of counters
- * opens beneath it: on hover, on a click, or by voice (`show_dashboard_counters`).
+ * opens beneath it: on hover or on a click.
  *
- * **Shown** is `open` (a click or voice, held by the overview) or a mouse
+ * **Shown** is `open` (a click, held by the overview) or a mouse
  * hovering over it. Hover is tracked here rather than with CSS `:hover` so a
- * close can also hide a hover preview: a second click, an Escape or a spoken
- * `close` with the pointer still over the button would otherwise leave the
+ * close can also hide a hover preview: a second click or an Escape with the
+ * pointer still over the button would otherwise leave the
  * list on screen while `aria-expanded` said it was closed (PR #2317 review).
  * After any close the hover preview stays off until the pointer leaves or
  * comes back.
@@ -30,7 +30,7 @@ const POPOVER_MARGIN = 12;
  * Escape outside it closes it, and an Escape inside it closes it and hands
  * focus back to the button. Kept inside the window the same way too: shifted
  * left by any overflow past the right edge, and limited in height to the room
- * above the voice row, scrolling past that. Measured again whenever the
+ * above the window's bottom edge, scrolling past that. Measured again whenever the
  * window, the button or the list changes size.
  */
 export function DashboardCounters({ summary, open, onOpen, onClose, children }: {
@@ -88,11 +88,8 @@ export function DashboardCounters({ summary, open, onOpen, onClose, children }: 
       const anchorBox = anchor.getBoundingClientRect();
       const overflow = anchorBox.left + element.getBoundingClientRect().width - (window.innerWidth - POPOVER_MARGIN);
       const shift = overflow > 0 ? Math.min(overflow, Math.max(0, anchorBox.left - POPOVER_MARGIN)) : 0;
-      /* The voice row is fixed over the bottom of the window, so the room
-         ends at its top where there is one. */
-      const floor = document.querySelector(".voice-row")?.getBoundingClientRect().top ?? window.innerHeight;
       const top = element.getBoundingClientRect().top;
-      const room = Math.floor(floor - POPOVER_MARGIN - top);
+      const room = Math.floor(window.innerHeight - POPOVER_MARGIN - top);
       setPlace({ shift, maxHeight: room > 0 && room < element.scrollHeight ? Math.max(room, 80) : undefined });
     };
     measure();

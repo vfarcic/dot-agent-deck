@@ -167,19 +167,6 @@ while True:
             elif request.get("idle"):
                 hook("Stop", last_assistant_message="SYNTHETIC-COMPLETED-1886")
                 result = {"idle": True}
-            elif request.get("question"):
-                # Held synthetic permission: answering it would complete this
-                # hook and make its output file nonempty.
-                output = open(root / ("answer-" + pane), "w")
-                child = subprocess.Popen([deck, "hook", "--agent", "claude-code"],
-                                         stdin=subprocess.PIPE, stdout=output, stderr=output,
-                                         text=True)
-                child.stdin.write(json.dumps(dict(
-                    hook_event_name="PermissionRequest", session_id=session,
-                    cwd=os.getcwd(), tool_name="Bash", prompt_id="control-plane-question",
-                    tool_input={"command": "echo CONTROL-PLANE-QUESTION"})))
-                child.stdin.close()
-                result = {"question_started": True}
             elif "args" in request:
                 env = os.environ.copy()
                 if request.get("strip_identity"):

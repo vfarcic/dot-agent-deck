@@ -1,0 +1,215 @@
+# What may still name voice control after PRD #2875 removed it. Linkage-check
+# rule 21 (`src/removed_feature_guard.rs`) reads every tracked file and fails on
+# each occurrence of a voice word that no entry here covers, and on an entry
+# credited with no hit, so this list only shrinks. A hit several entries cover
+# is credited to the most specific one only: an entry with `contains` before
+# one without, then the longer literal path before the first `*` or `?`, then
+# the longer `contains`.
+# The one exception to "stale fails" is `consumed_by_release` below.
+#
+# Each `[[allow]]` entry has:
+#   path     — repo-relative; `*` matches within one path component, `**` across them
+#   reason   — why this may stay; required and non-empty
+#   contains — optional; narrows the entry to the voice words that lie inside
+#              this text where it appears on a line (or in the file name), so
+#              one allowed sentence does not let new voice code into the rest
+#              of the file, nor a new voice word onto its own line. It must
+#              span every voice word it allows. Prefer it for anything but
+#              history.
+#   consumed_by_release — optional, `true` only on a literal
+#              `changelog.d/<name>.md` path: a release deletes that fragment
+#              and commits the deletion to `main`, moving its text into the
+#              allowlisted CHANGELOG.md. Once the fragment is no longer tracked
+#              the entry is not reported stale; while it is tracked, it is
+#              checked like any other entry.
+#
+# Every entry left is permanent: PR 2 of PRD #2875 removed the daemon side of
+# voice control and, with it, the temporary entries that covered it.
+
+# ---- History and the removal's own notes (permanent) ------------------------
+
+[[allow]]
+path = "CHANGELOG.md"
+reason = "release history: what earlier versions shipped stays as written"
+
+[[allow]]
+path = "changelog.d/2875.misc.md"
+reason = "the removal's release note, which tells users voice control is gone and how to delete its keys"
+consumed_by_release = true
+
+[[allow]]
+path = "docs/desktop/settings.md"
+contains = "## Settings and keys left by voice control"
+reason = "migration note: the heading of the section telling users who had voice control what the app leaves behind"
+
+[[allow]]
+path = "docs/desktop/settings.md"
+contains = "The desktop app no longer has voice control. If you used it in an earlier version, the app removes the old `[voice]` table from the settings file the next time it saves a setting. It does not delete the API keys voice control stored in your operating system's keychain, under the service `dot-agent-deck-desktop` with the accounts `voice-intent` (the Commands key) and `voice-transcription` (the Speech key)"
+reason = "migration note: the opening sentence of that section, which names the leftover table and keys"
+
+[[allow]]
+path = "docs/desktop/settings.md"
+contains = "`voice-intent` and `voice-transcription`"
+reason = "migration note: the keychain account names that identify the leftover API keys in the macOS step"
+
+[[allow]]
+path = "docs/published.toml"
+contains = "how to delete the API keys voice control left in the keychain"
+reason = "the settings page's description, so an agent looking for how to remove the leftover keys finds that page"
+
+[[allow]]
+path = "docs/desktop/index.md"
+contains = "**Voice control is gone:** the desktop app no longer has it. To delete the API keys an earlier version stored in your keychain, see [Settings → Settings and keys left by voice control](settings.md#settings-and-keys-left-by-voice-control)"
+reason = "migration note: the troubleshooting entry pointing users at the leftover keys"
+
+[[allow]]
+path = "docs/configuration.md"
+contains = "A `[voice]` table left by an earlier version is removed the next time the app saves ([Settings → Settings and keys left by voice control](desktop/settings.md#settings-and-keys-left-by-voice-control))"
+reason = "migration note: what happens to the old `[voice]` settings table"
+
+[[allow]]
+path = "xtask/site/src/lib.rs"
+contains = "desktop/voice"
+reason = "RETIRED_PAGES: redirects for the deleted voice pages, which CHANGELOG.md still links"
+
+[[allow]]
+path = "xtask/site/src/lib.rs"
+contains = "voice control (PRD #2875)"
+reason = "the comment on RETIRED_PAGES' voice redirects"
+
+[[allow]]
+path = "xtask/site/src/tests.rs"
+contains = "The voice pages went with the desktop's voice control (PRD #2875)"
+reason = "the comment on the test of the voice pages' redirects"
+
+[[allow]]
+path = "xtask/site/src/tests.rs"
+contains = "/docs/desktop/voice"
+reason = "the test that the deleted voice page's `.md` URL redirects"
+
+[[allow]]
+path = "xtask/site/fixtures/docusaurus-urls.txt"
+contains = "/docs/desktop/voice"
+reason = "legacy URLs the site must keep answering; these resolve through the voice redirects"
+
+[[allow]]
+path = "xtask/site/tests/fixtures/legacy-anchors.txt"
+contains = "PRD #2875 removed the desktop/voice page and the two by-voice sections"
+reason = "the baseline's note on why the voice anchors left it"
+
+[[allow]]
+path = ".claude/skills/dispatch-shape/SKILL.md"
+contains = "a voice-control PRD (PRD #802: a Rust-side command table, a frontend action registry, a linkage-check guard, a settings section and microphone capture"
+reason = "a dated worked example of a past dispatch decision"
+
+[[allow]]
+path = ".claude/skills/dispatch-shape/SKILL.md"
+contains = "voice commands for the dialog's three buttons"
+reason = "a dated worked example of a past dispatch decision (PRD #2174)"
+
+[[allow]]
+path = ".claude/skills/issue-queue/SKILL.md"
+contains = "text-to-speech replacement"
+reason = "a dated cost measurement used as an example"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = 'const RETIRED_SECTIONS: &[&str] = &["voice"];'
+reason = "settings migration: the retired `[voice]` table the next save removes from desktop.toml, so it does not stay in users' files for good"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '`[voice]` held the settings of a desktop feature PRD #2875 removed'
+reason = "settings migration: the comment saying why `[voice]` is retired and that it never held a credential"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '`[voice]` table (with its sub-tables) beside the user'
+reason = "settings migration: the Scenario comment of the test that the save removes the retired table"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = 'holds `[voice]` or any of its sub-tables'
+reason = "settings migration: the Scenario comment of the test that the save removes the retired table"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice.transcription]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = '[voice.intent]\n\'
+reason = "settings migration: the test's fixture, a desktop.toml from an earlier build"
+
+[[allow]]
+path = "desktop/src-tauri/src/settings.rs"
+contains = 'the save must drop [voice] and keep every other table'
+reason = "settings migration: the test's assertion message"
+
+# ---- The guard itself (permanent) --------------------------------------------
+
+[[allow]]
+path = "xtask/linkage-check/src/removed_feature_guard.rs"
+reason = "the guard's source and tests, which must name the words they look for"
+
+[[allow]]
+path = "xtask/linkage-check/removed-feature-allowlist.toml"
+reason = "this file, whose entries quote what they allow"
+
+[[allow]]
+path = "docs/develop/linkage-check-rules.md"
+contains = "Rule 21, `voice-stays-removed`, keeps the feature PRD #2875 removed out of the tree: it reads every file `git ls-files` lists and fails on a voice word — `voice`, `voices`, `speech`, `tts`, `microphone` or `dictation`, matched as a word after splitting identifiers on `_`, `-` and case, so `VOICE_ACTIONS` and `voiceState` match"
+reason = "the maintainer docs of the guard"
+
+# ---- Not voice control (permanent) -------------------------------------------
+
+[[allow]]
+path = "src/state.rs"
+contains = "in a different voice"
+reason = "grammatical voice, about how a rule is phrased"
+
+[[allow]]
+path = "src/state.rs"
+contains = "negative voice"
+reason = "grammatical voice, about how a rule is phrased"
+
+[[allow]]
+path = "src/state.rs"
+contains = "written in a voice"
+reason = "grammatical voice, about how a rule is phrased"
+
+[[allow]]
+path = "src/ui.rs"
+contains = "in the deck's own voice"
+reason = "figurative: what the deck says as itself"
+
+[[allow]]
+path = "tests/mode_indication.rs"
+contains = "deck's own voice"
+reason = "figurative: what the deck says as itself"
+
+[[allow]]
+path = "src/composer_probe/keymap.rs"
+contains = "\"toggle_voice"
+reason = "Codex's own keymap field names, read from its config schema"
+
+[[allow]]
+path = "src/telemetry/accounting.rs"
+contains = "mini-tts"
+reason = "OpenAI model names in the pricing table"
+
+[[allow]]
+path = "src/telemetry/accounting.rs"
+contains = "live|tts|preview-tts"
+reason = "Gemini model names in the pricing table"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/r5wake/claude-*.bin"
+contains = "/voice to enable push-to-talk dictation"
+reason = "Claude Code's own tip, captured in a recorded screen"

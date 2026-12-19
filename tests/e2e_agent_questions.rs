@@ -9,8 +9,7 @@ mod questions;
 
 use common::TuiDeck;
 use dot_agent_deck::agent_registry::{CLAUDE_CODE_QUESTIONS, MenuKind};
-use dot_agent_deck::daemon_client::AnswerReport;
-use dot_agent_deck::question::{AnswerChannel, AnswerRefusal, OptionRole, QuestionKind};
+use dot_agent_deck::question::{OptionRole, QuestionKind};
 use questions::*;
 use spec::spec;
 
@@ -34,15 +33,10 @@ fn submit_claude(deck: &TuiDeck, id: &str, prompt: &str, probe: &str) {
     deck.submit_claude_prompt(&events, id, prompt, probe);
 }
 
-/// The number Claude Code draws beside No. The deck lists Claude's "Yes, and
-/// switch to auto mode", keyboard-only and marked as one Claude may leave out,
-/// wherever the payload says a Bash prompt may draw it (PR #1698); Claude
-/// draws it only where auto mode is available to the account, which the
-/// payload does not say. Where the screen has none, No sits one number lower
-/// than the deck's, which is why voice takes No by name and not by number.
-fn screen_no(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) -> u32 {
-    let options = &q.questions[0].options;
-    let no = options.last().unwrap().index;
+/// The number Claude Code draws beside No, read off its screen: Claude draws
+/// "Yes, and switch to auto mode" only where auto mode is available to the
+/// account, so No's number moves with it and only the screen says which it is.
+fn screen_no(deck: &TuiDeck) -> u32 {
     // Claude Code 2.1.346 draws the hint as "esc to cancel"; earlier releases
     // capitalised it.
     assert!(
@@ -52,35 +46,27 @@ fn screen_no(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) -> u
         "pane never displayed the prompt's \"esc to cancel\" hint:\n{}",
         deck.snapshot_grid()
     );
-    let grid = deck.snapshot_grid();
-    let left_out = options
-        .iter()
-        .filter(|o| o.maybe_hidden && !grid.contains(&o.label))
-        .count() as u32;
-    no - left_out
+    drawn_number(deck, "No")
 }
 
+/// The card's question is Claude's permission menu, and the pane draws it.
 fn assert_claude_permission(deck: &TuiDeck, q: &dot_agent_deck::question::PendingQuestion) {
-    assert_eq!(q.channel, AnswerChannel::Held);
     let options = &q.questions[0].options;
     assert_eq!(options[0].label, "Yes");
     assert_eq!(options[0].role, OptionRole::AllowOnce);
     assert_eq!(options.last().unwrap().label, "No");
     assert_eq!(options.last().unwrap().role, OptionRole::Deny);
     visible(deck, "1. Yes");
-    visible(deck, &format!("{}. No", screen_no(deck, q)));
+    visible(deck, &format!("{}. No", screen_no(deck)));
     if let Some(always) = options.iter().find(|o| o.role == OptionRole::AllowAlways) {
-        assert!(
-            always.scope.is_some(),
-            "always-allow must name its scope: {q:?}"
-        );
         visible(deck, &always.label);
     }
 }
 
 /// Scenario: Ask interactive Haiku to touch a uniquely named file outside its
 /// working folder, observe Needs Input and the permission menu, and allow once
-/// through the client. The file appears and the live agent finishes its turn.
+/// by typing the number Claude draws beside Yes. The file appears and the live
+/// agent finishes its turn.
 #[spec("question/live/001")]
 #[test]
 fn question_live_001_claude_permission_allow_once_continues() {
@@ -101,10 +87,7 @@ fn question_live_001_claude_permission_allow_once_continues() {
     deck.send_keys(b"\r");
     visible(&deck, "1. Yes");
     assert!(!sentinel.exists(), "command ran before approval");
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[1])]),
-        AnswerReport::Answered
-    );
+    press_option(&deck, "Yes");
     assert!(
         common::wait_until(TURN, || sentinel.is_file()),
         "approved command never created sentinel:\n{}",
@@ -116,8 +99,9 @@ fn question_live_001_claude_permission_allow_once_continues() {
 }
 
 /// Scenario: Interactive Haiku asks a two-question form with multiple sizes.
-/// Answer Green plus Small and Large in one client request; the pane reports
-/// all three chosen labels and the pending form clears.
+/// Answer it at the keyboard: the number beside Green, then the numbers beside
+/// Small and Large (each until its box shows checked), then submit; the pane reports all three chosen labels and
+/// the pending form clears.
 #[spec("question/live/002")]
 #[test]
 fn question_live_002_claude_whole_multiselect_form() {
@@ -129,16 +113,15 @@ fn question_live_002_claude_whole_multiselect_form() {
     );
     submit_claude(&deck, &id, &prompt, "question_form_248bf106");
     let q = pending(&deck, &id, QuestionKind::Choice);
-    assert_eq!(q.channel, AnswerChannel::Held);
     assert_form(&q, true, "Type something else");
     for question in &q.questions {
         let appended: Vec<_> = question.options[3..]
             .iter()
-            .map(|o| (o.label.as_str(), o.role, o.keyboard_only))
+            .map(|o| (o.label.as_str(), o.role))
             .collect();
         assert_eq!(
             appended,
-            [("Type something else", OptionRole::FreeText, false)],
+            [("Type something else", OptionRole::FreeText)],
             "Claude Code appends only its free-text option (issue #2805)"
         );
     }
@@ -162,15 +145,18 @@ fn question_live_002_claude_whole_multiselect_form() {
             option.label
         );
     }
-    assert_eq!(
-        answer(
-            &deck,
-            &id,
-            &q,
-            vec![selection(0, &[2]), selection(1, &[1, 3])]
-        ),
-        AnswerReport::Answered
+    // A digit on a single-select question chooses and moves on; on the
+    // multi-select one it toggles, and the review tab submits.
+    press_option(&deck, "Green");
+    visible(&deck, "Which sizes?");
+    toggle_option(&deck, "Small");
+    toggle_option(&deck, "Large");
+    assert!(
+        deck.send_keys_until_grid_string_within(b"\t", "Submit answers", TURN),
+        "Claude Code never showed the form's review tab:\n{}",
+        deck.snapshot_grid()
     );
+    press_option(&deck, "Submit answers");
     finished(&deck, &id);
     visible(&deck, "Green|Small|Large");
 }
@@ -189,11 +175,12 @@ fn installed_claude_release() -> (u64, u64, u64) {
 }
 
 /// Scenario: Deny a genuine held Haiku permission prompt by typing the number Claude draws beside No.
-/// The snapshot clears the prompt, a late client answer is refused, and the
-/// denied command never creates its sentinel file.
+/// The question clears from the card at once while the card stays on Needs
+/// Input, where Claude's "What should Claude do instead?" leaves it; the denied
+/// command never creates its sentinel file.
 #[spec("question/live/003")]
 #[test]
-fn question_live_003_claude_keyboard_deny_refuses_late_answer() {
+fn question_live_003_claude_keyboard_deny_clears_the_question() {
     skip_unless!(common::check_claude_available());
     let target = common::harness_tempdir().unwrap();
     let sentinel = target.path().join("question_deny_bf1377d2.txt");
@@ -206,19 +193,23 @@ fn question_live_003_claude_keyboard_deny_refuses_late_answer() {
     submit_claude(&deck, &id, &prompt, "question_deny_bf1377d2");
     let q = pending(&deck, &id, QuestionKind::Permission);
     assert_claude_permission(&deck, &q);
-    let no = screen_no(&deck, &q);
+    let no = screen_no(&deck);
     deck.send_keys(no.to_string().as_bytes());
     cleared(&deck, &id);
+    visible(&deck, "Interrupted");
+    // Claude reports nothing after an interrupted call, and the closed hold
+    // says nothing about where the agent went, so the card keeps Needs Input.
     assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[1])]),
-        AnswerReport::Refused(AnswerRefusal::NoPendingQuestion)
+        snapshot(&deck, &id).map(|live| live.status),
+        Some(dot_agent_deck::state::SessionStatus::WaitingForInput),
+        "the keyboard denial must clear the question without moving the status:\n{}",
+        deck.snapshot_grid()
     );
     assert!(!sentinel.exists(), "keyboard-denied command ran");
-    visible(&deck, "Interrupted");
 }
 
 /// Scenario: Codex on a cheap model asks to run a command outside its read-only sandbox, then a two-question Plan form.
-/// On a verified version the client answers; on a newer minor it is refused and the keyboard completes both prompts, creating the sentinel and reporting the choices.
+/// The card shows each question while the keyboard answers it by the numbers Codex draws, creating the sentinel and reporting the choices.
 #[spec("question/live/004")]
 #[test]
 fn question_live_004_codex_permission_and_whole_form_by_keys() {
@@ -233,17 +224,6 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
         )
     });
     skip_unless!(common::check_codex_available());
-    let version_output = std::process::Command::new("codex")
-        .arg("--version")
-        .output()
-        .unwrap();
-    let version_line = String::from_utf8(version_output.stdout).unwrap();
-    let version = semver::Version::parse(version_line.split_whitespace().last().unwrap()).unwrap();
-    let covered = dot_agent_deck::agent_registry::CODEX_QUESTIONS.covers(Some((
-        version.major,
-        version.minor,
-        version.patch,
-    )));
     let target = common::harness_tempdir().unwrap();
     let sentinel = target.path().join("question_codex_93de612b.txt");
     let command = format!(
@@ -272,14 +252,6 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
     );
     let q = pending(&deck, &id, QuestionKind::Permission);
     assert_eq!(
-        q.channel,
-        if covered {
-            AnswerChannel::Keys
-        } else {
-            AnswerChannel::Unsupported
-        }
-    );
-    assert_eq!(
         q.questions[0]
             .options
             .iter()
@@ -294,18 +266,7 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
     visible(&deck, "Yes, proceed");
     visible(&deck, "No, and tell Codex what to do differently");
     assert!(!sentinel.exists());
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[1])]),
-        if covered {
-            AnswerReport::Answered
-        } else {
-            AnswerReport::Refused(AnswerRefusal::KeyboardOnly)
-        }
-    );
-    if !covered {
-        assert!(!sentinel.exists(), "refused voice answer ran the command");
-        deck.send_keys(b"1");
-    }
+    press_option(&deck, "Yes, proceed");
     assert!(
         common::wait_until(TURN, || sentinel.is_file()),
         "Codex command did not run:\n{}",
@@ -346,36 +307,21 @@ fn question_live_004_codex_permission_and_whole_form_by_keys() {
         "Ask Codex to do anything",
     );
     let q = pending(&deck, &id, QuestionKind::Choice);
-    assert_eq!(
-        q.channel,
-        if covered {
-            AnswerChannel::Keys
-        } else {
-            AnswerChannel::Unsupported
-        }
-    );
     assert_form(&q, false, "None of the above");
     visible(&deck, "None of the above");
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[2]), selection(1, &[3])]),
-        if covered {
-            AnswerReport::Answered
-        } else {
-            AnswerReport::Refused(AnswerRefusal::Unsupported)
-        }
-    );
-    if !covered {
-        deck.send_keys(b"2");
-        visible(&deck, "Large");
-        deck.send_keys(b"3");
-    }
+    // A digit answers the current question and moves to the next; the last
+    // one submits the form.
+    press_option(&deck, "Green");
+    visible(&deck, "Large");
+    press_option(&deck, "Large");
     finished(&deck, &id);
     visible(&deck, "Green|Large");
 }
 
 /// Scenario: OpenCode on a cheap model asks permission for Bash and then asks a form
-/// with one multiselect question. Answer each through the plugin reply path;
-/// the sentinel appears, the form closes, and the chosen labels are reported.
+/// with one multiselect question. The card shows each question while the
+/// keyboard answers it in OpenCode's own dialog; the sentinel appears, the
+/// form closes, and the chosen labels are reported.
 #[spec("question/live/005")]
 #[test]
 fn question_live_005_opencode_permission_and_multiselect_reply() {
@@ -432,17 +378,13 @@ fn question_live_005_opencode_permission_and_multiselect_reply() {
     let mut q = pending(&deck, &id, QuestionKind::Permission);
     // OpenCode 1.19.0 asks for the sentinel's directory before the command,
     // even inside the deck's working folder [observed 2026-11-09 with
-    // `openai/gpt-5.6-luna`]: allow that one through the client too, and go
-    // on with the command's own prompt.
+    // `openai/gpt-5.6-luna`]: allow that one at the keyboard too, and go on
+    // with the command's own prompt.
     if q.tool
         .as_ref()
         .is_some_and(|t| t.name == "external_directory")
     {
-        assert_eq!(q.channel, AnswerChannel::Held);
-        assert_eq!(
-            answer(&deck, &id, &q, vec![selection(0, &[1])]),
-            AnswerReport::Answered
-        );
+        opencode_allow_once(&deck);
         let directory = q.id.clone();
         assert!(
             common::wait_until(TURN, || snapshot(&deck, &id)
@@ -455,7 +397,6 @@ fn question_live_005_opencode_permission_and_multiselect_reply() {
             .and_then(|s| s.pending_question)
             .expect("the command's permission");
     }
-    assert_eq!(q.channel, AnswerChannel::Held);
     assert_eq!(
         q.questions[0]
             .options
@@ -477,10 +418,7 @@ fn question_live_005_opencode_permission_and_multiselect_reply() {
         },
     );
     assert!(!sentinel.exists());
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[1])]),
-        AnswerReport::Answered
-    );
+    opencode_allow_once(&deck);
     assert!(
         common::wait_until(TURN, || sentinel.is_file()),
         "OpenCode command did not run; approved={q:?}; live={:?}\n{}",
@@ -494,19 +432,38 @@ fn question_live_005_opencode_permission_and_multiselect_reply() {
         "Ask anything",
     );
     let q = pending(&deck, &id, QuestionKind::Choice);
-    assert_eq!(q.channel, AnswerChannel::Held);
     assert_form(&q, true, "Type your own answer");
-    assert_eq!(
-        answer(
-            &deck,
-            &id,
-            &q,
-            vec![selection(0, &[2]), selection(1, &[1, 3])]
-        ),
-        AnswerReport::Answered
-    );
+    opencode_answer_form(&deck);
     finished(&deck, &id);
     visible(&deck, "Green|Small|Large");
+}
+
+/// Allow OpenCode's permission dialog once at the keyboard: its first
+/// option, Allow once, is the one selected when the dialog opens, and Enter
+/// confirms it.
+fn opencode_allow_once(deck: &TuiDeck) {
+    visible(deck, "Allow once");
+    deck.send_keys(b"\r");
+}
+
+/// Answer the colour-and-sizes form in OpenCode's own question dialog at the
+/// keyboard: Green on the first question, Small and Large toggled on the
+/// second (multi-select), then Tab to its Submit tab and Enter.
+fn opencode_answer_form(deck: &TuiDeck) {
+    press_option(deck, "Green");
+    visible(deck, "Which sizes?");
+    press_option(deck, "Small");
+    press_option(deck, "Large");
+    assert!(
+        deck.wait_for_grid_predicate_within(TURN, |grid| grid.contains("[✓] Large")),
+        "OpenCode never ticked Large:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.send_keys(b"\t");
+    // The Submit tab reviews the choices and names Enter as its key.
+    visible(deck, "enter submit");
+    visible(deck, "Sizes: Small, Large");
+    deck.send_keys(b"\r");
 }
 
 /// Scenario: Ask interactive Haiku to touch a uniquely named file, with the
@@ -514,7 +471,7 @@ fn question_live_005_opencode_permission_and_multiselect_reply() {
 /// unanswered. The hook the deck installed holds it with the longest timeout
 /// Claude Code keeps; the card shows `QUESTION` and the prompt's age; after a
 /// minute the TUI sends exactly one terminal notification for it; and the
-/// prompt, still held, is allowed through the client, so the file appears
+/// prompt, still open, is allowed at the keyboard, so the file appears
 /// (issue #2075).
 #[spec("question/live/008")]
 #[test]
@@ -577,10 +534,9 @@ fn question_live_008_claude_unanswered_permission_shows_its_age_notifies_once_an
         "the prompt notified more than once"
     );
     assert!(!sentinel.exists(), "command ran before approval");
-    assert_eq!(
-        answer(&deck, &id, &q, vec![selection(0, &[1])]),
-        AnswerReport::Answered
-    );
+    deck.send_keys(b"\r");
+    visible(&deck, "1. Yes");
+    press_option(&deck, "Yes");
     assert!(
         common::wait_until(TURN, || sentinel.is_file()),
         "approved command never created sentinel after the wait:\n{}",

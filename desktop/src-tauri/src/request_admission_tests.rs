@@ -1,8 +1,7 @@
 //! PRD #1666 part 2: the held client's requests that act on a deck's agents
-//! (posting a message, an inbox Retry or Cancel, answering a question, stopping
-//! or renaming an agent) and the senders the earlier swap pins did not reach
-//! (turn-reply subscriptions, orchestration preparation, prepared and authoring
-//! starts) are each admitted on their own connection by the desktop's full
+//! (posting a message, an inbox Retry or Cancel, stopping or renaming an
+//! agent) and the senders the earlier swap pins did not reach (orchestration
+//! preparation, prepared and authoring starts) are each admitted on their own connection by the desktop's full
 //! classification.
 //!
 //! Every pin drives a deck whose daemon is replaced at its socket after the app
@@ -16,9 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{
-    AgentRecord, AnswerReport, Endpoint, LocalEndpoint, StartAgentOptions,
-};
+use dot_agent_deck::daemon_client::{AgentRecord, Endpoint, LocalEndpoint, StartAgentOptions};
 use dot_agent_deck::daemon_protocol::{
     AttachResponse, InboxActionOutcome, InboxActionReply, KIND_REQ, KIND_RESP, PROTOCOL_VERSION,
     RunningAgentsSummary, read_frame, write_frame,
@@ -29,7 +26,6 @@ use crate::daemon_bridge::{
     AllowanceGuard, DaemonLinks, allow_build_mismatch_this_session,
     hello_from_a_deck_one_declared_break_behind,
 };
-use crate::voice::reading::{DaemonTurnEvents, ReadingTarget, TurnEventSource};
 
 /// The agent id both daemons list: the first daemon's agent, and the unrelated
 /// agent a replacement minted from its own counter.
@@ -42,11 +38,9 @@ const ACTING_OPS: &[&str] = &[
     "post-message",
     "inbox-retry",
     "inbox-cancel",
-    "answer-question",
     "stop-agent",
     "dispatch-worktree-close-preview",
     "set-agent-label",
-    "subscribe-turn-replies",
     "prepare-orchestration",
     "start-prepared-agent",
     "start-agent",
@@ -59,25 +53,19 @@ const ACTING_OPS: &[&str] = &[
 enum SwapAt {
     /// After the app's first connection, its classifying handshake.
     FirstConnection,
-    /// After the connection on which the first daemon served this op, so the
-    /// request under test follows a successful gated one.
-    AfterOp(&'static str),
 }
 
 /// Every capability the senders under test withhold on, plus the follow-on.
 fn capable(mut reply: AttachResponse) -> AttachResponse {
     use dot_agent_deck::daemon_protocol::{
-        CAP_ANSWER_QUESTION, CAP_AUTHORING_KIND, CAP_HELLO_FOLLOW_ON, CAP_INBOX, CAP_INBOX_ACTIONS,
-        CAP_KEEP_WORKTREE, CAP_PREPARE_ORCHESTRATION, CAP_PREPARED_ROLE_COMMAND,
-        CAP_START_PREPARED_AGENT, CAP_TURN_REPLIES,
+        CAP_AUTHORING_KIND, CAP_HELLO_FOLLOW_ON, CAP_INBOX, CAP_INBOX_ACTIONS, CAP_KEEP_WORKTREE,
+        CAP_PREPARE_ORCHESTRATION, CAP_PREPARED_ROLE_COMMAND, CAP_START_PREPARED_AGENT,
     };
     let capabilities = reply.capabilities.get_or_insert_with(Vec::new);
     for capability in [
         CAP_HELLO_FOLLOW_ON,
         CAP_INBOX,
         CAP_INBOX_ACTIONS,
-        CAP_ANSWER_QUESTION,
-        CAP_TURN_REPLIES,
         CAP_PREPARE_ORCHESTRATION,
         CAP_START_PREPARED_AGENT,
         CAP_PREPARED_ROLE_COMMAND,
@@ -141,7 +129,6 @@ fn listed(id: &str) -> AgentRecord {
         live: None,
         spawned_at_ms: None,
         cli_name: None,
-        prompt_keys: None,
         crashed: None,
         orchestrator_context_path: None,
         authoring_kind: None,
@@ -233,7 +220,7 @@ impl ReplacedDeck {
                     let (mut reader, mut writer) = stream.into_split();
                     let mut follow_on = true;
                     let mut checked = false;
-                    let mut swap_after_this = matches!(swap_at, SwapAt::FirstConnection);
+                    let swap_after_this = matches!(swap_at, SwapAt::FirstConnection);
                     while std::mem::take(&mut follow_on) {
                         let Ok(Some((KIND_REQ, payload))) = read_frame(&mut reader).await else {
                             break;
@@ -255,8 +242,6 @@ impl ReplacedDeck {
                                 sent.lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .push((op.clone(), checked));
-                            } else if matches!(swap_at, SwapAt::AfterOp(after) if after == op) {
-                                swap_after_this = true;
                             }
                             serve(&op)
                         };
@@ -449,74 +434,6 @@ async fn a_coordinator_post_after_a_swap_sends_the_replacement_nothing() {
     }
 }
 
-/// Scenario: an answer to the question an agent is waiting on is sent after
-/// the daemon was replaced. A refused replacement receives no answer and the
-/// call reports an error rather than `Answered`; the same build is answered on
-/// a checked connection. If the user withdraws the answer while that connection
-/// is being admitted, no answer is sent and the call reports `Superseded`.
-#[tokio::test]
-async fn an_answer_after_a_swap_sends_the_replacement_nothing() {
-    let _guard = AllowanceGuard::acquire();
-    for (name, replacement, served) in replacements() {
-        let deck = ReplacedDeck::start("g3-answer", SwapAt::FirstConnection, replacement);
-        let links = DaemonLinks::default();
-        let daemon = held(&links, &deck.endpoint()).await;
-        let answered = daemon
-            .client
-            .answer_question_while(
-                || true,
-                REUSED_ID,
-                "q-1",
-                Some(1),
-                vec![dot_agent_deck::question::QuestionAnswer {
-                    question_index: 0,
-                    option_indices: vec![1],
-                    text: None,
-                }],
-                false,
-            )
-            .await;
-        let outcome = deck.finish();
-        assert_admitted(
-            name,
-            "the answer",
-            &outcome,
-            served,
-            matches!(answered, Ok(AnswerReport::Answered)),
-            &["answer-question"],
-        );
-    }
-
-    // The replacement's Hello is a deterministic cancellation barrier: the
-    // answer is wanted before it responds, and withdrawn as it responds.
-    let deck = ReplacedDeck::start("g3-withdraw", SwapAt::FirstConnection, matching_hello());
-    let links = DaemonLinks::default();
-    let daemon = held(&links, &deck.endpoint()).await;
-    let hellos = Arc::clone(&deck.replacement_hellos);
-    let answered = daemon
-        .client
-        .answer_question_while(
-            || hellos.load(Ordering::SeqCst) == 0,
-            REUSED_ID,
-            "q-withdrawn",
-            Some(1),
-            Vec::new(),
-            false,
-        )
-        .await;
-    let outcome = deck.finish();
-    assert!(outcome.hellos > 0, "the replacement must answer the gate");
-    assert!(
-        matches!(answered, Ok(AnswerReport::Superseded)),
-        "an answer withdrawn during admission must be Superseded: {answered:?}"
-    );
-    assert_eq!(
-        outcome.acted,
-        Vec::<String>::new(),
-        "the replacement received an answer withdrawn during admission"
-    );
-}
-
 /// Scenario: the user stops agent 1 from its card after the daemon was
 /// replaced by one that also runs an agent 1, an unrelated one. Against a
 /// refused replacement the stop fails and that agent is not stopped; against
@@ -569,43 +486,6 @@ async fn a_stop_after_a_swap_cannot_hit_the_replacements_reused_id() {
             served,
             stopped.is_ok(),
             &["stop-agent", "stop-agent"],
-        );
-    }
-}
-
-/// Scenario: voice starts reading an agent's replies: its status subscription
-/// is served by the first daemon, and the daemon is replaced before the reply
-/// subscription. A refused replacement is sent no reply subscription and
-/// reading does not start; the same build is subscribed on a checked
-/// connection.
-#[tokio::test]
-async fn a_turn_reply_subscription_after_a_swap_sends_the_replacement_nothing() {
-    let _guard = AllowanceGuard::acquire();
-    for (name, replacement, served) in replacements() {
-        let deck = ReplacedDeck::start(
-            "g3-replies",
-            SwapAt::AfterOp("subscribe-events"),
-            replacement,
-        );
-        let links = DaemonLinks::default();
-        let daemon = held(&links, &deck.endpoint()).await;
-        let source = DaemonTurnEvents::new(daemon.client.clone());
-        let target = ReadingTarget {
-            deck_id: crate::dto::deck_wire_id(&deck.endpoint()),
-            agent_id: REUSED_ID.into(),
-            agent_type: None,
-        };
-        let subscribed = source.subscribe(&target).await;
-        let ok = subscribed.is_ok();
-        drop(subscribed);
-        let outcome = deck.finish();
-        assert_admitted(
-            name,
-            "the reply subscription",
-            &outcome,
-            served,
-            ok,
-            &["subscribe-turn-replies"],
         );
     }
 }
@@ -753,35 +633,24 @@ async fn connect_anyway_admits_acting_requests_a_break_behind_but_not_another_pr
         )
         .await
         .is_ok();
-        let answered = matches!(
-            daemon
-                .client
-                .answer_question_while(|| true, REUSED_ID, "q-1", Some(1), Vec::new(), false)
-                .await,
-            Ok(AnswerReport::Answered)
-        );
         let stopped = crate::stop_agent_action(&state, &wire, REUSED_ID, &listed_process(), false)
             .await
             .is_ok();
         let outcome = deck.finish();
-        let results = [posted, answered, stopped];
+        let results = [posted, stopped];
         assert_eq!(
             outcome.unchecked, 0,
             "{name}: an acting request on an unchecked connection"
         );
         if served {
             assert_eq!(
-                results, [true; 3],
+                results, [true; 2],
                 "{name}: Connect anyway admits the break"
             );
-            assert_eq!(
-                outcome.acted,
-                vec!["post-message", "answer-question", "stop-agent"],
-                "{name}"
-            );
+            assert_eq!(outcome.acted, vec!["post-message", "stop-agent"], "{name}");
         } else {
             assert_eq!(
-                results, [false; 3],
+                results, [false; 2],
                 "{name}: Connect anyway bypassed the protocol"
             );
             assert_eq!(outcome.acted, Vec::<String>::new(), "{name}");

@@ -31,9 +31,7 @@
  * function precisely so that dropping the links, releasing the tunnels, telling
  * the watcher and emitting a fresh snapshot cannot be done by halves. A second
  * route from here — a bespoke "switch deck" command — would be a second half.
- * Voice's `switch_deck` (PRD #1195 M3) is not one: the menu and the spoken
- * command dispatch the same registry entry, `switchDeck`, which calls
- * {@link chooseDeckSelection} and so this same write.
+ * The menu calls {@link chooseDeckSelection}, which makes this same write.
  *
  * # An unreachable deck shows its state; it never blanks the screen
  *
@@ -60,10 +58,9 @@
  * M15; `docs/develop/glossary.md` has the canonical words). Identifiers keep
  * their `deck` spelling.
  */
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronsUpDown, Plus, Server } from "lucide-react";
-import { LOCAL_ENDPOINT_SELECTION, REMOTE_ADDRESS_FIELDS, type RemoteEndpointDto, type VoiceDeckIdentityDto } from "../lib/bridge";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { LOCAL_ENDPOINT_SELECTION } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import {
   type DeckSelection,
@@ -75,9 +72,6 @@ import {
   UNKNOWN_DECK_LABEL,
 } from "../lib/endpoints";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
-import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
-import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto } from "../lib/voiceNumbers";
-import { VoiceNumber } from "./VoiceNumber";
 import { AddDeckOpener } from "./AddDeck";
 import type { ConnectionView } from "../types";
 
@@ -108,35 +102,17 @@ function noteIsProblem(connection: ConnectionView): boolean {
 }
 
 /**
- * What {@link VOICE_ACTIONS}' `switchDeck` does, for the menu and for voice
- * alike (PRD #1195 M3): store `token` as the selection, through the one write
- * this file has always made. Answers `undefined` when it did, or when `token`
- * is already the selection — the no-op guard below writes nothing then, and
- * "Showing <deck>." is still true — or the sentence saying why it did not.
- *
- * The one refusal is a token the selector does not list. A click cannot
- * produce one; a voice answer can, because the list it resolved against was
- * read before the round trip and a deck can be removed in Settings meanwhile.
- * Storing a token naming no row would put the app on the local deck under an
- * "Unknown deck" label, which is a worse answer than saying so.
- *
- * The second refusal is the same race one step narrower (PRD #1195): the row is
- * still listed, but Settings changed one of its address fields
- * (`REMOTE_ADDRESS_FIELDS`: host, SSH user, port, socket, SSH key or jump host)
- * under the same id. `identity` is the address voice resolved the switch against;
- * when it no longer matches the row, the switch would reach a machine or deck
- * the user did not name, so nothing is written and the user is asked to say it
- * again. The menu passes no `identity` — it writes the row it rendered — and
- * neither does voice for the local deck, which has no remote address; an
- * identity arriving with a token that names no remote row is refused too.
+ * Store `token` as the selection, through the one write this file has always
+ * made (PRD #1195 M3). Answers `undefined` when it did, or when `token` is
+ * already the selection — the no-op guard below writes nothing then — or the
+ * sentence saying why it did not: a token the selector does not list, since
+ * storing one naming no row would put the app on the local deck under an
+ * "Unknown deck" label.
  */
-export function chooseDeckSelection(settings: DesktopSettingsState, token: string, identity?: VoiceDeckIdentityDto): string | undefined {
+function chooseDeckSelection(settings: DesktopSettingsState, token: string): string | undefined {
   const section = settings.settings.endpoints;
   const next = deckChoices(section).find((choice) => choice.token === token);
   if (!next) return "That daemon is not in the Daemon selector any more.";
-  if (identity && !sameDeckIdentity(section?.remote?.find((row) => row.id === token), identity)) {
-    return "That daemon changed in Settings since you asked for it — try again.";
-  }
   /*
     The no-op guard, which is shared with `EndpointsPanel` since PRD #742 M6
     and is a data safety property rather than a tidiness one.
@@ -163,11 +139,6 @@ export function chooseDeckSelection(settings: DesktopSettingsState, token: strin
   return undefined;
 }
 
-/** Whether `row` still has the address voice resolved a switch against. */
-function sameDeckIdentity(row: RemoteEndpointDto | undefined, identity: VoiceDeckIdentityDto): boolean {
-  return row !== undefined && REMOTE_ADDRESS_FIELDS.every((field) => row[field] === identity[field]);
-}
-
 export function DeckSelector({ settings, connection }: { settings: DesktopSettingsState; connection: ConnectionView }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -183,24 +154,6 @@ export function DeckSelector({ settings, connection }: { settings: DesktopSettin
   /* Issue #2663 — the shell's opener for Add a deck; absent where the
      selector is rendered with no shell around it. */
   const openAddDaemon = useContext(AddDeckOpener);
-  /*
-    PR #1451 round 3, change 4 — while the menu is open its entries are a
-    numbered list, over whatever screen it opened on (the dialog layer), so
-    "two" switches to the second, as saying its name would. All daemons is
-    numbered like the rest (issue #1491): voice's `switch_deck` switches to it
-    by name, so its number dispatches the same switch with its `all` token.
-  */
-  const numberedChoices = useMemo(() => (open ? choices : undefined), [choices, open]);
-  const numberedEntries = useMemo(() => numberedChoices?.map((choice): VoiceNumberedEntryDto => ({
-    kind: "deck_switch",
-    value: choice.token,
-    label: choice.label,
-    names: choice.address ? [choice.address] : [],
-  })), [numberedChoices]);
-  const numberedSections = useMemo<VoiceNumberedSectionDto[] | undefined>(() => numberedEntries && [{ kind: "deck", entries: numberedEntries }], [numberedEntries]);
-  useNumberedList("dialog", numberedSections);
-  const numbersShown = useNumbersShown();
-
   /*
     Dismiss on a pointer-down anywhere else, exactly as `OverviewColumnPicker`
     does and for the same three reasons: `pointerdown` rather than `click`, so
@@ -220,21 +173,16 @@ export function DeckSelector({ settings, connection }: { settings: DesktopSettin
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
 
-  /*
-    PRD #1195 M3: the menu dispatches through the registry entry voice's
-    `switch_deck` row names, so the drop-down and the spoken command are one
-    control by two routes rather than two writes that agree today.
-  */
   const choose = (next: DeckSelection) => {
     setOpen(false);
-    VOICE_ACTIONS.switchDeck.run({ switchDeck: (token) => chooseDeckSelection(settings, token) }, { deckSelection: selectionToken(next) });
+    chooseDeckSelection(settings, selectionToken(next));
   };
-  /* Issue #2663 — the same registry entry the Dashboard's Add a deck button
-     and voice's `add_daemon` dispatch. The menu closes first, so cancelling
-     the dialog returns to the screen as it was, menu shut. */
+  /* Issue #2663 — the same opener as the Dashboard's Add a deck button. The
+     menu closes first, so cancelling the dialog returns to the screen as it
+     was, menu shut. */
   const addDaemon = openAddDaemon && (() => {
     setOpen(false);
-    VOICE_ACTIONS.addDaemon.run({ openAddDaemon });
+    openAddDaemon();
   });
 
   return (
@@ -242,15 +190,6 @@ export function DeckSelector({ settings, connection }: { settings: DesktopSettin
       className="deck-selector"
       ref={root}
       onKeyDown={(event) => {
-        /* A digit picks the daemon showing it while the numbers show. */
-        const number = open && numbersShown ? numberKey(event.nativeEvent) : undefined;
-        const numbered = number === undefined ? undefined : numberedChoices?.[number - 1];
-        if (numbered) {
-          event.preventDefault();
-          event.stopPropagation();
-          choose(numbered.selection);
-          return;
-        }
         if (event.key !== "Escape") return;
         setOpen(false);
         event.stopPropagation();
@@ -301,7 +240,7 @@ export function DeckSelector({ settings, connection }: { settings: DesktopSettin
                   title={choice.address ? displayText(choice.address, DISPLAY_LIMITS.name) : undefined}
                   onClick={() => choose(choice.selection)}
                 >
-                  <span><VoiceNumber number={numbersShown && numberedChoices ? (numberedChoices.indexOf(choice) + 1 || undefined) : undefined} />{displayText(choice.label, DISPLAY_LIMITS.name)}</span>
+                  <span>{displayText(choice.label, DISPLAY_LIMITS.name)}</span>
                   {chosen && <Check size={12} aria-hidden="true" />}
                 </button>
               );

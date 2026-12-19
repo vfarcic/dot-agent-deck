@@ -8,8 +8,7 @@ import { captureTerminals, paneScreen, typedIntoPane } from "./support/terminal"
  * PRD #1223 M4/M5 — the New agent flow, end to end on the fixture bridge: from
  * the overview, through the one dialog's deck field, a directory browsed on the
  * chosen deck and the form below it, to the new agent's pane open over the
- * overview. There are no steps: every field is on screen at once (PRD #1223,
- * the voice-first redesign).
+ * overview. There are no steps: every field is on screen at once (PRD #1223).
  *
  * The vitest tier drives each field against a fake runtime; what only this tier
  * has is the production bundle, a real keyboard delivering the picker's keys to
@@ -389,7 +388,7 @@ test.describe("the New agent flow", () => {
   });
 
   /**
-   * Scenario (PRD #1223, the voice-first redesign): open New agent from the top
+   * Scenario (PRD #1223): open New agent from the top
    * bar and choose the remote deck by clicking it. Focus moves to its listing
    * without a Next; Space uses the home directory and focus moves on to Name.
    * Typing a `q` there types it — `q` closes only from the browser — and
@@ -440,13 +439,9 @@ test.describe("the New agent flow", () => {
    * implements no focus semantics for it. Both directions are pressed here,
    * because a trap that contains Tab and leaks Shift+Tab is still a leak.
    *
-   * The Voice trigger is allowed by identity for the pane spec's reason: it is
-   * a peer surface rather than background, so the hook exempts it, and the
-   * exemption is inherited here rather than re-decided.
-   *
    * Scenario: open New agent from the overview's top bar, then press Tab
    * fifteen times and Shift+Tab fifteen times. Focus never lands on a control
-   * outside the dialog except that one trigger — not the column picker, not
+   * outside the dialog — not the column picker, not
    * Refresh, not a daemon group's own New agent — the overview behind is inert
    * rather than merely unfocused, and Esc gives the screen back and returns
    * focus to the button that opened the dialog. In WebKit on macOS, which
@@ -467,16 +462,12 @@ test.describe("the New agent flow", () => {
     await expect(flow).toBeVisible();
     expect(await flow.evaluate((node) => node.contains(document.activeElement))).toBe(true);
 
-    const voiceTrigger = page.getByTestId("voice-trigger");
-    await expect(voiceTrigger).toBeVisible();
-
     const escaped = async () => flow.evaluate((node) => {
       const active = document.activeElement;
       // `<body>` is where a browser parks focus when it wraps past the last tab
       // stop, and it is not a control — only a real element outside the dialog
       // would be an escape.
       if (active === null || active === document.body || node.contains(active)) return null;
-      if (active.getAttribute("data-testid") === "voice-trigger") return null;
       return active.getAttribute("data-testid") ?? active.tagName;
     });
 
@@ -492,7 +483,6 @@ test.describe("the New agent flow", () => {
     // Not merely unfocused: inert takes the background out of hit testing too,
     // so the overview cannot be clicked through the backdrop either.
     expect(await refresh.evaluate((node) => node.closest("[inert]") !== null)).toBe(true);
-    expect(await voiceTrigger.evaluate((node) => node.closest("[inert]") !== null)).toBe(false);
 
     await page.keyboard.press("Escape");
     await expect(flow).toHaveCount(0);

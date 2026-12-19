@@ -1,6 +1,6 @@
 # Settings
 
-**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with five sections: **Appearance**, **Daemons**, **Voice**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md), and **Voice** on [Voice Control](voice.md).
+**Settings**, in the rail on the left of the desktop app of DOT Deck (`dot-agent-deck`), opens the app's settings over the current screen, with four sections: **Appearance**, **Daemons**, **Zoom** and **GitHub**. Changes are saved to the [settings file](#the-settings-file) as you make them, and `Escape` closes it. **Daemons** is described on [Daemons](daemons.md).
 
 ## Appearance
 
@@ -31,11 +31,20 @@ The footer of **Settings** names the settings file: `~/.config/dot-agent-deck/de
 | `[appearance]` `mode` | Appearance | `"system"`, `"light"`, `"dark"` | `"system"` |
 | `[zoom]` `level` | Zoom, as a scale factor | `0.75`, `0.9`, `1.0`, `1.1`, `1.25`, `1.5`, `1.75`, `2.0`, `2.5`, `3.0`; another number is rounded to the nearest of these | `1.0` |
 | `[endpoints]` `selection` | What the Dashboard's **Daemon** selector shows | `"local"` (This machine), `"all"` (All daemons), or a remote daemon's id | `"local"` |
-| `[voice]` | The **Voice** settings | See [Voice Control → Settings → Voice](voice.md#settings--voice) | Written once you change a voice setting |
 
-Remote daemons are in `remotes.toml`, shared with the CLI ([Daemons](daemons.md)), and voice API keys are in your operating system's keychain. [Configuration](../configuration.md#desktoptoml-reference) has the full reference. The TUI's `config.toml` and `keybindings.toml` do not affect the app; both clients share only the daemon's configuration, such as [`default_dir`](../configuration.md#set-the-directory-new-agents-start-browsing-in) and [`default_command`](../configuration.md#set-the-command-new-agents-start-with).
+Remote daemons are in `remotes.toml`, shared with the CLI ([Daemons](daemons.md)). [Configuration](../configuration.md#desktoptoml-reference) has the full reference. The TUI's `config.toml` and `keybindings.toml` do not affect the app; both clients share only the daemon's configuration, such as [`default_dir`](../configuration.md#set-the-directory-new-agents-start-browsing-in) and [`default_command`](../configuration.md#set-the-command-new-agents-start-with).
 
 **If the file cannot be read** (invalid TOML, a refused value, a directory or symlink, or larger than 256 KiB), the footer says so, the app runs on default settings for this session and does not save over the file. Fix or remove it, then restart the app.
+
+## Settings and keys left by voice control
+
+The desktop app no longer has voice control. If you used it in an earlier version, the app removes the old `[voice]` table from the settings file the next time it saves a setting. It does not delete the API keys voice control stored in your operating system's keychain, under the service `dot-agent-deck-desktop` with the accounts `voice-intent` (the Commands key) and `voice-transcription` (the Speech key). To delete them:
+
+- **macOS:** open **Keychain Access**, search for `dot-agent-deck-desktop`, and delete the items it finds (their accounts are `voice-intent` and `voice-transcription`).
+- **Linux:** run `secret-tool clear service dot-agent-deck-desktop`. It removes both keys at once; the desktop app stored nothing else under that service. `secret-tool` comes with libsecret, and a keyring manager such as Seahorse works too.
+- **Windows:** open **Credential Manager**, choose **Windows Credentials**, and remove the generic credentials whose names contain `dot-agent-deck-desktop`.
+
+A key you never stored is simply not there.
 
 ## Keyboard shortcuts
 

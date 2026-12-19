@@ -4,7 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { CardBatchGroup, CardBatchView } from "../hooks/useAgentCardsView";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
-import { VOICE_ACTIONS, type VoiceActionContext } from "../lib/voiceActions";
+import { type AppControls } from "../lib/appControls";
 import { deliveryStateWord } from "../lib/agentCards";
 import type { CardBatchOutcome } from "../types";
 import { ExactText, ExactTextNote, SourceBadge } from "./AgentCard";
@@ -183,18 +183,15 @@ function quotationInView(quote: Pick<DOMRectReadOnly, "top" | "bottom" | "height
  * old watcher is disconnected.
  */
 function useSeenTexts(body: RefObject<HTMLElement | null>, keys: readonly string[], watch: boolean, previewing: boolean) {
-  // voice-registry-exempt: which quoted texts the user has had in view, an invariant of the open confirmation and not a control
   const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
   const current = useRef(keys);
   current.current = keys;
   /* The fallback's "measure after the next painted frame", while it is the one watching; null under an observer, which reports after a paint itself. */
   const remeasure = useRef<(() => void) | null>(null);
   const mark = useCallback((key: string) => {
-    // voice-registry-exempt: records that a quoted text was in view; nothing is sent or changed
     setSeen((held) => (held.has(key) ? held : new Set([...held, key])));
   }, []);
   useEffect(() => {
-    // voice-registry-exempt: a new preview's texts start unseen
     if (previewing) setSeen(new Set());
   }, [previewing]);
   const signature = keys.join("\u0001");
@@ -321,8 +318,7 @@ function byReason(rows: readonly BatchRow[]): { code: string; rows: BatchRow[] }
  * exact text it gets (quoted, never an input) — a text several agents get is
  * quoted once, above the agents that get it (decision 2026-11-24) — and each
  * skipped agent with the reason. Every batch stops here, whatever the action's own `confirm`
- * says, and only Send sends; voice opens this and never presses it (PRD #802
- * D5). After Send it says, for each agent, whether its text was queued for it
+ * says, and only Send sends (PRD #802 D5). After Send it says, for each agent, whether its text was queued for it
  * (the most a press can say when it answers: the card's delivery history
  * shows when the agent confirms it) or why it failed — a partial failure
  * reads as one, never as a success. A daemon
@@ -330,23 +326,21 @@ function byReason(rows: readonly BatchRow[]): { code: string; rows: BatchRow[] }
  * "No answer": the daemon may still deliver, so they read as neither.
  *
  * Every row keeps its daemon (#2399 review 1), and names it when the batch
- * reaches more than one. Cancel, Close, `Escape` and voice's `close` dismiss
+ * reaches more than one. Cancel, Close and `Escape` dismiss
  * it, all through `closeCardBatch`, which refuses while the batch is being
  * sent, so none of them throws its results away (#2399 review 2 and 4).
  */
 export function AgentCardBatchDialog({ view, controls, daemonName }: {
   view: CardBatchView;
-  controls: Pick<VoiceActionContext, "sendCardBatch" | "closeCardBatch">;
+  controls: Pick<AppControls, "sendCardBatch" | "closeCardBatch">;
   /** The name the dashboard gives a deck's daemon, for a batch that reaches more than one. */
   daemonName: (deckId: string) => string;
 }) {
-  /* Voice's `close` reaches this through the overlay stack; while the batch is
-     being sent it is refused, and the refusal is what `close` says. */
-  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog, () => controls.closeCardBatch());
+  /* On the overlay stack; while the batch is being sent a close is refused,
+     and the refusal is what the dialog says. */
+  const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   /* The two disclosures (PR #2491 decision 2026-11-25): the skipped agents' list and the included names past the first few. */
-  // voice-registry-exempt: whether the confirmation lists every skipped agent, a disclosure of what the open dialog already counts
   const [skippedOpen, setSkippedOpen] = useState(false);
-  // voice-registry-exempt: which text groups list every included agent's name, a disclosure of what the open dialog already counts
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const skippedListId = useId();
   const includedListId = useId();
@@ -387,7 +381,7 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
     if (event.key !== "Escape" || event.metaKey || event.ctrlKey || event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    VOICE_ACTIONS.closeCardBatch.run(controls);
+    controls.closeCardBatch();
   };
   const label = displayText(view.label, DISPLAY_LIMITS.name);
   const scope = displayText(view.scope, DISPLAY_LIMITS.message);
@@ -507,7 +501,7 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
         </div>
         <footer className="agent-cards-batch-buttons">
           {done
-            ? <button type="button" className="button primary" data-testid="agent-cards-batch-close" onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Close</button>
+            ? <button type="button" className="button primary" data-testid="agent-cards-batch-close" onClick={() => controls.closeCardBatch()}>Close</button>
             : (
               <>
                 {unseen > 0 && (
@@ -516,8 +510,8 @@ export function AgentCardBatchDialog({ view, controls, daemonName }: {
                     <button type="button" className="button secondary" data-testid="agent-cards-batch-next-text" onClick={showNext}>Show next text</button>
                   </>
                 )}
-                <button type="button" className="button secondary" data-testid="agent-cards-batch-cancel" disabled={view.stage === "sending"} onClick={() => VOICE_ACTIONS.closeCardBatch.run(controls)}>Cancel</button>
-                <button type="button" className="button primary" data-testid="agent-cards-batch-send" disabled={view.stage !== "review" || included.length === 0 || unseen > 0} aria-describedby={unseen > 0 ? "agent-cards-batch-unseen" : undefined} onClick={() => VOICE_ACTIONS.sendCardBatch.run(controls)}>Send</button>
+                <button type="button" className="button secondary" data-testid="agent-cards-batch-cancel" disabled={view.stage === "sending"} onClick={() => controls.closeCardBatch()}>Cancel</button>
+                <button type="button" className="button primary" data-testid="agent-cards-batch-send" disabled={view.stage !== "review" || included.length === 0 || unseen > 0} aria-describedby={unseen > 0 ? "agent-cards-batch-unseen" : undefined} onClick={() => controls.sendCardBatch()}>Send</button>
               </>
             )}
         </footer>

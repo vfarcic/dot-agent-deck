@@ -92,9 +92,7 @@ The question opens in the desktop app (over whatever is open) and in the TUI (ov
 - **Keep it to me** (the default; `k` in the desktop app and the TUI): an agent's `daemon stop` is refused from then on with `Refused: the person keeps stopping the deck to themselves. Ask them to stop it from the TUI, the desktop app or a terminal outside the deck.`
 - **Let agents stop the deck** (`a` in the desktop app and the TUI): agents may stop the deck from then on, `--force` included.
 
-In the desktop app, click a button or say "keep it to me" or "let agents" while voice control is on; a bare "stop" or "close" answers nothing. `Esc` (in either client) puts the question away without answering; it opens again the next time an agent asks.
-
-If the question on screen changes around the time you speak (in the pause before your words, while you say them, or while DOT Deck works out what you said; another deck's question takes its place, or it closes, even if the same question opens again because an agent asked again), a spoken answer answers no question and DOT Deck says so; read the question that is shown and say it again. That includes a change your own answer caused: with two decks asking, answering the first by voice brings up the second deck's question, and if the next thing you say answers it, that answer is refused once; say it again and it is answered. A question that pops up while voice is already listening, with no question on screen before it, is answered normally, and a change of question holds back only the two spoken answers, not your other spoken commands.
+In the desktop app, click a button. `Esc` (in either client) puts the question away without answering; it opens again the next time an agent asks.
 
 In the TUI, a terminal too small to show the whole question shows "Enlarge the terminal to answer." instead, and of the question's keys only `Esc` works until you make the terminal larger; in the desktop app, a window too small (or zoomed too far) to show the deck, the pane, the folder and both answers says "Enlarge the window or zoom out to answer.", and until it can show them only `Esc` and a click on an answer that is in view work.
 

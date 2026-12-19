@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
-import type { AgentCardEntry, DeckActionResult, DeckRuntimeState } from "./types";
+import type { AgentCardEntry, DeckActionResult, DeckRuntimeState, GenerateConfigResult } from "./types";
+import { agentDomKey } from "./components/AgentOverview";
+import { clearDashboardFilter, setDashboardFilter } from "./lib/dashboardFilter";
 
 /**
  * Two spies, because the property PRD #1105 M3 needs is about BUILDS and the
@@ -90,7 +92,7 @@ const disposesFor = (agentId: string) => terminalDisposed.mock.calls.filter(([id
  * per agent at any moment, and it is a correctness requirement rather than a
  * preference: `terminalRegistry` is a module-level `Map` keyed by BARE agent
  * id, so a second viewport's `registerTerminal` overwrites the first's entry
- * and the first's unmount then cleans up nothing — voice's scroll would reach
+ * and the first's unmount then cleans up nothing — a lookup would reach
  * whichever mounted last, and `registerRefit` has the same shape, so a zoom
  * would re-fit only one of the two. Two WebGL contexts and two
  * `ResizeObserver`s reporting different geometries into one per-agent coalesced
@@ -333,6 +335,26 @@ describe("agent pane overlay", () => {
       expect(agentOpened).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  /// Scenario: type the first agent's name into the dashboard's filter, open that agent's pane from its row and go back to the dashboard. The filter still holds the name, the dashboard still shows only that row, and Show all is still offered.
+  it("keeps the dashboard filter across a round trip through an agent's pane", () => {
+    try {
+      const rt = runtime();
+      render(<DeckShell runtime={rt} initialView={{ kind: "overview" }} />);
+      const agent = rt.snapshot.agents[0];
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: agent.displayName } });
+      expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
+      fireEvent.click(screen.getByTestId(`overview-agent-${agentDomKey(agent)}`));
+      const pane = screen.getByTestId("agent-pane-overlay");
+      fireEvent.click(within(pane).getByRole("button", { name: "Back to dashboard" }));
+      expect(screen.queryByTestId("agent-pane-overlay")).not.toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Filter agents" })).toHaveValue(agent.displayName);
+      expect(screen.getAllByTestId(/^overview-agent-/)).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Show all" })).toBeVisible();
+    } finally {
+      act(() => setDashboardFilter(clearDashboardFilter()));
     }
   });
 
@@ -774,5 +796,146 @@ describe("background work on the tile and the agent screen", () => {
 
     rerender(<AgentTile {...props} recordFreshness="live" />);
     expect(screen.getByTestId("background-work-7")).toHaveTextContent("Background: 1 command, 2 subagents · 1m");
+  });
+});
+
+describe("desktop/config-gen/002: Generate config from the agent's pane", () => {
+  const sent = "Config request sent to the agent's inbox.";
+  const upgrade = "This daemon is too old to generate a config. Upgrade the daemon to use Generate config.";
+  const failed = "Failed to send config prompt: daemon refused the target";
+  const view = { kind: "agent" as const, deckId: FIXTURE_DAEMON_ID, agentId: "planner", incarnation: "process-a", from: "overview" as const };
+
+  function shell(result: GenerateConfigResult = { outcome: "sent", message: sent, messageId: "m-config" }, exists?: boolean) {
+    return shellWith(vi.fn(async (): Promise<GenerateConfigResult> => result), exists);
+  }
+
+  function shellWith(generateConfig: NonNullable<DeckRuntimeState["generateConfig"]>, exists?: boolean) {
+    const initial = runtime();
+    const withProcess = (incarnation: string) => {
+      const snapshot = {
+        ...initial.snapshot,
+        agents: initial.snapshot.agents.map((agent) => ({ ...agent, incarnation, paneId: `pane-${agent.id}`, ...(exists !== undefined ? { projectConfigExists: exists } : {}) })),
+      };
+      return { ...initial, snapshot, fleet: [snapshot], generateConfig };
+    };
+    const rt = withProcess("process-a");
+    const rendered = render(<DeckShell runtime={rt} initialView={view} />);
+    const pane = () => screen.getByTestId("agent-pane-overlay");
+    /** The daemon lists the same agent ids again, under a new daemon process. */
+    const restart = () => rendered.rerender(<DeckShell runtime={withProcess("process-b")} initialView={view} />);
+    return { rt, generateConfig, pane, restart };
+  }
+
+  /** Press the pane's Generate config and answer Yes; the request stays pending until the test settles it. */
+  function pendingGenerations() {
+    const pending: Array<(result: GenerateConfigResult) => void> = [];
+    const generateConfig = vi.fn(() => new Promise<GenerateConfigResult>((resolve) => { pending.push(resolve); }));
+    return { pending, generateConfig };
+  }
+  const question = () => screen.getByRole("alertdialog", { name: "Generate .dot-agent-deck.toml" });
+
+  /// Scenario: open the planner's pane and press its Generate config button, for a project with no config, with one, and where the daemon did not say. The neutral Yes/No question says Update only for an existing config; No closes it and sends nothing.
+  it.each([undefined, false, true])("offers a neutral Yes/No question from the pane's button, and No sends nothing (existing config: %s)", (exists) => {
+    const { rt, generateConfig, pane } = shell(undefined, exists);
+    const verb = exists ? "Update" : "Generate";
+    fireEvent.click(within(pane()).getByRole("button", { name: `${verb} config` }));
+    const dialog = screen.getByRole("alertdialog", { name: `${verb} .dot-agent-deck.toml` });
+    if (exists) {
+      expect(dialog).toHaveTextContent("This project already has an orchestration config. Want to instruct your agent to analyze the project and update the existing config?");
+    } else if (exists === false) {
+      expect(dialog).toHaveTextContent("No orchestration config found for this project. Want to instruct your agent to analyze the project and create one?");
+    } else {
+      expect(dialog).toHaveTextContent("Want to instruct your agent to check this project for .dot-agent-deck.toml and create it, or propose updates to it if it already exists?");
+    }
+    expect(within(dialog).getAllByRole("button").map((button) => button.textContent).sort()).toEqual(["No", "Yes"]);
+    expect(dialog.querySelector(".danger, .danger-icon")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "No" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(generateConfig).not.toHaveBeenCalled();
+    expect(rt.runAction).not.toHaveBeenCalled();
+    expect(pane()).toBeVisible();
+  });
+
+  /// Scenario: press Generate config in the planner's pane and answer Yes. The request names the pane's daemon, agent, pane and process, and the daemon's success sentence shows in the pane.
+  it("sends the pane's agent binding on Yes and shows the daemon's answer in the pane", async () => {
+    const { generateConfig, pane } = shell();
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog", { name: "Generate .dot-agent-deck.toml" })).getByRole("button", { name: "Yes" })));
+    expect(generateConfig).toHaveBeenCalledExactlyOnceWith(FIXTURE_DAEMON_ID, "planner", "pane-planner", "process-a");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(sent);
+  });
+
+  /// Scenario: the daemon answers that it is too old, or refuses the target, after Yes. The pane shows that sentence and nothing claims the request was sent.
+  it.each([["unsupported", upgrade], ["failed", failed]] as const)("shows the daemon's %s answer in the pane", async (outcome, message) => {
+    const { generateConfig, pane } = shell({ outcome, message });
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    await act(async () => fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Yes" })));
+    expect(generateConfig).toHaveBeenCalledTimes(1);
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(message);
+    expect(screen.queryByText(sent)).toBeNull();
+  });
+
+  /// Scenario: in the planner's pane press Generate config and Yes, dismiss the question with No while it is still sending, then press Generate config and Yes again. The second request succeeds before the first fails late, and the pane keeps the success sentence.
+  it("keeps the latest result when an older request fails late", async () => {
+    const { pending, generateConfig } = pendingGenerations();
+    const { pane } = shellWith(generateConfig);
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "Yes" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "No" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "Yes" }));
+    expect(generateConfig).toHaveBeenCalledTimes(2);
+
+    await act(async () => pending[1]({ outcome: "sent", message: sent, messageId: "m-new" }));
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(sent);
+    await act(async () => pending[0]({ outcome: "failed", message: failed }));
+
+    expect(within(pane()).getByTestId("config-notice-planner")).toHaveTextContent(sent);
+    expect(screen.queryByText(failed)).toBeNull();
+  });
+
+  /// Scenario: in the planner's pane press Generate config and Yes, dismiss the question with No while it is still sending, go back to the dashboard and open another agent's pane. The planner's request then succeeds: the user stays in the other agent's pane, which shows no config sentence.
+  it("keeps the user's navigation after dismissing a pending generation with No", async () => {
+    const { pending, generateConfig } = pendingGenerations();
+    const { pane } = shellWith(generateConfig);
+    const planner = pane().getAttribute("aria-label");
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "Yes" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "No" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+    const other = screen.getAllByRole("row").find((row) => /^Open /.test(row.getAttribute("aria-label") ?? "") && !/Plan \/ architecture/.test(row.getAttribute("aria-label") ?? ""));
+    expect(other, "another agent is listed").toBeDefined();
+    fireEvent.click(other!);
+    const opened = pane().getAttribute("aria-label");
+    expect(opened, "another agent's pane is open").not.toBe(planner);
+
+    await act(async () => pending[0]({ outcome: "sent", message: sent, messageId: "m-late" }));
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(within(pane()).queryByTestId("config-notice-planner")).toBeNull();
+    expect(screen.queryByText(sent)).toBeNull();
+    expect(pane().getAttribute("aria-label"), "the user stays in the pane they opened").toBe(opened);
+  });
+
+  /// Scenario: in the planner's pane press Generate config and Yes, dismiss the question with No while it is still sending, and the daemon then lists the planner's id again under a new process, which closes the old pane. The user opens the planner again; the old request's late answer does not show in the new process's pane.
+  it("does not show a late answer in the pane of a new process that reuses the agent id", async () => {
+    const { pending, generateConfig } = pendingGenerations();
+    const { pane, restart } = shellWith(generateConfig);
+    fireEvent.click(within(pane()).getByRole("button", { name: "Generate config" }));
+    fireEvent.click(within(question()).getByRole("button", { name: "Yes" }));
+    expect(generateConfig).toHaveBeenCalledExactlyOnceWith(FIXTURE_DAEMON_ID, "planner", "pane-planner", "process-a");
+    fireEvent.click(within(question()).getByRole("button", { name: "No" }));
+    restart();
+    // The old process's pane closes with it; the user opens the planner again, now the new process.
+    expect(screen.queryByTestId("agent-pane-overlay")).toBeNull();
+    fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
+    expect(pane()).toBeVisible();
+
+    await act(async () => pending[0]({ outcome: "sent", message: sent, messageId: "m-late" }));
+
+    expect(screen.queryByTestId("config-notice-planner")).toBeNull();
+    expect(screen.queryByText(sent)).toBeNull();
   });
 });

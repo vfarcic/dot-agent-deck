@@ -4,7 +4,8 @@ import { BellRing } from "lucide-react";
 import { cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle } from "../lib/displayText";
 import { agentTypeText, issueLabels, referenceDetail, referenceView } from "../lib/agentCardsTree";
-import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { reportRefusal, cardRefOf } from "../lib/appControls";
+import { openCardActionsEditorFor } from "../hooks/useCardActionsEditor";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
 import type { PaneCardControls } from "../lib/paneCards";
 import type { AgentCardCheckedRef, CardTabSection, EndedRole } from "../types";
@@ -180,7 +181,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
                             data-testid="agent-card-option"
                             disabled={!action || !action.enabled}
                             title={action && !action.enabled ? `Disabled: ${disabledReasonSentence(action.disabled_reason)}` : undefined}
-                            onClick={() => VOICE_ACTIONS.runCardAction.run(controls, { ...cardRef(card), cardActionId: option.action_id, ...(action ? { cardActionToken: action.token } : {}) })}
+                            onClick={() => reportRefusal(controls.runCardAction(cardRefOf(cardRef(card)), { actionId: option.action_id, ...(action ? { token: action.token } : {}) }), controls.reportRefused)}
                           >{displayText(option.label, DISPLAY_LIMITS.name)}{chosen ? " (answered)" : ""}</button>
                         );
                       })}
@@ -203,7 +204,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
                     data-testid="agent-card-panel-edit-actions"
                     aria-label="Edit card actions"
                     title="Edit card actions"
-                    onClick={() => VOICE_ACTIONS.openCardActionsEditor.run(editActions, card.deckId)}
+                    onClick={() => openCardActionsEditorFor(editActions, card.deckId)}
                   >Edit</button>
                 )}
               </div>
@@ -266,7 +267,7 @@ function CancelCardPress({ deckId, deliveryId, controls }: { deckId: string; del
   return (
     <>
       {" "}
-      <button type="button" className="button secondary compact agent-card-cancel-press" data-testid="agent-card-cancel-press" title="Takes this press off the agent's queue: nothing of it is sent" onClick={() => VOICE_ACTIONS.cancelCardPress.run({ cancelCardPress: cancelThis })}>Cancel</button>
+      <button type="button" className="button secondary compact agent-card-cancel-press" data-testid="agent-card-cancel-press" title="Takes this press off the agent's queue: nothing of it is sent" onClick={() => void cancelThis()}>Cancel</button>
       {why !== undefined && <span className="agent-card-cancel-why" role="alert">{" "}{displayText(why, DISPLAY_LIMITS.message)}</span>}
     </>
   );

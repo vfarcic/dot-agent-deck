@@ -1,8 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as identity from "./agentIdentity";
-import { VOICE_ACTIONS } from "./voiceActions";
 
 const sentences: Record<string, string> = {
   AUTO_RESTORE_RUNNING: "Bringing agents back after the restart…",
@@ -23,27 +22,5 @@ describe("automatic restore wording", () => {
       (match) => [match[1], JSON.parse(`"${match[2]}"`) as string]));
     expect(strings.get(name), `shared Rust constant ${name}`).toBe(sentence);
     expect((identity as unknown as Record<string, unknown>)[name]).toBe(sentence);
-  });
-});
-
-describe("saved task voice action", () => {
-  /** Scenario: saying Send saved task invokes the same action the card button uses, with the selected agent as its target. */
-  it("dispatches the saved task and registers a voice phrase", () => {
-    type Entry = { voice: boolean; run: (context: unknown, target: unknown) => unknown };
-    const entry = (VOICE_ACTIONS as unknown as Record<string, Entry>).sendSavedTask;
-    expect(entry, "Send saved task must be in VOICE_ACTIONS").toBeDefined();
-    expect(entry.voice).toBe(true);
-    const sendSavedTask = vi.fn();
-    const target = { deckId: "deck-a", agentId: "restored-unit-050", incarnation: "process-a" };
-    entry.run({ sendSavedTask }, target);
-    expect(sendSavedTask).toHaveBeenCalledWith(target);
-    const commands = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
-    expect(commands).toMatch(/id\s*=\s*"send_saved_task"/);
-    expect(commands).toMatch(/invoke\s*=\s*"sendSavedTask"/);
-    const fixtures = readFileSync(resolve("src-tauri/src/voice/phrase_fixtures.toml"), "utf8");
-    const phrase = fixtures.split("[[fixtures]]").find((row) => row.includes('utterance = "send saved task"') && row.includes('screen = "overview"'));
-    expect(phrase, "the spoken Send saved task phrase must have a fixture").toBeDefined();
-    expect(phrase).toContain('action = "send_saved_task"');
-    expect(phrase).toContain('outcome = "dispatch"');
   });
 });

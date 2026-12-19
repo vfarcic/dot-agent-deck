@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { OVERLAY_LAYER } from "./useInertBackground";
 
 /**
- * PR #1680 review — `OVERLAY_LAYER` is the order voice's "close", the fence and
- * the pull request browser's "covered" read the app's overlays in, and it is
+ * PR #1680 review — `OVERLAY_LAYER` is the order the fence and the pull request
+ * browser's "covered" read the app's overlays in, and it is
  * only true while it matches the order the stylesheet paints them in. jsdom
  * loads no stylesheet, so this reads the numbers back from `styles.css` itself.
  */
@@ -28,16 +28,15 @@ describe("the overlay layers", () => {
     [".sheet-backdrop", OVERLAY_LAYER.sheet],
     [".agent-pane-overlay", OVERLAY_LAYER.pane],
     [".pr-browser-overlay", OVERLAY_LAYER.pullRequest],
-    [".sheet-backdrop.is-raised", OVERLAY_LAYER.raisedSheet],
     [".dialog-backdrop", OVERLAY_LAYER.dialog],
   ])("paints %s at its layer", (selector, layer) => {
     expect(zIndex(selector)).toBe(layer);
   });
 
-  /** Scenario: a raised sheet is drawn above the pane and the browser, and beneath every dialog. */
-  it("raises a sheet between the browser and the dialogs", () => {
-    expect(OVERLAY_LAYER.raisedSheet).toBeGreaterThan(OVERLAY_LAYER.pullRequest);
+  /** Scenario: Settings is drawn beneath the pane, the pane beneath the browser, and the browser beneath every dialog. */
+  it("orders the sheet, the pane, the browser and the dialogs", () => {
+    expect(OVERLAY_LAYER.pane).toBeGreaterThan(OVERLAY_LAYER.sheet);
     expect(OVERLAY_LAYER.pullRequest).toBeGreaterThan(OVERLAY_LAYER.pane);
-    expect(OVERLAY_LAYER.dialog).toBeGreaterThan(OVERLAY_LAYER.raisedSheet);
+    expect(OVERLAY_LAYER.dialog).toBeGreaterThan(OVERLAY_LAYER.pullRequest);
   });
 });

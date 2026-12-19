@@ -1268,7 +1268,7 @@ mod tests {
             "llms-full.txt",
             "llms-desktop.txt",
             "docs/orchestration.md",
-            "docs/desktop/voice.md",
+            "docs/desktop/settings.md",
         ] {
             assert!(agent_view(path), "{path}");
         }

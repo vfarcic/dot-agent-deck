@@ -1203,14 +1203,9 @@ pub fn tool_input_digest(input: &serde_json::Value) -> String {
 /// value costs nothing a plain `Idle` would not.
 pub const QUESTION_RESOLVED_METADATA_KEY: &str = "question_resolved_id";
 
-/// PRD #1631: the daemon's marker on the event it ingests after answering a
-/// question itself. The daemon's alone: stripped from every producer frame,
-/// and [`AgentEvent::is_daemon_synthetic`] counts it.
-pub const QUESTION_ANSWERED_BY_DECK_METADATA_KEY: &str = "question_answered_by_deck";
-
-/// The value of [`QUESTION_ANSWERED_BY_DECK_METADATA_KEY`] and
-/// [`QUESTION_RELEASED_BY_DECK_METADATA_KEY`] — only the key is read.
-pub const QUESTION_ANSWERED_BY_DECK_METADATA_VALUE: &str = "1";
+/// The value of [`QUESTION_RELEASED_BY_DECK_METADATA_KEY`] — only the key is
+/// read.
+pub const QUESTION_RELEASED_BY_DECK_METADATA_VALUE: &str = "1";
 
 /// PRD #1631: the daemon's marker on the event it ingests when a held
 /// question's producer stopped waiting without an answer (Claude Code kills its
@@ -1218,7 +1213,8 @@ pub const QUESTION_ANSWERED_BY_DECK_METADATA_VALUE: &str = "1";
 /// [`EventType::Unknown`] carrying [`QUESTION_RESOLVED_METADATA_KEY`], so a
 /// reader that knows the key drops the question and every reader leaves the
 /// status alone — an older client decodes `unknown` as the no-op it has always
-/// been. The daemon's alone, like [`QUESTION_ANSWERED_BY_DECK_METADATA_KEY`].
+/// been. The daemon's alone: stripped from every producer frame, and
+/// [`AgentEvent::is_daemon_synthetic`] counts it.
 pub const QUESTION_RELEASED_BY_DECK_METADATA_KEY: &str = "question_released_by_deck";
 
 /// Issue #1981 M8 (PR #2010 review): when the daemon received a producer's
@@ -1819,9 +1815,6 @@ impl AgentEvent {
             || self
                 .metadata
                 .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY)
-            || self
-                .metadata
-                .contains_key(QUESTION_ANSWERED_BY_DECK_METADATA_KEY)
             || self
                 .metadata
                 .contains_key(QUESTION_RELEASED_BY_DECK_METADATA_KEY)

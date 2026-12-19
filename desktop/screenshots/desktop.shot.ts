@@ -931,14 +931,25 @@ desktopScenario("new-agent", async (page) => {
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
 });
 
+desktopScenario("new-agent-schedule", async (page) => {
+  await projectInNewAgent(page);
+  await page.getByTestId("new-agent-mode-schedule").click();
+  await expect(page.getByTestId("new-agent-command-label")).toHaveText("Authoring agent");
+  await expect(page.getByTestId("new-agent-command-hint")).toHaveText("Not the schedule's command: this agent sets that.");
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
 desktopScenario("orchestration", async (page) => {
   await projectInNewAgent(page);
   await page.getByTestId("new-agent-mode-orch:demo-loop").click();
   await page.getByTestId("new-agent-name").fill("demo-loop");
   await page.getByTestId("new-agent-start").click();
   await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
+  /* The new agent's pane opens with the keyboard in its terminal, where
+     Escape is the agent's key, so the pane closes from its Back button. */
+  await page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Back to dashboard" }).click();
+  await expect(page.getByTestId("agent-pane-overlay")).toHaveCount(0);
+  await expect(page.locator(".overview-row").getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
   await expect(page.locator(".overview-row")).toHaveCount(6);
 });
 
@@ -1348,154 +1359,6 @@ desktopScenario("local-collector-upgrade", async (page) => {
   await expect(page.getByTestId("self-upgrade-dialog")).toHaveAttribute("data-phase", "confirm");
   await expect(page.getByTestId("self-upgrade-plan-cli")).toHaveAttribute("data-action", "upgrade-collector");
   await expect(page.getByTestId("self-upgrade-then")).toBeVisible();
-});
-
-desktopScenario("settings-voice", async (page) => {
-  await page.goto("/?fixture=1&state=docs");
-  await page.getByTestId("open-settings").click();
-  await page.getByTestId("settings-section-voice").click();
-  await expect(page.getByTestId("settings-panel-voice")).toBeVisible();
-});
-
-// PRD #1497 — reading's two Settings rows, below the fold of settings-voice:
-// Reading with its disclosure, and Speech source.
-desktopScenario("settings-voice-reading", async (page) => {
-  await page.goto("/?fixture=1&state=docs");
-  await page.getByTestId("open-settings").click();
-  await page.getByTestId("settings-section-voice").click();
-  await expect(page.getByTestId("settings-panel-voice")).toBeVisible();
-  // The key row above the reading rows says the BROWSER PREVIEW has no
-  // credential store, which the app never shows, so it is left out of the shot.
-  await page.addStyleTag({ content: "[data-testid^='secret-problem-'] { display: none !important; }" });
-  await page.getByTestId("voice-speech-hint").scrollIntoViewIfNeeded();
-  await expect(page.getByTestId("voice-reading-disclosure")).toBeInViewport();
-  await expect(page.getByTestId("voice-speech-hint")).toBeInViewport();
-});
-
-// PRD #1260 — typing mode, desktop-only (the TUI has no voice). The fixture's
-// scripted microphone says "type on" once the Voice button is pressed with the
-// Desktop implementation agent's pane open; the image shows the mode marked at
-// the window's top edge and in the voice row, with Stop typing beside the button.
-desktopScenario("voice-typing-mode", async (page) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
-      version: 1,
-      appearance: { mode: "system" },
-      voice: { activation: "toggle", intent: "claude", transcription: "remote" },
-      zoom: { level: 1 },
-    }));
-  });
-  await page.goto("/?fixture=1&state=docs&voice=type%20on");
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-overview").click();
-  await page.getByRole("row", { name: "Open Desktop implementation agent" }).click({ position: { x: 4, y: 4 } });
-  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
-  await expect(page.locator(".xterm-screen canvas").first()).toBeVisible();
-  await page.getByTestId("voice-trigger").click();
-  await expect(page.getByTestId("voice-typing-indicator")).toHaveText("Typing to Desktop implementation");
-  await expect(page.getByTestId("voice-dictating")).toBeVisible();
-  await expect(page.getByTestId("voice-stop-typing")).toBeVisible();
-});
-
-// PRD #1261 — the numbered choice, desktop-only (the TUI has no voice). The
-// fixture's scripted microphone says "open the agent" once the Voice button is
-// pressed on the dashboard, which the preview answers with a canned tie between
-// the two agents labelled Plan / architecture and Desktop implementation; the
-// image shows the choice dialog centred over the dashboard — its numbered
-// entries, countdown and Cancel — with the voice row below saying what was heard.
-desktopScenario("voice-choice", async (page) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
-      version: 1,
-      appearance: { mode: "system" },
-      voice: { activation: "toggle", intent: "claude", transcription: "remote" },
-      zoom: { level: 1 },
-    }));
-  });
-  await page.goto("/?fixture=1&state=docs&voice=open%20the%20agent");
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-overview").click();
-  await expect(page.locator(".overview-row")).toHaveCount(4);
-  await page.getByTestId("voice-trigger").click();
-  const choice = page.getByRole("dialog", { name: "Which agent?" });
-  await expect(choice.getByRole("button", { name: "1. Plan / architecture" })).toBeVisible();
-  await expect(choice.getByRole("button", { name: "2. Desktop implementation" })).toBeVisible();
-  await expect(choice.getByRole("timer")).toBeVisible();
-  await expect(page.getByTestId("voice-report")).toContainText("open the agent");
-});
-
-// PRD #1631 — answering an agent's question, desktop-only (the TUI has no
-// voice). The `docs-question` fixture stops the Desktop implementation agent
-// (Codex) on a command approval; with its pane open, the scripted microphone
-// says "go ahead", and the image shows the voice row's answer, naming the
-// option and the command, with its countdown and Cancel, beside the prompt in
-// the pane.
-desktopScenario("voice-question", async (page) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
-      version: 1,
-      appearance: { mode: "system" },
-      voice: { activation: "toggle", intent: "claude", transcription: "remote" },
-      zoom: { level: 1 },
-    }));
-  });
-  await page.goto("/?fixture=1&state=docs-question&voice=go%20ahead");
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-overview").click();
-  await page.getByRole("row", { name: "Open Desktop implementation agent" }).click({ position: { x: 4, y: 4 } });
-  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
-  await expect(page.locator(".xterm-screen canvas").first()).toBeVisible();
-  await page.getByTestId("voice-trigger").click();
-  await expect(page.getByTestId("voice-question")).toContainText("“Yes, proceed” (allow once) — npm install --save-dev msw — sending in");
-  await expect(page.getByTestId("voice-question-cancel")).toBeVisible();
-});
-
-// PR #1451 round 3, change 3 — numbers on lists while voice is on,
-// desktop-only. The two-daemon docs fleet's dashboard with the Voice button
-// pressed and nothing said: each agent row shows its number, one sequence
-// across both daemons.
-desktopScenario("voice-numbers", async (page) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
-      version: 1,
-      appearance: { mode: "system" },
-      voice: { activation: "toggle", intent: "claude", transcription: "remote" },
-      zoom: { level: 1 },
-    }));
-  });
-  await page.goto("/?fixture=1&state=docs-fleet");
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-overview").click();
-  const rows = page.locator(".overview-row");
-  await expect(rows).toHaveCount(6);
-  await page.getByTestId("voice-trigger").click();
-  await expect(page.getByTestId("voice-trigger")).toHaveAttribute("aria-pressed", "true");
-  for (let index = 0; index < 6; index += 1) await expect(rows.nth(index)).toHaveAccessibleName(new RegExp(`^${index + 1}\\.`));
-});
-
-// PR #1451 round 3, change 4 — a directory too long for the dialog, shown a
-// page at a time while voice is on. The fixture's crowded `voice-pages` state:
-// its microphone says nothing, so the page is the first one, as opened.
-desktopScenario("voice-pages", async (page) => {
-  await page.addInitScript(() => {
-    window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({
-      version: 1,
-      appearance: { mode: "system" },
-      voice: { activation: "toggle", intent: "claude", transcription: "remote" },
-      zoom: { level: 1 },
-    }));
-  });
-  await page.goto("/?fixture=1&state=voice-pages");
-  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
-  await page.getByTestId("open-overview").click();
-  await page.getByTestId("overview-new-agent").click();
-  // The dialog's backdrop covers the voice row for the pointer; the keyboard reaches it.
-  await page.getByTestId("voice-trigger").focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByTestId("voice-trigger")).toHaveAttribute("aria-pressed", "true");
-  await page.getByTestId("new-agent-deck-list").getByRole("option").first().click();
-  await expect(page.getByTestId("new-agent-directory-page")).toHaveText(/^Page 1 of [2-9]/);
-  await expect(page.getByTestId("new-agent-directory-list").getByRole("option").first()).toHaveAccessibleName(/^1\./);
 });
 
 // Issue #2616 — desktop-only: the TUI has no Fleet view. The Fleet scene

@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,10 +5,32 @@ import { createFixtureSnapshot } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
 import { AGENTS_STOPPED_BY_RESTART } from "../lib/agentIdentity";
 import {
-  DISMISSED, INTERRUPTED_UNREAD, INTERRUPTED_WORK_TITLE, LIST_INCOMPLETE, LIST_REFRESH_FAILED, NOTHING_INTERRUPTED, OTHER_AGENTS_GROUP, RECLAIM_KEPT_DIRTY, RECLAIM_REMOVED, RECLAIM_WOULD_REMOVE, NO_AGENT_TO_RESTORE, RESTORE_UNSUPPORTED, INTERRUPTED_WAIT, REFUSED_AMBIGUOUS, REFUSED_INCOMPLETE_READ, REFUSED_NOT_LISTED, dismissAllQuestion, gitFactsLine, interruptedFooter, reportRangeSentence,
-  type DismissOutcome, type InterruptedItem, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome,
+  DISMISSED,
+  INTERRUPTED_UNREAD,
+  INTERRUPTED_WORK_TITLE,
+  LIST_INCOMPLETE,
+  LIST_REFRESH_FAILED,
+  NOTHING_INTERRUPTED,
+  OTHER_AGENTS_GROUP,
+  RECLAIM_KEPT_DIRTY,
+  RECLAIM_REMOVED,
+  RECLAIM_WOULD_REMOVE,
+  REFUSED_INCOMPLETE_READ,
+  dismissAllQuestion,
+  gitFactsLine,
+  interruptedFooter,
+  reportRangeSentence,
+  type DismissOutcome,
+  type InterruptedItem,
+  type InterruptedList,
+  type InterruptedReply,
+  type InterruptedShow,
+  type InterruptedTarget,
+  type ReclaimOutcome,
+  type RestoreMode,
+  type RestoreOutcome,
+  type StartOverOutcome,
 } from "../lib/interruptedWork";
-import { VOICE_ACTIONS, INTERRUPTED_RECLAIM_CHECKING, type VoiceOverviewChannel, type VoiceOverviewContext } from "../lib/voiceActions";
 import { useInterruptedWork } from "../hooks/useInterruptedWork";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { AgentSession, DeckRuntimeState, DeckSnapshot } from "../types";
@@ -169,24 +189,6 @@ describe("automatic restore notice", () => {
     const toast = await screen.findByTestId("restart-toast");
     await waitFor(() => expect(toast).toHaveTextContent("The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work."));
     expect(within(toast).getByTestId("restart-toast-interrupted-show")).toBeEnabled();
-  });
-});
-
-describe("saved task control", () => {
-  /** Scenario: a unit brought back fresh has a saved task waiting on its card. Pressing Send saved task dispatches through the voice action registry for that agent. */
-  it("routes the card button through VOICE_ACTIONS", () => {
-    const base = deckOf("process-b");
-    const deck = { ...base, agents: [{ ...base.agents[0], id: "fresh-unit-050", displayName: "fresh-unit-050", savedTaskHeld: true }] };
-    const sendSavedTask = vi.fn(async () => undefined);
-    const runtime = { ...baseRuntime(deck), sendSavedTask } as DeckRuntimeState;
-    render(<AgentOverview runtime={runtime} onNavigate={vi.fn()} />);
-    const button = screen.getByRole("button", { name: "Send saved task" });
-    const entry = (VOICE_ACTIONS as unknown as Record<string, { run: (...args: unknown[]) => unknown }>).sendSavedTask;
-    expect(entry).toBeDefined();
-    const dispatch = vi.spyOn(entry, "run");
-    fireEvent.click(button);
-    expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(sendSavedTask).toHaveBeenCalledWith({ deckId: deck.connection.deckId, agentId: "fresh-unit-050", incarnation: "process-b" });
   });
 });
 
@@ -460,104 +462,6 @@ describe("a report page keeps the Git facts the list read (PR #2431 review)", ()
   });
 });
 
-describe("interrupted work by voice", () => {
-  const commands = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
-  const rowFor = (id: string) => commands.split(/^\[\[commands\]\]\s*$/m).find((chunk) => chunk.match(new RegExp(`^id\\s*=\\s*"${id}"`, "m")));
-
-  /** Scenario: showing, reclaiming, dismissing, dismissing all, an item's details, its reports and the next and previous report page are spoken commands, each a `voice: true` registry entry with its row in the command table; the three confirms, the immediate Dismiss of the button and `d`, the selection, Back, Close and Hide are registry entries that say why they are not, and none of them has a row. */
-  it("registers every control, with a row for each spoken one", () => {
-    const spoken = {
-      show_interrupted_work: "showInterruptedWork", reclaim_interrupted: "reclaimInterrupted", dismiss_interrupted: "dismissInterrupted", dismiss_all_interrupted: "dismissAllInterrupted",
-      show_interrupted_details: "showInterruptedDetails", show_interrupted_reports: "showInterruptedReports", next_interrupted_reports: "nextInterruptedReports", previous_interrupted_reports: "previousInterruptedReports",
-    } as const;
-    for (const [id, invoke] of Object.entries(spoken)) {
-      expect((VOICE_ACTIONS as Record<string, { voice?: boolean }>)[invoke].voice, invoke).toBe(true);
-      const row = rowFor(id);
-      expect(row, id).toBeDefined();
-      expect(row).toMatch(new RegExp(`^invoke\\s*=\\s*"${invoke}"`, "m"));
-      expect(row).toMatch(/^screens\s*=\s*\["overview"\]/m);
-    }
-    for (const invoke of ["confirmReclaimInterrupted", "confirmDismissInterrupted", "confirmDismissAllInterrupted", "dismissSelectedInterrupted", "selectInterruptedItem", "backInterruptedWork", "closeInterruptedWork", "hideInterruptedWork"]) {
-      expect((VOICE_ACTIONS as Record<string, { no_voice?: string }>)[invoke].no_voice?.length ?? 0, invoke).toBeGreaterThan(20);
-      expect(commands, invoke).not.toMatch(new RegExp(`^invoke\\s*=\\s*"${invoke}"`, "m"));
-    }
-  });
-
-  /** Scenario: with the dialog open, "reclaim the second one" — the row's `item` words — runs the dry run on the second listed item (the orchestration), reads its verdict back, and leaves the confirm on screen; "dismiss all" opens the question and dismisses nothing. */
-  it("reclaims an ordinal's item with a read-back verdict, and asks before dismissing all", async () => {
-    const { bridge, calls } = recordingBridge({ list: three() });
-    const channel: VoiceOverviewChannel = { current: undefined };
-    /* What the dashboard published, as a dispatch reads it. */
-    const published = () => channel.current as VoiceOverviewContext;
-    function Voiced() {
-      const interruptedWork = useInterruptedWork(bridge, [deckOf("process-a")]);
-      return <AgentOverview runtime={{ ...baseRuntime(deckOf("process-a")), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} voiceChannel={channel} />;
-    }
-    render(<Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    const reportRefused = vi.fn();
-    const reportPending = vi.fn();
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run({ ...published(), reportRefused }, {}); });
-    expect(reportRefused).not.toHaveBeenCalled();
-    await screen.findByTestId("interrupted-dialog");
-    await waitFor(() => expect(rows()).toHaveLength(3));
-    await act(async () => { VOICE_ACTIONS.reclaimInterrupted.run({ ...published(), reportRefused, reportPending }, { filterText: "the second one" }); });
-    expect(calls.filter((call) => call.verb === "reclaim")).toEqual([expect.objectContaining({ args: [TEAM_ID, true] })]);
-    expect(reportPending).toHaveBeenCalledWith(INTERRUPTED_RECLAIM_CHECKING, expect.any(Promise), expect.any(String));
-    await expect(reportPending.mock.calls[0][1]).resolves.toBe(RECLAIM_WOULD_REMOVE);
-    expect(await screen.findByTestId("interrupted-reclaim-confirm")).toBeInTheDocument();
-    expect(calls.some((call) => call.verb === "reclaim" && call.args[1] === false)).toBe(false);
-
-    await act(async () => { fireEvent.click(screen.getByTestId("interrupted-back")); });
-    await act(async () => { VOICE_ACTIONS.reclaimInterrupted.run({ ...published(), reportRefused, reportPending }, { filterText: "scratch-shell" }); });
-    expect(reportRefused).toHaveBeenLastCalledWith(expect.stringContaining("nothing to reclaim"));
-    await act(async () => { VOICE_ACTIONS.dismissAllInterrupted.run({ ...published(), reportRefused }); });
-    expect(screen.getByTestId("interrupted-dismiss-all-question")).toHaveTextContent(dismissAllQuestion(3));
-    expect(calls.some((call) => call.verb === "dismiss")).toBe(false);
-  });
-
-  /** Scenario: restore is a spoken action that asks a question on the dashboard. Each of the three choices that starts an agent has a written reason for requiring a person's confirmation on screen. */
-  it("journal/restore/010 registers the ask and keeps the three confirms off voice", () => {
-    expect(VOICE_ACTIONS.askRestoreInterrupted.voice).toBe(true);
-    const row = rowFor("restore_interrupted");
-    expect(row).toBeDefined();
-    expect(row).toMatch(/^invoke\s*=\s*"askRestoreInterrupted"/m);
-    expect(row).toMatch(/^screens\s*=\s*\["overview"\]/m);
-    expect(row).toMatch(/name\s*=\s*"item"/);
-    expect(row).toMatch(/kind\s*=\s*"filter_text"/);
-    expect(row).toMatch(/optional\s*=\s*true/);
-    expect(row).toContain("restore the agent");
-    expect(row).toContain("bring back");
-    expect(row).toContain("conversation");
-    for (const name of ["restoreAndContinueInterrupted", "restoreOnlyInterrupted", "startOverInterrupted"] as const) {
-      const action = VOICE_ACTIONS[name] as { voice?: true; no_voice?: string };
-      expect(action.voice, name).not.toBe(true);
-      expect(action.no_voice, name).toMatch(/starts an agent/);
-      expect(action.no_voice, name).toMatch(/spends credits/);
-      expect(action.no_voice, name).toMatch(/confirm-before-acting/);
-      expect(action.no_voice, name).toContain("restore_interrupted");
-      expect(commands, name).not.toMatch(new RegExp(`^invoke\\s*=\\s*"${name}"`, "m"));
-    }
-  });
-
-  /** Scenario: the documented restore phrases target the same ask action, and a restore said in an agent pane is unavailable. This checks fixture declarations; it does not run the model that interprets speech. */
-  it("journal/restore/010 keeps each documented phrase fixture", () => {
-    const fixtures = readFileSync(resolve("src-tauri/src/voice/phrase_fixtures.toml"), "utf8");
-    for (const [utterance, screenName, outcome] of [
-      ["restore the agent", "overview", "dispatch"],
-      ["bring back fix-login", "overview", "dispatch"],
-      ["resume fix-login's conversation", "overview", "dispatch"],
-      ["restore the agent", "agent", "unavailable"],
-    ] as const) {
-      const row = fixtures.split(/^\[\[fixtures\]\]\s*$/m).find((part) =>
-        part.includes(`utterance = "${utterance}"`) && part.includes(`screen = "${screenName}"`));
-      expect(row, `${screenName}: ${utterance}`).toBeDefined();
-      expect(row).toContain('action = "restore_interrupted"');
-      expect(row).toContain(`outcome = "${outcome}"`);
-    }
-  });
-});
-
 // ---------------------------------------------------------------------------
 // PRD #1790 stage 2, desktop review findings (reviewer 1-11, auditor 1-4).
 // ---------------------------------------------------------------------------
@@ -566,11 +470,6 @@ describe("interrupted work by voice", () => {
 function remoteDeck(deckId: string, name: string, process: string): DeckSnapshot {
   const snapshot = createFixtureSnapshot("connected");
   return { ...snapshot, agents: [], connection: { ...snapshot.connection, deckId, deckKind: "remote", socketPath: `dev@${name}`, name, incarnation: process } };
-}
-
-/** A unit item named `name`, with an id ending in `n`. */
-function named(n: number, name: string, kind: InterruptedItem["kind"] = "unit"): InterruptedItem {
-  return item(`w-abcdefgh-${String(n).padStart(16, "0")}`, kind, name);
 }
 
 /** `recordingBridge`, with every dismissal and real reclaim held until `release` answers the oldest one. */
@@ -604,23 +503,20 @@ function pagedShow(base: InterruptedItem, total: number, lengths: Record<number,
   };
 }
 
-/** The dashboard over `bridge` with its voice channel published, for the voice cases. `cover` mounts another modal over everything. */
-function voiced(bridge: DeckBridge, decks: DeckSnapshot[] = [deckOf("process-a")]) {
-  const channel: VoiceOverviewChannel = { current: undefined };
-  function Voiced({ fleet = decks, cover = false }: { fleet?: DeckSnapshot[]; cover?: boolean }) {
+/** The dashboard over `bridge`, and the notice it shows. `cover` mounts another modal over everything. */
+function overview(bridge: DeckBridge, decks: DeckSnapshot[] = [deckOf("process-a")]) {
+  function Overview({ fleet = decks, cover = false }: { fleet?: DeckSnapshot[]; cover?: boolean }) {
     const interruptedWork = useInterruptedWork(bridge, fleet);
     return (
       <>
-        <AgentOverview runtime={{ ...baseRuntime(fleet[0]), fleet, ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} voiceChannel={channel} />
+        <AgentOverview runtime={{ ...baseRuntime(fleet[0]), fleet, ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />
         {cover && <Cover />}
       </>
     );
   }
-  const reportRefused = vi.fn();
-  const reportPending = vi.fn();
-  /** What the dashboard published, as a dispatch reads it, with the voice surface's reports. */
-  const context = () => ({ ...(channel.current as VoiceOverviewContext), reportRefused, reportPending });
-  return { Voiced, context, reportRefused, reportPending };
+  /** The dashboard's notice, where `I` says why it opened nothing; `undefined` when none shows. */
+  const notice = () => screen.queryByTestId("overview-daemon-notice")?.textContent ?? undefined;
+  return { Overview, notice };
 }
 
 /** Another modal, drawn over whatever is open. */
@@ -762,14 +658,14 @@ describe("report pages (reviewer 4)", () => {
 });
 
 describe("a list that failed (reviewer 7, auditor 4)", () => {
-  /** Scenario: the daemon's answer to the list request is an error whose text carries a right-to-left override, an isolate, a newline, an escape sequence and HTML-looking text. Opening the deck's dialog by voice shows the error with each of those characters spelled out, none of them live, and no HTML element made of it. */
+  /** Scenario: the daemon's answer to the list request is an error whose text carries a right-to-left override, an isolate, a newline, an escape sequence and HTML-looking text. Opening the deck's dialog with `I` shows the error with each of those characters spelled out, none of them live, and no HTML element made of it. */
   it("escapes the error it shows", async () => {
     const { bridge } = recordingBridge({ list: three() });
     const failing = { ...(bridge as unknown as Record<string, unknown>), interruptedWorkList: vi.fn(async () => { throw new Error("bad ‮ evil ⁦ <b>bold</b>\nline\u001b[31m"); }) } as unknown as DeckBridge;
-    const voice = voiced(failing);
-    render(<voice.Voiced />);
+    const shown = overview(failing);
+    render(<shown.Overview />);
     await waitFor(() => expect(failing.interruptedWorkList).toHaveBeenCalled());
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), { preselectDeckId: deckOf("process-a").connection.deckId }); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     const note = await screen.findByTestId("interrupted-unavailable");
     await waitFor(() => expect(note.textContent).toContain("\\u{202e}"));
     expect(note.textContent).toContain("\\u{2066}");
@@ -777,162 +673,6 @@ describe("a list that failed (reviewer 7, auditor 4)", () => {
     expect(note.textContent).toContain("\\u{1b}[31m");
     expect(note.textContent).not.toMatch(/[‮⁦\u001b\n]/);
     expect(note.querySelector("b")).toBeNull();
-  });
-});
-
-describe("a spoken dismissal (reviewer 6, auditor 1)", () => {
-  /** Scenario: with the dialog open, "dismiss the first one" sends nothing and asks whether to dismiss fix-login, naming it; Back cancels and nothing was sent. "Dismiss scratch shell" asks about the plain agent; saying "dismiss it" again sends nothing; the person's click on the question's Dismiss dismisses exactly that item. "Dismiss the ninth one" is refused as not listed and asks nothing. */
-  it("asks about the item it names, and dismisses it only on the person's confirm", async () => {
-    const { bridge, calls } = recordingBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(rows()).toHaveLength(3));
-
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), { filterText: "the first one" }); });
-    expect(dismissCalls(calls)).toEqual([]);
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-    expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("fix-login");
-    await act(async () => { fireEvent.click(screen.getByTestId("interrupted-back")); });
-    expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
-    expect(dismissCalls(calls)).toEqual([]);
-
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), { filterText: "scratch shell" }); });
-    expect(screen.getByTestId("interrupted-dismiss-question")).toHaveTextContent("scratch-shell");
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), {}); });
-    expect(dismissCalls(calls)).toEqual([]);
-    await act(async () => { fireEvent.click(screen.getByTestId("interrupted-dismiss-confirm")); });
-    expect(dismissCalls(calls)).toEqual([[AGENT_ID]]);
-    await waitFor(() => expect(rows()).toHaveLength(2));
-
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), { filterText: "the ninth one" }); });
-    expect(voice.reportRefused).toHaveBeenLastCalledWith(REFUSED_NOT_LISTED);
-    expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
-    expect(dismissCalls(calls)).toEqual([[AGENT_ID]]);
-  });
-
-  /** Scenario: another modal is drawn over the open dialog; a spoken dismissal, reclaim or dismiss all is refused with a sentence and changes nothing in the dialog behind it. */
-  it("refuses while another modal covers the dialog", async () => {
-    const { bridge, calls } = recordingBridge({ list: three() });
-    const voice = voiced(bridge);
-    const { rerender } = render(<voice.Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(rows()).toHaveLength(3));
-    rerender(<voice.Voiced cover />);
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), { filterText: "the first one" }); });
-    expect(voice.reportRefused).toHaveBeenLastCalledWith(expect.any(String));
-    await act(async () => { VOICE_ACTIONS.reclaimInterrupted.run(voice.context(), { filterText: "the first one" }); });
-    await act(async () => { VOICE_ACTIONS.dismissAllInterrupted.run(voice.context()); });
-    expect(voice.reportRefused).toHaveBeenCalledTimes(3);
-    expect(screen.queryByTestId("interrupted-dismiss-question")).toBeNull();
-    expect(screen.queryByTestId("interrupted-dismiss-all-question")).toBeNull();
-    expect(dismissCalls(calls)).toEqual([]);
-    expect(reclaimCalls(calls)).toEqual([]);
-  });
-});
-
-describe("a spoken Dismiss all's report (reviewer 9)", () => {
-  /** Scenario: "dismiss all" with no dialog open is refused with the sentence that says to open it first; with the dialog open it opens the question and reports no refusal. */
-  it("reports a refusal only when no dialog is open", async () => {
-    const { bridge } = recordingBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.dismissAllInterrupted.run(voice.context()); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(expect.stringContaining("Open the interrupted work first"));
-    voice.reportRefused.mockClear();
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(rows()).toHaveLength(3));
-    await act(async () => { VOICE_ACTIONS.dismissAllInterrupted.run(voice.context()); });
-    expect(screen.getByTestId("interrupted-dismiss-all-question")).toHaveTextContent(dismissAllQuestion(3));
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-  });
-});
-
-describe("which item spoken words name (reviewer 10, auditor 3)", () => {
-  /** Run a spoken reclaim naming `said` on the open dialog, then back out of whatever it opened. */
-  async function reclaimSaid(voice: ReturnType<typeof voiced>, said: string) {
-    await act(async () => { VOICE_ACTIONS.reclaimInterrupted.run(voice.context(), { filterText: said }); });
-    const back = screen.queryByTestId("interrupted-back");
-    if (back) await act(async () => { fireEvent.click(back); });
-  }
-
-  async function openWith(list: InterruptedList) {
-    const { bridge, calls } = recordingBridge({ list });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(rows()).toHaveLength(list.items.length));
-    return { voice, calls };
-  }
-
-  /** Scenario: "fix login", "Fix_Login" and the branch said as "agent dispatch fix login" each name the fix-login unit, whose name and branch are spelled with a hyphen and a slash. */
-  it("matches names and branches by their words, whatever the punctuation", async () => {
-    const { voice, calls } = await openWith(three());
-    await reclaimSaid(voice, "fix login");
-    await reclaimSaid(voice, "Fix_Login");
-    await reclaimSaid(voice, "agent dispatch fix login");
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-    expect(reclaimCalls(calls)).toEqual([[UNIT_ID, true], [UNIT_ID, true], [UNIT_ID, true]]);
-  });
-
-  /** Scenario: units named "fix" and "fix-login" are listed; "fix" names the unit called exactly that rather than being refused as matching both. Two units both named "dup", or "release" against "release-a" and "release-b", are refused as ambiguous and nothing is sent. */
-  it("prefers an exact name over a partial one, and refuses ties", async () => {
-    const fix = named(11, "fix");
-    const { voice, calls } = await openWith({ items: [named(12, "fix-login"), fix, named(13, "dup"), named(14, "dup"), named(15, "release-a"), named(16, "release-b")] });
-    await reclaimSaid(voice, "fix");
-    expect(reclaimCalls(calls)).toEqual([[fix.id, true]]);
-    await reclaimSaid(voice, "dup");
-    expect(voice.reportRefused).toHaveBeenLastCalledWith(REFUSED_AMBIGUOUS);
-    await reclaimSaid(voice, "release");
-    expect(voice.reportRefused).toHaveBeenLastCalledWith(REFUSED_AMBIGUOUS);
-    expect(reclaimCalls(calls)).toEqual([[fix.id, true]]);
-  });
-
-  /** Scenario: units named "two", "last" and "first" are listed in that order. "first", "two" and "last" each name one item as a position and another by its name, so each is refused as ambiguous and nothing is sent; "the second one" still names the second item. */
-  it("refuses words that are both an ordinal and another item's name", async () => {
-    const [two, last, first] = [named(21, "two"), named(22, "last"), named(23, "first")];
-    const { voice, calls } = await openWith({ items: [two, last, first] });
-    for (const said of ["first", "two", "last"]) {
-      await reclaimSaid(voice, said);
-      expect(voice.reportRefused, said).toHaveBeenLastCalledWith(REFUSED_AMBIGUOUS);
-    }
-    expect(reclaimCalls(calls)).toEqual([]);
-    await reclaimSaid(voice, "the second one");
-    expect(reclaimCalls(calls)).toEqual([[last.id, true]]);
-  });
-});
-
-describe("details and reports by voice (reviewer 11)", () => {
-  /** Scenario: "show the details of the first one" opens fix-login's details; "show its reports" asks for the first page of its 33 reports, "next page of reports" for the page from 16 and "previous page of reports" for the page from 0 again — all without a pointer. "Show the reports of release team" from the list opens that item's details and asks for its first page. */
-  it("opens an item's details and pages its reports", async () => {
-    /* The orchestration keeps a report too, so its reports can be asked for by name. */
-    const list: InterruptedList = { items: [agent(), unit(), { ...team(), reports: [{ report_id: "r-release-team", kept_until_ms: KEPT_TS }] }] };
-    const { bridge, calls } = recordingBridge({ list, show: (id, from) => pagedShow(list.items.find((candidate) => candidate.id === id)!, 33)(id, from) });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(rows()).toHaveLength(3));
-
-    await act(async () => { VOICE_ACTIONS.showInterruptedDetails.run(voice.context(), { filterText: "the first one" }); });
-    expect(screen.getByTestId("interrupted-details-view")).toHaveTextContent("fix-login");
-    await act(async () => { VOICE_ACTIONS.showInterruptedReports.run(voice.context(), {}); });
-    await waitFor(() => expect(screen.getAllByTestId("interrupted-report")).toHaveLength(16));
-    await act(async () => { VOICE_ACTIONS.nextInterruptedReports.run(voice.context()); });
-    await waitFor(() => expect(screen.getByTestId("interrupted-report-range")).toHaveTextContent(reportRangeSentence(17, 32, 33)));
-    await act(async () => { VOICE_ACTIONS.previousInterruptedReports.run(voice.context()); });
-    await waitFor(() => expect(screen.getByTestId("interrupted-report-range")).toHaveTextContent(reportRangeSentence(1, 16, 33)));
-    expect(calls.filter((call) => call.verb === "show").map((call) => call.args)).toEqual([[UNIT_ID, 0], [UNIT_ID, 16], [UNIT_ID, 0]]);
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-
-    await act(async () => { fireEvent.click(screen.getByTestId("interrupted-back")); });
-    await act(async () => { VOICE_ACTIONS.showInterruptedReports.run(voice.context(), { filterText: "release team" }); });
-    expect(screen.getByTestId("interrupted-details-view")).toHaveTextContent("release-team");
-    await waitFor(() => expect(calls.at(-1)).toMatchObject({ verb: "show", args: [TEAM_ID, 0] }));
   });
 });
 
@@ -966,7 +706,7 @@ describe("the TUI's keys on the desktop (reviewer 8, CLAUDE.md rule 22)", () => 
     expect(screen.queryByTestId("interrupted-dialog")).toBeNull();
   });
 
-  /** Scenario: two daemons both list interrupted work; `I` opens neither and the dashboard says that several daemons have it, as voice's "show interrupted work" does. */
+  /** Scenario: two daemons both list interrupted work; `I` opens neither and the dashboard says that several daemons have it. */
   it("asks which daemon when several list items", async () => {
     const { bridge } = recordingBridge({ list: three() });
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
@@ -1001,13 +741,13 @@ describe("the TUI's keys on the desktop (reviewer 8, CLAUDE.md rule 22)", () => 
     await waitFor(() => expect(screen.getByTestId("interrupted-empty")).toHaveTextContent(NOTHING_INTERRUPTED));
   });
 
-  /** Scenario: `r` runs the reclaim's dry run; once its verdict asks to confirm, a `y` before the question has been presented reclaims nothing, and one after it reclaims for real. A spoken dismissal's question is answered by `y` the same way. */
-  it("answers a reclaim's and a spoken dismissal's question with y only once presented", async () => {
+  /** Scenario: `r` runs the reclaim's dry run; once its verdict asks to confirm, a `y` before the question has been presented reclaims nothing, and one after it reclaims for real. */
+  it("answers a reclaim's question with y only once presented", async () => {
     const { bridge, calls } = recordingBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
+    const shown = overview(bridge);
+    render(<shown.Overview />);
     await screen.findByTestId("interrupted-banner");
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(rows()).toHaveLength(3));
     const dialog = screen.getByTestId("interrupted-dialog");
     await act(async () => { fireEvent.keyDown(dialog, { key: "r" }); });
@@ -1018,13 +758,6 @@ describe("the TUI's keys on the desktop (reviewer 8, CLAUDE.md rule 22)", () => 
     await act(async () => { fireEvent.keyDown(dialog, { key: "y" }); });
     expect(reclaimCalls(calls)).toEqual([[UNIT_ID, true], [UNIT_ID, false]]);
     await waitFor(() => expect(rows()).toHaveLength(2));
-
-    await act(async () => { VOICE_ACTIONS.dismissInterrupted.run(voice.context(), { filterText: "scratch shell" }); });
-    await act(async () => { fireEvent.keyDown(dialog, { key: "y" }); });
-    expect(dismissCalls(calls)).toEqual([]);
-    await presented("interrupted-dismiss-one");
-    await act(async () => { fireEvent.keyDown(dialog, { key: "y" }); });
-    expect(dismissCalls(calls)).toEqual([[AGENT_ID]]);
   });
 });
 
@@ -1045,12 +778,12 @@ function perProcessBridge(lists: Record<string, InterruptedList | Error>) {
 }
 
 describe("opening the list asks the daemon again (final reviewer 2)", () => {
-  /** Scenario: the daemon's first answer lists nothing, so no banner is drawn; later a unit's report is kept for an orchestrator that went away. `I` on the dashboard asks the daemon again rather than trusting the empty answer, and the dialog shows the unit. Saying "show interrupted work" does the same. */
-  it("refetches an empty first answer on I and on voice", async () => {
+  /** Scenario: the daemon's first answer lists nothing, so no banner is drawn; later a unit's report is kept for an orchestrator that went away. `I` on the dashboard asks the daemon again rather than trusting the empty answer, and the dialog shows the unit; a second `I` asks again too. */
+  it("refetches an empty first answer on I", async () => {
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [] } };
     const { bridge, listed } = perProcessBridge(lists);
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
+    const shown = overview(bridge);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(1));
     expect(screen.queryByTestId("interrupted-banner")).toBeNull();
     lists["process-a"] = { items: [unit()] };
@@ -1065,10 +798,10 @@ describe("opening the list asks the daemon again (final reviewer 2)", () => {
 
     lists["process-a"] = { items: [unit(), team()] };
     const before = listed.length;
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(listed.length).toBeGreaterThan(before));
     await waitFor(() => expect(rows()).toHaveLength(2));
-    expect(voice.reportRefused).not.toHaveBeenCalled();
+    expect(shown.notice()).toBeUndefined();
   });
 
   /** Scenario: the daemon's first answer to the list is an error. `I` asks again, and when that answer lists a unit the dialog shows it. */
@@ -1090,8 +823,8 @@ describe("opening the list asks the daemon again (final reviewer 2)", () => {
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [] }, "process-b": { items: [] } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     lists["process-b"] = { items: [unit()] };
 
@@ -1109,15 +842,15 @@ describe("opening the list asks the daemon again (final reviewer 2)", () => {
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [] }, "process-b": { items: [] } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     lists["process-b"] = new Error("connection reset");
 
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(listed.length).toBeGreaterThanOrEqual(4));
-    await waitFor(() => expect(voice.reportRefused).toHaveBeenCalled());
-    const said = voice.reportRefused.mock.calls.at(-1)?.[0] as string;
+    await waitFor(() => expect(shown.notice()).toBeDefined());
+    const said = shown.notice() as string;
     expect(said).not.toBe(NOTHING_INTERRUPTED);
     expect(said).toContain("beta");
     expect(screen.queryByTestId("interrupted-dialog")).toBeNull();
@@ -1130,17 +863,17 @@ describe("an incomplete empty answer is not an answer that there is none (verifi
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [] }, "process-b": { items: [] } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     lists["process-b"] = { items: [], incomplete: true };
 
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(listed.length).toBeGreaterThanOrEqual(4));
     const dialog = await screen.findByTestId("interrupted-dialog");
     expect(dialog).toHaveTextContent("beta");
     await waitFor(() => expect(dialog).toHaveTextContent(LIST_INCOMPLETE));
-    expect(voice.reportRefused.mock.calls.map((call) => call[0])).not.toContain(NOTHING_INTERRUPTED);
+    expect(shown.notice()).not.toBe(NOTHING_INTERRUPTED);
   });
 });
 
@@ -1150,8 +883,8 @@ describe("several daemons whose lists are incomplete each offer a way in (verifi
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [], incomplete: true }, "process-b": { items: [], incomplete: true } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     await waitFor(() => expect(screen.getAllByTestId("interrupted-banner")).toHaveLength(2));
     for (const banner of screen.getAllByTestId("interrupted-banner")) expect(banner).toHaveTextContent(INTERRUPTED_UNREAD);
@@ -1172,13 +905,13 @@ describe("several daemons whose lists are incomplete each offer a way in (verifi
     await waitFor(() => expect(dialog).toHaveTextContent(LIST_INCOMPLETE));
   });
 
-  /** Scenario: two daemons both answer with an empty list that says their journal could not be read whole, and both banners are hidden with their Hide buttons. `I` brings both banners back before telling the user to open one from its banner, so a keyboard or mouse user has a Show to press without voice; pressing the beta daemon's Show opens its dialog. */
+  /** Scenario: two daemons both answer with an empty list that says their journal could not be read whole, and both banners are hidden with their Hide buttons. `I` brings both banners back before telling the user to open one from its banner, so a keyboard or mouse user has a Show to press; pressing the beta daemon's Show opens its dialog. */
   it("brings hidden banners back when I tells the user to open one from its banner", async () => {
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [], incomplete: true }, "process-b": { items: [], incomplete: true } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     await waitFor(() => expect(screen.getAllByTestId("interrupted-banner")).toHaveLength(2));
     for (const banner of screen.getAllByTestId("interrupted-banner")) {
@@ -1204,14 +937,14 @@ describe("several daemons whose lists are incomplete each offer a way in (verifi
     const lists: Record<string, InterruptedList | Error> = { "process-a": { items: [unit()] }, "process-b": { items: [], incomplete: true } };
     const { bridge, listed } = perProcessBridge(lists);
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     await waitFor(() => expect(screen.getAllByTestId("interrupted-banner")).toHaveLength(2));
 
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(voice.reportRefused).toHaveBeenCalled());
-    const said = voice.reportRefused.mock.calls.at(-1)?.[0] as string;
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
+    await waitFor(() => expect(shown.notice()).toBeDefined());
+    const said = shown.notice() as string;
     expect(said).toContain("may have interrupted work");
     expect(said).toContain("beta");
     expect(said).not.toMatch(/daemons have interrupted work/);
@@ -1245,7 +978,7 @@ describe("X hides a banner, as the TUI's X hides its row (final reviewer 3)", ()
   it("acts on the banners on screen when X is pressed as they first appear", async () => {
     const { bridge } = recordingBridge({ list: three() });
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
+    const shown = overview(bridge, fleet);
     let pressed = false;
     /* A MutationObserver runs as a microtask right after the commit that draws the banners: earlier than React's passive effects, which it schedules as a later task. */
     const observer = new MutationObserver(() => {
@@ -1255,7 +988,7 @@ describe("X hides a banner, as the TUI's X hides its row (final reviewer 3)", ()
     });
     observer.observe(document.body, { childList: true, subtree: true });
     try {
-      render(<voice.Voiced />);
+      render(<shown.Overview />);
       await waitFor(() => expect(pressed).toBe(true));
     } finally {
       observer.disconnect();
@@ -1268,8 +1001,8 @@ describe("X hides a banner, as the TUI's X hides its row (final reviewer 3)", ()
   it("asks which banner when several are up", async () => {
     const { bridge, calls } = recordingBridge({ list: three() });
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(screen.getAllByTestId("interrupted-banner")).toHaveLength(2));
     await act(async () => { fireEvent.keyDown(document.body, { key: "X" }); });
     expect(screen.getAllByTestId("interrupted-banner")).toHaveLength(2);
@@ -1334,12 +1067,12 @@ describe("a request to show interrupted work that the person moved on from (PR #
   it("does not reopen a dialog the person closed meanwhile", async () => {
     const { bridge, held, listed } = heldBridge({ "process-a": { items: [unit()] }, "process-b": { items: [] } });
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     held.hold = true;
 
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(held.release).toBeDefined());
     const dialog = await openDialog();
     expect(dialog).toBeInTheDocument();
@@ -1349,21 +1082,21 @@ describe("a request to show interrupted work that the person moved on from (PR #
     await act(async () => { held.release?.({ items: [] }); await Promise.resolve(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(screen.queryByTestId("interrupted-dialog")).toBeNull();
-    expect(voice.reportRefused).not.toHaveBeenCalled();
+    expect(shown.notice()).toBeUndefined();
   });
 
   /** Scenario: as above, but while the second daemon has not answered another modal is drawn over the dashboard. When it answers, no interrupted work dialog opens under or over that modal. */
   it("does not open a dialog while another modal covers the dashboard", async () => {
     const { bridge, held, listed } = heldBridge({ "process-a": { items: [unit()] }, "process-b": { items: [] } });
     const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    const view = render(<voice.Voiced />);
+    const shown = overview(bridge, fleet);
+    const view = render(<shown.Overview />);
     await waitFor(() => expect(listed).toHaveLength(2));
     held.hold = true;
 
-    await act(async () => { VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
+    await act(async () => { fireEvent.keyDown(document.body, { key: "I" }); });
     await waitFor(() => expect(held.release).toBeDefined());
-    view.rerender(<voice.Voiced cover />);
+    view.rerender(<shown.Overview cover />);
     expect(screen.getByTestId("cover-modal")).toBeInTheDocument();
 
     await act(async () => { held.release?.({ items: [] }); await Promise.resolve(); });
@@ -1371,26 +1104,6 @@ describe("a request to show interrupted work that the person moved on from (PR #
     expect(screen.queryByTestId("interrupted-dialog")).toBeNull();
   });
 
-  /** Scenario (PR #2431 round 5): two daemons, and the first daemon's Interrupted work dialog is open. Its last item goes and the second daemon gains work; "show interrupted work" with no daemon named asks both again, and the open dialog turns to the second daemon's list rather than staying on the first's empty one. */
-  it("retargets the Interrupted work dialog that was already open", async () => {
-    const lists: Record<string, InterruptedList> = { "process-a": { items: [unit()] }, "process-b": { items: [] } };
-    const { bridge, listed } = heldBridge(lists);
-    const fleet = [deckOf("process-a"), remoteDeck("deck-b", "beta", "process-b")];
-    const voice = voiced(bridge, fleet);
-    render(<voice.Voiced />);
-    await waitFor(() => expect(listed).toHaveLength(2));
-    const dialog = await openDialog();
-    expect(rowOf(UNIT_ID)).toBeDefined();
-
-    lists["process-a"] = { items: [] };
-    lists["process-b"] = { items: [team()] };
-    const before = listed.length;
-    await act(async () => { await VOICE_ACTIONS.showInterruptedWork.run(voice.context(), {}); });
-    await waitFor(() => expect(listed.length).toBeGreaterThanOrEqual(before + 2));
-    await waitFor(() => expect(within(screen.getByTestId("interrupted-dialog")).queryAllByTestId("interrupted-row").map((row) => row.getAttribute("data-item-id"))).toEqual([TEAM_ID]));
-    expect(dialog).toBeDefined();
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-  });
 });
 
 const RESTORE_ATTEMPT = "restore-desktop/8";
@@ -1444,10 +1157,10 @@ function desktopRestoreBridge(kind: DesktopRestoreKind = "resume") {
 }
 
 /** Every experimental surface off: restore is not behind the flag (issue #2494). */
-function RestoreOverview({ bridge, voiceChannel }: { bridge: DeckBridge; voiceChannel?: VoiceOverviewChannel }) {
+function RestoreOverview({ bridge }: { bridge: DeckBridge }) {
   const deck = deckOf("restore-process");
   const interruptedWork = useInterruptedWork(bridge, [deck]);
-  return <AgentOverview runtime={{ ...baseRuntime(deck), desktopFeatures: fixtureDesktopFeatures(""), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} voiceChannel={voiceChannel} />;
+  return <AgentOverview runtime={{ ...baseRuntime(deck), desktopFeatures: fixtureDesktopFeatures(""), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
 }
 
 async function restoreKey(dialog: HTMLElement, key: string) {
@@ -1588,36 +1301,6 @@ describe("journal/restore/009 — the desktop restore question", () => {
   });
 });
 
-describe("journal/restore/010 — spoken restore asks and stops", () => {
-  /** Scenario: with the interrupted dialog open, voice chooses the second stopped item by its name, place or current selection. The named question appears and no agent is started before a person's confirmation. */
-  it.each([undefined, "restore second", "the second one"])("journal/restore/010 asks about the selected/spoken item: %s", async (said) => {
-    const recorded = desktopRestoreBridge();
-    const voice = voiced(recorded.bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    if (said === undefined) await act(async () => { fireEvent.click(rowOf(AGENT_ID)); });
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), said === undefined ? {} : { filterText: said }); });
-    expect(within(dialog).getByTestId("interrupted-restore-question")).toHaveTextContent("Restore restore-second with its conversation?");
-    expect(voice.reportRefused).not.toHaveBeenCalled();
-    expect(recorded.actions()).toEqual([]);
-    // Repeating the spoken ask is still not a confirm.
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), {}); });
-    expect(recorded.actions()).toEqual([]);
-  });
-
-  /** Scenario: a spoken restore naming an absent item starts nothing and opens no confirmation. The voice surface reports why the request was refused. */
-  it("journal/restore/010 refuses an unknown item", async () => {
-    const recorded = desktopRestoreBridge();
-    const voice = voiced(recorded.bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), { filterText: "missing item" }); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(expect.any(String));
-    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
-    expect(recorded.actions()).toEqual([]);
-  });
-});
-
 describe("journal/restore/044 — an item that lists no agent offers no restore", () => {
   /** Scenario: open Interrupted work on items that list no agent and select each, in the list and in its details. No Restore button is drawn and s opens no question, as the TUI offers no s for such an item. */
   it.each([false, true])("journal/restore/044 hides Restore and leaves s inert, details=%s", async (details) => {
@@ -1635,101 +1318,5 @@ describe("journal/restore/044 — an item that lists no agent offers no restore"
     expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
   });
 
-  /** Scenario: with an item that lists no agent selected, voice asks to restore it. No question opens, nothing is started, and the voice surface answers that the item lists no agent to restore. */
-  it("journal/restore/044 a spoken restore answers that there is no agent", async () => {
-    const { bridge, calls } = recordingBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    await act(async () => { fireEvent.click(rowOf(UNIT_ID)); });
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), {}); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(NO_AGENT_TO_RESTORE);
-    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
-    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
-  });
 });
 
-/** `recordingBridge` whose report pages and reclaim dry runs wait until released, so a spoken ask can arrive while one is pending. */
-function heldPagesBridge(state: { list: InterruptedList }, restore?: () => InterruptedReply<RestoreOutcome>) {
-  const recorded = recordingBridge(state);
-  const base = recorded.bridge as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  const held: (() => void)[] = [];
-  const hold = <A extends unknown[]>(verb: string) => vi.fn(async (...args: A) => {
-    await new Promise<void>((done) => { held.push(done); });
-    return base[verb](...args);
-  });
-  const bridge = {
-    ...base,
-    interruptedWorkShow: hold("interruptedWorkShow"),
-    interruptedWorkReclaim: hold("interruptedWorkReclaim"),
-    ...(restore ? { interruptedWorkRestore: vi.fn(async () => restore()) } : {}),
-  } as unknown as DeckBridge;
-  return { bridge, calls: recorded.calls, release: async () => { await act(async () => { held.splice(0).forEach((done) => done()); }); } };
-}
-
-const isSelected = (id: string) => rowOf(id).classList.contains("is-selected");
-
-describe("a refused spoken restore leaves the open dialog as it was (PR #2497 review, Qodo)", () => {
-  /** Scenario: open the fix-login unit's details and ask for its reports; while the page is loading, voice asks to restore scratch-shell, an item that lists no agent. The voice surface answers that there is no agent, the report page still arrives, and fix-login stays selected. */
-  it("journal/restore/044 keeps a loading report page and the selection", async () => {
-    const { bridge, calls, release } = heldPagesBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    await act(async () => { fireEvent.click(rowOf(UNIT_ID)); });
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-show-reports")); });
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), { filterText: "scratch-shell" }); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(NO_AGENT_TO_RESTORE);
-    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
-    await release();
-    expect(await within(dialog).findByTestId("interrupted-report-body")).toHaveTextContent("[UNTRUSTED-WORKER-REPORT:");
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-back")); });
-    expect(isSelected(UNIT_ID)).toBe(true);
-    expect(isSelected(AGENT_ID)).toBe(false);
-    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
-  });
-
-  /** Scenario: ask to reclaim the fix-login unit; while its dry run is pending, voice asks to restore scratch-shell, an item that lists no agent. The ask is refused with the wait sentence, the reclaim question still gets its dry-run answer, and fix-login stays selected. */
-  it("journal/restore/044 keeps a reclaim question's pending dry run and the selection", async () => {
-    const { bridge, release } = heldPagesBridge({ list: three() });
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    await act(async () => { fireEvent.click(rowOf(UNIT_ID)); });
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-reclaim")); });
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), { filterText: "scratch-shell" }); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(INTERRUPTED_WAIT);
-    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
-    await release();
-    expect(await within(dialog).findByTestId("interrupted-reclaim-verdict")).toHaveTextContent(RECLAIM_WOULD_REMOVE);
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-back")); });
-    expect(isSelected(UNIT_ID)).toBe(true);
-    expect(isSelected(AGENT_ID)).toBe(false);
-  });
-
-  /** Scenario: a restore answered that the daemon does not restore agents; then, while restore-first's report page is loading in its details, voice asks to restore restore-second. The dialog says the daemon does not restore agents, and the details stay open, get their page, and keep restore-first selected. */
-  it("journal/restore/010 a daemon that does not restore agents keeps a loading report page and the selection", async () => {
-    const state = { list: { items: [desktopRestoreItem("resume", true), desktopRestoreItem("resume")] } };
-    const { bridge, release } = heldPagesBridge(state, () => ({ outcome: "unsupported" }));
-    const voice = voiced(bridge);
-    render(<voice.Voiced />);
-    const dialog = await openDialog();
-    await act(async () => { fireEvent.click(rowOf(AGENT_ID)); });
-    await restoreKey(dialog, "s");
-    await waitFor(() => expect(within(dialog).getByTestId("interrupted-restore-question")).toHaveAttribute("data-presented", "true"));
-    await restoreKey(dialog, "c");
-    await waitFor(() => expect(within(dialog).getByTestId("interrupted-message")).toHaveTextContent(RESTORE_UNSUPPORTED));
-    await act(async () => { fireEvent.click(rowOf(UNIT_ID)); });
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-show-reports")); });
-    await act(async () => { VOICE_ACTIONS.askRestoreInterrupted.run(voice.context(), { filterText: "restore-second" }); });
-    expect(voice.reportRefused).toHaveBeenCalledWith(RESTORE_UNSUPPORTED);
-    expect(within(dialog).getByTestId("interrupted-message")).toHaveTextContent(RESTORE_UNSUPPORTED);
-    await release();
-    expect(await within(dialog).findByTestId("interrupted-report-body")).toHaveTextContent("[UNTRUSTED-WORKER-REPORT:");
-    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-back")); });
-    expect(isSelected(UNIT_ID)).toBe(true);
-    expect(isSelected(AGENT_ID)).toBe(false);
-  });
-});

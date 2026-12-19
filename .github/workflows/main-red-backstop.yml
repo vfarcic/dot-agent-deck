@@ -1,0 +1,66 @@
+name: Main red backstop
+
+# Issue #2897. Tells the maintainer, once per red stretch, that `main` has been
+# red for an hour and no agent owns the red. `scripts/main-red-backstop.sh`
+# decides and sends; its header has the rules, and the `merge-pr` skill has the
+# commit status an owning agent sets so that this stays quiet.
+#
+# It replaces the immediate alert `ci.yml`'s `notify-main-red` job sent when a
+# post-merge run failed (holding it only while a rerun for a job that never got
+# a runner was due, which `rerun-unacquired.yml` then sent if the rerun did not
+# come). Of the six reds on `main` between 2026-12-13 and 12-17, three cleared
+# on their own within 2, 20 and 44 minutes, before anyone could act on an
+# alert. A replay of that week's runs through the script, every 15 minutes,
+# sends two messages, one per stretch that stayed red for hours.
+#
+# Every 15 minutes, so a message goes out 60 to about 75 minutes after `main`
+# went red (GitHub can start a scheduled run late, which only delays it). A
+# dispatch with `send` left false prints the answer and sends nothing, which is
+# how to check the script against `main` as it is.
+#
+# A scheduled workflow runs the default branch's copy, so a change to this file
+# or to the script takes effect only after it merges.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      send:
+        description: 'Send the message and mark the stretch when it is due (false: print the answer only)'
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Two runs at once could both read "not sent yet" and both send.
+concurrency:
+  group: main-red-backstop
+  cancel-in-progress: false
+
+jobs:
+  backstop:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read   # check out the script
+      actions: read    # read main's CI runs and their jobs
+      statuses: write  # read the owner mark, and mark the stretch once it is told
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Tell the maintainer about a red nobody owns
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEND: ${{ github.event_name == 'schedule' || inputs.send }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -uo pipefail
+          args=()
+          if [ "$SEND" = true ]; then args=(--send); fi
+          rc=0
+          answer="$(scripts/main-red-backstop.sh "${args[@]}")" || rc=$?
+          printf '%s\n' "$answer"
+          printf '### Main red backstop\n\n~~~\n%s\n~~~\n' "$answer" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

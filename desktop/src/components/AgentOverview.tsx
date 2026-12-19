@@ -1,12 +1,13 @@
-import { Children, cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, GripVertical, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
-import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
-import { VOICE_ACTIONS, type AgentViewTarget, type DashboardScroll, type NewAgentVoice, type NewAgentVoiceChannel, type VoiceActionContext, type VoiceDispatchTarget, type VoiceOverviewChannel } from "../lib/voiceActions";
+import { buildDashboardFilterHeader, clearDashboardFilter, clearDashboardFilterAndShowOverview, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
+import { reportRefusal, openAgentView, type AppControls, type AgentViewTarget } from "../lib/appControls";
+import { openCardActionsEditorFor } from "../hooks/useCardActionsEditor";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
 import { ConfirmDialog, type ConfirmState } from "./ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
@@ -22,25 +23,22 @@ import { chooseHostDeck } from "../lib/hostMetrics";
 import { CONNECT_ANYWAY_BODY, disconnectedDetails, incompatibleRemedy, startDaemonConfirmCopy } from "../lib/connectionRemedy";
 import { StartDaemonError } from "../lib/actionError";
 import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "../lib/stopDaemon";
-import { NewAgentDialog, NO_DIALOG_FOR_DECK, NO_DIALOG_TO_DISCARD, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, type NewAgentRuntime } from "./NewAgentDialog";
+import { NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { DeckSelector } from "./DeckSelector";
 import { AddDeckOpener } from "./AddDeck";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
-import { VoiceNumber } from "./VoiceNumber";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
-import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
-import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto } from "../lib/voiceNumbers";
-import { agentSpokenName, orchestrationTitle } from "../lib/agentNames";
+import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
-import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
-import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
+import { listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED } from "../lib/interruptedWork";
+import { agentKey as deckAgentKey, boundAgentKey } from "../lib/agentKey";
 import { arrangeDecks, currentDeckOrder, moveDeckInOrder, setDeckOrder, useDeckOrder, withNewDecks, type DeckMove } from "../lib/deckOrder";
-import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_COVERED, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
+import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, compareRoleSlots, endedRoleOfCard, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
@@ -804,33 +802,26 @@ const StopControlsContext = createContext<OverviewStopControls | undefined>(unde
 /**
  * PRD #1790 decision D4 — Send saved task on a row: which agents hold a saved
  * task (by deck and agent id), which were sent, each row's last sentence, and
- * the voice context its button dispatches through.
+ * what its button calls.
  */
 interface SavedTaskControls {
   /** The press's target when the row holds a saved task: its deck, agent id and daemon process (review R5/R6). */
   target: (agent: SavedTaskRow) => SavedTaskTarget | undefined;
   /** The row's progress, kept by deck, agent and process, also once the daemon no longer holds the task; `undefined` before its button was pressed. */
   state: (agent: SavedTaskRow) => { pending: boolean; sent: boolean; message?: string } | undefined;
-  voice: Pick<VoiceActionContext, "sendSavedTask" | "reportRefused">;
+  press: Pick<AppControls, "sendSavedTask" | "reportRefused">;
 }
 /** What a row says of its agent that Send saved task reads. */
 type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
 const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
 
-/**
- * PR #1451 round 3, change 3 — the number each row shows while voice is on,
- * by {@link agentKey}: one sequence across every deck's rows, in the order
- * they render. Absent while voice is off, and while a pane or the New agent
- * dialog covers the rows.
- */
-const RowNumbersContext = createContext<ReadonlyMap<string, number> | undefined>(undefined);
 /** PRD #2374 — the cards view, while the runtime offers cards: each row's needs-you marker and ⋯ menu read it. */
 const RowCardsContext = createContext<AgentCardsView | undefined>(undefined);
 
-/** Overlap kept between two screens of a spoken scroll, so the row at the edge stays in sight (issue #1492). */
+/** Overlap kept between two screens of a scroll, so the row at the edge stays in sight (issue #1492). */
 const DASHBOARD_SCROLL_OVERLAP = 48;
 
-/** The least a spoken scroll moves, for a window too short to measure a screen from. */
+/** The least a scroll moves, for a window too short to measure a screen from. */
 const DASHBOARD_SCROLL_MIN = 120;
 
 /** How far an arrow key moves the dashboard when the keyboard is forwarded to it, as a browser's arrow step. */
@@ -843,6 +834,9 @@ const DASHBOARD_ARROW_STEP = 40;
  * once it has focus.
  */
 const DASHBOARD_KEYS_STAY = "input, textarea, select, [contenteditable='true'], .xterm, [role='dialog'], [role='alertdialog'], [role='listbox'], [role='menu'], [role='menubar'], [role='slider'], .overview-body";
+
+/** Issue #1492 — where a scroll moves the agent dashboard: a screen down or up, or to either end. */
+type DashboardScroll = "down" | "up" | "top" | "bottom";
 
 /**
  * Issue #1492 — the scroll a key asks of the dashboard while focus is outside
@@ -884,36 +878,15 @@ function modalOtherThanInterruptedOpen(): boolean {
   return [...document.querySelectorAll("[aria-modal='true']")].some((modal) => !modal.classList.contains("interrupted-dialog"));
 }
 
-/**
- * PR #2660 review (Qodo) — whether a modal other than the voice panel's own
- * numbered choice is open over the dashboard, read when a spoken command is
- * dispatched rather than when it was worked out: a stop or upgrade
- * confirmation that opened during the round trip still covers the dashboard.
- * The choice is how a spoken command is picked, so it never blocks one.
- */
-function modalOtherThanVoiceChoiceOpen(): boolean {
-  return [...document.querySelectorAll("[aria-modal='true']")].some((modal) => !modal.classList.contains("voice-choice"));
-}
-
-/**
- * The most dashboard rows that carry a number: the most items a numbered list
- * may declare to voice (`MAX_VOICE_NUMBERED_ENTRIES` in `src-tauri/src/lib.rs`,
- * which refuses a longer list and with it every voice command on the screen).
- * Rows past it are still listed and still chosen by name.
- */
-const MAX_NUMBERED_ROWS = 1_000;
-
 /** Already at the bottom, for "scroll down". */
 const DASHBOARD_AT_BOTTOM = "The dashboard is already at the bottom.";
 /** Already at the top, for "scroll up". */
 const DASHBOARD_AT_TOP = "The dashboard is already at the top.";
-/** A menu or dialog is in front of the dashboard, such as the open Daemon selector. */
-export const DASHBOARD_COVERED = "Something is open over the dashboard, so it was not scrolled. Close it first.";
 /** Nothing to scroll: every daemon and agent fits in the window. */
 const DASHBOARD_FITS = "The whole dashboard is already on screen, so there is nothing to scroll.";
 
 /* Issue #2801 — why a daemon was not moved, in the user's terms. */
-export const DECK_MOVE_UNNAMED = "Say which daemon to move.";
+export const DECK_MOVE_UNNAMED = "No daemon was named, so nothing moved.";
 export const DECK_MOVE_NOT_SHOWN = "That daemon is not on the dashboard, so nothing was moved.";
 export const DECK_MOVE_ALONE = "There is only one daemon on the dashboard, so there is nothing to move it past.";
 
@@ -973,10 +946,10 @@ function forgetDashboardHeading(region: HTMLElement): void {
 }
 
 /**
- * Issue #1492 — scroll the dashboard by voice. The daemons scroll in their own
- * region, `.overview-body`, between the top bar and the voice row. A screen is
- * that region's height less a little overlap, so the row that was at the
- * bottom edge is still in sight at the top after "scroll down". Answers
+ * Issue #1492 — scroll the dashboard. The daemons scroll in their own region,
+ * `.overview-body`, below the top bar. A screen is that region's height less a
+ * little overlap, so the row that was at the bottom edge is still in sight at
+ * the top after a Page Down. Answers
  * `undefined` when it scrolled, or why it did not. A scroll asked for while
  * the last one is still moving counts from where that one is heading (issue
  * #2306, `dashboardPosition`).
@@ -999,34 +972,21 @@ function scrollDashboard(region: HTMLElement | null, move: DashboardScroll): str
   return undefined;
 }
 
-/**
- * Whether `DaemonBody` renders a deck's agent rows rather than a note about
- * the deck: connected, reported, and configured. Its early returns, as one
- * question, so the numbered rows are exactly the rows on screen.
- */
-function rendersAgentRows(connection: ConnectionView): boolean {
-  return connection.status === "connected" && !connection.pending && !connection.unconfigured;
-}
-
 
 /*
-  PRD #802 D5 — why a spoken stop opened no confirmation. Each says nothing
-  was stopped, because nothing was.
+  PRD #802 D5 — why a stop opened no confirmation. Each says nothing was
+  stopped, because nothing was.
 */
-/** The agent a spoken stop named is no longer on the overview. */
+/** The agent a stop named is no longer on the overview. */
 export const STOP_TARGET_GONE = "That agent is not on the dashboard any more, so nothing was closed.";
 /**
- * PRD #1666 part 2 (G-fix7) — the agent a spoken stop or close named is gone
+ * PRD #1666 part 2 (G-fix7) — the agent a stop or close named is gone
  * with its deck's restart: the deck now lists an unrelated agent under its id,
  * and nothing is offered for that one. The TUI's sentence, then what happened.
  */
 export const STOP_TARGET_RESTARTED = `${AGENT_GONE_AFTER_RESTART[0].toUpperCase()}${AGENT_GONE_AFTER_RESTART.slice(1)}, so nothing was closed.`;
-/** The orchestration a spoken close named is no longer on the overview. */
-const ORCHESTRATION_GONE = "That orchestration is not on the dashboard any more, so nothing was closed.";
 /** A confirmation is already open; a second would replace it under the user's pointer. */
 export const CONFIRMATION_ALREADY_OPEN = "A confirmation is already open — answer it first. Nothing else was stopped.";
-/** The New agent dialog is modal, so a stop's confirmation could not be reached behind it. */
-export const STOP_BEHIND_NEW_AGENT = "The New agent dialog is open — close it first. Nothing was stopped.";
 
 /** What a stop or close confirmation calls one agent — the sanitised identity its row shows, or, in an orchestration, its role. */
 function stopTargetName(agent: OverviewAgent): string {
@@ -1171,27 +1131,22 @@ export const GENERATE_TARGET_GONE = "That agent is not on the dashboard any more
 export const GENERATE_TARGET_RESTARTED = `${AGENT_GONE_AFTER_RESTART[0].toUpperCase()}${AGENT_GONE_AFTER_RESTART.slice(1)}, so nothing was sent.`;
 /** A confirmation is already open; a second would replace it under the user's pointer. */
 export const GENERATE_CONFIRMATION_ALREADY_OPEN = "A confirmation is already open — answer it first. Nothing was sent.";
-/** The New agent dialog is modal, so the question could not be reached behind it. */
-const GENERATE_BEHIND_NEW_AGENT = "The New agent dialog is open — close it first. Nothing was sent.";
 /** Prefix of the failure sentence, the TUI's (`daemon_client::CONFIG_GEN_FAILED_PREFIX`), for a request the app itself could not hand over. */
 const GENERATE_CONFIG_FAILED_PREFIX = "Failed to send config prompt";
 
-/** The pane-side reply to a voice request, in a pane, that names an agent other than the one shown. */
-export const GENERATE_FOR_THIS_AGENT = "To generate config for this agent, say 'generate config' or press Generate config.";
 
 /**
- * PR #2362 review — the latest Generate config attempt per agent (deck and id),
- * shared by the dashboard row and the pane because both report into the same
- * pane notice. Each Yes takes the next token for its agent, and only the
+ * PR #2362 review — the latest Generate config attempt per agent (deck and id).
+ * Each Yes takes the next token for its agent, and only the
  * attempt still holding the latest one is reported: an older request that
  * settles after a newer one cannot overwrite the newer result.
  */
 const latestGeneration = new Map<string, number>();
 
 /**
- * PRD #2119 — the Generate config confirmation shared by the dashboard row and
- * the agent's pane. The binding — deck, agent, pane and the daemon process that
- * listed it — is captured HERE, when the question opens, so a Yes pressed after
+ * PRD #2119 — the Generate config confirmation of the agent's pane. The
+ * binding — deck, agent, pane and the daemon process that listed it — is
+ * captured HERE, when the question opens, so a Yes pressed after
  * the row refreshed from a successor process still names the agent the user was
  * asked about, and the daemon refuses it if that process is gone. `onAnswer`
  * hears every outcome of the latest attempt for that agent, a failure to reach
@@ -1225,7 +1180,7 @@ export function generateConfigConfirmation(agent: Pick<OverviewAgent, "daemonId"
 
 /**
  * PRD #1790 stage 2 — the dashboard's answer when several daemons have
- * interrupted work and a key or spoken request named none. `definite` is
+ * interrupted work and a key press named none. `definite` is
  * false when any of them only answered with an incomplete empty list, which
  * says it may have work, not that it has (verification finding N4).
  */
@@ -1258,22 +1213,13 @@ function interruptedSeveral(names: string[], definite: boolean, then: string): s
  * passes it to whichever view is mounted; a caller that renders this screen
  * standalone gets everything except the control that needs a document.
  */
-export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = false, agentPane, paneCards, voiceChannel, newAgentVoice, onConfirmationChange, onNewAgentChange, notice, selfUpgrade, onConfigRequestSent }: {
+export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = false, agentPane, paneCards, onConfirmationChange, onNewAgentChange, notice, selfUpgrade }: {
   runtime: DeckRuntimeState;
-  /**
-   * PRD #2119 — told when Generate config was sent from this screen, after it
-   * navigated to that agent's pane. A shell that draws the pane over this
-   * screen shows the sentence there, where it is not behind the pane; without
-   * this prop the sentence is shown on this screen.
-   */
-  onConfigRequestSent?: (target: { deckId: string; agentId: string; incarnation?: string }, message: string) => void;
   settings?: DesktopSettingsState;
   onNavigate: (view: DeckView) => void;
   /**
-   * PRD #1260 — told whenever a D5 confirmation opens or closes here, by
-   * click or by voice. The voice panel does not own the confirmation and
-   * learns of it only through this: an opening one pre-empts the dictation
-   * mode, which does not resume when it is answered.
+   * PRD #1260 — told whenever a D5 confirmation opens or closes here, so the
+   * shell counts it among the confirmations on screen.
    */
   onConfirmationChange?: (open: boolean) => void;
   /** PRD #2174: told whether the New agent dialog is open, so the shell's star reminder waits behind it. */
@@ -1294,18 +1240,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    * agent pane's Card tab draws; absent where no pane is drawn beside it.
    */
   paneCards?: PaneCardsChannel;
-  /**
-   * PRD #1223 U5 — where this screen publishes what a voice dispatch may need
-   * from it: `closeNewAgent`, only while the New agent dialog is open. Absent
-   * where nothing dispatches voice (a standalone render).
-   */
-  voiceChannel?: VoiceOverviewChannel;
-  /**
-   * PRD #1223 — the New agent dialog's voice slot, handed straight to it: the
-   * dialog writes what its directory browser shows and its three moves, the
-   * voice surface reads the first and this screen serves the second.
-   */
-  newAgentVoice?: NewAgentVoiceChannel;
   /** Issue #1635 — the app's newer-release banner, shown at the top of the dashboard. */
   notice?: ReactNode;
   /**
@@ -1380,7 +1314,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    * Issue #1496 — the window session's filter. It decides which rows each
    * deck SHOWS (`sections`), and nothing else: `agents`, `groups` and
    * `counts` stay the whole deck, so the header's instruments keep describing
-   * the whole fleet and a voice stop still finds an agent the filter hides.
+   * the whole fleet and a stop still finds an agent the filter hides.
    */
   const filter = useDashboardFilter();
   const filtering = dashboardFilterActive(filter);
@@ -1484,12 +1418,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   ), [runtime.approveProjectTrust, runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.newAgentOrchestrations, runtime.projectTrustState, runtime.runAction]);
   /** The open flow and the deck it preselects; `undefined` while it is closed. */
   const [newAgent, setNewAgent] = useState<{ deckId?: string }>();
-  /** The open dialog's own close — every route it has, blocked while a start is in flight — published by the dialog (PRD #1223 U5). */
-  const newAgentClose = useRef<(() => string | undefined) | undefined>(undefined);
   /** What the flow could not finish on screen: an agent the deck accepted and has not listed. */
   const [newAgentNotice, setNewAgentNotice] = useState<string>();
-  /** PRD #2119 — Generate config's outcome, or why it opened no confirmation. */
-  const [generationNotice, setGenerationNotice] = useState<string>(); // voice-registry-exempt: Generate config's sentence in a banner, reporting what the request did
   /** Issue #1073 — what the last Stop daemon did, in the crate's own sentence, naming the daemon. */
   const [daemonNotice, setDaemonNotice] = useState<string>();
   /** The stop whose result the notice may show: a stop that settles after a later one was confirmed writes nothing. */
@@ -1510,91 +1440,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     setNewAgent({ deckId });
   }, [newAgentAvailable]);
   /*
-    PRD #802 D5 — the two stops by voice, each opening EXACTLY the
-    confirmation its manual control opens (`stopControls`, U4) and nothing
-    else: no deck action runs until the user presses that confirmation's
-    button. The agent is looked up in the fleet as it is NOW — the dispatch
-    names it by the deck and id Rust resolved against — and each refuses in
-    words rather than acting on a stale target:
-
-    - an agent or orchestration no longer on the overview;
-    - another confirmation already open, which a second one would silently
-      REPLACE under the user's pointer — the one mistake a confirmation must
-      not invite;
-    - the New agent dialog open, which is modal: a confirmation behind it
-      would be unreachable, and the user is doing something else.
-  */
-  /*
-    PRD #2119 — Generate config by voice or by the row's control, opening the
-    same neutral confirmation and nothing else: no request is sent until the
-    user presses Yes. Refused in words, as the stops are, for an agent that is
-    gone or restarted, behind the New agent dialog, or over another
-    confirmation.
-  */
-  const generateConfig = runtime.generateConfig;
-  const confirmGenerateConfig = (target: VoiceDispatchTarget): string | undefined => {
-    if (newAgent) return GENERATE_BEHIND_NEW_AGENT;
-    if (confirm) return GENERATE_CONFIRMATION_ALREADY_OPEN;
-    const deck = decks.find((candidate) => candidate.connected && candidate.snapshot.connection.deckId === target.deckId);
-    const agent = deck?.agents.find((candidate) => candidate.id === target.agentId);
-    if (!agent || !generateConfig) return GENERATE_TARGET_GONE;
-    if ("incarnation" in target && !sameIncarnation(target.incarnation, agent.incarnation)) return GENERATE_TARGET_RESTARTED;
-    if (!agent.paneId) return GENERATE_CONFIG_NO_PANE;
-    setGenerationNotice(undefined);
-    const question = generateConfigConfirmation(agent, agent.paneId, generateConfig, (result) => {
-      if (result.outcome !== "sent") {
-        setGenerationNotice(result.message);
-        return;
-      }
-      /* Dismissed while it was sending: the outcome is still recorded, but
-         the user has moved on, so the screen stays where they took it. */
-      if (shownConfirm.current === question) {
-        onNavigate({ kind: "agent", deckId: agent.daemonId, agentId: agent.id, from: "overview", ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) });
-      }
-      /* The process the question was asked about, so the pane shows it only for that incarnation. */
-      if (onConfigRequestSent) onConfigRequestSent({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) }, result.message);
-      else setGenerationNotice(result.message);
-    });
-    setConfirm(question);
-    return undefined;
-  };
-  const voiceStops = {
-    confirmGenerateConfig,
-    confirmStopAgent: (target: VoiceDispatchTarget): string | undefined => {
-      if (newAgent) return STOP_BEHIND_NEW_AGENT;
-      if (confirm) return CONFIRMATION_ALREADY_OPEN;
-      const deck = decks.find((candidate) => candidate.connected && candidate.snapshot.connection.deckId === target.deckId);
-      const agent = deck?.agents.find((candidate) => candidate.id === target.agentId);
-      if (!agent) return STOP_TARGET_GONE;
-      /* PRD #1666 part 2 (G-fix7): the agent the utterance named, as the
-         daemon process that listed it then. A restarted deck's agent under
-         the same id is not it, and no confirmation is opened for it. */
-      if ("incarnation" in target && !sameIncarnation(target.incarnation, agent.incarnation)) return STOP_TARGET_RESTARTED;
-      stopControls.stopAgent(agent);
-      return undefined;
-    },
-    confirmCloseOrchestration: (target: VoiceDispatchTarget): string | undefined => {
-      if (newAgent) return STOP_BEHIND_NEW_AGENT;
-      if (confirm) return CONFIRMATION_ALREADY_OPEN;
-      const deck = decks.find((candidate) => candidate.connected && candidate.snapshot.connection.deckId === target.deckId);
-      const group = deck?.groups.find((candidate) => candidate.kind === "orchestration" && candidate.agents.some((agent) => agent.id === target.orchestrationAgentId));
-      if (!group) return ORCHESTRATION_GONE;
-      /* G-fix7: the card's member as the process that listed it then. */
-      const member = group.agents.find((agent) => agent.id === target.orchestrationAgentId);
-      if ("orchestrationIncarnation" in target && !sameIncarnation(target.orchestrationIncarnation, member?.incarnation)) return STOP_TARGET_RESTARTED;
-      stopControls.closeOrchestration(group);
-      return undefined;
-    },
-  };
-  /*
     PR #1672 — which daemon's Host popover is open, by deck id: at most one,
-    as before, now held here so the button and the spoken "show host" open it
-    through one registry action (`showHostMetrics`).
+    as before, now held here so its button opens it through `showHostMetrics`.
   */
   const [hostOpen, setHostOpen] = useState<string | undefined>();
-  /* Issue #2312 follow-up — whether the counters popover is open: held here
-     so the button and the spoken "show the counters" open it through one
-     registry action (`showDashboardCounters`), as the Host popover is. */
+  /* Issue #2312 follow-up — whether the counters popover is open: held here,
+     as the Host popover is. */
   const [countersOpen, setCountersOpen] = useState(false);
   const showDashboardCounters = useCallback(() => setCountersOpen(true), []);
   const showHostMetrics = useCallback((deckId?: string): string | undefined => {
@@ -1611,9 +1462,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const closeHostMetrics = useCallback((deckId: string) => setHostOpen((open) => (open === deckId ? undefined : open)), []);
   /*
     Issue #2801 — move a daemon's section: its ⋯ menu's Move up and Move down,
-    the arrow keys on its drag handle, a drag's drop and the spoken
-    `move_deck_up` / `move_deck_down`, all through one registry member. The
-    move is among the decks shown, and is saved.
+    the arrow keys on its drag handle and a drag's drop, all through one
+    function. The move is among the decks shown, and is saved.
   */
   const moveDeck = useCallback((deckId: string | undefined, move: DeckMove): string | undefined => {
     if (deckId === undefined) return DECK_MOVE_UNNAMED;
@@ -1640,11 +1490,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   /*
     PRD #1790 stage 2 — each deck's interrupted work: its banner while its
     daemon lists any, and the "Interrupted work" dialog, whose state the
-    runtime holds so the restart notice can open it too. The open dialog
-    publishes its calls here, for its buttons' registry entries and voice.
+    runtime holds so the restart notice can open it too.
   */
   const interrupted = runtime.interruptedWork;
-  const interruptedControls = useRef<InterruptedDialogControls | undefined>(undefined);
   /*
     PRD #1790 decision D4 — Send saved task. An agent holds a saved task when
     its session says so, or when its daemon's automatic restore started it
@@ -1663,7 +1511,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     }
     return held;
   }, [interrupted?.decks]);
-  const [savedTasks, setSavedTasks] = useState<Readonly<Record<string, { pending: boolean; sent: boolean; message?: string }>>>({}); // voice-registry-exempt: each row's Send saved task progress, reporting what the press did
+  const [savedTasks, setSavedTasks] = useState<Readonly<Record<string, { pending: boolean; sent: boolean; message?: string }>>>({});
   /* The row's own target: never its agent id alone (review R5/R6). A row of another process than the one that listed the task holds none. */
   const savedTaskTarget = useCallback((agent: SavedTaskRow): SavedTaskTarget | undefined => {
     const listed = autoHeld.get(deckAgentKey(agent.daemonId, agent.id));
@@ -1675,9 +1523,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const send = runtime.sendSavedTask;
     if (!send) return SAVED_TASK_NONE;
     const holding = runtime.fleet.flatMap((deck) => deck.agents).map(savedTaskTarget).filter((one): one is SavedTaskTarget => one !== undefined && !savedTasks[boundAgentKey(one)]?.sent);
-    /* Review N8: an unnamed spoken command arrives with an empty agent id and no process, which names no agent. */
-    const named = pressed !== undefined && pressed.agentId === "" && pressed.incarnation === undefined ? undefined : pressed;
-    const target = named ?? (holding.length === 1 ? holding[0] : undefined);
+    const target = pressed ?? (holding.length === 1 ? holding[0] : undefined);
     if (target === undefined) return holding.length > 1 ? SAVED_TASK_SEVERAL : SAVED_TASK_NONE;
     const key = boundAgentKey(target);
     if (savedTasks[key]?.pending || savedTasks[key]?.sent) return SAVED_TASK_NONE;
@@ -1701,7 +1547,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return pressed === undefined ? undefined : savedTasks[pressed];
     },
     /* The row says what its own press came to, so only a refusal the press was answered with at once is reported elsewhere (PR #2646 review Q4). */
-    voice: {
+    press: {
       sendSavedTask: (target) => {
         const refused = sendSavedTask(target);
         return refused instanceof Promise ? undefined : refused;
@@ -1763,57 +1609,20 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       /*
         Each of them has a banner to open it by, an incomplete empty list's
         included (N4); one its Hide put away is brought back first, so the
-        banner the answer points at is on screen for a keyboard or mouse
-        user, not only reachable by voice (verification R2).
+        banner the answer points at is on screen (verification R2).
       */
       const definite = listing.every(({ id, found }) => (found.outcome === "listed" ? found.count : listedCount(held[id]?.list)) > 0);
       if (listing.length > 1) {
         reveal(listing.map(({ id }) => id));
-        return interruptedSeveral(listing.map(({ deck }) => deckName(deck.snapshot.connection)), definite, "Open one from its banner, or say which one.");
+        return interruptedSeveral(listing.map(({ deck }) => deckName(deck.snapshot.connection)), definite, "Open one from its banner.");
       }
       const unknown = answers.filter(({ found }) => found.outcome === "failed" || found.outcome === "superseded");
-      if (unknown.length > 0) return `Could not ask ${unknown.map(({ deck }) => deckName(deck.snapshot.connection)).join(", ")} for its interrupted work; try again, or say which daemon.`;
+      if (unknown.length > 0) return `Could not ask ${unknown.map(({ deck }) => deckName(deck.snapshot.connection)).join(", ")} for its interrupted work; try again, or open one from its banner.`;
       return NOTHING_INTERRUPTED;
     });
   }, [decks, interrupted]);
   const hideInterruptedWork = useCallback((deckId: string) => interrupted?.hide(deckId), [interrupted]);
-  /*
-    What voice reaches: the open dialog's calls, refused while no dialog is
-    open (reviewer 9: an action's own `undefined` answer is its success, never
-    taken for that), and while another modal is drawn over the dialog
-    (auditor 2). The utterance's binding to the dialog it was said to is the
-    voice surface's gate (`shownInterruptedToken`).
-  */
-  const interruptedDialog = useMemo<InterruptedDialogControls>(() => {
-    const first = "Open the interrupted work first: say “show interrupted work”.";
-    const reach = <T,>(act: (controls: InterruptedDialogControls) => T): T | string => {
-      const open = interruptedControls.current;
-      if (!open) return first;
-      if (shownInterruptedDialog()?.covered()) return INTERRUPTED_COVERED;
-      return act(open);
-    };
-    return {
-      reclaim: (said) => reach((open) => open.reclaim(said)),
-      confirmReclaim: () => reach((open) => open.confirmReclaim()),
-      dismiss: () => reach((open) => open.dismiss()),
-      askDismiss: (said) => reach((open) => open.askDismiss(said)),
-      confirmDismiss: () => reach((open) => open.confirmDismiss()),
-      dismissAll: () => reach((open) => open.dismissAll()),
-      confirmDismissAll: () => reach((open) => open.confirmDismissAll()),
-      select: (id) => { reach((open) => open.select(id)); },
-      openDetails: (which) => reach((open) => open.openDetails(which)),
-      showReports: (said) => reach((open) => open.showReports(said)),
-      nextReports: () => reach((open) => open.nextReports()),
-      previousReports: () => reach((open) => open.previousReports()),
-      askRestore: (said) => reach((open) => open.askRestore(said)),
-      restoreAndContinue: () => reach((open) => open.restoreAndContinue()),
-      restoreOnly: () => reach((open) => open.restoreOnly()),
-      startOver: () => reach((open) => open.startOver()),
-      back: () => { reach((open) => open.back()); },
-      close: () => { reach((open) => open.close()); },
-    };
-  }, []);
-  const interruptedVoice = useMemo(() => ({ showInterruptedWork, hideInterruptedWork }), [hideInterruptedWork, showInterruptedWork]);
+  const interruptedBanner = useMemo(() => ({ showInterruptedWork, hideInterruptedWork }), [hideInterruptedWork, showInterruptedWork]);
   /*
     PR #1672 — the open popover goes with its button. A daemon that
     disconnects or stops sending figures loses its Host button, and the
@@ -1826,8 +1635,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!shown) setHostOpen(undefined);
   }, [decks, hostOpen]);
   /*
-    Issue #1492 — the dashboard scrolls in its own region, and a row acted on
-    by number or by name is scrolled into view first, so it is on screen
+    Issue #1492 — the dashboard scrolls in its own region, and a row that is
+    opened is scrolled into view first, so it is on screen
     behind the pane that opens over it, and on screen when that pane closes.
   */
   const bodyRef = useRef<HTMLElement>(null);
@@ -1836,118 +1645,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const row = Array.from(bodyRef.current?.querySelectorAll(".overview-row") ?? []).find((candidate) => candidate.getAttribute("data-testid") === testId);
     row?.scrollIntoView?.({ block: "nearest" });
   }, []);
-  /*
-    PRD #1223 U5 — publish `closeNewAgent` only while the dialog is open, so
-    `closeTopmost` can read its presence the way it reads the voice overlay's.
-    And `openNewAgent` — the `open_new_agent` row — only while it is CLOSED and
-    this runtime can serve the flow at all, the same two conditions the
-    `Ctrl+N` shortcut stands down on: a dispatch the overview cannot serve is
-    then refused against the entry's `needs` rather than reopening a dialog
-    mid-form. No dependency array, for the voice surface's reason: the slot
-    must hold the last committed closure, and the cleanup clears it on unmount.
-  */
-  useEffect(() => {
-    if (!voiceChannel) return;
-    /* PRD #1223 — the directory browser's three moves, served ALWAYS on this
-       screen and resolved against the dialog's slot at call time. Rust has
-       already refused them when no browser was declared; what reaches here is
-       a dispatch whose browser may have gone during the round trip, and that
-       is a sentence, not a `needs` miss. */
-    const move = (pick: (slot: NewAgentVoice) => string | undefined) => {
-      const slot = newAgentVoice?.current;
-      return slot ? pick(slot) : NO_DIRECTORY_BROWSER;
-    };
-    /* The form's three fills, the same way: served always, resolved against
-       the dialog's slot at call time, refusing in words when it has gone. */
-    const fill = (pick: (slot: NewAgentVoice) => string | undefined) => {
-      const slot = newAgentVoice?.current;
-      return slot ? pick(slot) : NO_NEW_AGENT_FORM;
-    };
-    const directoryMoves = {
-      openDirectory: (target: VoiceDispatchTarget) => move((slot) => slot.openDirectory(target)),
-      goToParentDirectory: (target: VoiceDispatchTarget) => move((slot) => slot.goToParentDirectory(target)),
-      useThisDirectory: (target: VoiceDispatchTarget) => move((slot) => slot.useThisDirectory(target)),
-      filterDirectories: (target: VoiceDispatchTarget) => move((slot) => slot.filterDirectories(target)),
-      clearDirectoryFilter: (target: VoiceDispatchTarget) => move((slot) => slot.clearDirectoryFilter(target)),
-      chooseNewAgentMode: (target: VoiceDispatchTarget) => fill((slot) => slot.chooseNewAgentMode(target)),
-      chooseNewAgentType: (target: VoiceDispatchTarget) => fill((slot) => slot.chooseNewAgentType(target)),
-      nameNewAgent: (target: VoiceDispatchTarget) => fill((slot) => slot.nameNewAgent(target)),
-      setNewAgentCommand: (target: VoiceDispatchTarget) => fill((slot) => slot.setNewAgentCommand(target)),
-      /* #1263 and #1247 — callable whenever the dialog is open, so a slot that
-         has gone during the round trip means the dialog closed, not that the
-         form has no deck. The slot is tested, not the call's answer: a
-         choice that WORKED answers `undefined`, and `?? NO_DIALOG_FOR_DECK`
-         on it reported every successful choice as "not open" (found on
-         PR #1340, once a refusal stopped rendering beside a success). */
-      chooseNewAgentDeck: (target: VoiceDispatchTarget) => {
-        const slot = newAgentVoice?.current;
-        return slot ? slot.chooseNewAgentDeck(target) : NO_DIALOG_FOR_DECK;
-      },
-      discardNewAgent: (target: VoiceDispatchTarget) => {
-        const slot = newAgentVoice?.current;
-        return slot ? slot.discardNewAgent(target) : NO_DIALOG_TO_DISCARD;
-      },
-      /* The dialog's own start, from its slot (PRD #1223). */
-      startNewAgent: (target: VoiceDispatchTarget) => {
-        const slot = newAgentVoice?.current;
-        return slot ? slot.startNewAgent(target) : NO_NEW_AGENT_DIALOG;
-      },
-      ...voiceStops,
-      /* Issue #1492 — the dashboard's own scroll, served always: Rust offers
-         the scroll rows only while the New agent dialog is closed, and a
-         scroll that lands under a pane moves only the screen behind it. */
-      scrollDashboard: (move: DashboardScroll) => scrollDashboard(bodyRef.current, move),
-      revealAgent,
-      /* PR #1672 — a daemon's Host figures, served always: Rust offers the
-         row only while the New agent dialog is closed. */
-      showHostMetrics,
-      /* Issue #2801 — moving a daemon's section, served always: Rust offers
-         the rows only while the New agent dialog is closed. */
-      moveDeck,
-      /* And its close, published only while a popover is open, so
-         `closeTopmost` reads its presence the way it reads `closeNewAgent`'s. */
-      ...(hostOpen !== undefined ? { closeHostMetrics: () => setHostOpen(undefined) } : {}),
-      /* The counters popover: its opening withheld while the New agent
-         dialog is open, so a voice result judged before the dialog opened
-         cannot open the list behind it (PR #2317 review); its close
-         published only while it is open. */
-      ...(newAgent ? {} : { showDashboardCounters }),
-      ...(countersOpen ? { closeDashboardCounters: () => setCountersOpen(false) } : {}),
-      /* PRD #1790 stage 2 — interrupted work: opening a daemon's dialog, and
-         the open dialog's reclaim and dismissals, while the runtime offers
-         it; withheld while the New agent dialog is open over the dashboard. */
-      ...(interrupted && !newAgent ? { showInterruptedWork, hideInterruptedWork, interruptedDialog } : {}),
-      /* PRD #1790 decision D4 — Send saved task, while the runtime offers it.
-         PR #2660 review (Qodo): refused while a dialog is open over the
-         dashboard, as its `T` key is, read at the dispatch, so an answer
-         worked out before a stop or upgrade confirmation opened sends
-         nothing behind it. */
-      ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask: (target?: SavedTaskTarget) => (modalOtherThanVoiceChoiceOpen() ? SAVED_TASK_COVERED : sendSavedTask(target)) } : {}),
-      /* PRD #2374 — the cards' members, only while the runtime offers cards;
-         `closeCardReview` only while a review is open. */
-      ...(cards.shown ? cards.voice : {}),
-      /* PRD #2557 — Fleet's Refresh and its controls, while Fleet is offered. */
-      ...(cards.shown ? fleetView.voice : {}),
-      /* PRD #2374 decision 2026-11-24 — the Card actions editor's members,
-         while the cards are shown and a daemon on screen has them. */
-      ...(cards.shown && cardActionsEditor.shown ? cardActionsEditor.controls : {}),
-    };
-    /* PR #2491 (2026-11-25) — the dashboard's view and Needs you only as
-       they stand, while the runtime offers cards: the voice panel declares
-       them with each utterance on the dashboard, so the command model reads
-       "show all cards" as the filter's off switch while the filter is on. */
-    const dashboardState = cards.shown ? { dashboardState: () => ({ view: cards.mode, needsYouOnly: cards.needsYouOnly }) } : {};
-    voiceChannel.current = newAgent
-      ? { closeNewAgent: () => newAgentClose.current?.(), ...directoryMoves, ...dashboardState }
-      : newAgentAvailable ? { openNewAgent, ...directoryMoves, ...dashboardState } : { ...directoryMoves, ...dashboardState };
-    return () => { voiceChannel.current = undefined; };
-  });
-  const voiceContext = useMemo(() => ({ navigate: onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters }), [onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters]);
+  const overviewControls = useMemo(() => ({ navigate: onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters }), [onNavigate, openNewAgent, revealAgent, showHostMetrics, showDashboardCounters]);
   /*
     Issue #2663 — Add a deck, at the foot of the Dashboard however many
     daemons there are: it starts the agent that installs the deck on another
-    machine. The Daemon selector's Add a deck… entry and voice's `add_daemon`
-    open the same flow.
+    machine. The Daemon selector's Add a deck… entry opens the same flow.
   */
   const openAddDeck = useContext(AddDeckOpener);
   /**
@@ -1966,16 +1668,16 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       const target = event.target;
       if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true'], .xterm-helper-textarea")) return;
       event.preventDefault();
-      VOICE_ACTIONS.openNewAgent.run(voiceContext);
+      overviewControls.openNewAgent(undefined);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [agentPaneOpen, newAgent, newAgentAvailable, voiceContext]);
+  }, [agentPaneOpen, newAgent, newAgentAvailable, overviewControls]);
   /*
     PRD #1790 stage 2 (reviewer 8, CLAUDE.md rule 22) — `I`, the TUI's
     Interrupted work key: opens the dialog of the daemon that lists items, as
     its banner's Show does, asking again first (final reviewer 2); with
-    several, the dashboard says so, as voice's "show interrupted work" does.
+    several, the dashboard says so.
     `X` hides a banner. Both stand down where the Ctrl+N shortcut does, and
     under any modal.
 
@@ -1995,7 +1697,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       if (modalOpen()) return;
       if (event.key === "I") {
         event.preventDefault();
-        VOICE_ACTIONS.showInterruptedWork.run({ showInterruptedWork, reportRefused: setDaemonNotice }, {});
+        reportRefusal(showInterruptedWork(undefined), setDaemonNotice);
         return;
       }
       /*
@@ -2012,7 +1714,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       if (shown.length === 0) return;
       event.preventDefault();
       if (shown.length > 1) setDaemonNotice(interruptedSeveral(shown.map(({ name }) => name), shown.every(({ count }) => count > 0), "Hide one with its banner's Hide."));
-      else VOICE_ACTIONS.hideInterruptedWork.run({ hideInterruptedWork }, shown[0].id);
+      else hideInterruptedWork(shown[0].id);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -2031,7 +1733,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true'], .xterm-helper-textarea")) return;
       if (modalOpen() || !runtime.fleet.some((deck) => deck.agents.some((agent) => savedTaskTarget(agent) !== undefined))) return;
       event.preventDefault();
-      VOICE_ACTIONS.sendSavedTask.run({ sendSavedTask, reportRefused: setDaemonNotice });
+      reportRefusal(sendSavedTask(undefined), setDaemonNotice);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -2054,8 +1756,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
    * deck; see {@link OpenAgentContext}.
    */
   const openAgent = useCallback((agent: OverviewAgent) => {
-    VOICE_ACTIONS.openAgent.run(voiceContext, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
-  }, [voiceContext]);
+    openAgentView(overviewControls, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
+  }, [overviewControls]);
   /*
     PRD #2374 — the agent cards: the Table |
     Cards switch, the cards grid, the single-action review and the table's needs-you
@@ -2076,8 +1778,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       : { deckId: card.deckId, agentId: card.entry.agent_id, from: "overview", ...(card.entry.instance_id ? { incarnation: card.entry.instance_id } : {}) };
   }, [decks]);
   const openCardAgent = useCallback((card: PlacedCard, options?: { cardTab?: boolean; cardSection?: CardTabSection }) => {
-    VOICE_ACTIONS.openAgent.run(voiceContext, { ...cardOpenTarget(card), ...(options?.cardTab ? { cardTab: true } : {}), ...(options?.cardSection ? { cardSection: options.cardSection } : {}) });
-  }, [cardOpenTarget, voiceContext]);
+    openAgentView(overviewControls, { ...cardOpenTarget(card), ...(options?.cardTab ? { cardTab: true } : {}), ...(options?.cardSection ? { cardSection: options.cardSection } : {}) });
+  }, [cardOpenTarget, overviewControls]);
   /* PRD #2374 — in the Cards view, the cards of a deck whose daemon has them,
      after the dashboard filter; `undefined` for a deck that keeps its usual
      body (the Table view, or a daemon with no cards or not answering). */
@@ -2096,14 +1798,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (!interrupted || deckId === undefined) return undefined;
     const list = interrupted.decks[deckId]?.list;
     if (!mayHaveInterrupted(list) || interrupted.hidden(deckId)) return undefined;
-    return <InterruptedWorkBanner deckId={deckId} count={listedCount(list)} controls={interruptedVoice} />;
+    return <InterruptedWorkBanner deckId={deckId} count={listedCount(list)} controls={interruptedBanner} />;
   };
   /* The open dialog, mounted per daemon process: another process's answers never reach it. */
   const interruptedOpen = interrupted?.dialog;
   const interruptedDeck = interruptedOpen ? interrupted?.decks[interruptedOpen.deckId] : undefined;
   const interruptedDeckName = interruptedOpen ? decks.find((deck) => deck.snapshot.connection.deckId === interruptedOpen.deckId) : undefined;
   const interruptedDialogView = interrupted && interruptedOpen && interruptedDeck && interruptedDeck.instance === interruptedOpen.instance
-    ? <InterruptedWorkDialog key={`${interruptedOpen.deckId}:${interruptedOpen.instance}`} deckLabel={interruptedDeckName ? deckName(interruptedDeckName.snapshot.connection) : ""} deck={interruptedDeck} target={interruptedOpen} runtime={interrupted} controlsRef={interruptedControls} />
+    ? <InterruptedWorkDialog key={`${interruptedOpen.deckId}:${interruptedOpen.instance}`} deckLabel={interruptedDeckName ? deckName(interruptedDeckName.snapshot.connection) : ""} deck={interruptedDeck} target={interruptedOpen} runtime={interrupted} />
     : undefined;
   const cardsBodyFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
     if (cards.mode === "fleet") return fleetBodyFor(deck);
@@ -2129,7 +1831,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   };
   const openCardReference = useContext(OpenCardReference);
   /* Issue #2418 — whether the dashboard filter keeps a card off the Cards
-     view, so a spoken open of its tree can say so. */
+     view, so opening its tree can say so. */
   const cardHiddenByFilter = useMemo(() => {
     if (!filtering) return undefined;
     return (card: PlacedCard) => {
@@ -2147,9 +1849,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const openFleetAgent = useCallback((deckId: string, agentId: string): string | undefined => {
     const agent = decks.find((deck) => deck.snapshot.connection.deckId === deckId)?.agents.find((candidate) => candidate.id === agentId);
     if (!agent) return "That agent is no longer on its daemon, so nothing was opened.";
-    VOICE_ACTIONS.openAgent.run(voiceContext, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
+    openAgentView(overviewControls, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
     return undefined;
-  }, [decks, voiceContext]);
+  }, [decks, overviewControls]);
   const fleetView = useFleetView({ runtime, shown: fleetShown, open: cards.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
   /* The cards on screen across the daemons, whichever view shows: the top
      bar's needs-you count and the "nothing needs you" note read them. */
@@ -2178,8 +1880,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     view keeps bright; the rest are hidden rather than faded, since a table
     row has no tree to keep it in place. A group with none of those rows is
     left out, and a daemon with none says so in one line. A daemon without
-    cards keeps its rows: it marks nothing as needing the user. The rows
-    numbered for voice are the rows shown, as under the dashboard filter.
+    cards keeps its rows: it marks nothing as needing the user.
   */
   const needsYouRows = useMemo(() => (cards.mode === "table" && cards.needsYouOnly ? needsYouRowKeys(cardsShown, cards.treeFor) : undefined), [cards.mode, cards.needsYouOnly, cards.treeFor, cardsShown]);
   const shownDecks = useMemo(() => (needsYouRows === undefined ? decks : decks.map((deck): FleetDeck => {
@@ -2210,22 +1911,18 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   }), [decks, runtime.agentCards]);
   /* PR #2491 (the maintainer, 2026-11-25) — the daemons the selected cards
      are on, in the dashboard's order: the selection bar's Edit card actions
-     opens one of their editors, and with a selection on screen on exactly one
-     daemon, a spoken "open card actions" naming none opens that daemon's. */
+     opens one of their editors. */
   const selectionDaemons = useMemo(() => {
     const deckIds = cards.mode === "cards" && cards.selection && cards.selection.selected.size > 0 ? cards.selection.deckIds : [];
     return cardActionDaemons.filter((daemon) => deckIds.includes(daemon.deckId));
   }, [cardActionDaemons, cards.mode, cards.selection]);
-  /* PR #2491 review T1 — with an agent's pane open over the dashboard, an
-     opening that names no daemon (a spoken "open card actions" there) means
-     the pane's daemon, never the selection's behind it. */
-  const cardActionsEditor = useCardActionsEditor({ runtime, daemons: cardActionDaemons, preferredDeckId: selectionDaemons.length === 1 ? selectionDaemons[0].deckId : undefined, paneDeckId: agentPaneOpen ? agentPane?.deckId : undefined });
+  const cardActionsEditor = useCardActionsEditor({ runtime, daemons: cardActionDaemons });
   /* The editor's opening, stable across renders, for the surfaces outside the
      overview's own controls (the selection bar, the agent pane's Card tab):
      it always reaches the editor as it stands now. */
   const latestEditor = useRef(cardActionsEditor);
   latestEditor.current = cardActionsEditor;
-  const openCardActionsEditor = useCallback((deckId?: string) => latestEditor.current.controls.openCardActionsEditor(deckId), []);
+  const openCardActionsEditor = useCallback((deckId: string) => latestEditor.current.controls.openCardActionsEditor(deckId), []);
   const { shown: editorShown, offeredFor: editorOfferedFor } = cardActionsEditor;
   const selectionEditor = useMemo<SelectionBarEditor | undefined>(() => (editorShown
     ? { daemons: selectionDaemons.filter((daemon) => editorOfferedFor(daemon.deckId)), controls: { openCardActionsEditor, reportRefused: cards.clickControls.reportRefused } }
@@ -2248,15 +1945,15 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         label: "Card actions",
         testId: "daemon-card-actions",
         title: "Add, change, hide or remove the actions this daemon's agents offer on their cards",
-        onSelect: () => VOICE_ACTIONS.openCardActionsEditor.run(editor, deckId),
+        onSelect: () => openCardActionsEditorFor(editor, deckId),
       });
     }
     /* Issue #2801 — this daemon's place on the dashboard, with more than one daemon shown. */
     const at = movableDeckIds.indexOf(deckId);
     if (at >= 0 && movableDeckIds.length > 1) {
       items.push(
-        { key: "move-up", label: "Move up", testId: "daemon-move-up", title: "Move this daemon one place up the dashboard", disabled: at === 0, onSelect: () => VOICE_ACTIONS.moveDeckUp.run(deckMoveContext, { preselectDeckId: deckId }) },
-        { key: "move-down", label: "Move down", testId: "daemon-move-down", title: "Move this daemon one place down the dashboard", disabled: at === movableDeckIds.length - 1, onSelect: () => VOICE_ACTIONS.moveDeckDown.run(deckMoveContext, { preselectDeckId: deckId }) },
+        { key: "move-up", label: "Move up", testId: "daemon-move-up", title: "Move this daemon one place up the dashboard", disabled: at === 0, onSelect: () => void (deckMoveContext.moveDeck(deckId || undefined, "up")) },
+        { key: "move-down", label: "Move down", testId: "daemon-move-down", title: "Move this daemon one place down the dashboard", disabled: at === movableDeckIds.length - 1, onSelect: () => void (deckMoveContext.moveDeck(deckId || undefined, "down")) },
       );
     }
     return items.length ? items : undefined;
@@ -2271,8 +1968,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     if (deckId === undefined || movableDeckIds.length < 2 || !movableDeckIds.includes(deckId)) return undefined;
     const dropping = draggingDeck !== undefined && draggingDeck !== deckId;
     return {
-      onMoveUp: () => VOICE_ACTIONS.moveDeckUp.run(deckMoveContext, { preselectDeckId: deckId }),
-      onMoveDown: () => VOICE_ACTIONS.moveDeckDown.run(deckMoveContext, { preselectDeckId: deckId }),
+      onMoveUp: () => void (deckMoveContext.moveDeck(deckId || undefined, "up")),
+      onMoveDown: () => void (deckMoveContext.moveDeck(deckId || undefined, "down")),
       onDragStart: () => setDraggingDeck(deckId),
       onDragEnd: endDeckDrag,
       dragged: draggingDeck === deckId,
@@ -2282,7 +1979,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       onDrop: dropping ? (half) => {
         const others = movableDeckIds.filter((id) => id !== draggingDeck);
         const to = others.indexOf(deckId) + (half === "after" ? 1 : 0);
-        VOICE_ACTIONS.placeDeck.run(deckMoveContext, draggingDeck, to);
+        deckMoveContext.moveDeck(draggingDeck, { to: to });
         endDeckDrag();
       } : undefined,
     };
@@ -2293,7 +1990,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   /* Issue #2418 (D12) — a card's name opens its agent through `openAgent`
      with the same members a table row's click uses, so the two cannot open
      different things. */
-  const cardControls = useMemo(() => ({ ...cards.clickControls, navigate: voiceContext.navigate, revealAgent: voiceContext.revealAgent }), [cards.clickControls, voiceContext]);
+  const cardControls = useMemo(() => ({ ...cards.clickControls, navigate: overviewControls.navigate, revealAgent: overviewControls.revealAgent }), [cards.clickControls, overviewControls]);
   /* Issue #2620 — Cancel on a card's press the deck has not typed yet. */
   const cancelTyped = runtime.cancelTypedPress;
   const cancelCardPress = useMemo(() => (cancelTyped === undefined ? undefined : async (deckId: string, deliveryId: string): Promise<string | undefined> => {
@@ -2329,72 +2026,17 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     return deck ? deckName(deck.snapshot.connection) : deckId;
   }, [decks]);
   const [confirm, setConfirm] = useState<ConfirmState>();
-  /* The confirmation on screen as of the last render, read by an answer that
-     arrives after it: a Generate config the user dismissed with No must not
-     take them to its agent when its request settles late. `undefined` once
-     this screen is gone, as `ConfirmDialog`'s own `shown` is: a request still
-     pending when the user navigated away (voice "open daemons", say) must not
-     take them back, and a reopened dashboard is a new instance whose
-     confirmations are not this one's. */
-  const shownConfirm = useRef<ConfirmState | undefined>(confirm);
-  shownConfirm.current = confirm;
-  useEffect(() => {
-    shownConfirm.current = confirm;
-    return () => { shownConfirm.current = undefined; };
-  }, [confirm]);
   /** PRD #1487 M5 — the Upgrade dialog, for the deck whose card it was pressed on. */
   const [upgrade, setUpgrade] = useState<UpgradeTarget>();
   /** Issue #1600 — the Upgrade all dialog, opened from the top bar. */
-  const [upgradeAllOpen, setUpgradeAllOpen] = useState(false); // voice-registry-exempt: the Upgrade all dialog (issue #1600) — opened only by its top-bar button, kept off voice like Upgrade, and it asks before stopping anything
+  const [upgradeAllOpen, setUpgradeAllOpen] = useState(false);
   /** Issue #1753 — Upgrade on the Local daemon section: the CLI, the daemon, or both. */
   const [localUpgrade, setLocalUpgrade] = useState<LocalUpgradeRequest>();
   /* The CLI's plan while it is behind and this app can upgrade it. */
   const cliPlan = selfUpgrade?.api ? cliBehind(selfUpgrade.check) : undefined;
-  /**
-   * PR #1451 round 3, change 3 — the rows, numbered: every deck's, in the
-   * order they render, as one sequence. Declared whenever they are on screen
-   * — not while a pane or the New agent dialog covers them — and numbered
-   * visibly only while voice is on.
-   */
+  /** Whether the rows are on screen: not while a pane or the New agent dialog covers them. */
   const rowsShown = !agentPaneOpen && !newAgent;
-  /*
-    Issue #1492 — every row is drawn and numbered, voice on or off: the
-    dashboard scrolls rather than splitting into pages, so a daemon or an
-    orchestration is never missing because voice is on, and a row's number
-    means the same row wherever the dashboard is scrolled. (PR #1451 round 3,
-    change 4 used to page it while voice was on and draw only the page
-    showing.)
-  */
-  const numberedAgents = useMemo(() => (
-    !rowsShown
-      ? undefined
-      /* Issue #1496 — the rows SHOWING, so a number names a row on screen. */
-      : shownDecks.flatMap((deck) => (rendersAgentRows(deck.snapshot.connection) ? deck.sections.flatMap((section) => (section.matching ? section.group.agents : [])) : [])).slice(0, MAX_NUMBERED_ROWS)
-  ), [shownDecks, rowsShown]);
-  const numberedEntries = useMemo(() => numberedAgents?.map((agent): VoiceNumberedEntryDto => {
-    /* Issue #1668 — an orchestration's row by its run's title and its name,
-       as Reading names it, so two runs' coders are two names in a choice. */
-    const label = agentSpokenName(agent);
-    return {
-      kind: "agent",
-      value: agent.id,
-      deckId: agent.daemonId,
-      label,
-      /* The names a spoken number can also be: its own name, the role and the
-         CLI. Not the id, which nobody reads off the row and which often ends
-         in a digit. */
-      names: [...new Set([agent.displayName, agent.tab.kind === "orchestration" ? agent.tab.roleName : undefined, agent.cli])].filter((name): name is string => Boolean(name) && name !== label),
-    };
-  }), [numberedAgents]);
-  /* One section across every daemon group (round 4, D7). */
-  const numberedSections = useMemo<VoiceNumberedSectionDto[] | undefined>(() => numberedEntries && [{ kind: "agent", entries: numberedEntries }], [numberedEntries]);
-  useNumberedList("screen", numberedSections);
-  const voiceOn = useNumbersShown("screen");
-  const rowNumbers = useMemo(() => (
-    voiceOn && numberedAgents ? new Map(numberedAgents.map((agent, at) => [agentKey(agent), at + 1])) : undefined
-  ), [numberedAgents, voiceOn]);
-  /* The Upgrade dialog counts as a confirmation for voice and for the
-     dashboard's own keys: it asks whether to stop agents (PRD #1487 review). */
+  /* The Upgrade dialog counts as a confirmation for the dashboard's own keys: it asks whether to stop agents (PRD #1487 review). */
   const confirmationOpen = confirm !== undefined || upgrade !== undefined || localUpgrade !== undefined || upgradeAllOpen;
   /**
    * What a deck's Upgrade does, and what its button says. A remote deck's
@@ -2448,28 +2090,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmationOpen, rowsShown]);
-  /* The number keys, while the rows are numbered: a digit opens the row
-     showing it, as saying it would. Nothing else on this screen takes a bare
-     digit, and a field or terminal keeps its own. A modal over the dashboard —
-     this screen's own confirmations, or one the app opens, such as the
-     newer-release dialog (issue #1635) — keeps them, as it keeps the scroll
-     keys above. */
-  useEffect(() => {
-    if (!rowNumbers || !numberedAgents || confirmationOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      // A modal this screen does not own covers it too, such as the Upgrade
-      // dialog the shell opens on its own (issue #1636): a digit pressed in it
-      // must not open a row hidden behind it.
-      if (modalOpen()) return;
-      const number = numberKey(event);
-      const agent = number === undefined ? undefined : numberedAgents[number - 1];
-      if (!agent) return;
-      event.preventDefault();
-      openAgent(agent);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmationOpen, numberedAgents, openAgent, rowNumbers]);
   const confirmationChanged = useRef(onConfirmationChange);
   confirmationChanged.current = onConfirmationChange;
   useEffect(() => { confirmationChanged.current?.(confirmationOpen); }, [confirmationOpen]);
@@ -2711,18 +2331,18 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           </div>
           <div className="top-actions">
             {/* Issue #2387: the held agents, inline; each name opens its agent. */}
-            <DeckAttention agents={heldOnDecks} context={voiceContext} />
+            <DeckAttention agents={heldOnDecks} context={overviewControls} />
             {/*
               Issue #2312 follow-up: the counters are one button that names
               only what needs someone (needs input, error, daemons not
-              answering) and opens the full set on hover, click or voice.
+              answering) and opens the full set on hover or click.
               Issue #1757: WAITING is counted beside IDLE because the TUI's
               stats bar counts it (CLAUDE.md rule 22).
             */}
             <DashboardCounters
               summary={{ known, agents: aggregate.agents.length, needsInput: countOf("needs_input"), errors: countOf("error"), decksUp: aggregate.decksUp, decksTotal: decks.length }}
               open={countersOpen}
-              onOpen={() => VOICE_ACTIONS.showDashboardCounters.run(voiceContext)}
+              onOpen={() => overviewControls.showDashboardCounters()}
               onClose={() => setCountersOpen(false)}
             >
               <OverviewInstrument label="AGENTS" testId="overview-count-agents"><OverviewCount known={known} value={aggregate.agents.length} /></OverviewInstrument>
@@ -2745,7 +2365,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 <strong className={aggregate.decksUp === decks.length ? undefined : "count-failed"} title={decksUpTitle(aggregate.decksUp, decks.length)}>{aggregate.decksUp}/{decks.length}</strong>
               </OverviewInstrument>
             </DashboardCounters>
-            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => VOICE_ACTIONS.openNewAgent.run(voiceContext)}><Plus size={14} /><span>New agent</span></button>}
+            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
             {cards.shown && <OverviewModeSwitch mode={cards.mode} controls={cards.controls} consumeCards={runtime.consumeAgentCards} fleet={fleetView.shown} />}
@@ -2758,7 +2378,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 data-testid="needs-you-chip"
                 aria-label="Needs you only: show every agent"
                 title="Needs you only is on. Press to show every agent again."
-                onClick={() => VOICE_ACTIONS.toggleNeedsYouFilter.run(cards.clickControls, { needsYouOnly: false })}
+                onClick={() => reportRefusal(cards.clickControls.setNeedsYouFilter(false), cards.clickControls.reportRefused)}
               ><span>Needs you only</span><X size={12} aria-hidden="true" /></button>
             )}
             {cards.mode === "table" && <OverviewColumnPicker columns={columns} onChange={setColumns} />}
@@ -2787,7 +2407,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                     testId: "overview-needs-you-only",
                     checked: cards.needsYouOnly,
                     title: cards.needsYouOnly ? "Show every agent again" : "Show only the agents that need you, with the agents they sit under",
-                    onSelect: () => VOICE_ACTIONS.toggleNeedsYouFilter.run(cards.clickControls, { needsYouOnly: !cards.needsYouOnly }),
+                    onSelect: () => reportRefusal(cards.clickControls.setNeedsYouFilter(!cards.needsYouOnly), cards.clickControls.reportRefused),
                   }]}
                 />
                 {needYouDescription !== undefined && <span id={needYouCountId} hidden>{needYouDescription}</span>}
@@ -2812,7 +2432,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 </span>
               ))}
             </span>
-            <button type="button" className="button secondary compact" data-testid="dashboard-filter-show-all" onClick={() => VOICE_ACTIONS.clearDashboardFilter.run(voiceContext)}><RotateCcw size={13} /><span>Show all</span></button>
+            <button type="button" className="button secondary compact" data-testid="dashboard-filter-show-all" onClick={() => clearDashboardFilterAndShowOverview(overviewControls.navigate)}><RotateCcw size={13} /><span>Show all</span></button>
           </div>
         )}
 
@@ -2830,12 +2450,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             <div className="overview-banner" role="status" data-testid="overview-new-agent-notice">
               <span>{newAgentNotice}</span>
               <button type="button" aria-label="Dismiss" onClick={() => setNewAgentNotice(undefined)}><X size={13} /></button>
-            </div>
-          )}
-          {generationNotice && (
-            <div className="overview-banner" role="status" data-testid="overview-config-notice">
-              <span>{displayText(generationNotice, DISPLAY_LIMITS.message)}</span>
-              <button type="button" aria-label="Dismiss" onClick={() => setGenerationNotice(undefined)}><X size={13} /></button>
             </div>
           )}
           {cards.notice && (
@@ -2899,9 +2513,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               {...deckUpgrade(deck.snapshot.connection)}
               {...deckStop(deck.snapshot.connection)}
               onReplaceDaemon={replaceOffered(deck.snapshot.connection) ? () => requestReplaceDaemon(deck.snapshot.connection) : undefined}
-              onNewAgent={newAgentAvailable && deck.connected && deck.snapshot.connection.deckId !== undefined && deckUnavailableReason(deck.snapshot.connection) === undefined ? () => VOICE_ACTIONS.openNewAgent.run(voiceContext, { preselectDeckId: deck.snapshot.connection.deckId }) : undefined}
+              onNewAgent={newAgentAvailable && deck.connected && deck.snapshot.connection.deckId !== undefined && deckUnavailableReason(deck.snapshot.connection) === undefined ? () => overviewControls.openNewAgent(deck.snapshot.connection.deckId || undefined) : undefined}
               hostOpen={deck.snapshot.connection.deckId !== undefined && hostOpen === deck.snapshot.connection.deckId}
-              onOpenHost={() => VOICE_ACTIONS.showHostMetrics.run(voiceContext, { preselectDeckId: deck.snapshot.connection.deckId })}
+              onOpenHost={() => void (overviewControls.showHostMetrics(deck.snapshot.connection.deckId || undefined))}
               onCloseHost={() => { if (deck.snapshot.connection.deckId !== undefined) closeHostMetrics(deck.snapshot.connection.deckId); }}
               interruptedBanner={interruptedBannerFor(deck)}
               moreItems={deckMoreItems(deck)}
@@ -2910,7 +2524,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           ))}
           {openAddDeck && (
             <div className="overview-add-deck" data-testid="overview-add-deck-row">
-              <button type="button" className="button accent compact" data-testid="overview-add-deck" onClick={() => VOICE_ACTIONS.addDaemon.run({ openAddDaemon: openAddDeck })}><Server size={14} aria-hidden="true" /> Add a deck</button>
+              <button type="button" className="button accent compact" data-testid="overview-add-deck" onClick={() => openAddDeck()}><Server size={14} aria-hidden="true" /> Add a deck</button>
             </div>
           )}
           {/* PR #2491 review — last in the scroll region, so it sticks to the region's foot while cards are selected and, scrolled to the end, sits below the last card rather than over it. */}
@@ -2930,8 +2544,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           runtime={newAgentRuntime}
           initialDeckId={newAgent.deckId}
           draft={newAgentDraft}
-          closeRequest={newAgentClose}
-          voice={newAgentVoice}
           onClose={(draft) => {
             setNewAgentDraft(draft);
             setNewAgent(undefined);
@@ -2943,7 +2555,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             // retirement check has a record to find. `target` carries the
             // start's own process (G-fix7), so the view is bound to it rather
             // than to whichever record lists the id now.
-            VOICE_ACTIONS.openAgent.run(voiceContext, { ...target, from: "overview" });
+            openAgentView(overviewControls, { ...target, from: "overview" });
           }}
           onNotAppeared={({ deckName: onDeck, agentName }) => {
             setNewAgentDraft(undefined);
@@ -2954,7 +2566,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
+  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -3578,7 +3190,7 @@ function filterDaemonName(connection: ConnectionView): string {
  * Issue #1496 — the dashboard filter's controls in the header: a text box
  * matched against each agent's name, role, orchestration, directory and last
  * prompt, and a menu of the other four facets. Every change writes the window
- * session's filter, which the dashboard and voice both read.
+ * session's filter, which the dashboard reads.
  */
 function DashboardFilterControls({ filter, daemons }: { filter: DashboardFilter; daemons: { id: string; label: string }[] }) {
   const [open, setOpen] = useState(false);
@@ -3951,8 +3563,7 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
  * Issue #1965 — an orchestration role whose agent exited: which role, the
  * `Exited` status, why, and the last lines its pane showed. A row with no
  * control: there is no terminal to open, since the role's agent is gone, so it
- * carries nothing to click, and the voice surfaces have nothing to reach
- * (CLAUDE.md rule 23). Spans every column, whichever are on screen.
+ * carries nothing to click. Spans every column, whichever are on screen.
  */
 function EndedRoleRow({ role }: { role: EndedRole }) {
   const name = displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
@@ -3982,7 +3593,7 @@ function EndedRoleRow({ role }: { role: EndedRole }) {
  * Honest — it does not invent a name — and identifying, which is the property
  * that matters: two agents whose names are both invisible still read as two
  * different rows, because the daemon's agent id distinguishes them and is what
- * every other surface (the TUI, the deck, the CLI) calls them by. The voice
+ * every other surface (the TUI, the deck, the CLI) calls them by. The wording
  * matches the screen's other absences: "no active tool", "socket path not
  * reported".
  */
@@ -4120,8 +3731,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
             {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a
-              restart and holds its saved task: Send saved task posts it once,
-              through the action registry its voice command uses too.
+              restart and holds its saved task: Send saved task posts it once.
             */}
             {savedTask && savedTaskState && (
               <span className="overview-saved-task" data-testid="overview-saved-task" title={SAVED_TASK_HELD}>
@@ -4130,7 +3740,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
                   className="button secondary compact"
                   data-testid="overview-send-saved-task"
                   disabled={savedTaskState.pending || savedTaskState.sent || savedTaskTarget === undefined}
-                  onClick={() => VOICE_ACTIONS.sendSavedTask.run(savedTask.voice, savedTaskTarget)}
+                  onClick={() => reportRefusal(savedTask.press.sendSavedTask(savedTaskTarget), savedTask.press.reportRefused)}
                 >{SEND_SAVED_TASK}</button>
                 {savedTaskState.message && <span role="status">{savedTaskState.message}</span>}
               </span>
@@ -4275,9 +3885,6 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
     the row's own controls (Close, the ⋯ menu, the PR badge) is that control's,
     and never also opens the row.
   */
-  /* PR #1451 round 3, change 3 — the number this row shows while voice is
-     on, first in the row and first in its accessible name. */
-  const number = useContext(RowNumbersContext)?.get(agentKey(agent));
   /* PRD #2374 — this row's card, while the cards are shown. */
   const rowCards = useContext(RowCardsContext);
   const rowCard = rowCards?.cardFor(agent.daemonId, agent.id, agent.incarnation);
@@ -4298,20 +3905,13 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
       data-testid={`overview-agent-${agentDomKey(agent)}`}
       data-status={agent.status}
       tabIndex={openAgent ? 0 : undefined}
-      aria-label={number === undefined ? (openAgent ? rowName : undefined) : `${number}. ${rowName}`}
-      data-voice-number={number}
+      aria-label={openAgent ? rowName : undefined}
       onClick={openFromRow}
       onKeyDown={openFromRowKey}
     >
-      {columns.map((column, at) => (at === 0 && number !== undefined ? numberedCell(cell(column), number) : cell(column)))}
+      {columns.map((column) => cell(column))}
     </tr>
   );
-}
-
-/** `cell` with the row's voice number before its content, so the number leads the row whichever column is first. */
-function numberedCell(cell: ReactNode, number: number): ReactNode {
-  if (!isValidElement<{ children?: ReactNode }>(cell)) return cell;
-  return cloneElement(cell, undefined, <VoiceNumber key="voice-number" number={number} hidden />, ...Children.toArray(cell.props.children));
 }
 
 /**

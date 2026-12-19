@@ -21,7 +21,7 @@ Both clients show and control the same agents. If you are an agent installing DO
 
 | | Desktop app | Terminal UI |
 |---|---|---|
-| What it is | A native window: one dashboard over the agents of several daemons, local and remote, each agent's terminal a click away, and voice control | The `dot-agent-deck` binary in your terminal: agent cards beside their live panes, keyboard first, attached to one daemon at a time |
+| What it is | A native window: one dashboard over the agents of several daemons, local and remote, each agent's terminal a click away | The `dot-agent-deck` binary in your terminal: agent cards beside their live panes, keyboard first, attached to one daemon at a time |
 | How to install | [Desktop app](#desktop-app) | [Choose an install method](#choose-an-install-method) |
 
 - **The desktop app alone** needs no other install: it carries its own `dot-agent-deck` binary and starts the daemon from it when you press **Start daemon** ([How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)). On Linux the `.deb` also installs `/usr/bin/dot-agent-deck`, so the terminal UI and the CLI come with it. On macOS the app's copy is not on your `PATH`: install the CLI too if you want the terminal UI or the `dot-agent-deck` command, for example `dot-agent-deck remote add`.

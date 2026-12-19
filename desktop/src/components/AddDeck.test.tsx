@@ -5,23 +5,11 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceOutcomeDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
-import { ADD_DECK_AGENT_NAME, ADD_DECK_STARTING, AddDeckDialog } from "./AddDeck";
+import { ADD_DECK_AGENT_NAME, AddDeckDialog } from "./AddDeck";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
-
-// Feed the shell the same resolved action the speech pipeline produces. This
-// keeps the test independent of a microphone, model and platform permission.
-vi.mock("./VoiceControlPanel", () => ({
-  VoiceControlPanel: ({ onDispatch }: { onDispatch: (outcome: Extract<VoiceOutcomeDto, { kind: "dispatch" }>) => void }) => (
-    <>
-      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck", action: "add_daemon", invoke: "addDaemon", params: [], sentence: "Adding a deck." })}>Speak add a deck</button>
-      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using codex", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "codex", label: "codex", value: "codex" }], sentence: "Adding a deck using Codex." })}>Speak named add a deck</button>
-      <button onClick={() => onDispatch({ kind: "dispatch", transcript: "add a deck using claude", action: "add_deck_with_agent", invoke: "addDeckWithAgent", params: [{ name: "agent", kind: "command_text", spoken: "claude", label: "claude", value: "claude" }], sentence: "Adding a deck using Claude." })}>Speak add a deck using Claude</button>
-    </>
-  ),
-}));
 
 const HOME: Extract<DeckDirectoryListing, { kind: "listing" }> = { kind: "listing", path: "/home/dev", displayPath: "/home/dev", parent: "/home", entries: [], truncated: false };
 // What a daemon's new-agent-options sends: each agent's display name as prose
@@ -59,7 +47,7 @@ function runtime(options: Partial<Options> = {}, count = 3): DeckRuntimeState {
     newAgentOptions: vi.fn(async () => structuredClone(answer)),
     getSettings: vi.fn(async () => ({ settings: structuredClone(settings) })),
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => { settings = structuredClone(next); return structuredClone(settings); }),
-    testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(),
+    testEndpoint: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
   } as DeckRuntimeState;
 }
@@ -162,14 +150,6 @@ describe("Add a deck from the Dashboard", () => {
     await expectStart(current, "devbox run custom-agent --model small");
   });
 
-  /// Scenario: The existing add-daemon speech command reaches the Dashboard shell. It starts the same local briefed agent as Add a deck and leaves the daemon-editing form closed.
-  it("starts the same briefed agent through the existing voice action", async () => {
-    const current = runtime({ defaultCommand: "devbox run voice-agent" });
-    await mount(current);
-    fireEvent.click(screen.getByRole("button", { name: "Speak add a deck" }));
-    await expectStart(current, "devbox run voice-agent");
-  });
-
   /// Scenario: Open Add a deck under React StrictMode, choose Codex and start it. The Add a deck dialog closes after the daemon confirms the start, even after development effect replay.
   it("desktop/add-deck/001: closes its own dialog after a successful start under StrictMode", async () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
@@ -227,58 +207,6 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).toHaveBeenCalledTimes(3);
     expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: first }));
     expect(within(again).getByRole("button", { name: /Codex/i })).toHaveAttribute("aria-pressed", "true");
-  });
-
-  /// Scenario: Several supported agents are installed and no default is configured. Say add a deck using Codex either directly or after add a deck has opened the picker; exactly one briefed Codex starts in HOME on the local daemon without another picker interaction.
-  it.each([false, true])("desktop/add-deck/003: starts the named installed agent through voice (picker already open: %s)", async (pickerOpen) => {
-    const command = "devbox run codex --model mini";
-    const current = runtime({
-      installedAgents: ["claude", "codex", "pi"],
-      agents: AGENTS.map((agent) => agent.id === "codex" ? { ...agent, defaultCommand: command } : agent),
-    });
-    await mount(current);
-    if (pickerOpen) {
-      fireEvent.click(screen.getByRole("button", { name: "Speak add a deck" }));
-      const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
-      expect(await within(dialog).findByRole("button", { name: /Codex/i })).toBeVisible();
-      expect(current.runAction).not.toHaveBeenCalled();
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Speak named add a deck" }));
-    await expectStart(current, command);
-    expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument();
-  });
-
-  /// Scenario: Voice starts Codex and the daemon has not answered yet. A named request for Claude while the dialog is starting is refused; only the original local add-deck agent starts and the dialog closes when that start succeeds.
-  it("desktop/add-deck/003: refuses another named voice request while a start is in progress", async () => {
-    const current = runtime({ installedAgents: ["claude", "codex", "pi"] });
-    let finishStart!: (result: { ok: boolean }) => void;
-    vi.mocked(current.runAction).mockImplementation(() => new Promise((resolve) => { finishStart = resolve; }));
-    await mount(current);
-    fireEvent.click(screen.getByRole("button", { name: "Speak named add a deck" }));
-    await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
-    expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({
-      type: "start_agent", deckId: FIXTURE_DAEMON_ID,
-      authoringKind: "add-deck", command: "codex", cwd: HOME.path,
-    }));
-    expect(screen.getByRole("dialog", { name: /Add a deck/i })).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Speak add a deck using Claude" }));
-    await act(async () => { await Promise.resolve(); });
-    expect(current.runAction).toHaveBeenCalledTimes(1);
-    await act(async () => { finishStart({ ok: true }); });
-    await expectStart(current, "codex");
-    expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument();
-  });
-
-  /// Scenario: Inspect the command table that the voice resolver uses. It offers add a deck using an agent as an action with an agent parameter, so speech can reach the same named-agent start tested in the shell.
-  it("desktop/add-deck/003: advertises the named-agent phrase and parameter to the voice resolver", () => {
-    const table = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
-    const row = table.split(/^\[\[commands\]\]\s*$/m).find((chunk) => /^id\s*=\s*"add_deck_with_agent"/m.test(chunk));
-    expect(row, "voice must offer a named-agent add-deck action").toBeDefined();
-    expect(row).toMatch(/invoke\s*=\s*"addDeckWithAgent"/);
-    expect(row).toMatch(/name\s*=\s*"agent"/);
-    expect(row).toMatch(/kind\s*=\s*"command_text"/);
-    expect(row).toMatch(/add a deck (?:using|with)/i);
   });
 
   /// Scenario: Claude and Codex are installed, so Add a deck opens its picker. The explanation says the agent stops for what only the user can do, and that a password or sudo prompt is a command the user runs in their own terminal rather than typing a secret into the agent's pane.
@@ -372,7 +300,7 @@ describe("Add a deck watches the agent it started", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  /// Scenario: Add a deck starts the default command at once (several agents are installed too); the daemon accepts and lists the agent, and the agent then disappears from the listing before it has stayed up. The dialog stays open over the picker, says the agent stopped as soon as it started and names the command; it opens no pane and does not close. A named voice request while it waits is refused with the starting sentence.
+  /// Scenario: Add a deck starts the default command at once (several agents are installed too); the daemon accepts and lists the agent, and the agent then disappears from the listing before it has stayed up. The dialog stays open over the picker, says the agent stopped as soon as it started and names the command; it opens no pane and does not close.
   it("desktop/add-deck/011: an agent gone right after its start leaves the dialog open saying so", async () => {
     const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
@@ -471,14 +399,4 @@ describe("Add a deck watches the agent it started", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  /// Scenario: While Add a deck waits for the agent it started, voice names another agent. The dialog refuses with the starting sentence and starts nothing else.
-  it("desktop/add-deck/011: refuses a named voice request while it waits for the started agent", async () => {
-    const current = runtime({ defaultCommand: "devbox run agent", installedAgents: ["codex"] });
-    vi.mocked(current.runAction).mockResolvedValue({ ok: true, agentId: AGENT_ID });
-    const requests: { current: ((agent: string) => string | undefined) | undefined } = { current: undefined };
-    render(<AddDeckDialog runtime={current} onClose={vi.fn()} onStarted={vi.fn()} voiceRequests={requests} settleMs={SETTLE_MS} appearTimeoutMs={60_000} />);
-    await screen.findByTestId("add-deck-waiting");
-    expect(requests.current?.("codex")).toBe(ADD_DECK_STARTING);
-    expect(current.runAction).toHaveBeenCalledTimes(1);
-  });
 });

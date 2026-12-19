@@ -88,7 +88,7 @@ export interface FleetLostPress {
  * of that text, keeping their request ids (round 16).
  *
  * A control's line is only the deck's answer to an actual send ("Not sent"
- * and why), never what a refused voice request said (round 16). It goes when
+ * and why), never what a refused request said (round 16). It goes when
  * a later send of the control starts, when a press of its text is settled,
  * when the control's unconfirmed presses are dismissed, and with its view or
  * deck.

@@ -271,8 +271,8 @@ export DOT_AGENT_DECK_BINARY="$bin"
 # this in place of the binary they name (PRD #1497). Without it a sandbox
 # agent's hooks run the absolute installed path the agent's own config holds —
 # the release — so status still reaches this sandbox's daemon (the socket above
-# is inherited) but anything the release predates, such as the turn's reply for
-# voice reading, is dropped. Panes inherit it, nested devbox layers included.
+# is inherited) but anything the release predates is dropped. Panes inherit
+# it, nested devbox layers included.
 # It takes effect only once the hook entries carry the override — `hooks
 # install` from this build writes them (docs/develop/local-run.md).
 export DOT_AGENT_DECK_BIN="$bin"

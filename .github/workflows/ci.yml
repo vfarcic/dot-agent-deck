@@ -15,12 +15,12 @@ on:
   # land without a human looking, so the post-merge check is what turns "main is
   # broken" from a discovery into a notification.
   #
-  # That last clause was a promise this file did not keep for six weeks. On
-  # 2026-09-14 the post-merge run at `430dda26` detected a genuine break, reported
-  # `completed/failure`, and told nobody; five further PRs merged on top before an
-  # unrelated conflict resolution fixed it by accident (issue #1088). The
-  # `notify-main-red` job at the bottom of this file is the missing half —
-  # detection was never the gap.
+  # Detection alone tells nobody: on 2026-09-14 the post-merge run at `430dda26`
+  # detected a genuine break, reported `completed/failure`, and five further PRs
+  # merged on top (issue #1088). Who hears about a red run here is decided
+  # outside this file since issue #2897: the agent that merged the commit owns
+  # the red (the `merge-pr` skill), and `main-red-backstop.yml` tells the
+  # maintainer when `main` has stayed red for an hour with no agent owning it.
   push:
     branches: [main]
   # Issue #1088 — the merge queue's event. A queued PR is tested on a temporary
@@ -120,7 +120,7 @@ permissions:
 env:
   DESKTOP_BUILD_DEBS: >-
     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
-    librsvg2-dev libxdo-dev libasound2-dev
+    librsvg2-dev libxdo-dev
 
 # Rust caches are SAVED only from `main` (`save-if` on every
 # `Swatinem/rust-cache` step) and RESTORED everywhere. A cache saved by a PR or
@@ -144,7 +144,7 @@ env:
 # `.git/config` for the life of the job, readable by anything the job runs.
 # `e2e-deterministic` is the sharp case and has its own note below — it executes
 # the PTY e2e tier, which is contributor-authored code — but the flag is on all
-# twenty-one checkouts rather than that one, because no job here needs the credential
+# nineteen checkouts rather than that one, because no job here needs the credential
 # after the fetch:
 #
 #   * none of them pushes, and the `permissions:` block above grants no write
@@ -156,15 +156,15 @@ env:
 #     these jobs do reach is local — `build.rs`'s `describe` / `rev-parse` /
 #     `status` version stamping, `cargo xtask linkage-check`'s `worktree list`
 #     and `rev-parse` reads, the e2e harness's `git init` inside its own
-#     tempdirs, and `notify-main-red`'s `git log -1` for the broken commit's
-#     subject. That survey is what picked the SET; the CI run on the PR that set
+#     tempdirs. That survey is what picked the SET; the CI run on the PR that set
 #     the flag is what checked it. The COUNT in this note is maintained by hand
 #     and has drifted before — it read "nine" while there were already ten, and
 #     issue #1088's `notify-main-red` made it eleven, issue #953's
 #     `desktop-driver` twelve, issue #1507's `cross-version` thirteen and the
 #     split of `build` and `e2e-deterministic` into parallel jobs seventeen; it
-#     read that while there were twenty, before `build-windows-release` — so
-#     recount with
+#     read that while there were twenty, before `build-windows-release`, and
+#     "twenty-one" while there were twenty, before issue #2897 removed
+#     `notify-main-red` and left nineteen — so recount with
 #     `grep -cE '^ +- uses: actions/checkout@' .github/workflows/ci.yml` rather
 #     than trusting the number. The pattern is anchored to a step line on
 #     purpose: an unanchored one matches this comment too and reports more.
@@ -829,11 +829,7 @@ jobs:
       # (dot-agent-deck-desktop). Without them that crate fails to build on this
       # runner at all.
       #
-      # The first five are Tauri's. `libasound2-dev` is PRD #802 M7's: the crate
-      # declares `cpal` for microphone capture, and on Linux its `alsa-sys`
-      # build script resolves `alsa` through pkg-config. macOS needs nothing for
-      # CoreAudio and Windows nothing for WASAPI, so this line is Linux-shaped.
-      # The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
+      # All five are Tauri's. The set is `DESKTOP_BUILD_DEBS` at the top of this file, which
       # `build-release`, `test`, `release-lib`, `e2e-build` and the `e2e` shards
       # install too, and `desktop-driver` installs it with its own additions.
       # It is also declared in `tauri-deps/flake.nix` for a devbox shell and in
@@ -948,7 +944,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # The Pi extension's Node suites run from the fast tier
@@ -1055,7 +1051,7 @@ jobs:
   # stable; requiring it is a `REQUIRED_CHECKS` change made with
   # `scripts/apply-branch-protection.sh`, not something a PR does. On `main` a
   # red here still turns the run red, which `tag-release.yml` refuses to
-  # release, so `notify-main-red` lists it.
+  # release.
   # docs/develop/release-lib-tier.md has the rest.
   release-lib:
     needs: changes
@@ -1079,7 +1075,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # The Pi extension's Node suites in the lib tier, as in `test`.
@@ -1139,13 +1135,11 @@ jobs:
   # repository's CI is a vulnerability that running it less often does not
   # remove.
   #
-  # This sentence used to continue "no other job in `ci.yml` does either", and
-  # since issue #1088 that is false: `notify-main-red` reads
-  # `secrets.TELEGRAM_BOT_TOKEN` and `secrets.TELEGRAM_CHAT_ID` to tell a human
-  # that a post-merge run went red. The narrower fact this lane actually needs is
-  # untouched — neither is an agent or a test credential, neither is registered on
-  # this repository today, and that job runs only on a `push` to main, so it
-  # cannot be reached from a `pull_request` run at all, let alone from this one.
+  # From issue #1088 to issue #2897 another job in this file, `notify-main-red`,
+  # read `secrets.TELEGRAM_BOT_TOKEN` and `secrets.TELEGRAM_CHAT_ID`, on pushes
+  # to main only; the Telegram send now lives in `main-red-backstop.yml`. Do
+  # not read that as "no job here reads a secret": the GITHUB_TOKEN is one, and
+  # `grep -n 'secrets\.' .github/workflows/ci.yml` lists who reads it.
   #
   # If a test here ever fails for want of a credential then the test is in the
   # wrong lane: re-gate its file into `e2e-live`. DO NOT add a key here to make
@@ -1160,7 +1154,7 @@ jobs:
   # sitting in the tree for the life of the job while this lane drives the PTY
   # e2e tier — dozens of contributor-authored test binaries spawning the real
   # deck. The note above `jobs:` has the survey behind that flag and why it went
-  # on all seventeen checkouts rather than only this one.
+  # on every checkout rather than only this one.
   #
   # SCOPE is still the outer bound and still does the heavier lifting: this
   # workflow's top-level `permissions:` block grants `contents: read` and
@@ -1240,7 +1234,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # The same Linux deps `clippy` installs, for the same reason: the archive
@@ -1249,7 +1243,6 @@ jobs:
       # this runner at all. Locally the devbox shell lacks them too, which is
       # issue #771 and why a local run needs `--exclude dot-agent-deck-desktop`;
       # installing them here is the fix rather than narrowing the CI gate.
-      # `libasound2-dev` is PRD #802 M7's `cpal` — see `clippy`'s copy.
       - uses: ./.github/actions/apt-install
         with:
           cache-name: desktop-build
@@ -1313,7 +1306,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.99.1
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # The desktop crate's test binaries link these libraries at run time.
@@ -1740,7 +1733,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
@@ -1872,9 +1865,10 @@ jobs:
   # a merge-queue run). It ran the same fast tier as the Linux `test` job and
   # was the slowest required check of a PR (5-18 minutes). Measured over 545
   # runs (2026-10-06..21) it failed where Linux passed 3% of the time, so a
-  # macOS-only defect now surfaces on `main` instead: `notify-main-red` opens
-  # an issue, the merging skill's post-merge watch (`merge-pr`) owns the fix,
-  # and `tag-release.yml` refuses to release a `main` this job left red.
+  # macOS-only defect now surfaces on `main` instead: the merging skill's
+  # post-merge watch (`merge-pr`) owns the fix, `main-red-backstop.yml` tells
+  # the maintainer about a red nobody owns, and `tag-release.yml` refuses to
+  # release a `main` this job left red.
   # A manual run can skip it with `build_macos=false` (issue #2090,
   # docs/develop/ci-on-demand.md); the input defaults to true.
   #
@@ -1891,9 +1885,8 @@ jobs:
   # docs/develop/ci-on-demand.md ("Why `build-macos` is one job").
   #
   # It runs code, so it is not in `scripts/ci-unacquired-runners.sh`'s list of
-  # aggregates. Its name is the context the `main-protected` ruleset requires
-  # and the one `notify-main-red` reads; skipped, as on a pull request, it
-  # counts as passing.
+  # aggregates. Its name is the context the `main-protected` ruleset requires;
+  # skipped, as on a pull request, it counts as passing.
   build-macos:
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_macos)
@@ -1932,13 +1925,13 @@ jobs:
       # failure fails the job.
       - id: nextest
         continue-on-error: true
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       - if: steps.nextest.outcome == 'failure'
         run: sleep 60
       - if: steps.nextest.outcome == 'failure'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
         with:
           tool: cargo-nextest@0.9.151
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
@@ -2224,136 +2217,3 @@ jobs:
       # the first version of this job on main (devbox 0.17.5, `invalid version
       # 'set'`). See the header of the script for the detail.
       - run: devbox run -- bash scripts/devbox-smoke.sh
-
-  # Issue #1088 — the half the `push: branches: [main]` comment at the top of this
-  # file promised and never delivered. The post-merge run was already detecting
-  # breaks; on 2026-09-14 it detected a real one at `430dda26`, reported
-  # `completed/failure`, and told nobody, while five more PRs merged on top of a
-  # red main. A run conclusion nobody opens is not a notification.
-  #
-  # FIRES ONLY ON A FAILED POST-MERGE RUN ON MAIN. `github.event_name == 'push'`
-  # excludes the `merge_group` checks (a queue failure stops that merge on its
-  # own, and the PR's author is already looking) and every `pull_request` run (a
-  # red PR is the author's, not main's), and `github.ref` pins it to main since
-  # the `push:` trigger could grow another branch later.
-  #
-  # `contains(needs.*.result, 'failure')` rather than `failure()` so the condition
-  # reads as what it means, and so a CANCELLED job does not page anyone —
-  # `cancelled` is not `failure`, and after the concurrency change above a
-  # post-merge run should not be cancelled at all. `build-macos` is the
-  # exception (issue #2848): GitHub cancels a job it never gives a runner, and
-  # this job has no aggregate over it to turn that into a failure, so without
-  # its own clause a `main` nobody tested on macOS would alert nobody. The hold
-  # below still keeps attempt 1 quiet when a rerun follows.
-  #
-  # `needs` lists EVERY other job that runs on a push, not just the five
-  # required contexts (`build-windows-release` runs on manual runs only). A red
-  # `nix`, `devbox`, `desktop-web`, `desktop-browser` or `windows-cross-check`
-  # also means main is broken; which checks a ruleset happens to require is a
-  # separate question from whether main builds. That list is enumerated by hand
-  # and nothing enforces it, so ADD A NEW JOB HERE WHEN YOU ADD ONE ABOVE — a job
-  # missing from `needs` is a job whose failure notifies nobody, which is the
-  # defect this whole job exists to fix, reintroduced one job at a time.
-  #
-  # NEVER FAILS THE BUILD. `scripts/notify.sh` always exits 0 — a lost
-  # notification is not a workflow event (see its header) — and nothing here
-  # parses its output or retries it. The `::error::` annotation and the step
-  # summary are written FIRST and unconditionally, so the run itself carries the
-  # commit and the failing job names whether or not the send goes out.
-  #
-  # CREDENTIALS: this job reads `secrets.TELEGRAM_BOT_TOKEN` and
-  # `secrets.TELEGRAM_CHAT_ID`, which makes it the one job in this file with a
-  # `secrets.*` reference — see the note on `e2e-deterministic`, which says why
-  # that is not the credential class that lane is about. NEITHER SECRET IS
-  # REGISTERED ON THIS REPOSITORY as of 2026-09-15, so the send currently SKIPS:
-  # `notify.sh` prints `notify: TELEGRAM_CHAT_ID unset — skipping send` and
-  # returns 0. That is stated here rather than left to be discovered, because a
-  # notification path that silently never fires is the defect this job exists to
-  # fix. Registering the two secrets is a repository-admin act, like the merge
-  # queue setting; until it happens the annotation and the summary are the whole
-  # of the alert.
-  notify-main-red:
-    needs:
-      - changes
-      - desktop-web
-      - desktop-browser
-      - fmt
-      - clippy
-      - build-release
-      - test
-      - release-lib
-      - build
-      - e2e-build
-      - e2e
-      - e2e-deterministic
-      - windows-cross-check
-      - build-windows
-      - build-macos
-      - security
-      - nix
-      - devbox
-    if: >-
-      always()
-      && github.event_name == 'push'
-      && github.ref == 'refs/heads/main'
-      && (contains(needs.*.result, 'failure') || needs.build-macos.result == 'cancelled')
-    runs-on: ubuntu-latest
-    # Job-level permissions replace the file's, so `contents: read` is restated.
-    # The other two let `scripts/ci-unacquired-runners.sh` read this attempt's
-    # jobs and their annotations.
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Say which commit and which job broke main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # `toJSON(needs)` is the only route to the failing job NAMES: an
-          # expression can test `needs.*.result` but cannot map a result back to
-          # the job it came from, so the mapping is done in `jq` instead.
-          NEEDS_JSON: ${{ toJSON(needs) }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          COMMIT_SHA: ${{ github.sha }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          set -uo pipefail   # deliberately NOT -e: a red main must still be reported
-
-          failed="$(printf '%s' "$NEEDS_JSON" \
-            | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key + (if .value.result == "cancelled" then " (cancelled)" else "" end)] | join(", ")' \
-            || true)"
-          subject="$(git log -1 --format=%s 2>/dev/null || true)"
-
-          message="$(printf 'dot-agent-deck CI — main is RED\ncommit: %s %s\nfailed: %s\n%s\n' \
-            "${COMMIT_SHA:0:8}" "${subject:-(subject unavailable)}" \
-            "${failed:-(job names unavailable)}" "$RUN_URL")"
-
-          # Unconditional, and before the send: this is what survives an unset or
-          # revoked token. Fenced because the step summary is rendered as
-          # Markdown, which would otherwise reflow the four lines into one. A
-          # TILDE fence rather than a backtick one: backticks inside a
-          # single-quoted string are a command substitution to shellcheck, and
-          # actionlint runs shellcheck over every `run:` block in this file.
-          printf '### main is red\n\n~~~\n%s\n~~~\n' "$message" >> "$GITHUB_STEP_SUMMARY"
-          echo "::error title=main is red::${COMMIT_SHA:0:8} — failed: ${failed:-unknown} — ${RUN_URL}"
-
-          # A red that is only GitHub not giving a job a runner is rerun by
-          # `rerun-unacquired.yml` once this attempt ends, so the alert waits
-          # for the attempt that tests the code. Bounded like that workflow
-          # (`run_attempt == 1`): attempt 2 alerts whatever the cause, and
-          # that workflow sends this held alert itself when it does not rerun
-          # (the attempt failed further, a read failed, or the rerun did).
-          if [ "${GITHUB_RUN_ATTEMPT:-1}" -eq 1 ] \
-            && capacity="$(scripts/ci-unacquired-runners.sh "$GITHUB_RUN_ID" "${GITHUB_RUN_ATTEMPT:-1}")"; then
-            printf '\nNot alerted: %s. An automatic rerun follows this attempt.\n' "$capacity" >> "$GITHUB_STEP_SUMMARY"
-            # The title is what `ci-unacquired-runners.sh --alert-held` looks
-            # for, so the rerun workflow can send this alert if it declines.
-            echo "::notice title=main-red alert held::$capacity"
-            exit 0
-          fi
-
-          scripts/notify.sh "$message"

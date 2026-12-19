@@ -1,6 +1,6 @@
 //! PRD #1886: the desktop's half of the one-time "Let agents stop the deck?"
-//! question — answering it, declaring the dialog to voice, and telling each
-//! deck that this app can show the question.
+//! question — answering it, and telling each deck that this app can show the
+//! question.
 
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use serde::Serialize;
@@ -79,18 +79,6 @@ pub(crate) async fn desktop_answer_agent_permission(
 ) -> Result<AgentPermissionAnswerDto, String> {
     crate::ensure_main_webview(&webview)?;
     answer_agent_permission_on(&state, &deck_id, &request_id, allow).await
-}
-
-/// The question's dialog opened (`open`) or closed, so voice offers its two
-/// answers exactly while it shows (`agent_permission_dialog`).
-#[tauri::command]
-pub(crate) fn desktop_declare_agent_permission_dialog(
-    webview: Webview,
-    open: bool,
-) -> Result<(), String> {
-    crate::ensure_main_webview(&webview)?;
-    crate::voice::agent_permission_dialog::declare(open);
-    Ok(())
 }
 
 /// How long [`hold_watch`] waits before opening the watch again after it
@@ -274,15 +262,5 @@ mod tests {
             assert!(!well_formed(id), "{id:?}");
         }
         assert!(well_formed(&"0a".repeat(16)));
-    }
-
-    /// Voice offers the answers exactly while the dialog says it is open.
-    #[test]
-    fn the_dialog_declaration_gates_the_voice_requirement() {
-        use crate::voice::table::Requirement;
-        crate::voice::agent_permission_dialog::declare(true);
-        assert!(Requirement::AgentPermissionDialog.met_by(None, None));
-        crate::voice::agent_permission_dialog::declare(false);
-        assert!(!Requirement::AgentPermissionDialog.met_by(None, None));
     }
 }

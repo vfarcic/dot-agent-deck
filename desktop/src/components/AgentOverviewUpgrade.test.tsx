@@ -3,10 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createFixtureFleet, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
 import type { UpgradeOutcome } from "../lib/upgrade";
-import { VoiceOn } from "../hooks/useVoiceOn";
 import type { DeckRuntimeState, DeckSnapshot } from "../types";
 import { AgentOverview } from "./AgentOverview";
-import { SelfUpgradeDialog } from "./SelfUpgradeDialog";
 import type { SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
 import { CLI_LEAVES_DAEMON, COLLECTOR_LEAVES_DAEMON } from "./LocalUpgradeFlow";
 
@@ -32,9 +30,6 @@ function runtime(fleet: DeckSnapshot[], overrides: Partial<DeckRuntimeState> = {
     reconnect: vi.fn(async () => undefined),
     setZoom: vi.fn(async (level: number) => level),
     testEndpoint: vi.fn(),
-    secretStatus: vi.fn(),
-    storeSecret: vi.fn(),
-    forgetSecret: vi.fn(),
     getSettings: vi.fn(),
     saveSettings: vi.fn(),
     ...overrides,
@@ -86,82 +81,11 @@ describe("the dashboard's Upgrade action", () => {
     expect(screen.queryByTestId("upgrade-dialog")).not.toBeInTheDocument();
   });
 
-  /** Scenario: With voice on, a row's number opens its agent; with the Upgrade dialog up, the same digit opens nothing behind it. */
-  it("keeps the dashboard's number keys off while the Upgrade dialog is open", () => {
-    const onNavigate = vi.fn();
-    render(<VoiceOn.Provider value={true}><AgentOverview runtime={runtime(createFixtureFleet("upgrade"))} onNavigate={onNavigate} /></VoiceOn.Provider>);
-
-    fireEvent.click(within(group(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("daemon-upgrade"));
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "1" });
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(screen.getByTestId("upgrade-dialog")).toBeInTheDocument();
-
-    // The control: the same digit with the dialog closed opens the first row.
-    fireEvent.click(screen.getByTestId("upgrade-cancel"));
-    expect(screen.queryByTestId("upgrade-dialog")).not.toBeInTheDocument();
-    fireEvent.keyDown(document.body, { key: "1" });
-    expect(onNavigate).toHaveBeenCalled();
-  });
-
-  /** Scenario: With voice on, a modal this screen did not open (the shell's own Upgrade dialog) also keeps a digit from opening a row behind it. */
-  it("keeps the dashboard's number keys off under a modal it does not own", () => {
-    const onNavigate = vi.fn();
-    const view = render(<VoiceOn.Provider value={true}><AgentOverview runtime={runtime(createFixtureFleet("upgrade"))} onNavigate={onNavigate} /><div role="alertdialog" aria-modal="true" data-testid="shell-modal" /></VoiceOn.Provider>);
-    fireEvent.keyDown(document.body, { key: "1" });
-    expect(onNavigate).not.toHaveBeenCalled();
-
-    // The control: the same digit once that modal is gone opens the first row.
-    view.rerender(<VoiceOn.Provider value={true}><AgentOverview runtime={runtime(createFixtureFleet("upgrade"))} onNavigate={onNavigate} /></VoiceOn.Provider>);
-    fireEvent.keyDown(document.body, { key: "1" });
-    expect(onNavigate).toHaveBeenCalled();
-  });
-
   /** Scenario: A runtime that cannot upgrade offers no button rather than one that does nothing. */
   it("offers no button when the runtime cannot upgrade", () => {
     render(<AgentOverview runtime={runtime(createFixtureFleet("upgrade"), { upgradeDaemon: undefined })} onNavigate={vi.fn()} />);
     expect(screen.queryByTestId("daemon-upgrade")).not.toBeInTheDocument();
     expect(screen.queryByTestId("overview-upgrade")).not.toBeInTheDocument();
-  });
-});
-
-describe("the newer-release dialog over the dashboard", () => {
-  const headline = "DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)";
-  const check: SelfUpgradeCheck = {
-    checkId: 1,
-    latest: "0.47.0",
-    updateAvailable: true,
-    notice: headline,
-    installed: null,
-    app: { copy: "app", label: "DOT Deck (desktop app)", headline, current: "0.46.0", latest: "0.47.0", action: "swap-app", actionable: true, confirmQuestion: "Upgrade DOT Deck (desktop app) to v0.47.0?", provenance: { checked: true, reason: null }, lines: [{ text: headline, command: null }] },
-    cli: null,
-    recheckAfterSecs: 21600,
-  };
-  const api = { check: vi.fn(), run: vi.fn(), relaunch: vi.fn() };
-
-  /** Scenario: With voice on, the dashboard's rows are numbered. While the app's newer-release dialog is open over it — with Cancel or Upgrade focused — pressing a row's number opens nothing behind the dialog; once it is closed, the same digit opens the row. */
-  it("self_upgrade_modal_001 keeps the dashboard's number keys off while the dialog is open", () => {
-    const onNavigate = vi.fn();
-    const { rerender } = render(
-      <VoiceOn.Provider value={true}>
-        <AgentOverview runtime={runtime(createFixtureFleet("upgrade"))} onNavigate={onNavigate} />
-        <SelfUpgradeDialog check={check} api={api} copies={["app"]} onClose={vi.fn()} />
-      </VoiceOn.Provider>,
-    );
-    expect(screen.getByTestId("self-upgrade-cancel")).toHaveFocus();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "1" });
-    screen.getByTestId("self-upgrade-start").focus();
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "2" });
-    expect(onNavigate).not.toHaveBeenCalled();
-    expect(api.run).not.toHaveBeenCalled();
-
-    // The control: the same digit with the dialog closed opens the first row.
-    rerender(
-      <VoiceOn.Provider value={true}>
-        <AgentOverview runtime={runtime(createFixtureFleet("upgrade"))} onNavigate={onNavigate} />
-      </VoiceOn.Provider>,
-    );
-    fireEvent.keyDown(document.body, { key: "1" });
-    expect(onNavigate).toHaveBeenCalled();
   });
 });
 
