@@ -46,7 +46,7 @@ export const FIXTURE_UNREACHABLE_DAEMON_ID = "ci@runner-7";
 export const FIXTURE_PENDING_DAEMON_ID = "ops@edge-3";
 
 /** Which scenario `createFixtureFleet` builds; selected by `?state=`. */
-export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "docs-added" | "crowded-new-agent" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
+export type FixtureState = "connected" | "disconnected" | "error" | "empty" | "crowded" | "fleet" | "docs" | "docs-pr" | "docs-generate" | "docs-fleet" | "docs-hero" | "docs-added" | "crowded-new-agent" | "upgrade" | "upgrade-error" | "hook-notice" | "docs-question" | "docs-restart" | "docs-antigravity";
 
 /**
  * PRD #1487 M5 — the versions the `upgrade` scenarios play: this app's, and the
@@ -1492,6 +1492,84 @@ function docsFleet(): DeckSnapshot[] {
   return [local, remote];
 }
 
+/** Issue #2924: the remote daemons the landing page's hero (`docs-hero`) shows beside this machine's. */
+const HERO_BUILD_DAEMON_ID = "dev@build-box";
+const HERO_CI_DAEMON_ID = "ci@runner-4";
+
+/**
+ * Issue #2924 — `?fixture=1&state=docs-hero`: the Dashboard the landing
+ * page's hero image shows across all daemons. This machine runs two
+ * standalone agents; `dev@build-box` runs three standalone dispatched units
+ * and two on-demand orchestrations, each listed under its orchestrator with
+ * the worker instances the deck started for it (coder-1, coder-2, …); and
+ * `ci@runner-4`, below the fold, runs a third orchestration and one agent, so
+ * the counts in the header span three daemons. The paths are made-up
+ * `/home/dev` and `/home/ci` ones, and the mix of states is what a busy deck
+ * shows: most agents working or idle, a few that need you, one blocked.
+ *
+ * The TUI's hero shows Checkout retry in its own tab: `HERO_ROLES` in
+ * `tests/e2e_docs_screenshots.rs` carries the same names, agent types,
+ * statuses, prompts and active tools. Change the two together.
+ */
+function docsHeroFleet(): DeckSnapshot[] {
+  const STOREFRONT = "/home/dev/code/storefront";
+  const SERVICE = "/home/dev/code/service-api";
+  const onDemand = (id: string, name: string, title: string, cwd: string) => (roleName: string, roleIndex: number): AgentTab =>
+    ({ ...orchestrationTab(id, name, title, roleName, roleIndex, roleIndex === 0, cwd), ...(roleIndex === 0 ? {} : { onDemandInstance: true }) }) as AgentTab;
+  // A hero shows a healthy fleet: the docs fixture's host figures, every level ok.
+  const healthyHost = (kind: "local" | "remote"): HostMetricsReport => {
+    const report = fixtureHostMetrics(kind);
+    if (report.status !== "available") return report;
+    const { metrics } = report;
+    return { ...report, metrics: { ...metrics, disks: metrics.disks.map((disk) => ({ ...disk, level: "ok" as HostLevel })), loadLevel: "ok", memoryLevel: "ok" } };
+  };
+  const on = (daemonId: string, list: AgentSession[]): AgentSession[] => list.map((agent) => ({ ...agent, daemonId }));
+  const deck = (daemonId: string, kind: "local" | "remote", repo: string, worktree: string, list: AgentSession[]): DeckSnapshot => ({
+    ...createFixtureSnapshot("docs"),
+    runId: `run_hero_${repo}`,
+    repo,
+    worktree,
+    connection: kind === "local"
+      ? { status: "connected", deckId: daemonId, socketPath: daemonId, message: "Daemon responding", deckKind: "local" }
+      : { status: "connected", deckId: daemonId, socketPath: daemonId, message: "Daemon responding", deckKind: "remote", localOnlyReason: "Replace daemon acts on a process on this machine." },
+    hostMetrics: healthyHost(kind),
+    agents: on(daemonId, list),
+    totalNodes: list.length,
+  });
+
+  const local = deck(FIXTURE_DAEMON_ID, "local", "storefront", STOREFRONT, [
+    crowdedAgent({ id: "1", displayName: "storefront", role: "Claude code", cli: "claude", status: "needs_input", cwd: STOREFRONT, toolCount: 14, upForMinutes: 252, quietForMinutes: 3, lastUserPrompt: "Which payment provider should the retry use?", tab: { kind: "dashboard" } }),
+    crowdedAgent({ id: "2", displayName: "design-notes", role: "Codex", cli: "codex", status: "running", cwd: "/home/dev/code/design-notes", toolCount: 6, upForMinutes: 37, quietForMinutes: 0, activeTool: "Edit", activeToolDetail: "checkout.md", lastUserPrompt: "Write up the checkout redesign.", tab: { kind: "dashboard" } }),
+  ]);
+
+  const checkout = onDemand("hero-checkout", "team", "Checkout retry", STOREFRONT);
+  const payments = onDemand("hero-payments", "hardening", "Payments API errors", SERVICE);
+  const build = deck(HERO_BUILD_DAEMON_ID, "remote", "build-box", "/home/dev", [
+    crowdedAgent({ id: "1", displayName: "dispatch-issue-412", role: "Claude code", cli: "claude", status: "running", cwd: "/home/dev/code/storefront-dispatch-issue-412", toolCount: 31, upForMinutes: 74, quietForMinutes: 0, activeTool: "Bash", activeToolDetail: "cargo test", lastUserPrompt: "Fix the cart total rounding.", tab: { kind: "dashboard" } }),
+    crowdedAgent({ id: "2", displayName: "dispatch-issue-418", role: "Claude code", cli: "claude", status: "needs_input", cwd: "/home/dev/code/storefront-dispatch-issue-418", toolCount: 12, upForMinutes: 58, quietForMinutes: 6, lastUserPrompt: "Add the order history page.", tab: { kind: "dashboard" } }),
+    crowdedAgent({ id: "3", displayName: "release-notes", role: "Codex", cli: "codex", status: "idle", cwd: "/home/dev/code/storefront", toolCount: 4, upForMinutes: 192, quietForMinutes: 41, lastUserPrompt: "Draft the release notes.", tab: { kind: "dashboard" } }),
+    crowdedAgent({ id: "4", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "running", cwd: STOREFRONT, toolCount: 22, upForMinutes: 131, quietForMinutes: 0, activeTool: "Bash", activeToolDetail: "dot-agent-deck delegate", lastUserPrompt: "Ship the checkout retry: plan it, build it, review it.", tab: checkout("orchestrator", 0) }),
+    crowdedAgent({ id: "5", displayName: "coder-1", role: "Coder", cli: "claude", status: "running", cwd: STOREFRONT, toolCount: 48, upForMinutes: 96, quietForMinutes: 0, activeTool: "Edit", activeToolDetail: "src/checkout/retry.ts", lastUserPrompt: "Add the retry action to the checkout view.", tab: checkout("coder-1", 1) }),
+    crowdedAgent({ id: "6", displayName: "coder-2", role: "Coder", cli: "claude", status: "running", cwd: STOREFRONT, toolCount: 19, upForMinutes: 41, quietForMinutes: 0, activeTool: "Write", activeToolDetail: "src/checkout/retry.test.ts", lastUserPrompt: "Cover the retry path with tests.", tab: checkout("coder-2", 1) }),
+    crowdedAgent({ id: "7", displayName: "reviewer-1", role: "Reviewer", cli: "codex", status: "needs_input", cwd: STOREFRONT, toolCount: 9, upForMinutes: 18, quietForMinutes: 2, lastUserPrompt: "Review the checkout retry change.", tab: checkout("reviewer-1", 2) }),
+    crowdedAgent({ id: "8", displayName: "tester-1", role: "Tester", cli: "opencode", status: "idle", cwd: STOREFRONT, toolCount: 2, upForMinutes: 7, quietForMinutes: 1, lastUserPrompt: "Walk the checkout as a user.", tab: checkout("tester-1", 3) }),
+    crowdedAgent({ id: "9", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "idle", cwd: SERVICE, toolCount: 11, upForMinutes: 205, quietForMinutes: 4, lastUserPrompt: "Harden the payments API error handling.", tab: payments("orchestrator", 0) }),
+    crowdedAgent({ id: "10", displayName: "coder-1", role: "Coder", cli: "codex", status: "blocked", cwd: SERVICE, toolCount: 27, upForMinutes: 63, quietForMinutes: 12, lastUserPrompt: "Map each provider error to a retryable code.", tab: payments("coder-1", 1) }),
+    crowdedAgent({ id: "11", displayName: "auditor-1", role: "Auditor", cli: "claude", status: "running", cwd: SERVICE, toolCount: 8, upForMinutes: 22, quietForMinutes: 0, activeTool: "Grep", activeToolDetail: "unwrap()", lastUserPrompt: "Audit the error paths for panics.", tab: payments("auditor-1", 2) }),
+    crowdedAgent({ id: "12", displayName: "reviewer-1", role: "Reviewer", cli: "claude", status: "idle", cwd: SERVICE, toolCount: 3, upForMinutes: 15, quietForMinutes: 9, tab: payments("reviewer-1", 3) }),
+  ]);
+
+  const nightly = onDemand("hero-nightly", "triage", "Nightly e2e triage", "/home/ci/code/storefront");
+  const ci = deck(HERO_CI_DAEMON_ID, "remote", "runner-7", "/home/ci", [
+    crowdedAgent({ id: "1", displayName: "orchestrator", role: "Orchestrator", cli: "claude", status: "running", cwd: "/home/ci/code/storefront", toolCount: 16, upForMinutes: 318, quietForMinutes: 0, activeTool: "Read", activeToolDetail: "e2e/report.json", lastUserPrompt: "Triage last night's end-to-end failures.", tab: nightly("orchestrator", 0) }),
+    crowdedAgent({ id: "2", displayName: "triager-1", role: "Triager", cli: "opencode", status: "running", cwd: "/home/ci/code/storefront", toolCount: 21, upForMinutes: 44, quietForMinutes: 0, activeTool: "Bash", activeToolDetail: "pnpm test:e2e checkout", lastUserPrompt: "Reproduce the checkout timeout.", tab: nightly("triager-1", 1) }),
+    crowdedAgent({ id: "3", displayName: "triager-2", role: "Triager", cli: "opencode", status: "idle", cwd: "/home/ci/code/storefront", toolCount: 5, upForMinutes: 44, quietForMinutes: 20, lastUserPrompt: "Reproduce the search flake.", tab: nightly("triager-2", 1) }),
+    crowdedAgent({ id: "4", displayName: "flake-watch", role: "Codex", cli: "codex", status: "idle", cwd: "/home/ci/code/storefront", toolCount: 2, upForMinutes: 600, quietForMinutes: 55, tab: { kind: "dashboard" } }),
+  ]);
+
+  return [local, build, ci];
+}
+
 /** Issue #2663: the deck `docs-added` shows as just added, by `remote add staging dev@staging.example`. */
 export const FIXTURE_ADDED_DAEMON_ID = "dev@staging.example";
 
@@ -1666,6 +1744,7 @@ function fleetDeck(
  */
 export function createFixtureFleet(state: FixtureState = "connected"): DeckSnapshot[] {
   if (state === "docs-fleet") return docsFleet();
+  if (state === "docs-hero") return docsHeroFleet();
   if (state === "docs-added") return docsAddedFleet();
   if (state === "crowded-new-agent") return crowdedNewAgentFleet(createFixtureSnapshot("crowded"));
   if (state === "upgrade") return upgradeFleet();
@@ -1914,7 +1993,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
   // `fleet` is a THREE-deck scenario and has no single snapshot, so a caller
   // asking for one gets the deck the single-deck screens are on — never the
   // disconnected fall-through an unlisted state would otherwise land in.
-  if (state === "fleet" || state === "docs-fleet" || state === "docs-added" || state === "crowded-new-agent" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
+  if (state === "fleet" || state === "docs-fleet" || state === "docs-hero" || state === "docs-added" || state === "crowded-new-agent" || state === "upgrade" || state === "upgrade-error" || state === "hook-notice") return createFixtureFleet(state)[0];
   const connected = state === "connected" || state === "crowded" || state === "empty" || state === "docs" || state === "docs-question" || state === "docs-restart";
   const connection = connected
     ? { status: "connected" as const, deckId: FIXTURE_DAEMON_ID, socketPath: FIXTURE_DAEMON_ID, message: state === "empty" ? "Daemon responding · no agents running" : "Daemon responding", ...(fixtureClusterDeck() ? { clusterDeck: true } : {}), ...(state === "docs-restart" ? { incarnation: "docs-before" } : {}), ...(sceneParam("stop-question", "ask") ? { agentPermissions: docsStopQuestion } : sceneParam("stop-question", "long") ? { agentPermissions: longStopQuestion } : {}) }
