@@ -28,7 +28,7 @@ The parser is `src/whats_new/entries.rs`, which `build.rs` also compiles by `#[p
 - releases out of order (newest first, each version once);
 - an `unreleased` section that is not first, or appears twice;
 - a `text` or `instead` that is empty, longer than 160 characters, not a single line, or has surrounding whitespace;
-- a control character, a Unicode format character (category Cf: bidi overrides and isolates, zero-width marks, U+2060, U+FEFF), a character Unicode says to draw as nothing (`Default_Ignorable_Code_Point`: variation selectors, Hangul fillers and the like) or a line or paragraph separator (U+2028, U+2029) in any field, because those make the text a reviewer approves differ from what an agent is sent;
+- a control character, a Unicode format character (category Cf: bidi overrides and isolates, zero-width marks, U+2060, U+FEFF), a character Unicode says to draw as nothing (`Default_Ignorable_Code_Point`: variation selectors, Hangul fillers and the like) or a line or paragraph separator (U+2028, U+2029) in any field, because those make the text a reviewer approves differ from what an agent is sent. Many emoji carry one (U+FE0F), so leave the emoji out;
 - an `instead` on an entry that is not a removal;
 - a `page` that `docs/published.toml` does not publish.
 

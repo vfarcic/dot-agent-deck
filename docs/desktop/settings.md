@@ -28,7 +28,7 @@ Either modifier works on every platform, also while an agent's terminal has focu
 
 ## What's new
 
-**Show what's new** closes Settings and opens the list of what is new, changed and removed since the version you ran before this one, even after you dismissed it at startup. Closing it dismisses it, as closing the startup dialog does. [What's New](../whats-new.md) describes the list, Ask your agent and the TUI's and the command line's ways to open it.
+**Show what's new** closes Settings and opens the What's new list, even after you dismissed it at startup. Closing it dismisses it, as closing the startup dialog does. [What's New](../whats-new.md) describes the list, Ask your agent and the TUI's and the command line's ways to open it.
 
 ## The settings file
 

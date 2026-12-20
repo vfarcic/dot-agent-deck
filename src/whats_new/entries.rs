@@ -334,8 +334,8 @@ fn check_line(value: &str) -> Result<(), String> {
     }
     if let Some(c) = value.chars().find(|&c| is_format_or_invisible(c)) {
         return Err(format!(
-            "contains U+{:04X}, a format or invisible character a reviewer could miss; write \
-             plain visible text",
+            "contains U+{:04X}, a format or invisible character a reviewer could miss (many emoji \
+             carry one: leave the emoji out); write plain visible text",
             u32::from(c)
         ));
     }
@@ -551,6 +551,12 @@ page = "orchestration"
         rejects(
             &format!("{head}kind = \"new\"\ntext = \"safe \\u202Eeulav\"\npage = \"p\"\n"),
             "U+202E",
+        );
+        // An emoji's author sees nothing invisible, so the error names emoji.
+        rejects(
+            &format!("{head}kind = \"new\"\ntext = \"a \\u2764\\uFE0F b\"\npage = \"p\"\n"),
+            "U+FE0F, a format or invisible character a reviewer could miss (many emoji carry one: \
+             leave the emoji out)",
         );
         rejects(
             &format!("{head}kind = \"new\"\ntext = \"zero\\u200Bwidth\"\npage = \"p\"\n"),

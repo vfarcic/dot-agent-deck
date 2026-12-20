@@ -72,15 +72,24 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
         .iter()
         .map(|page| format!("`dot-agent-deck docs {page}`"))
         .collect();
+    let count: usize = releases.iter().map(|release| release.entries.len()).sum();
+    let every = if count == 1 {
+        "the one entry quoted above,".to_string()
+    } else {
+        format!("all {count} entries quoted above, each")
+    };
+    // The count and a missing page's own sentence are there because, without
+    // them, a live Haiku left an entry whose page is missing out of its answer
+    // or said it could not explain it.
     seed.push_str(&format!(
         " First run each of these commands and read the page it prints, which covers those \
-         entries: {}. Then, from those pages rather than from memory, go through the releases one \
-         at a time and tell me what is new, what changed and what was removed (keep the removals \
-         apart from the rest), how each affects the way I use DOT Deck, and what, if anything, I \
-         need to do about it. Cover every entry quoted above, leaving none out: if a page cannot \
-         be read, explain its entries from their quoted text and say the page was missing. Keep \
-         each entry under the kind it is given (New, Changed or Removed), and give no reason or \
-         use for it that neither its text nor its page states.",
+         entries: {}. Then go through the releases one at a time and explain {every} under the \
+         kind it is given (New, Changed or Removed; keep the removals apart from the rest): what \
+         it is, how it affects the way I use DOT Deck, and what, if anything, I need to do about \
+         it. Explain each from its page rather than from memory. If a page cannot be read, its \
+         entry still gets its place in the list: explain it from its quoted text, and say that \
+         its page was missing. Give no reason or use for an entry that neither its text nor its \
+         page states.",
         commands.join(", ")
     ));
     seed
@@ -120,12 +129,17 @@ pub fn ask_dir() -> Result<std::path::PathBuf, &'static str> {
 /// [`ask_dir`] at `dir`: created when missing, and private to the user whether
 /// or not it was there. Refused when the path is not absolute (an empty or
 /// relative home would put it wherever the client happens to run), when
-/// something other than a directory is there, and when it cannot be created.
+/// something other than a directory is there, and when it cannot be created;
+/// the log says which.
 fn ask_dir_at(dir: std::path::PathBuf) -> Result<std::path::PathBuf, &'static str> {
+    let refused = |why: &dyn std::fmt::Display| {
+        tracing::warn!(folder = %dir.display(), "Ask your agent has no folder: {why}");
+        ASK_NO_FOLDER
+    };
     if !dir.is_absolute() {
-        return Err(ASK_NO_FOLDER);
+        return Err(refused(&"its path is not absolute"));
     }
-    crate::platform::fsperm::ensure_owner_only_dir(&dir).map_err(|_| ASK_NO_FOLDER)?;
+    crate::platform::fsperm::ensure_owner_only_dir(&dir).map_err(|e| refused(&e))?;
     Ok(dir)
 }
 
@@ -414,15 +428,31 @@ mod tests {
     /// and with no reason or use the entry and its page do not state.
     #[test]
     fn whats_new_ask_013_the_seed_asks_for_every_entry_and_nothing_invented() {
-        let seed = ask_seed_for_notes(&range());
+        let notes = range();
+        let count: usize = notes.iter().map(|release| release.entries.len()).sum();
+        assert!(count > 1);
+        let seed = ask_seed_for_notes(&notes);
         for asked in [
-            "Cover every entry quoted above, leaving none out: if a page cannot be read, explain \
-             its entries from their quoted text and say the page was missing.",
-            "Keep each entry under the kind it is given (New, Changed or Removed), and give no \
-             reason or use for it that neither its text nor its page states.",
+            format!(
+                "explain all {count} entries quoted above, each under the kind it is given (New, \
+                 Changed or Removed;"
+            ),
+            "If a page cannot be read, its entry still gets its place in the list: explain it \
+             from its quoted text, and say that its page was missing."
+                .to_string(),
+            "Give no reason or use for an entry that neither its text nor its page states."
+                .to_string(),
         ] {
-            assert!(seed.contains(asked), "missing {asked:?}: {seed}");
+            assert!(seed.contains(&asked), "missing {asked:?}: {seed}");
         }
+
+        let mut one = notes;
+        one.truncate(1);
+        one[0].entries.truncate(1);
+        assert!(
+            ask_seed_for_notes(&one)
+                .contains("explain the one entry quoted above, under the kind it is given")
+        );
     }
 
     /// Scenario: an empty list, or one whose releases have no entries, has no
