@@ -3205,8 +3205,9 @@ pub(crate) fn link_dir(target: &Path, link: &Path) {
     assert!(
         std::process::Command::new("cmd.exe")
             .args(["/d", "/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            // `mklink` takes a `/` in a path for a switch, so `\` only.
+            .arg(link.components().collect::<std::path::PathBuf>())
+            .arg(target.components().collect::<std::path::PathBuf>())
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap()
