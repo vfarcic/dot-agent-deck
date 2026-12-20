@@ -5,13 +5,16 @@
 //!
 //! 1. The deck id: the one a deck of this name in the namespace already has
 //!    (from its objects' labels), or eight new random characters.
-//! 2. The namespace, created when missing, and its label
+//! 2. Substrate's version ([`super::check::accept_substrate`]): one this
+//!    build does not support is refused, and so is one that cannot be read
+//!    unless the person accepts it. Nothing is written before this.
+//! 3. The namespace, created when missing, and its label
 //!    `ate.dev/api-access=true`, which lets the deck's pod reach Substrate's
 //!    control API.
-//! 3. The link's two key Secrets ([`super::keys`]), created when neither
+//! 4. The link's two key Secrets ([`super::keys`]), created when neither
 //!    exists and kept when both do. One without the other is refused: new
 //!    keys for one side would no longer match the other.
-//! 4. The values file, on this computer: the deck's name, id and default
+//! 5. The values file, on this computer: the deck's name, id and default
 //!    size, and its storage class when one was chosen. Never key material.
 //!
 //! Then it prints the `helm` command that installs the chart with that file,
@@ -23,7 +26,7 @@ use std::path::{Path, PathBuf};
 use super::keys::{LinkKeys, refusal};
 use super::{
     API_ACCESS_LABEL, KubectlError, Target, client_secret_name, existing_deck_id, field,
-    new_deck_id, server_secret_name, shell_quote,
+    namespace_state, new_deck_id, server_secret_name, shell_quote,
 };
 
 /// Where the chart is published.
@@ -41,6 +44,8 @@ pub struct PrepareOptions {
     /// `charts/dot-agent-deck`: the printed command names it, with no
     /// version.
     pub chart: Option<String>,
+    /// Install although Substrate's version could not be read.
+    pub allow_unknown_substrate_version: bool,
 }
 
 /// What `prepare` did, line by line, and the commands it shows.
@@ -127,27 +132,11 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     };
     let id = prepared.id.clone();
     let kubectl = target.kubectl();
+    super::check::accept_substrate(&kubectl, options.allow_unknown_substrate_version)?;
 
-    // 2. The namespace and its label.
-    let found = kubectl
-        .run(
-            &[
-                "get".into(),
-                "namespace".into(),
-                target.namespace.clone(),
-                "--ignore-not-found".into(),
-                format!(
-                    "--output=jsonpath={{.metadata.name}}|{{.metadata.labels.{}}}",
-                    API_ACCESS_LABEL.replace('.', "\\.")
-                ),
-            ],
-            None,
-        )
+    // 3. The namespace and its label.
+    let (exists, labelled) = namespace_state(&kubectl, &target.namespace)
         .map_err(|e| failed(&prepared, "reading the namespace failed", e))?;
-    let (exists, labelled) = match found.trim().split_once('|') {
-        Some((name, label)) if !name.is_empty() => (true, label == "true"),
-        _ => (false, false),
-    };
     if !exists {
         kubectl
             .run(
@@ -182,7 +171,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         ));
     }
 
-    // 3. The link's Secrets: their names only, never their data.
+    // 4. The link's Secrets: their names only, never their data.
     let (server, client) = (server_secret_name(&id), client_secret_name(&id));
     let names = kubectl
         .run(
@@ -238,7 +227,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         }
     }
 
-    // 4. The values file.
+    // 5. The values file.
     write_values(&options.values_file, &target, &id, &cpu, &memory, options).map_err(|why| {
         failed(
             &prepared,
@@ -277,7 +266,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
 }
 
 /// A StorageClass name: a Kubernetes subdomain name.
-fn storage_class(value: &str) -> Result<(), String> {
+pub(super) fn storage_class(value: &str) -> Result<(), String> {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     if value.is_empty()
         || value.len() > 253
@@ -376,6 +365,7 @@ mod tests {
             storage_class: None,
             values_file: path.clone(),
             chart: None,
+            allow_unknown_substrate_version: false,
         };
         write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
         assert_eq!(
@@ -415,6 +405,7 @@ mod tests {
             storage_class: None,
             values_file: path.clone(),
             chart: None,
+            allow_unknown_substrate_version: false,
         };
         let why = write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap_err();
         assert!(why.contains("link"), "{why}");

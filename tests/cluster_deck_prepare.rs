@@ -26,6 +26,8 @@ printf '\n' >> "$dir/calls"
 args=" $* "
 case "$args" in
   *" get secrets,statefulsets "*) cat "$dir/ids" 2>/dev/null || true ;;
+  *" get clustertrustbundles "*) echo servicedns.podcert.ate.dev/identity ;;
+  *" get deployment ate-api-server "*) echo 'ghcr.io/agent-substrate/ateapi:v1.0.1@sha256:0123' ;;
   *" get namespace "*) if [ -e "$dir/ns" ]; then printf 'team-a|%s' "$(cat "$dir/label" 2>/dev/null)"; fi ;;
   *" create namespace "*) touch "$dir/ns" ;;
   *" label namespace "*) printf true > "$dir/label" ;;
@@ -279,7 +281,7 @@ fn install_004_prepare_run_again_keeps_the_id_and_the_keys() {
         .iter()
         .map(|c| c[1].clone())
         .collect();
-    assert_eq!(again, ["get", "get", "get"], "only reads the second time");
+    assert_eq!(again, ["get"; 5], "only reads the second time");
     assert_eq!(cluster.read("secrets").lines().count(), 2);
 }
 

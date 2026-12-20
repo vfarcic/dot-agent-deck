@@ -13,6 +13,10 @@ dot_agent_deck_test_harness::link!();
 #[allow(dead_code)]
 mod cluster_deck_files;
 
+#[cfg(unix)]
+#[path = "support/cluster_reads.rs"]
+mod cluster_reads;
+
 use spec::spec;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -405,12 +409,56 @@ fn install_008_the_charts_schema_requires_a_size_and_pinned_images() {
     assert!(why.contains("schema"), "{why}");
 }
 
+/// `yaml` as the JSON the API server answers it with.
+#[cfg(unix)]
+fn as_json(yaml: &Yaml) -> serde_json::Value {
+    use serde_json::{Value, json};
+    match yaml {
+        Yaml::Integer(n) => json!(n),
+        Yaml::Boolean(b) => json!(b),
+        Yaml::String(s) | Yaml::Real(s) => json!(s),
+        Yaml::Array(items) => items.iter().map(as_json).collect(),
+        Yaml::Hash(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.as_str().unwrap().to_string(), as_json(value)))
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+/// Scenario: Render the chart with `helm template`, hand its StatefulSet and the pod it makes to a stand-in `kubectl`, and run `cluster-deck verify`. Every line passes, so what `verify` takes for the chart's is what the chart renders.
+#[cfg(unix)]
+#[spec("substrate/install/026")]
+#[test]
+fn install_026_the_rendered_chart_passes_verify() {
+    let Some(helm) = helm() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let file = values(dir.path(), "2");
+    let rendered = render(&helm, &["--values", file.to_str().unwrap()]).unwrap();
+    let set = objects(&rendered)
+        .iter()
+        .find(|object| str_at(object, "kind") == "StatefulSet")
+        .map(as_json)
+        .unwrap();
+    let cluster = cluster_reads::Reads::with_deck();
+    cluster.set("sets", &serde_json::json!({"items": [set]}).to_string());
+    cluster.set("set", &set.to_string());
+    cluster.set("pod", &cluster_reads::pod(&set).to_string());
+    let out = cluster.cluster_deck("verify", &[]);
+    let said = cluster_reads::text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
+}
+
 /// A stand-in `kubectl` for `prepare` in a cluster where deck `k7m2q4xa`
 /// is already prepared: it answers reads and refuses any write.
 #[cfg(unix)]
 const PREPARED_STUB: &str = r#"#!/bin/bash
 case " $* " in
   *" get secrets,statefulsets "*) echo k7m2q4xa ;;
+  *" get clustertrustbundles "*) echo servicedns.podcert.ate.dev/identity ;;
+  *" get deployment ate-api-server "*) echo 'ghcr.io/agent-substrate/ateapi:v1.0.1@sha256:0123' ;;
   *" get namespace "*) printf 'team-a|true' ;;
   *" get secrets "*) printf 'dot-agent-deck-k7m2q4xa-link-server\ndot-agent-deck-k7m2q4xa-link-client\n' ;;
   *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;

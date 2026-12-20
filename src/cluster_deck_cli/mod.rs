@@ -2,11 +2,16 @@
 //! on their own machine to install a deck in a cluster that runs Agent
 //! Substrate.
 //!
+//! - [`check`]: whether the cluster can take a deck, in six lines. It writes
+//!   nothing.
 //! - [`prepare`]: what the chart needs before `helm` installs it: the
 //!   namespace and its Substrate label, the link's two key Secrets, and the
 //!   values file. It prints the `helm` command.
 //! - [`owner`]: the commands a Substrate owner runs for the deck, printed with
 //!   its names filled in.
+//! - [`verify`]: whether an installed deck's live objects are what the chart
+//!   renders. It writes nothing.
+//! - [`discover`]: the decks in a cluster, whoever installed them.
 //!
 //! Every command takes `--context`, `--namespace`, `--name` and
 //! `--kubeconfig`, runs the user's own `kubectl` with them ([`Kubectl`]), and
@@ -18,19 +23,24 @@
 //! Key material goes from this process to `kubectl` on its standard input
 //! only: never in an argument, a file or this process's output.
 
+pub mod check;
+pub mod discover;
 pub mod keys;
 pub mod owner;
 pub mod prepare;
+pub mod verify;
 
 use std::ffi::OsString;
-use std::io::Write as _;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::Duration;
+
+use crate::substrate::check::PieceState;
 
 // The kubectl to run, the deck's labels and names, and its id's form are
 // the link's (`crate::cluster_link`), which reads what `prepare` and the
 // chart make: one definition for both.
-pub use crate::cluster_link::kubectl::{KUBECTL_ENV, KUBECTL_MISSING};
+pub use crate::cluster_link::kubectl::{COMMAND_TIMEOUT, KUBECTL_ENV, KUBECTL_MISSING};
 pub use crate::cluster_link::{
     LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, client_secret_name, is_deck_id,
     server_secret_name, workload_name,
@@ -78,18 +88,7 @@ impl Target {
     /// Each part checked through [`field`]. A refusal never repeats the
     /// value: a value typed into the wrong field may be a credential.
     pub fn validated(self) -> Result<Self, String> {
-        field("--context", &self.context, |context| {
-            if context.is_empty() {
-                return Err(
-                    "give the name of a context in your kubeconfig (kubectl config get-contexts)"
-                        .into(),
-                );
-            }
-            Ok(())
-        })?;
-        if let Some(path) = &self.kubeconfig {
-            field("--kubeconfig", &path.to_string_lossy(), |_| Ok(()))?;
-        }
+        validate_cluster(self.kubeconfig.as_deref(), &self.context)?;
         field("--namespace", &self.namespace, |v| dns_label(v, 63))?;
         field("--name", &self.name, |v| dns_label(v, MAX_NAME))?;
         Ok(self)
@@ -97,28 +96,54 @@ impl Target {
 
     /// `kubectl` pointed at this target's cluster.
     pub fn kubectl(&self) -> Kubectl {
-        Kubectl {
-            program: std::env::var_os(KUBECTL_ENV)
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| OsString::from("kubectl")),
-            kubeconfig: self.kubeconfig.clone(),
-            context: self.context.clone(),
-        }
+        Kubectl::new(self.kubeconfig.clone(), self.context.clone())
     }
 
     /// The options that point a shown command at this target's cluster:
     /// always the context, and the kubeconfig when one was given.
     pub fn cluster_flags(&self) -> String {
-        let mut flags = String::new();
-        if let Some(path) = &self.kubeconfig {
-            flags.push_str(&format!(
-                "--kubeconfig {} ",
-                shell_quote(&path.to_string_lossy())
-            ));
-        }
-        flags.push_str(&format!("--context {}", shell_quote(&self.context)));
-        flags
+        cluster_flags(self.kubeconfig.as_deref(), &self.context)
     }
+
+    /// The command that registers this deck on this computer.
+    pub fn add_command(&self) -> String {
+        format!(
+            "dot-agent-deck remote add {} --kubernetes {} --namespace {}",
+            self.name,
+            self.cluster_flags(),
+            self.namespace
+        )
+    }
+}
+
+/// A context and maybe a kubeconfig, each checked through [`field`].
+pub fn validate_cluster(kubeconfig: Option<&Path>, context: &str) -> Result<(), String> {
+    field("--context", context, |context| {
+        if context.is_empty() {
+            return Err(
+                "give the name of a context in your kubeconfig (kubectl config get-contexts)"
+                    .into(),
+            );
+        }
+        Ok(())
+    })?;
+    if let Some(path) = kubeconfig {
+        field("--kubeconfig", &path.to_string_lossy(), |_| Ok(()))?;
+    }
+    Ok(())
+}
+
+/// [`Target::cluster_flags`] of a context and maybe a kubeconfig.
+pub fn cluster_flags(kubeconfig: Option<&Path>, context: &str) -> String {
+    let mut flags = String::new();
+    if let Some(path) = kubeconfig {
+        flags.push_str(&format!(
+            "--kubeconfig {} ",
+            shell_quote(&path.to_string_lossy())
+        ));
+    }
+    flags.push_str(&format!("--context {}", shell_quote(context)));
+    flags
 }
 
 fn unsafe_char(c: char) -> bool {
@@ -182,6 +207,15 @@ pub enum KubectlError {
     Missing,
     /// It ran and failed; the reason is what it said, escaped and cut.
     Failed(String),
+    /// It gave no answer within this time and was stopped.
+    TimedOut(Duration),
+}
+
+impl KubectlError {
+    /// Whether the cluster refused the request for lack of permission.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(self, Self::Failed(said) if said.contains("(Forbidden)") || said.contains(" is forbidden"))
+    }
 }
 
 impl std::fmt::Display for KubectlError {
@@ -189,6 +223,13 @@ impl std::fmt::Display for KubectlError {
         match self {
             Self::Missing => f.write_str(KUBECTL_MISSING),
             Self::Failed(reason) => f.write_str(reason),
+            Self::TimedOut(limit) => {
+                write!(
+                    f,
+                    "kubectl gave no answer within {} seconds",
+                    limit.as_secs()
+                )
+            }
         }
     }
 }
@@ -199,9 +240,59 @@ pub struct Kubectl {
     program: OsString,
     kubeconfig: Option<PathBuf>,
     context: String,
+    /// How long one command may take before it is stopped.
+    timeout: Duration,
 }
 
 impl Kubectl {
+    /// The `kubectl` of [`KUBECTL_ENV`], or the one on `PATH`.
+    pub fn new(kubeconfig: Option<PathBuf>, context: String) -> Self {
+        Self {
+            program: std::env::var_os(KUBECTL_ENV)
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| OsString::from("kubectl")),
+            kubeconfig,
+            context,
+            timeout: COMMAND_TIMEOUT,
+        }
+    }
+
+    /// Run a command that prints JSON, and parse it; null when it printed
+    /// nothing, as `--ignore-not-found` does for an object that is not there.
+    pub fn json(&self, args: &[&str]) -> Result<serde_json::Value, KubectlError> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let out = self.run(&args, None)?;
+        if out.trim().is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_str(&out)
+            .map_err(|_| KubectlError::Failed("kubectl's answer is not JSON".into()))
+    }
+
+    /// Ask the cluster whether this user may `verb` `resource`, in
+    /// `namespace` or cluster-wide: `kubectl auth can-i`, which exits 1 for
+    /// a plain "no".
+    pub fn can_i(
+        &self,
+        verb: &str,
+        resource: &str,
+        namespace: Option<&str>,
+    ) -> Result<bool, KubectlError> {
+        let mut args: Vec<String> = ["auth", "can-i", verb, resource].map(String::from).into();
+        if let Some(namespace) = namespace {
+            args.push(format!("--namespace={namespace}"));
+        }
+        let out = self.exec(&args, None)?;
+        match String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .next()
+        {
+            Some("yes") => Ok(true),
+            Some("no") => Ok(false),
+            _ => Err(failure(&out)),
+        }
+    }
+
     /// Run `kubectl` with `args` after the cluster options, `stdin` written
     /// to its standard input, and answer its standard output. Every value
     /// reaches it as one argument, never through a shell. A failure says
@@ -211,12 +302,7 @@ impl Kubectl {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
         }
-        let said = String::from_utf8_lossy(&out.stderr);
-        Err(KubectlError::Failed(if said.trim().is_empty() {
-            format!("kubectl exited with {}", out.status)
-        } else {
-            outside_text(said.trim())
-        }))
+        Err(failure(&out))
     }
 
     /// [`Kubectl::run`] for a request that holds a secret: a failure is what
@@ -240,7 +326,21 @@ impl Kubectl {
     }
 
     fn exec(&self, args: &[String], stdin: Option<&[u8]>) -> Result<Output, KubectlError> {
-        let mut command = Command::new(&self.program);
+        // Bounded: a cluster that never answers, or a sign-in plugin that
+        // waits for somebody, must not hold the command for ever.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| KubectlError::Failed(format!("kubectl could not be started: {e}")))?
+            .block_on(self.exec_bounded(args, stdin))
+    }
+
+    async fn exec_bounded(
+        &self,
+        args: &[String],
+        stdin: Option<&[u8]>,
+    ) -> Result<Output, KubectlError> {
+        let mut command = tokio::process::Command::new(&self.program);
         if let Some(path) = &self.kubeconfig {
             let mut flag = OsString::from("--kubeconfig=");
             flag.push(path);
@@ -255,22 +355,101 @@ impl Kubectl {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = command.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
                 KubectlError::Missing
             }
             _ => KubectlError::Failed(format!("kubectl could not be started: {e}")),
         })?;
-        if let Some(input) = stdin {
-            let mut pipe = child.stdin.take().expect("piped");
-            // A kubectl that exits before reading everything closes the
-            // pipe; its own error says why.
-            let _ = pipe.write_all(input);
-        }
-        child
-            .wait_with_output()
+        let pipe = child.stdin.take();
+        let write = async {
+            use tokio::io::AsyncWriteExt as _;
+            if let (Some(mut pipe), Some(input)) = (pipe, stdin) {
+                // A kubectl that exits before reading everything closes the
+                // pipe; its own error says why.
+                let _ = pipe.write_all(input).await;
+                let _ = pipe.shutdown().await;
+            }
+        };
+        let finish = async { tokio::join!(write, child.wait_with_output()).1 };
+        tokio::time::timeout(self.timeout, finish)
+            .await
+            .map_err(|_| KubectlError::TimedOut(self.timeout))?
             .map_err(|e| KubectlError::Failed(format!("kubectl did not finish: {e}")))
+    }
+}
+
+/// What a failed `kubectl` said, escaped and cut.
+fn failure(out: &Output) -> KubectlError {
+    let said = String::from_utf8_lossy(&out.stderr);
+    KubectlError::Failed(if said.trim().is_empty() {
+        format!("kubectl exited with {}", out.status)
+    } else {
+        outside_text(said.trim())
+    })
+}
+
+/// One line of what [`check`] or [`verify`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub state: PieceState,
+    pub title: &'static str,
+    pub message: String,
+    /// What to do about it.
+    pub remedy: Option<String>,
+}
+
+impl Line {
+    fn new(state: PieceState, title: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            state,
+            title,
+            message: message.into(),
+            remedy: None,
+        }
+    }
+
+    fn remedy(mut self, remedy: impl Into<String>) -> Self {
+        self.remedy = Some(remedy.into());
+        self
+    }
+}
+
+/// What [`check`] or [`verify`] found, in the order it is printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub lines: Vec<Line>,
+}
+
+impl Report {
+    /// 1 when a line failed, 3 when one warns, 0 otherwise.
+    pub fn exit_code(&self) -> u8 {
+        let has = |state| self.lines.iter().any(|line| line.state == state);
+        if has(PieceState::Fail) {
+            1
+        } else if has(PieceState::Warn) {
+            3
+        } else {
+            0
+        }
+    }
+
+    /// The text the command prints, as `substrate test` writes its own, with
+    /// every control and direction character shown as text.
+    pub fn render(&self) -> String {
+        use crate::untrusted_text::escape_control_and_bidi as escape;
+        let mut text = String::new();
+        for line in &self.lines {
+            let mark = crate::substrate::piece_mark(line.state);
+            let message = escape(&line.message);
+            text.push_str(&format!("[{mark}] {}: {message}\n", line.title));
+            if let Some(remedy) = &line.remedy {
+                text.push_str(&format!("       → {}\n", escape(remedy)));
+            }
+        }
+        text
     }
 }
 
@@ -283,6 +462,27 @@ pub fn outside_text(text: &str) -> String {
     }
     let kept: String = escaped.chars().take(REASON_LIMIT).collect();
     format!("{kept}…")
+}
+
+/// Whether `namespace` exists, and whether it carries [`API_ACCESS_LABEL`].
+fn namespace_state(kubectl: &Kubectl, namespace: &str) -> Result<(bool, bool), KubectlError> {
+    let found = kubectl.run(
+        &[
+            "get".into(),
+            "namespace".into(),
+            namespace.into(),
+            "--ignore-not-found".into(),
+            format!(
+                "--output=jsonpath={{.metadata.name}}|{{.metadata.labels.{}}}",
+                API_ACCESS_LABEL.replace('.', "\\.")
+            ),
+        ],
+        None,
+    )?;
+    Ok(match found.trim().split_once('|') {
+        Some((name, label)) if !name.is_empty() => (true, label == "true"),
+        _ => (false, false),
+    })
 }
 
 /// The ids of decks named `target.name` in its namespace, from the labels of
@@ -349,6 +549,26 @@ mod tests {
             namespace: "team-a".into(),
             name: "team-deck".into(),
         }
+    }
+
+    /// A cluster that never answers, or a sign-in plugin that waits for
+    /// somebody, ends the command with a sentence that says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_kubectl_that_never_answers_is_stopped() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        crate::test_isolation::write_script(&program, "#!/bin/sh\nexec sleep 300\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut kubectl = target().kubectl();
+        kubectl.program = program.into_os_string();
+        kubectl.timeout = Duration::from_secs(1);
+        let started = std::time::Instant::now();
+        let error = kubectl.json(&["version", "--output=json"]).unwrap_err();
+        assert_eq!(error, KubectlError::TimedOut(Duration::from_secs(1)));
+        assert_eq!(error.to_string(), "kubectl gave no answer within 1 seconds");
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

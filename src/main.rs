@@ -411,13 +411,14 @@ enum Commands {
         action: SubstrateAction,
     },
     /// Install a deck in a Kubernetes cluster that runs Agent Substrate:
-    /// `prepare` creates what the chart needs and prints the `helm` command;
-    /// `owner-commands` prints the Substrate owner's step. Each runs your
-    /// `kubectl` with the context, namespace and kubeconfig given, and names
-    /// the context in every command it shows.
+    /// `check` says whether the cluster can take one; `prepare` creates what
+    /// the chart needs and prints the `helm` command; `owner-commands` prints
+    /// the Substrate owner's step; `verify` checks an installed deck. Each
+    /// runs your `kubectl` with the context, namespace and kubeconfig given,
+    /// and names the context in every command it shows.
     ///
-    /// Exit status: 0 done; 1 refused or failed (the message says what was
-    /// already done).
+    /// Exit status: 0 done, with no line failed; 1 refused or failed (the
+    /// message says what was already done); 3 `check` has a warning to accept.
     ClusterDeck {
         #[command(subcommand)]
         action: ClusterDeckAction,
@@ -815,6 +816,23 @@ impl ClusterDeckTarget {
 
 #[derive(Subcommand)]
 enum ClusterDeckAction {
+    /// Check that a cluster can take a deck, and write nothing: the cluster
+    /// answers, Agent Substrate is there and of a supported version, you may
+    /// create what the deck needs, its volume has a StorageClass, and the
+    /// name is free. Suggests an agent size from the cluster's workers.
+    Check {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// The StorageClass the deck's own volume will use; the cluster's
+        /// default when left out.
+        #[arg(long)]
+        storage_class: Option<String>,
+        /// Accept a Substrate whose version cannot be read, such as one
+        /// built from source. A version that is read and not supported is
+        /// still refused.
+        #[arg(long)]
+        allow_unknown_substrate_version: bool,
+    },
     /// Create what a new deck needs before `helm` installs it: the namespace
     /// with its Substrate label, the link's two key Secrets, and the values
     /// file (names and sizes, never a key). Prints the `helm` command. Run
@@ -840,6 +858,19 @@ enum ClusterDeckAction {
         /// checkout's `charts/dot-agent-deck`.
         #[arg(long)]
         chart: Option<String>,
+        /// Prepare although Substrate's version cannot be read, such as one
+        /// built from source. A version that is read and not supported is
+        /// still refused.
+        #[arg(long)]
+        allow_unknown_substrate_version: bool,
+    },
+    /// Check an installed deck against what the chart renders, and write
+    /// nothing: its pod runs, with one container, the chart's security
+    /// context and mounts, no Service or Ingress leading to it, and link
+    /// Secrets no tool owns. Says why a pod is not running.
+    Verify {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
     },
     /// Print the commands a Substrate owner runs for the deck: its atespace,
     /// its role there, the router's allow-list and the credential grants.
@@ -1086,8 +1117,22 @@ enum RemoteCmd {
         service: bool,
     },
     /// Print the configured remotes from the local registry. Offline metadata
-    /// only — does not probe remote hosts.
-    List,
+    /// only — does not probe remote hosts. With `--discover`, print instead
+    /// the decks installed in a Kubernetes cluster, whoever installed them.
+    List {
+        /// Look in a Kubernetes cluster for the decks installed there, in
+        /// each namespace you may list, with the command that adds each one
+        /// to this computer.
+        #[arg(long, requires = "context")]
+        discover: bool,
+        /// With `--discover`: the kubeconfig context of the cluster.
+        #[arg(long, requires = "discover")]
+        context: Option<String>,
+        /// With `--discover`: the kubeconfig `kubectl` reads; its own default
+        /// when omitted.
+        #[arg(long, requires = "discover")]
+        kubeconfig: Option<std::path::PathBuf>,
+    },
     /// Remove a remote from the local registry. Does not touch the remote
     /// host (the binary and hooks remain installed there until you ssh in
     /// and clean them up explicitly).
@@ -1111,7 +1156,9 @@ enum RemoteCmd {
     /// open the same ssh tunnel, and check that the daemon answers and is
     /// compatible with this deck. When a daemon answered at a socket it found,
     /// it records that socket for the remote, which is what lets the desktop
-    /// app connect to it. Exits 0 when the remote is reachable and compatible,
+    /// app connect to it. For a deck in a Kubernetes cluster it opens the
+    /// link through `kubectl` and checks the same.
+    /// Exits 0 when the remote is reachable and compatible,
     /// 1 for any other result, and 2 when the remote is unknown or cannot be
     /// tested.
     Test {
@@ -4183,7 +4230,12 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            RemoteCmd::List => {
+            RemoteCmd::List {
+                discover: true,
+                context: Some(context),
+                kubeconfig,
+            } => run_discover(kubeconfig, &context),
+            RemoteCmd::List { .. } => {
                 let path = dot_agent_deck::remote::default_remotes_path();
                 let mut stdout = std::io::stdout().lock();
                 match dot_agent_deck::remote::list(&path, &mut stdout) {
@@ -4958,6 +5010,9 @@ fn run_remote_doctor(name: &str) -> ExitCode {
 /// compatible remote, 1 for any other result, 2 when it could not be tested.
 fn run_remote_test(name: &str) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
+    if let Some(deck) = registered_cluster_deck(name) {
+        return run_remote_test_cluster(&deck);
+    }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     match dot_agent_deck::remote_test::run(name, &registry_path, &mut out) {
@@ -4973,6 +5028,53 @@ fn run_remote_test(name: &str) -> ExitCode {
     }
 }
 
+/// PRD #2662 M9c: [`run_remote_test`] for a deck in a cluster.
+#[tokio::main]
+async fn run_remote_test_cluster(
+    deck: &dot_agent_deck::cluster_link::registry::ClusterDeckEntry,
+) -> ExitCode {
+    let mut out = Vec::new();
+    let code = dot_agent_deck::remote_test::run_cluster(deck, &mut out).await;
+    print!("{}", String::from_utf8_lossy(&out));
+    ExitCode::from(code)
+}
+
+/// The deck in a cluster registered on this computer as `name`.
+fn registered_cluster_deck(
+    name: &str,
+) -> Option<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, default_path};
+    match ClusterDecksFile::load(&default_path()) {
+        Ok(file) => file.find(name).cloned(),
+        Err(e) => {
+            eprintln!("warning: {e}");
+            None
+        }
+    }
+}
+
+/// PRD #2662 M9c: `remote list --discover --context C`.
+fn run_discover(kubeconfig: Option<std::path::PathBuf>, context: &str) -> ExitCode {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, default_path};
+    let known = match ClusterDecksFile::load(&default_path()) {
+        Ok(file) => file.decks,
+        Err(e) => {
+            eprintln!("warning: {e}");
+            Vec::new()
+        }
+    };
+    match dot_agent_deck::cluster_deck_cli::discover::run(kubeconfig, context, &known) {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("remote list: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `dot-agent-deck connect [name]` — PRD #76 M2.9.
 ///
 /// Resolves the remote (via lookup or picker), probes the remote
@@ -4984,16 +5086,8 @@ fn run_connect(name: Option<String>) -> ExitCode {
     let registry_path = dot_agent_deck::remote::default_remotes_path();
     // PRD #2662 M9b: a deck in a cluster is opened here, through this
     // computer's `kubectl port-forward`, and this computer's TUI runs on it.
-    if let Some(n) = &name {
-        let cluster = dot_agent_deck::cluster_link::registry::default_path();
-        match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&cluster) {
-            Ok(file) => {
-                if let Some(deck) = file.find(n) {
-                    return run_connect_cluster(deck.clone());
-                }
-            }
-            Err(e) => eprintln!("warning: {e}"),
-        }
+    if let Some(deck) = name.as_deref().and_then(registered_cluster_deck) {
+        return run_connect_cluster(deck);
     }
 
     let entry = match name {
@@ -6344,8 +6438,32 @@ fn run_agent_host(
 /// PRD #2662 M9b: `cluster-deck`, run on the user's machine with their
 /// `kubectl`; it needs no daemon.
 fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
-    use dot_agent_deck::cluster_deck_cli::{owner, prepare};
+    use dot_agent_deck::cluster_deck_cli::{check, owner, prepare, verify};
+    let report = |result: Result<dot_agent_deck::cluster_deck_cli::Report, String>| match result {
+        Ok(report) => {
+            print!("{}", report.render());
+            ExitCode::from(report.exit_code())
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    };
     let result = match action {
+        ClusterDeckAction::Check {
+            target,
+            storage_class,
+            allow_unknown_substrate_version,
+        } => {
+            return report(check::run(&check::CheckOptions {
+                target: target.into_target(),
+                storage_class,
+                allow_unknown_substrate_version,
+            }));
+        }
+        ClusterDeckAction::Verify { target } => {
+            return report(verify::run(&target.into_target()));
+        }
         ClusterDeckAction::Prepare {
             target,
             cpu,
@@ -6353,6 +6471,7 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
             storage_class,
             values_file,
             chart,
+            allow_unknown_substrate_version,
         } => prepare::run(&prepare::PrepareOptions {
             target: target.into_target(),
             cpu,
@@ -6360,6 +6479,7 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
             storage_class,
             values_file,
             chart,
+            allow_unknown_substrate_version,
         })
         .map(|prepared| prepared.render()),
         ClusterDeckAction::OwnerCommands {

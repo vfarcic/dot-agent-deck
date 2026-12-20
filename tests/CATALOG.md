@@ -21546,6 +21546,76 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a FIFO with a reader, which the probe opens and then refuses by the opened file's type.
 - **Platform coverage:** mac+linux.
 
+##### substrate/install/017 — `cluster-deck check` passes a cluster that can take a deck, and only reads.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** six lines in order, none failed, with the Substrate version, the StorageClass and the size suggestion from the WorkerPools; exit 0; each `kubectl` call names the context and is a read.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/018 — Each problem `check` can find is said on its own line.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for a missing `kubectl`, an unreachable cluster, a certificate, a sign-in, Substrate missing, unsupported or of unknown version, a missing permission, StorageClass problems, a taken name and unreadable workers: the line's state and words, the exit code, and the other lines still printed.
+- **Does not assert:** `kubectl`'s own wording in other versions.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/019 — An unknown Substrate version is accepted only when asked, and an unsupported one is not.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--allow-unknown-substrate-version` turns `check`'s warning into a note and lets `prepare` go on; a readable unsupported major and a missing Substrate are refused with it; each refusal comes before a write and leaves no values file.
+- **Does not assert:** a Substrate release of another major.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/020 — `cluster-deck verify` passes a Helm install and a GitOps apply.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** every line passes for the chart's objects as Helm and as a GitOps tool leave them; exit 0; `kubectl` is only asked to read, and no Secret's data is asked for.
+- **Does not assert:** that the fixture is what the chart renders (`substrate/install/026`), or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/021 — `verify` fails on each planted deviation and names it.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a container, user, capability, namespace sharing, token, account, volume, mount, Service, Ingress, owned or missing link Secret each fails its own line with exit 1, whether the StatefulSet or only the pod has it.
+- **Does not assert:** traffic that reaches the pod by other means, such as a manual EndpointSlice.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/022 — `verify` says why a deck's pod does not run.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a missing pod, an image that cannot be pulled, no node with room, a deck that stopped, whose last words are shown escaped with their end kept, and no such deck.
+- **Does not assert:** each other reason Kubernetes has.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/023 — No credential reaches the output of `check`, `verify` or `--discover`.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a made-up token of each shape the deck knows, typed into each field, is refused before `kubectl` runs; left in a stopped deck's last words or in a refused Secret read, it is in neither the output nor a file written.
+- **Does not assert:** a credential of a shape the deck does not know.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/024 — `remote list --discover` finds decks whoever installed them.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** each deck with its namespace, id and state, its name here or the command that adds it; a label with a terminal escape is escaped and gets no command; namespace by namespace when the whole cluster may not be listed, naming what was not searched; exit 1 when nothing may be listed.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/025 — An older build's `remotes.toml` is listed and left as it was.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** its remote is listed beside the cluster deck, and listing, searching and removing the cluster deck leave the file byte for byte the same.
+- **Does not assert:** an older build reading this build's files.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/026 — The rendered chart passes `verify`.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** the StatefulSet `helm template` renders, and the pod made from it, pass every line of `cluster-deck verify`.
+- **Does not assert:** what the API server or an admission webhook adds (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/deck
 
 ##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
