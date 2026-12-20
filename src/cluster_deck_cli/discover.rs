@@ -2,7 +2,7 @@
 //! installed them, found by the label of their StatefulSet in each namespace
 //! the user may list.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
     Kubectl, KubectlError, LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, MAX_NAME, Target,
@@ -32,19 +32,25 @@ pub(super) fn decks(
         Some(namespace) => format!("--namespace={namespace}"),
         None => "--all-namespaces".to_string(),
     };
-    let list = kubectl.json(&["get", "statefulsets", &place, &selector, "--output=json"])?;
-    let mut found: Vec<FoundDeck> = list["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|set| {
-            let meta = &set["metadata"];
-            let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    // One line for each, of only what is shown: this may ask a whole cluster.
+    let label = |key: &str| format!("{{.metadata.labels.{}}}", key.replace('.', "\\."));
+    let output = format!(
+        "--output=jsonpath={{range .items[*]}}{{.metadata.namespace}}{{\"\\t\"}}{}{{\"\\t\"}}{}{{\"\\t\"}}{{.status.readyReplicas}}{{\"\\n\"}}{{end}}",
+        label(LABEL_NAME),
+        label(LABEL_ID)
+    );
+    let args = ["get", "statefulsets", &place, &selector, &output].map(String::from);
+    let mut found: Vec<FoundDeck> = kubectl
+        .run(&args, None)?
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let mut text = || parts.next().filter(|part| !part.is_empty());
             Some(FoundDeck {
-                namespace: text(&meta["namespace"])?,
-                name: text(&meta["labels"][LABEL_NAME])?,
-                id: text(&meta["labels"][LABEL_ID])?,
-                running: set["status"]["readyReplicas"].as_u64() >= Some(1),
+                namespace: text()?.to_string(),
+                name: text()?.to_string(),
+                id: text()?.to_string(),
+                running: text().and_then(|n| n.parse().ok()) >= Some(1),
             })
         })
         .collect();
@@ -120,6 +126,21 @@ fn search(kubectl: &Kubectl) -> Result<Found, String> {
     Ok(found)
 }
 
+/// The file `kubectl` reads for a `--kubeconfig` choice: the one given, or its
+/// own default (`KUBECONFIG`, else `~/.kube/config`). `KUBECONFIG` can name
+/// several files; such a list is compared as it is written.
+fn kubeconfig_file(choice: Option<&Path>) -> Option<PathBuf> {
+    let path = choice
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("KUBECONFIG")
+                .filter(|list| !list.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| Some(std::env::home_dir()?.join(".kube/config")))?;
+    Some(path.canonicalize().unwrap_or(path))
+}
+
 /// Search the cluster of `context` and say what is there: each deck, whether
 /// it runs, and the name it has on this computer or the command that adds it.
 /// `known` are the cluster decks registered here.
@@ -129,6 +150,7 @@ pub fn run(
     known: &[ClusterDeckEntry],
 ) -> Result<String, String> {
     validate_cluster(kubeconfig.as_deref(), context)?;
+    let file = kubeconfig_file(kubeconfig.as_deref());
     let found = search(&Kubectl::new(kubeconfig.clone(), context.to_string()))?;
     let mut text = match found.decks.as_slice() {
         [] => format!("No decks found in the cluster of context {context}.\n"),
@@ -147,7 +169,10 @@ pub fn run(
             }
         ));
         let here = known.iter().find(|entry| {
-            entry.id == deck.id && entry.namespace == deck.namespace && entry.context == context
+            entry.id == deck.id
+                && entry.namespace == deck.namespace
+                && entry.context == context
+                && kubeconfig_file(entry.kubeconfig.as_deref()) == file
         });
         let twice = found
             .decks

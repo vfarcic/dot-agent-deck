@@ -69,7 +69,9 @@ const LOOKS_LIKE_A_CREDENTIAL: &str = "the repository, branch or subdirectory lo
 /// still holding escapes after that counts as one. Wider than the settings'
 /// check ([`super::settings::looks_like_credential`]), which takes a token
 /// only as a whole `/`-separated part: a repository field is sent to a git
-/// host and printed in a pane, so a token with any suffix is one too much.
+/// host and printed in a pane, so a token with any suffix is one too much. The
+/// cluster commands check typed values, registered decks and the cluster's own
+/// words with it ([`crate::cluster_deck_cli::outside_text`]).
 pub(crate) fn holds_credential(value: &str) -> bool {
     let mut text = std::borrow::Cow::Borrowed(value);
     for _ in 0..=ESCAPE_ROUNDS {

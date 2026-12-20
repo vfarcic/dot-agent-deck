@@ -229,6 +229,39 @@ fn install_018_check_says_each_problem_on_its_own_line() {
         ),
         (
             (
+                "two default classes",
+                Box::new(|c: &Reads| {
+                    c.change("classes", |v| {
+                        for (i, made) in ["2026-02-01T08:00:00Z", "2026-01-05T09:00:00Z"]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let meta = &mut v["items"][i]["metadata"];
+                            meta["creationTimestamp"] = json!(made);
+                            meta["annotations"] =
+                                json!({"storageclass.kubernetes.io/is-default-class": "true"});
+                        }
+                        v["items"].as_array_mut().unwrap().reverse();
+                    });
+                }),
+                "default StorageClass fast-ssd, the newest of the 2 marked as the default",
+            ),
+            "ok  ] Storage",
+            0,
+            &[],
+        ),
+        (
+            (
+                "an unreadable trust bundle",
+                fail("bundles", "clustertrustbundles is forbidden"),
+                "version v1.0.1 is installed; its trust bundle could not be read",
+            ),
+            "note] Substrate",
+            0,
+            &[],
+        ),
+        (
+            (
                 "an unknown class",
                 Box::new(|_| {}),
                 "there is no StorageClass slow: the cluster has fast-ssd, standard",
@@ -261,8 +294,7 @@ fn install_018_check_says_each_problem_on_its_own_line() {
             (
                 "a taken name",
                 Box::new(|c: &Reads| {
-                    let sets = json!({"items": [statefulset("team-a", "team-deck", ID)]});
-                    c.set("sets", &sets.to_string());
+                    c.set_decks("sets", &[&statefulset("team-a", "team-deck", ID)]);
                 }),
                 "already has a deck named team-deck (id k7m2q4xa)",
             ),
@@ -274,8 +306,7 @@ fn install_018_check_says_each_problem_on_its_own_line() {
             (
                 "a prepared name, beside another deck",
                 Box::new(|c: &Reads| {
-                    let sets = json!({"items": [statefulset("team-a", "web", "aaaabbbb")]});
-                    c.set("sets", &sets.to_string());
+                    c.set_decks("sets", &[&statefulset("team-a", "web", "aaaabbbb")]);
                     c.set("ids", "k7m2q4xa\n");
                 }),
                 "prepare already ran for team-deck (id k7m2q4xa) in namespace team-a; run again, it keeps that id and its keys. Also there: web (id aaaabbbb)",
@@ -319,7 +350,7 @@ fn install_018_check_says_each_problem_on_its_own_line() {
     );
 }
 
-/// Scenario: Run `cluster-deck check` and `prepare` with `--allow-unknown-substrate-version` against a Substrate with no version, one of an unsupported major, and none at all. Only the one with no version is accepted: check then exits 0. Prepare without the flag refuses it too, and each refusal comes before anything is written, with no values file left.
+/// Scenario: Run `cluster-deck check` and `prepare` with `--allow-unknown-substrate-version` against a Substrate with no version, one of an unsupported major, one of an unsupported major whose trust bundle may not be read, and none at all. Only the one with no version is accepted: check then exits 0. Prepare without the flag refuses it too, and each refusal comes before anything is written, with no values file left.
 #[spec("substrate/install/019")]
 #[test]
 fn install_019_only_a_version_that_cannot_be_read_is_accepted() {
@@ -358,17 +389,29 @@ fn install_019_only_a_version_that_cannot_be_read_is_accepted() {
         "{said}"
     );
 
-    for (what, name, content, says) in [
+    let unsupported = "ghcr.io/agent-substrate/ateapi:v2.0.0\n";
+    for (what, name, content, refused, says) in [
         (
             "unsupported",
             "images",
-            "ghcr.io/agent-substrate/ateapi:v2.0.0\n",
+            unsupported,
+            false,
             "Substrate v2.0.0",
         ),
-        ("missing", "bundles", "", "not installed"),
+        (
+            "no bundle read",
+            "images",
+            unsupported,
+            true,
+            "Substrate v2.0.0",
+        ),
+        ("missing", "bundles", "", false, "not installed"),
     ] {
         let cluster = Reads::new();
         cluster.set(name, content);
+        if refused {
+            cluster.fail("bundles", "clustertrustbundles is forbidden");
+        }
         let checked = cluster.cluster_deck("check", &[ACCEPT]);
         let prepared = prepare(&cluster, &[ACCEPT]);
         for out in [checked, prepared] {
@@ -417,7 +460,7 @@ fn install_020_verify_passes_the_charts_objects_however_they_were_applied() {
     }
 }
 
-/// Scenario: Run `cluster-deck verify` on decks that each differ from the chart in one way: a second, init or debug container, a root user, a widened container, the node's network, a mounted token, another account, an extra or replaced volume, a writable or extra mount, a Service that selects the pod, an Ingress behind it, a link Secret owned by Helm, Argo CD, Flux or `kubectl apply`, and a missing Secret. Each run exits 1 and the line that checks it names what is wrong, whether the StatefulSet or only its pod has it.
+/// Scenario: Run `cluster-deck verify` on decks that each differ from the chart in one way: a second, init or debug container, a root user, a widened container, the node's network, a mounted token, another account, an extra or replaced volume, a widened file mode, a longer token, another trust bundle or a moved file among the mounted ones, a writable, partial or extra mount, a Service that selects the pod, an Ingress behind it, a link Secret owned by Helm, Argo CD, Flux or `kubectl apply`, and a missing Secret. Each run exits 1 and the line that checks it names what is wrong, whether the StatefulSet or only its pod has it; a StatefulSet that is wrong fails while its current pod still runs.
 #[spec("substrate/install/021")]
 #[test]
 fn install_021_verify_fails_on_each_planted_deviation() {
@@ -579,7 +622,96 @@ fn install_021_verify_fails_on_each_planted_deviation() {
                 pod(|p| {
                     p["spec"]["containers"][0]["volumeMounts"][1]["readOnly"] = json!(false);
                 }),
-                "does not mount link at /run/dot-agent-deck/link as the chart does",
+                "the pod mounts link at /run/dot-agent-deck/link otherwise than the chart does (readOnly)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "one file of the keys",
+                pod(|p| {
+                    p["spec"]["containers"][0]["volumeMounts"][1]["subPath"] = json!("tls.key");
+                }),
+                "the pod mounts link at /run/dot-agent-deck/link otherwise than the chart does (subPath)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "keys every user may read",
+                pod(|p| p["spec"]["volumes"][1]["secret"]["defaultMode"] = json!(0o444)),
+                "the pod has another volume link than the chart's (secret.defaultMode)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "tokens every user may read",
+                pod(|p| p["spec"]["volumes"][0]["projected"]["defaultMode"] = json!(0o444)),
+                "another volume cluster than the chart's (projected.defaultMode)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "one file every user may read",
+                set(|s| {
+                    s["spec"]["template"]["spec"]["volumes"][0]["projected"]["sources"][0]["configMap"]
+                        ["items"][0]["mode"] = json!(0o777);
+                }),
+                "(projected.sources.configMap.items.mode)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "a token that lasts a year",
+                pod(|p| {
+                    p["spec"]["volumes"][0]["projected"]["sources"][2]["serviceAccountToken"]["expirationSeconds"] =
+                        json!(31_536_000);
+                }),
+                "(projected.sources.serviceAccountToken.expirationSeconds)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "a certificate that lasts longer",
+                pod(|p| {
+                    p["spec"]["volumes"][0]["projected"]["sources"][3]["podCertificate"]["maxExpirationSeconds"] =
+                        json!(7_862_400);
+                }),
+                "(projected.sources.podCertificate.maxExpirationSeconds)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "any trust bundle of the signer",
+                pod(|p| {
+                    p["spec"]["volumes"][0]["projected"]["sources"][1]["clusterTrustBundle"]["labelSelector"] =
+                        json!({});
+                }),
+                "(projected.sources.clusterTrustBundle.labelSelector.matchLabels)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "the install file under another name, in the StatefulSet only",
+                set(|s| {
+                    s["spec"]["template"]["spec"]["volumes"][0]["projected"]["sources"][0]["configMap"]
+                        ["items"][0]["path"] = json!("not-install.toml");
+                }),
+                "the StatefulSet has another volume cluster than the chart's (projected.sources.configMap.items.path)",
+            ),
+        ),
+        (
+            "Mounts",
+            (
+                "a larger scratch volume in memory",
+                pod(|p| p["spec"]["volumes"][2]["emptyDir"] = json!({"medium": "Memory"})),
+                "another volume tmp than the chart's (emptyDir.medium, emptyDir.sizeLimit)",
             ),
         ),
         (
@@ -613,17 +745,41 @@ fn install_021_verify_fails_on_each_planted_deviation() {
             (
                 "a Service and an Ingress",
                 Box::new(|c: &Reads| {
-                    c.set("services", &json!({"items": [
-                        {"metadata": {"name": "other"}, "spec": {"selector": {"app": "web"}}},
-                        {"metadata": {"name": "headless"}, "spec": {}},
-                        {"metadata": {"name": "expose"}, "spec": {"selector": {"app.kubernetes.io/name": "dot-agent-deck"}}},
-                    ]}).to_string());
+                    c.set_services(&[
+                        ("other", json!({"app": "web"})),
+                        ("headless", Value::Null),
+                        (
+                            "expose",
+                            json!({"app.kubernetes.io/name": "dot-agent-deck"}),
+                        ),
+                    ]);
                     c.set("ingresses", &json!({"items": [
                         {"metadata": {"name": "web"}, "spec": {"defaultBackend": {"service": {"name": "other"}}}},
                         {"metadata": {"name": "public"}, "spec": {"rules": [{"http": {"paths": [{"backend": {"service": {"name": "expose"}}}]}}]}},
                     ]}).to_string());
                 }),
                 "a Service selects the pod: expose; an Ingress leads to it: public",
+            ),
+        ),
+        (
+            "Network",
+            (
+                "a Service for the pod the StatefulSet makes next",
+                Box::new(|c: &Reads| {
+                    c.change("set", |s| {
+                        s["spec"]["template"]["metadata"]["labels"]["app"] = json!("web");
+                    });
+                    c.set_services(&[("web", json!({"app": "web"}))]);
+                }),
+                "a Service selects the pod: web",
+            ),
+        ),
+        (
+            "Network",
+            (
+                "a list that is not understood",
+                Box::new(|c: &Reads| c.set("services", "web\tmap[app:web]\n")),
+                "Services could not be read",
             ),
         ),
         (
@@ -688,7 +844,7 @@ fn install_021_verify_fails_on_each_planted_deviation() {
     }
 }
 
-/// Scenario: Run `cluster-deck verify` where the deck's pod is missing, cannot pull its image, fits no node, or stopped because its saved state was written by a newer DOT Deck, and where no deck of that name is installed. Each run exits 1 and says the pod's own reason; the stopped deck's last words are shown, escaped, with their end kept.
+/// Scenario: Run `cluster-deck verify` where the deck's pod is missing, cannot pull its image, fits no node, or stopped because its saved state was written by a newer DOT Deck, and where no deck of that name is installed. Each run exits 1 and says the pod's own reason; the stopped deck's last words are shown, escaped, with their end kept and marked as text from outside the deck.
 #[spec("substrate/install/022")]
 #[test]
 fn install_022_verify_says_why_the_pod_does_not_run() {
@@ -706,13 +862,13 @@ fn install_022_verify_says_why_the_pod_does_not_run() {
         (
             "image",
             json!({"state": {"waiting": {"reason": "ImagePullBackOff", "message": "Back-off pulling image"}}, "lastState": {}}),
-            "ImagePullBackOff; Back-off pulling image",
+            "ImagePullBackOff; [UNTRUSTED-SUBSTRATE-TEXT: Back-off pulling image :END-UNTRUSTED-SUBSTRATE-TEXT]",
         ),
         (
             "newer state",
             json!({"state": {"waiting": {"reason": "CrashLoopBackOff"}},
                    "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "message": newer}}}),
-            "\\u{1b}[2J /var/lib/dot-agent-deck was written by a newer DOT Deck",
+            "\\u{1b}[2J /var/lib/dot-agent-deck was written by a newer DOT Deck :END-UNTRUSTED-SUBSTRATE-TEXT]",
         ),
     ];
     for (what, state, says) in cases {
@@ -755,7 +911,7 @@ fn install_022_verify_says_why_the_pod_does_not_run() {
     );
 }
 
-/// Scenario: Type a made-up token of each kind the deck knows into every field of `cluster-deck check`, `cluster-deck verify` and `remote list --discover` in turn, then leave each in a stopped deck's last words and in a refused read of the link's Secrets. A typed token is refused before any kubectl runs, and no token is printed or left in a file the command wrote.
+/// Scenario: Type a made-up token of each kind the deck knows into every field of `cluster-deck check`, `cluster-deck verify` and `remote list --discover` in turn, then leave each in a stopped deck's last words, next to a quote, a full stop, a bracket or an equals sign, and in a refused read of the link's Secrets. A typed token is refused before any kubectl runs, and no token is printed or left in a file the command wrote.
 #[spec("substrate/install/023")]
 #[test]
 fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
@@ -830,18 +986,28 @@ fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
             clean(&cluster, &text(&out), &token, "discover");
         }
 
-        let cluster = Reads::with_deck();
-        cluster.change("pod", |p| {
-            p["status"]["containerStatuses"][0] = json!({
-                "name": "deck", "ready": false, "state": {"waiting": {"reason": "CrashLoopBackOff"}},
-                "lastState": {"terminated": {"exitCode": 1, "message": format!("refused \"{token}\", stopping")}},
+        for said in [
+            format!("refused \"{token}\", stopping"),
+            format!("the server refused {token}."),
+            format!("refused ({token}): stopping"),
+            format!("token={token}"),
+        ] {
+            let cluster = Reads::with_deck();
+            cluster.change("pod", |p| {
+                p["status"]["containerStatuses"][0] = json!({
+                    "name": "deck", "ready": false,
+                    "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                    "lastState": {"terminated": {"exitCode": 1, "message": said}},
+                });
             });
-        });
-        cluster.fail("secrets", &format!("the server quoted {token}"));
-        let said = text(&cluster.cluster_deck("verify", &[]));
-        assert!(line(&said, "FAIL", "Pod").contains("not shown"));
-        assert!(line(&said, "FAIL", "Link keys").contains("could not be read"));
-        clean(&cluster, &said, &token, "verify");
+            cluster.fail("secrets", &format!("the server quoted {token}"));
+            cluster.fail("services", &format!("the server quoted {token}."));
+            let said = text(&cluster.cluster_deck("verify", &[]));
+            assert!(line(&said, "FAIL", "Pod").contains("not shown"));
+            assert!(line(&said, "FAIL", "Network").contains("not shown"));
+            assert!(line(&said, "FAIL", "Link keys").contains("could not be read"));
+            clean(&cluster, &said, &token, "verify");
+        }
     }
 }
 
@@ -857,11 +1023,10 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// Scenario: Run `remote list --discover --context` on a cluster with two decks in one namespace, one in another and one whose labels hold a terminal escape. Every deck is listed with its namespace, id and state: the one registered on this computer by its name here, the others with the command that adds them, and the last escaped and with no command. Where only some namespaces may be listed, those are searched one by one and the rest are said; where none may be, the command says so and exits 1.
+/// Scenario: Run `remote list --discover --context` on a cluster with two decks in one namespace, one in another and one whose labels hold a terminal escape. Every deck is listed with its namespace, id and state: the one registered on this computer by its name here, the others with the command that adds them, and the last escaped, marked as text from outside the deck and with no command. Asked through another kubeconfig whose context has the same name, the registered deck is not taken for the one found. Where only some namespaces may be listed, those are searched one by one and the rest are said; where none may be, the command says so and exits 1.
 #[spec("substrate/install/024")]
 #[test]
 fn install_024_discover_finds_decks_whoever_installed_them() {
-    let sets = |sets: &[Value]| json!({"items": sets}).to_string();
     let team = statefulset("team-a", "team-deck", ID);
     let mut web = statefulset("team-a", "web", "aaaabbbb");
     web["status"] = json!({});
@@ -870,10 +1035,7 @@ fn install_024_discover_finds_decks_whoever_installed_them() {
     let odd = statefulset("ops", "evil\u{1b}[2J", "eeeeffff");
 
     let cluster = Reads::new();
-    cluster.set(
-        "sets",
-        &sets(&[team.clone(), web.clone(), ops.clone(), odd]),
-    );
+    cluster.set_decks("sets", &[&team, &web, &ops, &odd]);
     std::fs::write(
         cluster.root.join("cluster-decks.toml"),
         format!(
@@ -888,11 +1050,21 @@ fn install_024_discover_finds_decks_whoever_installed_them() {
         "  team-deck  namespace team-a, id k7m2q4xa, running\n    on this computer as mine\n",
         "  web  namespace team-a, id aaaabbbb, not running\n    add it: dot-agent-deck remote add web --kubernetes --context kind-dev --namespace team-a\n",
         "  team-deck  namespace ops, id ccccdddd, running\n    add it: dot-agent-deck remote add team-deck --kubernetes --context kind-dev --namespace ops\n",
-        "  evil\\u{1b}[2J  namespace ops, id eeeeffff, running\n    its labels are not a deck's",
+        "  [UNTRUSTED-SUBSTRATE-TEXT: evil\\u{1b}[2J :END-UNTRUSTED-SUBSTRATE-TEXT]  namespace ops, id eeeeffff, running\n    its labels are not a deck's",
     ] {
         assert!(said.contains(needle), "{needle:?} not in:\n{said}");
     }
     assert!(!said.contains('\u{1b}'));
+    let discover = |kubeconfig: &str| {
+        let args = ["remote", "list", "--discover", "--context", "kind-dev"];
+        let out = cluster.cli(&[&args[..], &["--kubeconfig", kubeconfig]].concat());
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        text(&out)
+    };
+    let other = cluster.root.join("other-kubeconfig");
+    assert!(!discover(other.to_str().unwrap()).contains("on this computer"));
+    let usual = cluster.root.join(".kube/config");
+    assert!(discover(usual.to_str().unwrap()).contains("on this computer as mine"));
 
     let cluster = Reads::new();
     cluster.fail(
@@ -900,8 +1072,8 @@ fn install_024_discover_finds_decks_whoever_installed_them() {
         "Error from server (Forbidden): statefulsets.apps is forbidden: User \"dev\" cannot list resource \"statefulsets\" at the cluster scope",
     );
     cluster.set("namespaces", "ops\nsecret-project\nteam-a\n");
-    cluster.set("sets-team-a", &sets(&[team, web]));
-    cluster.set("sets-ops", &sets(&[ops]));
+    cluster.set_decks("sets-team-a", &[&team, &web]);
+    cluster.set_decks("sets-ops", &[&ops]);
     cluster.fail("sets-secret-project", "statefulsets.apps is forbidden");
     let out = cluster.cli(&["remote", "list", "--discover", "--context", "kind-dev"]);
     let said = text(&out);

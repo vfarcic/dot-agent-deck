@@ -87,8 +87,6 @@ impl Reads {
                         "storageclass.kubernetes.io/is-default-class": "true"}}},
                 ])),
             ),
-            ("sets", items(json!([]))),
-            ("services", items(json!([]))),
             ("ingresses", items(json!([]))),
             (
                 "pools",
@@ -108,7 +106,7 @@ impl Reads {
     pub fn with_deck() -> Self {
         let reads = Self::new();
         let set = statefulset("team-a", "team-deck", ID);
-        reads.set("sets", &json!({"items": [set]}).to_string());
+        reads.set_decks("sets", &[&set]);
         reads.set("set", &set.to_string());
         reads.set("pod", &pod(&set).to_string());
         reads.set("secrets", &secret_facts(ID));
@@ -117,6 +115,34 @@ impl Reads {
 
     pub fn set(&self, name: &str, content: &str) {
         std::fs::write(self.root.join("cluster").join(name), content).unwrap();
+    }
+
+    /// Answer the question `name` with a line for each StatefulSet, as
+    /// `kubectl` prints the fields asked for.
+    pub fn set_decks(&self, name: &str, sets: &[&Value]) {
+        let word = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let lines = sets.iter().map(|set| {
+            let (meta, labels) = (&set["metadata"], &set["metadata"]["labels"]);
+            let ready = set["status"]["readyReplicas"].as_u64();
+            format!(
+                "{}\t{}\t{}\t{}\n",
+                word(&meta["namespace"]),
+                word(&labels["deck.devopstoolkit.ai/name"]),
+                word(&labels["deck.devopstoolkit.ai/id"]),
+                ready.map(|n| n.to_string()).unwrap_or_default()
+            )
+        });
+        self.set(name, &lines.collect::<String>());
+    }
+
+    /// The namespace's Services, each a name and a selector or null, as
+    /// `kubectl` prints the two.
+    pub fn set_services(&self, services: &[(&str, Value)]) {
+        let lines = services.iter().map(|(name, selector)| match selector {
+            Value::Null => format!("{name}\t\n"),
+            selector => format!("{name}\t{selector}\n"),
+        });
+        self.set("services", &lines.collect::<String>());
     }
 
     /// Make the question answered from `name` fail, with `said`.
@@ -237,11 +263,11 @@ pub fn statefulset(namespace: &str, name: &str, id: &str) -> Value {
                     "volumes": [
                         {"name": "cluster", "projected": {"defaultMode": 288, "sources": [
                             {"configMap": {"name": format!("{workload}-install"), "items": [{"key": "install.toml", "path": "install.toml"}]}},
-                            {"clusterTrustBundle": {"signerName": "servicedns.podcert.ate.dev/identity", "path": "substrate-ca.crt"}},
+                            {"clusterTrustBundle": {"signerName": "servicedns.podcert.ate.dev/identity", "labelSelector": {"matchLabels": {"podcert.ate.dev/canarying": "live"}}, "path": "substrate-ca.crt"}},
                             {"serviceAccountToken": {"audience": "api.ate-system.svc", "expirationSeconds": 3600, "path": "control-api-token"}},
                             {"podCertificate": {"signerName": "podidentity.podcert.ate.dev/identity", "keyType": "ECDSAP256", "credentialBundlePath": "router-identity.pem"}},
                             {"serviceAccountToken": {"expirationSeconds": 3600, "path": "kubernetes-token"}},
-                            {"configMap": {"name": "kube-root-ca.crt"}},
+                            {"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "kubernetes-ca.crt"}]}},
                         ]}},
                         {"name": "link", "secret": {"secretName": format!("{workload}-link-server"), "defaultMode": 288}},
                         {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}},
@@ -272,6 +298,14 @@ pub fn pod(set: &Value) -> Value {
         },
     });
     pod["spec"]["containers"][0]["securityContext"]["procMount"] = json!("Default");
+    for source in pod["spec"]["volumes"][0]["projected"]["sources"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if source["podCertificate"].is_object() {
+            source["podCertificate"]["maxExpirationSeconds"] = json!(86400);
+        }
+    }
     pod["spec"]["volumes"].as_array_mut().unwrap().push(json!({
         "name": "state",
         "persistentVolumeClaim": {"claimName": format!("state-{workload}-0")},

@@ -436,13 +436,25 @@ fn install_026_the_rendered_chart_passes_verify() {
     let dir = common::harness_tempdir().unwrap();
     let file = values(dir.path(), "2");
     let rendered = render(&helm, &["--values", file.to_str().unwrap()]).unwrap();
+    // Kubernetes reads a file mode such as 0440 as octal, as YAML 1.1 does;
+    // this file's parser is of YAML 1.2, where it is the decimal 440.
+    let rendered: String = rendered
+        .lines()
+        .map(|line| match line.split_once("Mode: 0") {
+            Some((key, mode)) => {
+                let mode = u32::from_str_radix(mode.trim(), 8).expect("an octal file mode");
+                format!("{key}Mode: {mode}\n")
+            }
+            None => format!("{line}\n"),
+        })
+        .collect();
     let set = objects(&rendered)
         .iter()
         .find(|object| str_at(object, "kind") == "StatefulSet")
         .map(as_json)
         .unwrap();
     let cluster = cluster_reads::Reads::with_deck();
-    cluster.set("sets", &serde_json::json!({"items": [set]}).to_string());
+    cluster.set_decks("sets", &[&set]);
     cluster.set("set", &set.to_string());
     cluster.set("pod", &cluster_reads::pod(&set).to_string());
     let out = cluster.cluster_deck("verify", &[]);

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::discover::decks;
 use super::{
-    Kubectl, KubectlError, Line, Report, Target, client_secret_name, outside_text,
+    Kubectl, KubectlError, Line, Report, Target, client_secret_name, outside_names, outside_text,
     server_secret_name, workload_name,
 };
 use crate::substrate::check::PieceState;
@@ -172,11 +172,7 @@ fn lines(kubectl: &Kubectl, target: &Target, id: &str, installed: Line) -> Vec<L
     if claims != ["state"] {
         mounts.push("the StatefulSet has volume claims other than the deck's own".into());
     }
-    let labels = if pod.is_null() {
-        &template["metadata"]["labels"]
-    } else {
-        &pod["metadata"]["labels"]
-    };
+    let labels = [&template["metadata"]["labels"], &pod["metadata"]["labels"]];
     vec![
         installed,
         pod_line(&pod, &workload),
@@ -191,7 +187,7 @@ fn lines(kubectl: &Kubectl, target: &Target, id: &str, installed: Line) -> Vec<L
             "the pod and its container have the chart's",
         ),
         deviations("Mounts", mounts, "the pod mounts what the chart mounts"),
-        network_line(kubectl, &namespace, labels),
+        network_line(kubectl, &namespace, &labels),
         link_keys_line(kubectl, &namespace, id),
     ]
 }
@@ -218,7 +214,7 @@ impl Spec<'_> {
 }
 
 fn shown(value: &Value) -> String {
-    outside_text(value.as_str().unwrap_or("without a name"))
+    value.as_str().map_or("without a name".into(), outside_text)
 }
 
 /// A line that fails on each of `found`, or passes with `holds`.
@@ -301,22 +297,18 @@ fn pod_line(pod: &Value, workload: &str) -> Line {
     )
 }
 
-/// The end of what a stopped container left, where its error is, escaped;
-/// withheld when a word of it looks like a credential.
+/// The end of what a stopped container left, where its error is, as
+/// [`outside_text`] shows it. The whole of it is searched for a token, since a
+/// cut can fall inside one.
 fn last_words(said: &str) -> String {
     const LIMIT: usize = 400;
-    let word = |c: char| c.is_ascii_alphanumeric() || "-_/.".contains(c);
-    if said
-        .split(|c: char| !word(c))
-        .any(crate::substrate::settings::looks_like_credential)
-    {
-        return "what it said is not shown, since it may hold a credential".into();
-    }
     let said = said.trim();
     let cut = said.chars().count().saturating_sub(LIMIT);
+    if cut == 0 || super::holds_credential(said) {
+        return outside_text(said);
+    }
     let tail: String = said.chars().skip(cut).collect();
-    let mark = if cut > 0 { "…" } else { "" };
-    format!("{mark}{}", outside_text(&tail))
+    outside_text(&format!("…{tail}"))
 }
 
 /// Containers other than the deck's.
@@ -407,109 +399,179 @@ fn security(spec: &Spec, workload: &str) -> Vec<String> {
     found
 }
 
-/// What a volume holds, in a form two volumes are compared by.
-fn content(volume: &Value) -> String {
-    let name = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    if let Some(sources) = volume["projected"]["sources"].as_array() {
-        let mut parts: Vec<String> = sources
-            .iter()
-            .flat_map(|source| source.as_object().into_iter().flatten())
-            .map(|(kind, source)| {
-                let which = match kind.as_str() {
-                    "clusterTrustBundle" | "podCertificate" => name(&source["signerName"]),
-                    "serviceAccountToken" => name(&source["audience"]),
-                    _ => name(&source["name"]),
-                };
-                format!("{kind} {which}")
-            })
-            .collect();
-        parts.sort();
-        return format!("projected {}", parts.join(", "));
+/// The pod's volumes, with every field the chart sets on them
+/// (`charts/dot-agent-deck/templates/statefulset.yaml`; `install_026` checks
+/// this against the rendered chart). `claim` is `None` for the StatefulSet,
+/// whose template does not name its own volume.
+fn chart_volumes(id: &str, claim: Option<&str>) -> BTreeMap<String, Value> {
+    let install = format!("{}-install", workload_name(id));
+    let mut volumes = BTreeMap::from([
+        (
+            "cluster".to_string(),
+            json!({"projected": {"defaultMode": 0o440, "sources": [
+                {"configMap": {
+                    "name": install,
+                    "items": [{"key": "install.toml", "path": "install.toml"}],
+                }},
+                {"clusterTrustBundle": {
+                    "signerName": "servicedns.podcert.ate.dev/identity",
+                    "labelSelector": {"matchLabels": {"podcert.ate.dev/canarying": "live"}},
+                    "path": "substrate-ca.crt",
+                }},
+                {"serviceAccountToken": {
+                    "audience": "api.ate-system.svc",
+                    "expirationSeconds": 3600,
+                    "path": "control-api-token",
+                }},
+                {"podCertificate": {
+                    "signerName": "podidentity.podcert.ate.dev/identity",
+                    "keyType": "ECDSAP256",
+                    "credentialBundlePath": "router-identity.pem",
+                }},
+                {"serviceAccountToken": {"expirationSeconds": 3600, "path": "kubernetes-token"}},
+                {"configMap": {
+                    "name": "kube-root-ca.crt",
+                    "items": [{"key": "ca.crt", "path": "kubernetes-ca.crt"}],
+                }},
+            ]}}),
+        ),
+        (
+            "link".to_string(),
+            json!({"secret": {"secretName": server_secret_name(id), "defaultMode": 0o440}}),
+        ),
+        (
+            "tmp".to_string(),
+            json!({"emptyDir": {"sizeLimit": "64Mi"}}),
+        ),
+    ]);
+    if let Some(claim) = claim {
+        volumes.insert(
+            "state".to_string(),
+            json!({"persistentVolumeClaim": {"claimName": claim}}),
+        );
     }
-    if let Some(secret) = volume["secret"].as_object() {
-        return format!("secret {}", name(&secret["secretName"]));
+    volumes
+}
+
+/// What the API server writes into a volume or mount that does not set it.
+const SERVER_DEFAULTS: [(&str, u64); 1] = [("maxExpirationSeconds", 86400)];
+
+/// The fields of `live` that are not as in `expected`, each by its path below
+/// `at`. A field that is absent, empty or false is as good as another such
+/// one.
+fn other_fields(at: &str, expected: &Value, live: &Value, found: &mut BTreeSet<String>) {
+    let unset = |value: &Value| matches!(value, Value::Null | Value::Bool(false)) || *value == "";
+    match (expected, live) {
+        (Value::Object(expected), Value::Object(live)) => {
+            let keys: BTreeSet<&String> = expected.keys().chain(live.keys()).collect();
+            for key in keys {
+                let [expected, live] =
+                    [expected, live].map(|map| map.get(key).unwrap_or(&Value::Null));
+                let filled_in = expected.is_null()
+                    && SERVER_DEFAULTS
+                        .iter()
+                        .any(|(name, value)| key == name && *live == *value);
+                if !filled_in {
+                    let at = if at.is_empty() {
+                        outside_text(key)
+                    } else {
+                        format!("{at}.{}", outside_text(key))
+                    };
+                    other_fields(&at, expected, live, found);
+                }
+            }
+        }
+        (Value::Array(expected), Value::Array(live)) if expected.len() == live.len() => {
+            for (expected, live) in expected.iter().zip(live) {
+                other_fields(at, expected, live, found);
+            }
+        }
+        _ if expected == live || (unset(expected) && unset(live)) => {}
+        _ => {
+            found.insert(at.to_string());
+        }
     }
-    if let Some(claim) = volume["persistentVolumeClaim"].as_object() {
-        return format!("persistentVolumeClaim {}", name(&claim["claimName"]));
+}
+
+/// `volume` with the sources it puts together in one order: theirs does not
+/// change what is in it.
+fn in_order(mut volume: Value) -> Value {
+    if let Some(sources) = volume["projected"]["sources"].as_array_mut() {
+        sources.sort_by_cached_key(|source| {
+            let (kind, source) = source
+                .as_object()
+                .and_then(|source| source.iter().next())
+                .map_or(("", &Value::Null), |(kind, source)| (kind.as_str(), source));
+            let which = ["signerName", "audience", "name"]
+                .map(|key| source[key].as_str().unwrap_or_default().to_string());
+            (kind.to_string(), which)
+        });
     }
     volume
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, _)| key.clone())
-        .find(|key| key != "name")
-        .unwrap_or_default()
 }
 
 /// The volumes and mounts of `spec` that are not the chart's.
 fn mounts(spec: &Spec, id: &str) -> Vec<String> {
-    let workload = workload_name(id);
-    let mut volumes: BTreeMap<String, String> = BTreeMap::from([
-        (
-            "cluster".to_string(),
-            content(&json!({"projected": {"sources": [
-                {"configMap": {"name": format!("{workload}-install")}},
-                {"configMap": {"name": "kube-root-ca.crt"}},
-                {"clusterTrustBundle": {"signerName": "servicedns.podcert.ate.dev/identity"}},
-                {"podCertificate": {"signerName": "podidentity.podcert.ate.dev/identity"}},
-                {"serviceAccountToken": {"audience": "api.ate-system.svc"}},
-                {"serviceAccountToken": {}},
-            ]}})),
-        ),
-        (
-            "link".to_string(),
-            format!("secret {}", server_secret_name(id)),
-        ),
-        ("tmp".to_string(), "emptyDir".to_string()),
-    ]);
-    if let Some(claim) = &spec.claim {
-        volumes.insert(
-            "state".to_string(),
-            format!("persistentVolumeClaim {claim}"),
-        );
-    }
+    let others = |expected: &Value, live: &Value| -> Option<String> {
+        let mut fields = BTreeSet::new();
+        other_fields("", expected, live, &mut fields);
+        (!fields.is_empty()).then(|| Vec::from_iter(fields).join(", "))
+    };
+    let mut volumes = chart_volumes(id, spec.claim.as_deref());
     let mut found = Vec::new();
     for volume in spec.items("volumes") {
         let name = volume["name"].as_str().unwrap_or_default();
-        match volumes.remove(name) {
-            Some(expected) if expected == content(volume) => {}
-            Some(_) => found.push(format!("has another volume {name} than the chart's")),
-            None => found.push(format!(
+        let Some(mut expected) = volumes.remove(name) else {
+            found.push(format!(
                 "has a volume that is not the chart's, {}",
                 shown(&volume["name"])
-            )),
+            ));
+            continue;
+        };
+        expected["name"] = name.into();
+        if let Some(fields) = others(&in_order(expected), &in_order(volume.clone())) {
+            found.push(format!(
+                "has another volume {name} than the chart's ({fields})"
+            ));
         }
     }
     found.extend(volumes.keys().map(|name| format!("has no volume {name}")));
 
-    let mut expected: BTreeSet<(String, String, bool)> = [
-        ("cluster", "/run/dot-agent-deck/cluster", true),
-        ("link", "/run/dot-agent-deck/link", true),
-        ("state", "/var/lib/dot-agent-deck", false),
-        ("tmp", "/tmp", false),
-    ]
-    .map(|(name, path, read_only)| (name.to_string(), path.to_string(), read_only))
-    .into();
+    let mut expected = vec![
+        json!({"name": "cluster", "mountPath": "/run/dot-agent-deck/cluster", "readOnly": true}),
+        json!({"name": "link", "mountPath": "/run/dot-agent-deck/link", "readOnly": true}),
+        json!({"name": "state", "mountPath": "/var/lib/dot-agent-deck"}),
+        json!({"name": "tmp", "mountPath": "/tmp"}),
+    ];
     for mount in spec.container()["volumeMounts"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        let text = |key: &str| mount[key].as_str().unwrap_or_default().to_string();
-        let this = (text("name"), text("mountPath"), mount["readOnly"] == true);
-        if !expected.remove(&this) {
-            found.push(format!(
-                "mounts {} at {}, which the chart does not",
-                shown(&mount["name"]),
-                shown(&mount["mountPath"])
-            ));
+        let place = expected
+            .iter()
+            .position(|e| e["name"] == mount["name"] && e["mountPath"] == mount["mountPath"]);
+        let what = format!(
+            "mounts {} at {}",
+            shown(&mount["name"]),
+            shown(&mount["mountPath"])
+        );
+        match place.map(|i| expected.remove(i)) {
+            None => found.push(format!("{what}, which the chart does not")),
+            Some(expected) => {
+                if let Some(fields) = others(&expected, mount) {
+                    found.push(format!("{what} otherwise than the chart does ({fields})"));
+                }
+            }
         }
     }
-    found.extend(
-        expected
-            .iter()
-            .map(|(name, path, _)| format!("does not mount {name} at {path} as the chart does")),
-    );
+    found.extend(expected.iter().map(|mount| {
+        format!(
+            "does not mount {} at {} as the chart does",
+            shown(&mount["name"]),
+            shown(&mount["mountPath"])
+        )
+    }));
     if spec.container()["volumeDevices"]
         .as_array()
         .is_some_and(|devices| !devices.is_empty())
@@ -519,10 +581,33 @@ fn mounts(spec: &Spec, id: &str) -> Vec<String> {
     found
 }
 
-/// Whether a Service selects the pod, and an Ingress leads to it.
-fn network_line(kubectl: &Kubectl, namespace: &str, labels: &Value) -> Line {
+/// Whether a Service selects the pod, and which Ingresses lead to those.
+/// Endpoints somebody wrote by hand are not looked at.
+fn network_line(kubectl: &Kubectl, namespace: &str, labels: &[&Value]) -> Line {
     let title = "Network";
-    let services = match kubectl.json(&["get", "services", namespace, "--output=json"]) {
+    // Each Service's name and selector, which kubectl prints as JSON.
+    let args = [
+        "get",
+        "services",
+        namespace,
+        "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.selector}{\"\\n\"}{end}",
+    ]
+    .map(String::from);
+    let services: Result<Vec<(String, BTreeMap<String, String>)>, String> = kubectl
+        .run(&args, None)
+        .map_err(|e| e.to_string())
+        .and_then(|said| {
+            said.lines()
+                .map(|line| match line.split_once('\t') {
+                    Some((name, "")) => Ok((name.to_string(), BTreeMap::new())),
+                    Some((name, selector)) => serde_json::from_str(selector)
+                        .map(|selector| (name.to_string(), selector))
+                        .map_err(|_| "kubectl's list of them is not as expected".to_string()),
+                    None => Err("kubectl's list of them is not as expected".to_string()),
+                })
+                .collect()
+        });
+    let services = match services {
         Ok(services) => services,
         Err(e) => {
             return Line::new(
@@ -532,26 +617,20 @@ fn network_line(kubectl: &Kubectl, namespace: &str, labels: &Value) -> Line {
             );
         }
     };
-    let selecting: Vec<&str> = services["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|service| {
-            service["spec"]["selector"]
-                .as_object()
-                .is_some_and(|selector| {
-                    !selector.is_empty() && selector.iter().all(|(key, v)| &labels[key] == v)
-                })
+    let selecting: Vec<&str> = services
+        .iter()
+        .filter(|(_, selector)| {
+            !selector.is_empty()
+                && labels
+                    .iter()
+                    .any(|labels| selector.iter().all(|(key, v)| labels[key] == *v))
         })
-        .filter_map(|service| service["metadata"]["name"].as_str())
+        .map(|(name, _)| name.as_str())
         .collect();
     if selecting.is_empty() {
         return Line::new(PieceState::Pass, title, "no Service selects the pod");
     }
-    let mut message = format!(
-        "a Service selects the pod: {}",
-        outside_text(&selecting.join(", "))
-    );
+    let mut message = format!("a Service selects the pod: {}", outside_names(&selecting));
     match kubectl.json(&[
         "get",
         "ingresses.networking.k8s.io",
@@ -571,7 +650,7 @@ fn network_line(kubectl: &Kubectl, namespace: &str, labels: &Value) -> Line {
             if !leading.is_empty() {
                 message.push_str(&format!(
                     "; an Ingress leads to it: {}",
-                    outside_text(&leading.join(", "))
+                    outside_names(&leading)
                 ));
             }
         }

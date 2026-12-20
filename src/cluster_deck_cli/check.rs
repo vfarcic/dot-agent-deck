@@ -19,7 +19,8 @@ use super::discover::{FoundDeck, decks};
 use super::owner::SUBSTRATE_NAMESPACE;
 use super::prepare::storage_class;
 use super::{
-    Kubectl, KubectlError, Line, Report, Target, deck_ids, field, namespace_state, outside_text,
+    Kubectl, KubectlError, Line, Report, Target, deck_ids, field, namespace_state, outside_names,
+    outside_text,
 };
 use crate::substrate::check::PieceState;
 use crate::substrate::settings::{parse_bytes, parse_cpu_millicores};
@@ -54,6 +55,9 @@ pub enum Substrate {
     Missing(String),
     /// Its version, of a major this build supports.
     Supported(String),
+    /// Its version, of a major this build supports, and why its trust bundle
+    /// could not be read.
+    SupportedUnseen(String, String),
     /// Its version, of a major this build does not support.
     Unsupported(String),
     /// Why its version could not be read.
@@ -134,6 +138,8 @@ fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
 /// What the cluster says about its Substrate. Whatever `kubectl` could not
 /// read is a reason its version is unknown, a refused permission among them:
 /// a person who may install a deck may well not read Substrate's namespace.
+/// The version is read even when the trust bundle is refused, so a version
+/// that can be read is never called unknown.
 pub fn substrate(kubectl: &Kubectl) -> Substrate {
     let bundles = kubectl.run(
         &[
@@ -156,8 +162,18 @@ pub fn substrate(kubectl: &Kubectl) -> Substrate {
                 "the cluster does not serve ClusterTrustBundles, which Substrate needs".into(),
             );
         }
-        Err(e) => return Substrate::Unknown(format!("its trust bundle could not be read: {e}")),
+        Err(e) => {
+            return match version(kubectl) {
+                Substrate::Supported(version) => Substrate::SupportedUnseen(version, e.to_string()),
+                other => other,
+            };
+        }
     }
+    version(kubectl)
+}
+
+/// Substrate's version, from its control API's Deployment.
+fn version(kubectl: &Kubectl) -> Substrate {
     let deployment = match kubectl.run(
         &[
             "get".into(),
@@ -246,6 +262,11 @@ fn substrate_line(found: Substrate, allowed: bool) -> Line {
             PieceState::Pass,
             title,
             format!("version {version} is installed"),
+        ),
+        Substrate::SupportedUnseen(version, why) => Line::new(
+            PieceState::Info,
+            title,
+            format!("version {version} is installed; its trust bundle could not be read: {why}"),
         ),
         Substrate::Missing(what) => {
             Line::new(PieceState::Fail, title, format!("not installed: {what}"))
@@ -388,6 +409,29 @@ const DEFAULT_CLASS: [&str; 2] = [
     "storageclass.beta.kubernetes.io/is-default-class",
 ];
 
+/// The class Kubernetes gives a volume that names none, and how many are
+/// marked as the default: the newest of them, and of two as old as each other
+/// the first by name (`GetDefaultClass`, Kubernetes v1.36.1).
+fn default_class(classes: &[Value]) -> Option<(String, usize)> {
+    let mut marked: Vec<(&str, &str)> = classes
+        .iter()
+        .map(|class| &class["metadata"])
+        .filter(|meta| {
+            DEFAULT_CLASS
+                .iter()
+                .any(|mark| meta["annotations"][*mark] == "true")
+        })
+        // Kubernetes writes every time in UTC in one form, which sorts as
+        // text.
+        .filter_map(|meta| {
+            let created = meta["creationTimestamp"].as_str().unwrap_or_default();
+            Some((created, meta["name"].as_str()?))
+        })
+        .collect();
+    marked.sort_by(|(a_made, a), (b_made, b)| b_made.cmp(a_made).then(a.cmp(b)));
+    Some((marked.first()?.1.to_string(), marked.len()))
+}
+
 fn storage_line(kubectl: &Kubectl, chosen: Option<&str>) -> Line {
     let title = "Storage";
     let classes = match kubectl.json(&["get", "storageclasses", "--output=json"]) {
@@ -414,17 +458,9 @@ fn storage_line(kubectl: &Kubectl, chosen: Option<&str>) -> Line {
     let list = if names.is_empty() {
         "the cluster has no StorageClass".to_string()
     } else {
-        format!("the cluster has {}", outside_text(&names.join(", ")))
+        format!("the cluster has {}", outside_names(&names))
     };
-    let default = items
-        .iter()
-        .find(|class| {
-            DEFAULT_CLASS
-                .iter()
-                .any(|mark| class["metadata"]["annotations"][*mark] == "true")
-        })
-        .and_then(name);
-    match (chosen, default) {
+    match (chosen, default_class(&items)) {
         (Some(class), _) if names.iter().any(|name| name == class) => Line::new(
             PieceState::Pass,
             title,
@@ -436,14 +472,20 @@ fn storage_line(kubectl: &Kubectl, chosen: Option<&str>) -> Line {
             format!("there is no StorageClass {class}: {list}"),
         )
         .remedy("Pass one of the cluster's with --storage-class"),
-        (None, Some(class)) => Line::new(
-            PieceState::Pass,
-            title,
-            format!(
-                "the deck's volume uses the default StorageClass {}",
-                outside_text(&class)
-            ),
-        ),
+        (None, Some((class, marked))) => {
+            let several = match marked {
+                1 => String::new(),
+                n => format!(", the newest of the {n} marked as the default"),
+            };
+            Line::new(
+                PieceState::Pass,
+                title,
+                format!(
+                    "the deck's volume uses the default StorageClass {}{several}",
+                    outside_text(&class)
+                ),
+            )
+        }
         (None, None) => Line::new(
             PieceState::Fail,
             title,
@@ -498,12 +540,15 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
     if !others.is_empty() {
         let others: Vec<String> = others
             .iter()
-            .map(|deck| format!("{} (id {})", deck.name, deck.id))
+            .map(|deck| {
+                format!(
+                    "{} (id {})",
+                    outside_text(&deck.name),
+                    outside_text(&deck.id)
+                )
+            })
             .collect();
-        message.push_str(&format!(
-            ". Also there: {}",
-            outside_text(&others.join(", "))
-        ));
+        message.push_str(&format!(". Also there: {}", others.join(", ")));
     }
     Line::new(PieceState::Pass, title, message)
 }
@@ -523,7 +568,7 @@ struct Workers {
 fn suggestion(millicores: i64, bytes: i64) -> Option<(String, String)> {
     const MI: i64 = 1 << 20;
     const GI: i64 = 1 << 30;
-    let share = |whole: i64| whole / 20 * 9;
+    let share = |whole: i64| (i128::from(whole) * 9 / 20) as i64;
     let cpu = match share(millicores) {
         m if m >= 1000 => (m / 1000).to_string(),
         m if m >= 100 => format!("{}m", m / 100 * 100),
@@ -653,7 +698,29 @@ mod tests {
         let some = |cpu: &str, memory: &str| Some((cpu.to_string(), memory.to_string()));
         assert_eq!(suggest("8", "32Gi"), some("3", "14Gi"));
         assert_eq!(suggest("2", "3Gi"), some("900m", "1280Mi"));
+        assert_eq!(suggest("2230m", "3Gi"), some("1", "1280Mi"));
         assert_eq!(suggest("200m", "128Mi"), None);
+    }
+
+    #[test]
+    fn the_default_class_is_the_newest_one_marked_and_then_the_first_by_name() {
+        let class = |name: &str, made: &str, mark: &str| json!({"metadata": {"name": name, "creationTimestamp": made, "annotations": {mark: "true"}}});
+        let [mark, beta] = DEFAULT_CLASS;
+        let (january, february) = ("2026-01-05T09:00:00Z", "2026-02-01T08:00:00Z");
+        let chosen = |classes: &[Value]| default_class(classes);
+        assert_eq!(
+            chosen(&[
+                class("a-older", january, mark),
+                class("z-newer", february, beta),
+                class("y-newest", "2026-03-01T08:00:00Z", "other"),
+            ]),
+            Some(("z-newer".to_string(), 2))
+        );
+        assert_eq!(
+            chosen(&[class("b", january, mark), class("a", january, mark)]),
+            Some(("a".to_string(), 2))
+        );
+        assert_eq!(chosen(&[]), None);
     }
 
     #[test]
