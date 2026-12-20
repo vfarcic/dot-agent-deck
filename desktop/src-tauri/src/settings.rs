@@ -592,8 +592,9 @@ impl EndpointSettings {
         let Selection::One(id) = &self.selection else {
             return local();
         };
-        // PRD #2662 M9b: a deck in a cluster, from `cluster-decks.toml`.
-        if let Some(endpoint) = crate::cluster_decks::find(id) {
+        // PRD #2662 M9b: a deck in a cluster, from `cluster-decks.toml`. An id
+        // one of the rows below has is never its.
+        if let Some(endpoint) = crate::cluster_decks::find_beside(id, &self.remote) {
             return ResolvedEndpoint {
                 endpoint,
                 fallback: None,
@@ -1505,12 +1506,15 @@ pub fn load_snapshot() -> DesktopSettingsSnapshot {
 /// startup and before the first snapshot, in [`migrate_legacy_decks`], never
 /// here.
 pub(crate) fn load_snapshot_at(path: &Path, remotes: &Path) -> DesktopSettingsSnapshot {
-    let cluster_decks = crate::cluster_decks::listed();
     let (mut settings, problem) = load_document(path);
     if let Some(problem) = &problem {
         log_document_problem(problem);
     }
     attach_deck_rows(&mut settings, remotes);
+    let cluster_decks = match &settings.endpoints {
+        Some(endpoints) => crate::cluster_decks::listed_beside(endpoints),
+        None => crate::cluster_decks::listed_beside(&EndpointSettings::default()),
+    };
     DesktopSettingsSnapshot {
         settings,
         path: path.display().to_string(),

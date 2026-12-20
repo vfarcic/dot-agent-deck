@@ -37,7 +37,7 @@ The TUI opens on the deck in the cluster, with its agents, as it does on a deck 
 
 ## Open the deck from the desktop app
 
-The **Daemon** selector lists every registered deck in a cluster after the ssh remotes, by its name, with `kubectl:` and its context and namespace under it. Choose it to open it, or choose **All daemons** to see it beside your other decks. The app opens the connection when it needs it and keeps it open while the deck is shown.
+The **Daemon** selector lists every registered deck in a cluster after the ssh remotes, by its name; point at it to see its context and namespace, after `kubectl:`. Choose it to open it, or choose **All daemons** to see it beside your other decks. The app opens the connection when it needs it and keeps it open while the deck is shown.
 
 The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster keeps it running. Decks in clusters are added from a terminal with `dot-agent-deck remote add --kubernetes`; the app's **Add a deck** adds decks reached over ssh.
 

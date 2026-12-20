@@ -326,8 +326,21 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
                 .map(|line| (line, *failed))
         })
         .collect();
-    let popup_height =
-        (body.len() + status.len() + 2 + 2).min(usize::from(area.height.saturating_sub(2))) as u16;
+    // Between the borders, over a blank row and the buttons. The answer to an
+    // allow keeps its rows there and the list scrolls in the rest, which is
+    // never less than the chosen host's row.
+    let room = usize::from(area.height.saturating_sub(2)).saturating_sub(4);
+    let blank = usize::from(status.len() > room.saturating_sub(1));
+    let status: Vec<(String, bool)> = status
+        .into_iter()
+        .skip(blank)
+        .take(room.saturating_sub(1))
+        .collect();
+    let rows = body.len().min(room - status.len().min(room));
+    let chosen = body.iter().position(|(_, selected)| *selected);
+    let above = chosen.map_or(0, |row| (row + 1).saturating_sub(rows));
+    let below = body.len() - rows - above;
+    let popup_height = (rows + status.len() + 4).min(usize::from(area.height)) as u16;
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -336,10 +349,23 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
         .borders(Borders::ALL)
         .title(" Blocked hosts ")
         .border_style(Style::default().fg(Color::Cyan));
+    let more = |text| Line::styled(text, Style::default().fg(Color::Yellow)).right_aligned();
+    let block = if above > 0 {
+        block.title_top(more(" ↑ more "))
+    } else {
+        block
+    };
+    let block = if below > 0 {
+        block.title_bottom(more(" ↓ more "))
+    } else {
+        block
+    };
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
     let mut lines: Vec<Line> = body
         .into_iter()
+        .skip(above)
+        .take(rows)
         .map(|(text, selected)| {
             let text = truncate_with_ellipsis(&format!(" {text}"), width + 1);
             if selected {
@@ -659,6 +685,107 @@ mod tests {
             flat.contains(note),
             "every word is shown, in order: {screen}"
         );
+    }
+
+    /// Scenario: Allow for this agent is pressed in a pane's Blocked hosts list, the list is closed before the deck answers, and the same pane's list is opened again. The earlier opening's answer does not show in the new one, and its allows can be pressed.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_an_allow_answered_after_the_list_was_reopened_is_not_shown() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements
+            .insert("p".into(), ("1".into(), placement(&["pypi.org"])));
+        assert!(open(&mut ui, &app, "p"));
+        let in_flight = {
+            let dialog = ui.blocked.as_mut().unwrap();
+            dialog.busy = true;
+            dialog.status = Some(("Allowing pypi.org…".into(), false));
+            dialog.tx.clone()
+        };
+        press(&mut ui, Press::Close);
+        assert!(open(&mut ui, &app, "p"));
+        let _ = in_flight.send(("pypi.org".into(), AllowScope::Agent, Err("no".into())));
+        drain(&mut ui, &app);
+        let dialog = ui.blocked.as_ref().expect("open again");
+        assert_eq!(dialog.status, None, "the earlier opening's answer is shown");
+        assert!(!dialog.busy);
+    }
+
+    /// The list as a terminal of `size` shows it, row by row.
+    fn shown_rows(ui: &UiState, size: (u16, u16)) -> Vec<String> {
+        let dialog = ui.blocked.as_ref().expect("open");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
+        terminal
+            .draw(|frame| {
+                render(frame, frame.area(), dialog);
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(size.0))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    /// Scenario: an agent in Substrate has 40 blocked hosts, more than an 80x24 terminal shows, and a note about its network. Down moves through the whole list and back Up: at every step the chosen host is on the screen with its mark, the list says when more hosts are above or below, and the buttons stay. An allow pressed at the far end is answered with a long refusal: the chosen host and the whole refusal are on the screen together, in a short terminal too.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_the_chosen_host_and_the_answer_stay_in_view_in_a_long_list() {
+        let hosts: Vec<String> = (0..40)
+            .map(|n| format!("site-{n:02}.example.com"))
+            .collect();
+        let names: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let mut view = placement(&names);
+        view.network_note = Some("The deck's network changed (change 3).".into());
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert("p".into(), ("1".into(), view));
+        assert!(open(&mut ui, &app, "p"));
+
+        let in_view = |ui: &UiState, size: (u16, u16), n: usize| {
+            let rows = shown_rows(ui, size);
+            let screen = rows.join("\n");
+            let marked: Vec<&String> = rows.iter().filter(|row| row.contains("> site-")).collect();
+            assert_eq!(marked.len(), 1, "one chosen host in view at {n}: {screen}");
+            assert!(marked[0].contains(&hosts[n]), "{n}: {screen}");
+            // Narrower, the third button does not fit its row; Esc still closes.
+            if size.0 >= 80 {
+                assert!(screen.contains("[Close Esc]"), "{n}: {screen}");
+            }
+            screen
+        };
+        let top = in_view(&ui, (80, 24), 0);
+        assert!(top.contains("The deck's network changed"), "{top}");
+        assert!(top.contains("↓ more") && !top.contains("↑ more"), "{top}");
+        for n in 1..40 {
+            press(&mut ui, Press::Down);
+            in_view(&ui, (80, 24), n);
+        }
+        let end = in_view(&ui, (80, 24), 39);
+        assert!(end.contains("↑ more") && !end.contains("↓ more"), "{end}");
+
+        let why = "the agent's network names 257 hosts, more than the 256 Substrate takes in one \
+                   policy; shorten network.allow";
+        let tx = ui.blocked.as_ref().unwrap().tx.clone();
+        tx.send((hosts[39].clone(), AllowScope::Agent, Err(why.into())))
+            .unwrap();
+        drain(&mut ui, &app);
+        for size in [(80, 24), (60, 12)] {
+            let screen = in_view(&ui, size, 39);
+            let flat = screen.replace('│', " ");
+            let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat.contains(&format!("{} was not allowed: {why}", hosts[39])),
+                "{screen}"
+            );
+        }
+        for n in (0..39).rev() {
+            press(&mut ui, Press::Up);
+            in_view(&ui, (80, 24), n);
+        }
     }
 
     fn placed_at(hosts: &[(&str, u64)]) -> crate::agent_pty::PlacementView {

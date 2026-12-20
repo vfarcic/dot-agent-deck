@@ -21379,7 +21379,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/005 — The check reports the docs screenshots show are the daemon's own words.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** each report in `tests/fixtures/substrate-check-reports.json` (every piece passing, and the same with the router answering `502`) equals the report the daemon's verdict functions build for the same inputs, state, sentence and remedy alike, so the TUI capture (whose daemon answers the fixture) and the desktop fixture show no wording the daemon never writes.
+- **Asserts:** each report in `tests/fixtures/substrate-check-reports.json` (every piece passing, the same with the router answering `502`, and with the deck's account allowed to request certificates) equals the report the daemon's verdict functions build for the same inputs, state, sentence and remedy alike, so the TUI capture (whose daemon answers the fixture) and the desktop fixture show no wording the daemon never writes.
 - **Does not assert:** that the desktop fixture's copy matches the file (`desktop/src/lib/substrate.test.ts` does), or a real cluster's answers (`substrate/check/003`).
 - **Platform coverage:** mac+linux.
 
@@ -22502,14 +22502,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/net/004 — The TUI shows a blocked host on the card and in `daemon status`, and `b` then `d` allows it on the deck.
 - **Layer:** L2 PTY (`tests/e2e_substrate_net.rs`), direct host, Linux; and fast unit (`src/ui_blocked.rs`).
 - **Agent:** shell stand-in.
-- **Asserts:** the open list follows its pane to a restarted agent, so an allow goes to the agent the pane runs now (unit); an allow still waiting when the pane's agent changes is answered into nothing: the new agent's list shows neither its answer nor its pending line, and does not wait on it (unit); the chosen host stays chosen when the list is re-sorted, and when it leaves the list, or the pane's agent changes, none is chosen and an allow asks for one (unit); with the host reporting pypi.org refused (the e2e file `e2e-net-blocked`), the card shows `Blocked: pypi.org` and the badge `Substrate · blocked`, and `daemon status` names it under `BLOCKED`; `b` opens the list with the host's count and both allows; `d` reports the deck-wide allow, empties the list, clears the card, tells the host (its allow list holds the host) and `substrate show` lists it in `network.allow` and the resolved list; the same host refused again is not shown, and `substrate allow <host> --pane` clears a second host without touching the deck's network.
+- **Asserts:** the open list follows its pane to a restarted agent, so an allow goes to the agent the pane runs now (unit); an allow still waiting when the pane's agent changes is answered into nothing: the new agent's list shows neither its answer nor its pending line, and does not wait on it (unit); the chosen host stays chosen when the list is re-sorted, and when it leaves the list, or the pane's agent changes, none is chosen and an allow asks for one (unit); the list closed and opened again for the same agent shows no answer to an allow pressed before (unit); with 40 blocked hosts the chosen one and a refused allow's whole reason are on the screen at 80×24 and 60×12, and `↑ more` and `↓ more` say where the list goes on (unit); with the host reporting pypi.org refused (the e2e file `e2e-net-blocked`), the card shows `Blocked: pypi.org` and the badge `Substrate · blocked`, and `daemon status` names it under `BLOCKED`; `b` opens the list with the host's count and both allows; `d` reports the deck-wide allow, empties the list, clears the card, tells the host (its allow list holds the host) and `substrate show` lists it in `network.allow` and the resolved list; the same host refused again is not shown, and `substrate allow <host> --pane` clears a second host without touching the deck's network.
 - **Does not assert:** the DNS stub in a real actor or Substrate applying the rewritten policy (`substrate/kind/004`), or the desktop's list (`substrate/net/005`).
 - **Platform coverage:** linux.
 
 ##### substrate/net/005 — The desktop shows a blocked host on the dashboard row, the card and the tile, and allows it for the agent or the deck.
 - **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read; `src/ui_blocked.rs`, the TUI's list), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
 - **Agent:** none.
-- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; the Cards view's card carries the same line and opens the same list with the row's target, a card of another daemon process's agent carries none, and the line opens nothing on a deck that cannot allow; both clients' lists show a refused allow's reason whole, and a deck's sentence that already names the host stands alone; a re-sorted list keeps the picked host, and when it leaves the list both buttons wait for a new pick; a table of 5000 names keeps the 256 most recent. The TUI's list shows Substrate's reason in a network note and in a refused allow without the frame it carries for agents.
+- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; the Cards view's card carries the same line and opens the same list with the row's target, a card of another daemon process's agent carries none, and the line opens nothing on a deck that cannot allow; both clients' lists show a refused allow's reason whole, and a deck's sentence that already names the host stands alone; a re-sorted list keeps the picked host, and when it leaves the list both buttons wait for a new pick; an allow answered after the list was closed and opened again for the same agent does not show in it; a table of 5000 names keeps the 256 most recent. The TUI's list shows Substrate's reason in a network note and in a refused allow without the frame it carries for agents.
 - **Does not assert:** the Tauri command against a live daemon (`substrate/net/004` drives the same request from the TUI and the CLI).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22772,6 +22772,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real host of an earlier build.
 - **Platform coverage:** mac+linux.
 
+##### substrate/restart/058 — An adopted agent out of reach is kept, and taken back when its host answers.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`) against a served agent host, reached through a socket path that leads nowhere until the test links it.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** past the limit a new start gives up at, an adopted agent whose host cannot be reached still reads as reconnecting, its pane has not ended and its sandbox's cleanup has not run; once the host can be reached it is taken back, the link reads connected and a typed line reaches the same agent.
+- **Does not assert:** Substrate's router being down in a real cluster, or that a new start still gives up at its limit (`a_host_never_reached_ends_the_session_after_the_first_attach_limit` in the same file does).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
@@ -22999,8 +23006,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/038 — An automatic cleanup that cannot be recorded keeps the sandbox.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and a counting cleanup standing in for the actor's deletion.
 - **Agent:** shell stand-in on an agent host.
-- **Asserts:** an adopted agent whose host never answers ends its session on its own while the deck's state directory is read-only; the actor is not deleted, the saved entry stays started and not closing, and the Substrate settings' problem list names the sandbox, that the deck could not record that it is closing, and to close the agent. With the directory writable again, closing the agent deletes the actor once and forgets it.
-- **Does not assert:** a fatal refusal from the host (the other way a session ends on its own), or the problem line as either client renders it.
+- **Asserts:** an adopted agent whose host restarted ends its session on its own while the deck's state directory is read-only; the actor is not deleted, the saved entry stays started and not closing, and the Substrate settings' problem list names the sandbox, that the deck could not record that it is closing, and to close the agent. With the directory writable again, closing the agent deletes the actor once and forgets it.
+- **Does not assert:** the other answers that end a session on its own, or the problem line as either client renders it.
 - **Platform coverage:** Linux.
 
 ##### substrate/restart/039 — Card status saves keep the order the deck folded them.
@@ -23229,6 +23236,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with the cluster decks file malformed, adding a remote deck through the shared deck-list writer (which `remote add` uses), renaming one through the shared rename helper (which the desktop uses; there is no `remote rename` command) and registering a deck in a cluster are each refused with a message naming the cluster decks file and its path, not the remotes file, and the remotes file is left as it was.
 - **Does not assert:** the CLI's or the desktop's own output; the messages are the errors those helpers return.
 - **Platform coverage:** mac+linux.
+
+##### cluster/registry/013 — A hand-edited cluster-deck file cannot hold one deck twice.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** with a third row that repeats the second's name, and then one that repeats its deck id, reading the file fails with the file's path, both rows' numbers and what they share; registering another deck is refused with the same message.
+- **Does not assert:** either client's own rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/014 — An ssh deck and a cluster deck of one id are both reachable.
+- **Layer:** desktop unit (`desktop/src-tauri/src/cluster_decks.rs`, `desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** with an ssh row whose hand-written id is `cluster-<deck id>` of a registered cluster deck, the ssh row keeps its id and selecting it opens the ssh deck; the cluster deck is listed under an id of its own, which opens the cluster deck; All daemons has both; and after the ssh row is removed, the cluster deck chosen before is still selected and listed under the id it was chosen by. While the app is open, an ssh row that takes the cluster deck's id, or gives it up, has the window told the cluster deck's new id, and a change to another row tells it nothing.
+- **Does not assert:** the selector's rendering.
+- **Platform coverage:** mac+linux+windows.
 
 ##### cluster/registry/002 — A remote deck cannot take a cluster deck's name.
 - **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).

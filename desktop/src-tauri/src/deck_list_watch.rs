@@ -174,7 +174,8 @@ impl ClusterDecksPoll {
                 return Tick::Failed;
             }
         };
-        let update = crate::cluster_decks::set(decks);
+        let endpoints = disk.endpoints.clone().unwrap_or_default();
+        let update = crate::cluster_decks::set_beside(decks, &endpoints);
         io.publish(order, disk).await;
         io.cluster_decks_changed(&update);
         self.acknowledged = Some(now);
@@ -246,10 +247,21 @@ impl DeckListPoll {
             }
         };
         self.acknowledged = Some(now);
-        if !deck_rows_changed(&io.in_force(), &rows_of(&disk)) {
+        let in_force = io.in_force();
+        if !deck_rows_changed(&in_force, &rows_of(&disk)) {
             return Tick::Unchanged;
         }
+        // PRD #2662 M9b: an ssh row that took, or gave up, the id a cluster
+        // deck was listed by changes what the window lists that deck by.
+        let after = disk.endpoints.clone().unwrap_or_default();
+        let before = crate::settings::EndpointSettings {
+            remote: in_force,
+            selection: after.selection.clone(),
+        };
         io.publish(order, disk).await;
+        if let Some(update) = crate::cluster_decks::relisted(&before, &after) {
+            io.cluster_decks_changed(&update);
+        }
         Tick::Published
     }
 }
@@ -706,6 +718,44 @@ mode = ",
             context: "kind-deck".into(),
             namespace: "decks".into(),
         }
+    }
+
+    /// Scenario: With the app open and a deck in a cluster listed, an ssh deck is written into remotes.toml under that deck's id, then taken out again. Each time the window is told the cluster deck's new id, which no ssh deck has, so both stay in the Daemon selector; a change that leaves the ids alone tells it nothing.
+    #[spec::spec("cluster/registry/014")]
+    #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
+    )]
+    async fn registry_014_an_ssh_deck_that_takes_a_cluster_decks_id_relists_it() {
+        let _held = crate::cluster_decks::tests::LIST
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let first = crate::cluster_decks::set(vec![cluster_deck("team", "abcdefgh")]);
+        let mut twin = row("box", "box.example");
+        twin.id = crate::settings::EndpointId::parse("cluster-abcdefgh").unwrap();
+        let io = Scripted::starting_with(Vec::new());
+        let mut poll = DeckListPoll::default();
+        for (at, rows, id) in [
+            (1, vec![twin], "cluster-abcdefgh-2"),
+            (2, Vec::new(), "cluster-abcdefgh"),
+        ] {
+            io.stat_then(Some((at, None)))
+                .rows_then(Ok(rows.clone()))
+                .snapshot_then(Ok(settings_with(rows)));
+            assert_eq!(poll.tick(&io).await, Tick::Published);
+            let told = io.cluster_events.borrow().last().cloned().expect("told");
+            assert_eq!(told.decks[0].id, id);
+            assert!(told.revision > first.revision, "a later list");
+        }
+        let told = io.cluster_events.borrow().len();
+        let other = vec![row("vm", "vm.example")];
+        io.stat_then(Some((3, None)))
+            .rows_then(Ok(other.clone()))
+            .snapshot_then(Ok(settings_with(other)));
+        assert_eq!(poll.tick(&io).await, Tick::Published);
+        assert_eq!(io.cluster_events.borrow().len(), told);
+        crate::cluster_decks::set(Vec::new());
     }
 
     /// Scenario: With the desktop app open, a deck in a cluster is registered from a terminal, then a second one, then the file is broken. The app's list of cluster decks picks up each registration within a poll, puts the settings into force again and tells the window, reads nothing while the file is unchanged, and keeps the last list it read while the file cannot be read.

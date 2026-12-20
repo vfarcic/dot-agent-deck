@@ -135,7 +135,7 @@ The deletion can fail, for example while the cluster cannot be reached. The deck
 
 A close can also be refused before anything is deleted: when the deck cannot save, in its own state, that the agent is closing, for example because that storage is full or read-only. Either client then says `The agent was not closed: the deck could not record that it is closing`, with the reason, and the agent keeps running as it was. Fix what the reason names and close it again.
 
-The same applies when an agent ends without being closed, for example because its sandbox stopped answering: if the deck cannot record that, it keeps the sandbox instead of deleting it. The agent stays on the deck, its pane ended, and its Substrate settings list a problem saying the agent ended, the sandbox was kept and why, and to close the agent to delete it. Close it once the reason is fixed; if the deck restarts first, it tries to take the agent back, as it does any running agent.
+The same applies when an agent ends without being closed, for example because its sandbox restarted: if the deck cannot record that, it keeps the sandbox instead of deleting it. The agent stays on the deck, its pane ended, and its Substrate settings list a problem saying the agent ended, the sandbox was kept and why, and to close the agent to delete it. Close it once the reason is fixed; if the deck restarts first, it tries to take the agent back, as it does any running agent.
 
 ## What an agent's badge says
 
@@ -196,7 +196,7 @@ A deck in a cluster keeps its agents across a restart of the deck, an upgrade or
 
 What you see, in the TUI and in the desktop app alike:
 
-- While the deck is away, the clients lose it as they lose any deck, and reconnect once it is back. The agent is listed as before, with the same name, and a pane you had open stays open, in the TUI and in the desktop app. Its badge reads `Substrate · reconnecting` until the deck reaches it, then `Substrate`. An agent that was asleep stays asleep.
+- While the deck is away, the clients lose it as they lose any deck, and reconnect once it is back. The agent is listed as before, with the same name, and a pane you had open stays open, in the TUI and in the desktop app. Its badge reads `Substrate · reconnecting` until the deck reaches it, then `Substrate`. However long that takes, the deck keeps trying and keeps the sandbox, with the work in it. An agent that was asleep stays asleep.
 - The agent's card in the TUI, and its pane's header in the desktop app, say `DOT Deck restarted: earlier output is gone; check your last input arrived.` The line stays there while the agent runs under this deck, whatever the agent draws in its pane. The output from before the restart is not in the pane: the deck asks the agent to redraw its screen, and some of its last output may show twice.
 - What you typed just before the restart may or may not have reached the agent; what you type after it arrives once.
 - An agent whose repository was still being cloned goes on starting. If the clone then fails, its pane says why, as without a restart.

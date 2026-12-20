@@ -179,6 +179,27 @@ describe("substrate/net/005: an allow is for the host and the agent the person s
     expect(allow).toHaveBeenCalledWith({ ...AGENT, host: "pypi.org" }, false);
   });
 
+  /** Scenario: Allow for this agent is pressed in the coder's Blocked hosts list, the list is closed while the deck has not answered, and the coder's list is opened again. When the earlier press's answer arrives, a refusal or a success, the reopened list says nothing about it and its allows can be pressed; an allow pressed in the reopened list is answered there as usual. */
+  it("does not show an earlier opening's answer in the same agent's reopened list", async () => {
+    const { allow, answer } = answeredByHand();
+    render(overview(deckOf([PYPI]), allow));
+    await waitFor(() => expect(screen.getByTestId("overview-blocked-line")).toBeInTheDocument());
+    for (const [press, refused] of ["the agent's list is full", undefined].entries()) {
+      await openList(0);
+      await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+      await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
+      await openList(0);
+      await answer(press, refused);
+      expect(screen.queryByTestId("blocked-hosts-status")).toBeNull();
+      expect(screen.getByTestId("blocked-hosts-allow-agent")).toBeEnabled();
+      await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-close")); });
+    }
+    await openList(0);
+    await act(async () => { fireEvent.click(screen.getByTestId("blocked-hosts-allow-agent")); });
+    await answer(2, undefined);
+    expect(screen.getByTestId("blocked-hosts-status")).toHaveTextContent("pypi.org is allowed for this agent.");
+  });
+
   /** Scenario: the coder's allow is still waiting when the reviewer's list is opened and its own Allow for this agent pressed (auditor-4 LOW F1). The coder's late refusal neither replaces the reviewer's "Allowing docs.example.com…" nor shows under the reviewer's name; the reviewer's own answer then shows as usual. */
   it("keeps a newer list's own pending allow and answer over a late one", async () => {
     const { allow, answer } = answeredByHand();

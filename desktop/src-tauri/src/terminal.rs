@@ -3219,7 +3219,7 @@ mod tests {
     #[spec::spec("substrate/sleep/012")]
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_hide_the_deck_never_answers_does_not_hold_back_the_next_show() {
+    async fn sleep_012_a_hide_the_deck_never_answers_does_not_hold_back_the_next_show() {
         use std::time::Duration;
 
         let _selection = crate::dto::SELECTION_LOCK.lock().await;

@@ -134,10 +134,13 @@ const WAKE_QUESTION_LIMIT: Duration = Duration::from_millis(500);
 /// mounted files is quick; this bounds one that hangs.
 const BEFORE_DIAL_LIMIT: Duration = Duration::from_secs(60);
 
-/// How long a session keeps trying to reach its host before the first
-/// attach. A host never reached ends the session, with the last reason it
-/// was not, so its actor is deleted; once attached, a session reconnects
-/// for as long as it lives.
+/// How long a session that started its agent keeps trying to reach its host
+/// before the first attach. A host never reached in that time ends the
+/// session, with the last reason it was not, so its actor is deleted; once
+/// attached, a session reconnects for as long as it lives. A session that
+/// adopts an agent has no such limit: the agent runs, with work in its
+/// sandbox that ending the session would delete, so it reconnects from the
+/// start, as one that lost its connection does.
 #[cfg(not(test))]
 pub const FIRST_ATTACH_LIMIT: Duration = Duration::from_secs(120);
 /// Shortened for the unit tests, which wait it out.
@@ -2890,8 +2893,10 @@ impl Core {
             self.net.start_writer();
         }
         let mut backoff = BACKOFF_FIRST;
-        let mut first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
-        let mut attached_once = false;
+        let first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
+        // An adopted agent was attached by the daemon before this one, so it
+        // is out of reach, not starting: [`FIRST_ATTACH_LIMIT`] is not its.
+        let mut attached_once = self.adopting.load(Ordering::SeqCst);
         let mut last_error = String::new();
         // A connection [`Self::sleep_and_wake`] already attached.
         let mut handed: Option<Attached> = None;
@@ -2905,7 +2910,6 @@ impl Core {
                 Slept::Awake => {}
                 Slept::Attached(conn) => handed = Some(*conn),
             }
-            first_attach_by = tokio::time::Instant::now() + FIRST_ATTACH_LIMIT;
         }
         loop {
             if self.stopping.load(Ordering::SeqCst) {

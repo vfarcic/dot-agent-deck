@@ -4049,6 +4049,71 @@ fn restart_040_an_adoption_is_reported_taken_back_once_registered() {
     next.leave();
 }
 
+/// Scenario: A daemon starts an agent on a host and leaves it running. The next daemon process adopts it while nothing can reach the host, as when Substrate's router is down, for longer than a new start is given. The pane does not end: the agent reads as reconnecting, like a running agent that lost its connection, and its sandbox is not deleted. Once the host can be reached again the agent is taken back, and what is typed reaches it.
+#[spec("substrate/restart/058")]
+#[test]
+fn restart_058_an_adopted_agent_out_of_reach_is_kept_and_taken_back_later() {
+    let served = serve_host();
+    let key = "58".repeat(32);
+    let launch = |socket: std::path::PathBuf, deleted: Arc<AtomicBool>| {
+        RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(socket)),
+            false,
+            None,
+            Box::new(move || deleted.store(true, Ordering::SeqCst)),
+        )
+        .with_session_key(key.clone())
+    };
+    let first = launch(served.socket.clone(), Arc::default());
+    let (boot_tx, boot) = std::sync::mpsc::channel();
+    first.on_first_attach(Box::new(move |id| {
+        let _ = boot_tx.send(id.to_string());
+    }));
+    let mut pty = first
+        .start(plain_start(
+            "stty -echo; echo ready; while read l; do echo \"got:$l\"; done",
+        ))
+        .unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, "ready");
+    let boot = boot.recv_timeout(Duration::from_secs(20)).unwrap();
+    first.leave();
+    drop(pty);
+
+    // The way to the host: nothing there until the test links the socket.
+    let way = served.dir.path().join("way.sock");
+    let deleted = Arc::new(AtomicBool::new(false));
+    let next = launch(way.clone(), Arc::clone(&deleted));
+    let mut pty = next.adopt(1, boot, plain_start("exec cat")).unwrap();
+    let outage = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(3);
+    while Instant::now() < outage {
+        assert_eq!(next.link_state(), super::LinkState::Reconnecting);
+        assert!(
+            pty.child.try_wait().unwrap().is_none(),
+            "the adopted agent's pane ended while its host was out of reach"
+        );
+        assert!(
+            !deleted.load(Ordering::SeqCst),
+            "the sandbox of a running agent was deleted"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    std::os::unix::fs::symlink(&served.socket, &way).unwrap();
+    assert!(
+        restarted_within(&next, Duration::from_secs(40)).is_some(),
+        "the agent is taken back once its host can be reached"
+    );
+    wait_for("the link reads connected", || {
+        next.link_state() == super::LinkState::Connected
+    });
+    pty.writer.write_all(b"typed-after-outage\n").unwrap();
+    let mut output = String::new();
+    read_until(&mut pty.reader, &mut output, "got:typed-after-outage");
+    assert!(!deleted.load(Ordering::SeqCst));
+    next.leave();
+}
+
 /// Scenario: A daemon starts an agent on a host whose dot-agent-deck is older than adoption, and leaves it running. The next daemon process tries to adopt it: the pane ends saying the image is too old for the agent to be taken back, the launch is cleaned up, and nothing typed reaches the agent.
 #[spec("substrate/restart/018")]
 #[test]
@@ -4250,7 +4315,7 @@ fn restart_020_a_sandbox_that_could_not_be_deleted_is_kept_and_deleted_again() {
     assert!(ClusterState::open(&state_dir).unwrap().agents().is_empty());
 }
 
-/// Scenario: A cluster deck adopts a running agent after a daemon restart, but its sandbox cannot be reached, so the session gives up on its own while the deck's state directory is read-only. The deck keeps the sandbox rather than deleting it without a record, leaves the saved entry as it was, and its Substrate settings say the sandbox was kept; closing the agent once the directory is writable deletes it.
+/// Scenario: A cluster deck adopts an agent after a daemon restart and finds that its sandbox restarted meanwhile, so the agent is gone and the session ends on its own while the deck's state directory is read-only. The deck keeps the sandbox rather than deleting it without a record, leaves the saved entry as it was, and its Substrate settings say the sandbox was kept; closing the agent once the directory is writable deletes it.
 #[spec("substrate/restart/038")]
 #[test]
 fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() {
@@ -4295,8 +4360,9 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     drop(first);
     drop(state);
 
-    // The next daemon adopts it over a host that never answers, so its
-    // session gives up on its own and its cleanup would delete the actor.
+    // The next daemon adopts it over a host that has since restarted, so its
+    // session ends on its own and its cleanup would delete the actor.
+    let restarted = serve_host();
     let deleted = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&deleted);
     let next = Arc::new(AgentPtyRegistry::new());
@@ -4304,7 +4370,7 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     next.set_cluster_state(Arc::clone(&state));
     next.adopt_next_on(
         RemoteLaunch::new_checked(
-            Arc::new(DirectTransport::Unix(served.dir.path().join("nobody.sock"))),
+            Arc::new(DirectTransport::Unix(restarted.socket.clone())),
             false,
             None,
             Box::new(move || {
@@ -4320,7 +4386,7 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     assert_eq!(ids.len(), 1, "the agent is adopted");
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let deadline = Instant::now() + super::FIRST_ATTACH_LIMIT + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while state.not_deleted().is_empty() {
         assert!(
             Instant::now() < deadline,

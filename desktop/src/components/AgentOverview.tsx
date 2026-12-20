@@ -1576,6 +1576,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     .flatMap((deck) => deck.agents)
     .find((one) => one.daemonId === target.deckId && one.id === target.agentId && sameProcess(one.incarnation, target.incarnation)), [runtime.fleet]);
   const openBlockedHosts = useCallback((target: BlockedHostTarget) => {
+    /* An allow pressed in an earlier opening of this same list is not this
+       one's: the TUI's list, opened again, shows no answer to it either. */
+    allowRound.current += 1;
     blockedShowing.current = blockedListKey(target);
     setBlockedStatus(undefined);
     setBlockedOpen(target);

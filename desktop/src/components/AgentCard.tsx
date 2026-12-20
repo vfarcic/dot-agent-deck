@@ -323,6 +323,17 @@ export interface CardPlace {
 }
 
 /**
+ * PRD #2662 M5a — the hosts a card's agent's network refused: its table row's
+ * `Blocked:` line, and, while the deck offers allows, what opens the agent's
+ * blocked hosts list from it, as the row's line does (review R11-2).
+ */
+export interface CardBlocked {
+  line: string;
+  target: BlockedHostTarget;
+  controls?: Pick<AppControls, "openBlockedHosts">;
+}
+
+/**
  * Issue #2418 — one agent's compact card on the Cards tree: who it is (name
  * and kind), its status in the daemon's words, whether it needs the user, the
  * pull requests and issues its agent reported as the deck checked them, the
@@ -347,17 +358,6 @@ export interface CardPlace {
  * like every other, so a report arriving never resizes the card; the Card tab
  * shows the reason and the last output in full.
  */
-/**
- * PRD #2662 M5a — the hosts a card's agent's network refused: its table row's
- * `Blocked:` line, and, while the deck offers allows, what opens the agent's
- * blocked hosts list from it, as the row's line does (review R11-2).
- */
-export interface CardBlocked {
-  line: string;
-  target: BlockedHostTarget;
-  controls?: Pick<AppControls, "openBlockedHosts">;
-}
-
 export function AgentCard({ card, controls, results, place, ended, placement, blocked }: {
   card: PlacedCard;
   controls: CardControls;

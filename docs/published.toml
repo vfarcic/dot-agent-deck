@@ -165,7 +165,7 @@ description = "A DOT Deck installed in a Kubernetes cluster runs each of its age
 [[page]]
 slug = "substrate-credentials"
 title = "Credentials and Network for Agents in Substrate"
-description = "Give agents running in Agent Substrate their model and git credentials from Kubernetes Secrets without the agent holding them (anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts), what each agent gets, the namespace-policy grant, what is not offered yet (subscriptions, cloud identities), which sites an agent can reach (package registries, network.allow, network.defaults), and how to allow a blocked site from the card in the TUI (b) or the desktop app, or with dot-agent-deck substrate allow."
+description = "Give agents running in Agent Substrate their model and git credentials from Kubernetes Secrets without the agent holding them (anthropic_key_secret, openai_key_secret, git_token_secret, git_hosts), what each agent gets, the namespace-policy grant, signing Claude Code in with a Claude subscription (claude_sign_in, claude_token_secret), what is not offered (Codex and OpenCode subscriptions, cloud identities), which sites an agent can reach (package registries, network.allow, network.defaults), and how to allow a blocked site from the card in the TUI (b) or the desktop app, or with dot-agent-deck substrate allow."
 
 [[page]]
 slug = "keyboard-shortcuts"

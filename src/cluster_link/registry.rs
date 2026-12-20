@@ -187,7 +187,8 @@ pub struct ClusterDecksFile {
 
 impl ClusterDecksFile {
     /// Read the file at `path`; a missing file is an empty list. A row that
-    /// does not validate makes the whole read fail, naming it.
+    /// does not validate, or that has the name or the deck id of a row before
+    /// it, makes the whole read fail, naming it: each would mean two decks.
     /// Every failure is [`RemoteConfigError::ClusterDecks`], so whoever
     /// reports it names this file rather than `remotes.toml`.
     pub fn load(path: &Path) -> Result<Self, RemoteConfigError> {
@@ -206,8 +207,21 @@ impl ClusterDecksFile {
         };
         let file: Self = toml::from_str(&contents).map_err(|source| failed(source.to_string()))?;
         for (row, deck) in file.decks.iter().enumerate() {
-            deck.validate()
-                .map_err(|reason| failed(format!("row {}: {reason}", row + 1)))?;
+            let refused = |reason: String| failed(format!("row {}: {reason}", row + 1));
+            deck.validate().map_err(refused)?;
+            for (earlier, other) in file.decks[..row].iter().enumerate() {
+                let shared = if other.name == deck.name {
+                    format!("the name {}", deck.name)
+                } else if other.id == deck.id {
+                    format!("the deck id {}", deck.id)
+                } else {
+                    continue;
+                };
+                return Err(refused(format!(
+                    "{shared} is already row {}'s: give each deck a name and a deck id of its own, or remove one of the rows",
+                    earlier + 1
+                )));
+            }
         }
         Ok(file)
     }
@@ -351,6 +365,36 @@ mod tests {
         assert!(remove(&remotes, "team-deck").unwrap());
         assert!(!remove(&remotes, "team-deck").unwrap());
         assert!(ClusterDecksFile::load(&path).unwrap().decks.is_empty());
+    }
+
+    /// Scenario: Edit cluster-decks.toml by hand so that two rows have one name, then so that two rows have one deck id, and read the list. Each time the list is refused naming the file, the two rows and what they share, as any other mistake in it is, and nothing can be registered beside it; with the mistake corrected the list reads again.
+    #[spec("cluster/registry/013")]
+    #[test]
+    fn registry_013_a_hand_edited_file_cannot_hold_one_deck_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let remotes = remotes_with_box(dir.path());
+        let path = path_beside(&remotes);
+        let written = |decks: &[ClusterDeckEntry]| {
+            let file = ClusterDecksFile {
+                decks: decks.to_vec(),
+            };
+            std::fs::write(&path, toml::to_string_pretty(&file).unwrap()).unwrap();
+        };
+        let (first, other) = (entry("other", "bbbbbbbb"), entry("team", "aaaaaaaa"));
+        for (twice, shared) in [
+            (entry("team", "cccccccc"), "the name team"),
+            (entry("again", "aaaaaaaa"), "the deck id aaaaaaaa"),
+        ] {
+            written(&[first.clone(), other.clone(), twice]);
+            let err = ClusterDecksFile::load(&path).unwrap_err().to_string();
+            assert!(err.contains(&path.display().to_string()), "{err}");
+            assert!(err.contains("row 3") && err.contains("row 2"), "{err}");
+            assert!(err.contains(shared), "{err}");
+            let err = add(&remotes, entry("new", "dddddddd")).unwrap_err();
+            assert!(err.contains(shared), "{err}");
+        }
+        written(&[first, other]);
+        assert_eq!(ClusterDecksFile::load(&path).unwrap().decks.len(), 2);
     }
 
     /// Scenario: Two writers race to give the name team to a deck: one adds a remote deck named team through the shared deck-list writer while the other registers a deck in a cluster named team, beside a long list of other cluster decks. Exactly one of them succeeds, the other is refused for the name, and only one of the two lists holds team; repeated many times.
