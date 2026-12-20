@@ -896,7 +896,7 @@ export function fleetPageButtons(html: string): readonly FleetPageButton[] {
     }
     if (text === null) continue;
     const decision = el.getAttribute("data-fleet-decision") ?? "";
-    buttons.push({ key, text, ...(decision !== "" && decision.length <= FLEET_PAGE_MAX_NAME ? { decision } : {}), ...(el.hasAttribute("data-fleet-review") ? { review: true as const } : {}) });
+    buttons.push({ key, text, ...(decision !== "" ? { decision } : {}), ...(el.hasAttribute("data-fleet-review") ? { review: true as const } : {}) });
   }
   PAGE_BUTTONS.set(html, Object.freeze(buttons));
   if (PAGE_BUTTONS.size > FLEET_PAGE_BUTTONS_KEPT) PAGE_BUTTONS.delete(PAGE_BUTTONS.keys().next().value as string);
@@ -909,21 +909,33 @@ export function fleetPageDecisionOf(html: string, text: string): string | undefi
   return sending.every((button) => button.decision === sending[0].decision) ? sending[0]?.decision : undefined;
 }
 
+/** A choice a page offers: exactly the text its button sends, and the decision that button names, when it names one. */
+export type FleetPageChoice = Pick<FleetPageButton, "text" | "decision">;
+
+/** Whether two buttons, of one page or of two, are the same choice: the same text, and the same decision or neither naming one. A "Yes" to one question is never the "Yes" to another; where neither names a decision, the text alone tells them apart. */
+function sameChoice(one: FleetPageChoice, other: FleetPageChoice): boolean {
+  return one.text === other.text && one.decision === other.decision;
+}
+
 /**
- * PRD #2737 — the button a press a page's frame posted is of: one of the page shown or of the one shown just before it
- * (`pages`, newest first), where a click that landed while the new page was being merged in was made. Its key and its text
- * are both that button's; a press with no key is any button's that sends its text. What the button declares is read
- * from the page, never from the message: its decision, and whether it is marked for review, on any button the press could
- * be. `undefined` when no button matches.
+ * PRD #2737 — the button of `html`, the page shown, that is the same choice as one made earlier ({@link sameChoice}): on
+ * the page before it, or before the confirm step opened. The one with the key `key` if several are. `undefined` when the
+ * page no longer has that choice, so nothing may be sent for it.
  */
-export function fleetPagePressed(pages: readonly (string | undefined)[], press: { key?: string; text: string; decision?: string }): Pick<FleetPageButton, "decision" | "review"> | undefined {
-  for (const html of new Set(pages)) {
-    const could = html === undefined ? [] : fleetPageButtons(html).filter((button) => button.text === press.text && (press.key === undefined || button.key === press.key));
-    if (could.length === 0) continue;
-    const button = could.find(({ decision }) => decision === press.decision) ?? could.find(({ decision }) => decision !== undefined) ?? could[0];
-    return { ...(button.decision !== undefined ? { decision: button.decision } : {}), ...(could.some(({ review }) => review === true) ? { review: true as const } : {}) };
-  }
-  return undefined;
+export function fleetPageChoiceButton(html: string, choice: FleetPageChoice, key?: string): FleetPageButton | undefined {
+  const same = fleetPageButtons(html).filter((button) => sameChoice(button, choice));
+  return same.find((button) => button.key === key) ?? same[0];
+}
+
+/**
+ * PRD #2737 — the button of `html` that a press the page's frame posted was made on: its key, its text and its decision
+ * are that button's; a press with no key is of any button that is its choice. Its review mark is read from the page,
+ * never from the message. `undefined` when no button matches.
+ */
+export function fleetPagePressed(html: string | undefined, press: FleetPageChoice & { key?: string }): FleetPageButton | undefined {
+  if (html === undefined) return undefined;
+  const could = fleetPageButtons(html).filter((button) => sameChoice(button, press) && (press.key === undefined || button.key === press.key));
+  return could.find(({ review }) => review === true) ?? could[0];
 }
 
 /** Whether a page has a button that sends exactly `text`. */
@@ -958,14 +970,14 @@ export interface FleetPagePress {
   review?: true;
 }
 
-/** The longest key or decision name the frame reads from a page. */
+/** The longest key the frame reads from a page. A decision's name is kept whole, however long (the page bounds it): cut or dropped, two decisions would read as one. */
 const FLEET_PAGE_MAX_NAME = 200;
 
 /** The press details a page's action message carries, each only when well formed. */
 function pressOf(record: Record<string, unknown>): FleetPagePress {
   return {
     ...(typeof record.key === "string" && record.key !== "" && record.key.length <= FLEET_PAGE_MAX_NAME ? { key: record.key } : {}),
-    ...(typeof record.decision === "string" && record.decision !== "" && record.decision.length <= FLEET_PAGE_MAX_NAME ? { decision: record.decision } : {}),
+    ...(typeof record.decision === "string" && record.decision !== "" ? { decision: record.decision } : {}),
     ...(record.review === true ? { review: true as const } : {}),
   };
 }

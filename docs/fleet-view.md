@@ -67,7 +67,7 @@ Each press keeps its own line when you press another button or a new page arrive
 
 **Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed). The page says **Nothing was sent**, where the first press is, and what makes the button work again ([The same text is not sent twice](#the-same-text-is-not-sent-twice)).
 
-**If a new page arrives just as you press**, the press is sent only if the new page still has a button that sends the same text. Otherwise you see **Nothing was sent: the page changed, and no button on it sends** that text **any more.** Choose again on the new page.
+**If the page changes just as you press**, or while the step that asks you to check a text is open, the press is sent only if the new page still has the same choice: a button with the same text, for the same decision where the dispatcher names one. Otherwise you see **Nothing was sent: the page changed before your press** went out, **and its choices are not the same now.** Read the page, then choose again. A page that does not name its decisions is compared by the text alone, so a button that says only **Yes** can be taken for the new page's **Yes**: after a page changes as you press, check the text under the page.
 
 The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
 

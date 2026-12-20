@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButtonAt } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
@@ -925,7 +925,7 @@ function itemParts(view: ParsedView, node: Component): { reference: string | und
 
 /** What a page button with no prompt, and a press again with no text, say: nothing is sent. */
 const FLEET_PAGE_PRESS_EMPTY = "Nothing was sent: the button has no text.";
-/** What a press a page's frame posted says when its key and text are no button of the page shown, nor of the one just before it. A press of that one, on a choice the page shown no longer has, is `fleetPageNoLongerDeclared`. */
+/** What a press a page's frame posted says when its key and text are no button of the page shown, nor of the one just before it. A press of that one, on a choice the page shown no longer has, is `fleetPageChoiceGone`. */
 const FLEET_PAGE_PRESS_UNKNOWN = "Nothing was sent: that press matches no button of the page shown. Press the button on the page again.";
 const FLEET_PRESS_AGAIN_EMPTY = "Nothing was sent: the press has no text.";
 
@@ -1542,9 +1542,9 @@ function fleetHoldWhy({ press }: FleetKeptPressStage, way: FleetHoldWay): string
   }
 }
 
-/** What Send in a page's confirm step, a click that landed on the page being replaced, and Press again say when the page shown now has no button that sends that text. */
-function fleetPageNoLongerDeclared(text: string): string {
-  return `Nothing was sent: the page changed, and no button on it sends ${quotedText(text)} any more.`;
+/** What Send in a page's confirm step, a click that landed on the page being replaced, and Press again say when the page shown now no longer has that choice (`fleetPageChoiceButton`): no button sends that text, or only one of another decision does. True of both. */
+function fleetPageChoiceGone(text: string): string {
+  return `Nothing was sent: the page changed before your press of ${quotedText(text)} went out, and its choices are not the same now. Read the page, then choose again.`;
 }
 
 /** What a press of a page button says while another button of its decision holds it, by what ends that button's press (`way`). */
@@ -1832,14 +1832,14 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const apart = fleetStructuredKey(was.requestId);
     changePress(apart, () => ({ ...was, key: apart, button: key }));
   };
-  /* The deck's confirm step for a button marked for review: `send` runs only once the user chooses Send for exactly `text`. */
-  const confirmFirst = (text: string, send: () => void) => latest.current.setPageReview?.(node.id, {
-    text,
+  /* The deck's confirm step for a button marked for review: `send` runs only once the user chooses Send for exactly that text, with the button of the page shown then that is the same choice. The page may have changed while the step was open: a choice it no longer has sends nothing. */
+  const confirmFirst = (choice: FleetPageChoice, key: string | undefined, send: (button: FleetPageButton) => void) => latest.current.setPageReview?.(node.id, {
+    text: choice.text,
     send: () => {
       latest.current.setPageReview?.(node.id, undefined);
-      /* The page may have changed while the step was open: only a text the page shown now still declares is sent. */
-      if (!fleetPageSends(htmlNow.current, text)) { latest.current.setPageRefused?.(node.id, fleetPageNoLongerDeclared(text)); return; }
-      send();
+      const button = fleetPageChoiceButton(htmlNow.current, choice, key);
+      if (button === undefined) { latest.current.setPageRefused?.(node.id, fleetPageChoiceGone(choice.text)); return; }
+      send(button);
     },
   });
   /*
@@ -1890,7 +1890,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }
     }
     if (review) {
-      confirmFirst(text, () => { void pressNow.current(key, text, decision, false); });
+      confirmFirst({ text, decision }, key, (button) => { void pressNow.current(button.key, text, button.decision, false); });
       return undefined;
     }
     now.setPageReview?.(node.id, undefined);
@@ -1920,10 +1920,10 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   };
   const pressNow = useRef(pagePress);
   pressNow.current = pagePress;
-  /* The button of the page shown that sends `text`: the one with the key `button` if it still does, else one of the same `decision`, else the first. */
-  const buttonSending = (text: string, button: string | undefined, decision?: string) => {
+  /* The button of the page shown that sends `text`: the one with the key `button` if it still does, else the first. */
+  const buttonSending = (text: string, button: string | undefined) => {
     const sending = fleetPageButtons(htmlNow.current).filter((one) => one.text === text);
-    return sending.find((one) => one.key === button) ?? sending.find((one) => decision !== undefined && one.decision === decision) ?? sending[0];
+    return sending.find((one) => one.key === button) ?? sending[0];
   };
   /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. */
   const textReviewed = (text: string) => fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
@@ -1931,10 +1931,10 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const pressTextNow = useRef<FleetPressText>(async () => undefined);
   pressTextNow.current = async (text, button) => {
     const target = buttonSending(text, button);
-    if (target === undefined) return fleetPageNoLongerDeclared(text);
-    const send = async () => pressNow.current(target.key, text, target.decision, false, true);
-    if (!textReviewed(text)) return send();
-    return new Promise((answer) => { confirmFirst(text, () => { answer(send()); }); });
+    if (target === undefined) return fleetPageChoiceGone(text);
+    const send = async (one: FleetPageButton) => pressNow.current(one.key, text, one.decision, false, true);
+    if (!textReviewed(text)) return send(target);
+    return new Promise((answer) => { confirmFirst(target, target.key, (one) => { answer(send(one)); }); });
   };
   /* Press again on one of this page's unconfirmed presses: its warning goes, then its button is pressed afresh, so the new press is kept, and guarded, on that button. One marked for review is confirmed first, and its warning stays until then. */
   const pressAgainNow = useRef<(requestId: string) => boolean>(() => false);
@@ -1957,16 +1957,18 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const now = latest.current;
     const press = [...pressesNow.current.values()].find((one) => one.requestId === requestId);
     if (press === undefined) return false;
-    const again = () => {
+    const again = (button: FleetPageButton) => {
       const later = latest.current;
       const why = later.controls.dismissUncertain?.(later.dispatcher, node.id, requestId);
       if (why !== undefined) { later.setPageRefused?.(node.id, why); return; }
       changePress(press.key, (one) => (one?.requestId === requestId ? undefined : one));
-      void pressNow.current(fleetPressButton(press), press.text, press.decision, false);
+      void pressNow.current(button.key, press.text, button.decision, false);
     };
     now.setPageRefused?.(node.id, undefined);
-    if (textReviewed(press.text)) confirmFirst(press.text, again);
-    else again();
+    const button = fleetPageChoiceButton(htmlNow.current, press, fleetPressButton(press));
+    if (button === undefined) now.setPageRefused?.(node.id, fleetPageChoiceGone(press.text));
+    else if (textReviewed(press.text)) confirmFirst(press, button.key, again);
+    else again(button);
     return true;
   };
   /* Attached as the frame is committed, before its page can post: a page whose bridge runs at once (nothing of its own to wait for) is heard from its first message. */
@@ -2016,21 +2018,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "prompt") {
-        /* What the dock says of an empty or too long text comes first (`pagePress`). Any other press has to be of a button the page declares, and what that button declares is read there. */
-        const pressed = fleetPagePressed([htmlNow.current], message);
-        if (pressed === undefined && message.text !== "" && !codePointPrefix(message.text, FLEET_LIMITS.sentText).cut) {
-          /* A click that landed on the page being replaced goes out as a press of the view shown now. So it is sent only if the page shown still declares its text, as from the confirm step, and as a press of the button that sends it there: a choice the dispatcher withdrew never reaches it as if made in its new view. */
-          const before = fleetPagePressed([pageHolds.current === undefined || pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current], message);
-          const target = before && buttonSending(message.text, message.key, before.decision);
-          if (target === undefined) {
-            now.setPageRefused?.(node.id, before === undefined ? FLEET_PAGE_PRESS_UNKNOWN : fleetPageNoLongerDeclared(message.text));
-            return;
-          }
-          void pressNow.current(target.key, message.text, target.decision, before?.review === true || message.review === true || textReviewed(message.text));
+        /* The dock's own words for an empty or too long text come from `pagePress`. */
+        if (message.text === "" || codePointPrefix(message.text, FLEET_LIMITS.sentText).cut) {
+          void pressNow.current(message.key, message.text, message.decision, false);
           return;
         }
-        /* A review mark the message has counts too: the same button on the page a click landed on as it was replaced may have had it. */
-        void pressNow.current(message.key, message.text, pressed?.decision, pressed?.review === true || message.review === true);
+        /* Any other press has to be of a button the page declares: of the page shown, or of the one being replaced, where the click may have landed. That one goes out as a press of the view shown now, so it is sent only if the page shown still has that choice, as from the confirm step, and as a press of the button that is it there: what the dispatcher withdrew never reaches it, and a click never answers a question the user had not read. A review mark of any of them counts, and one the message has. */
+        const shown = fleetPagePressed(htmlNow.current, message);
+        const before = shown ?? fleetPagePressed(pageHolds.current === undefined || pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current, message);
+        const target = shown ?? (before && fleetPageChoiceButton(htmlNow.current, before, message.key));
+        if (target === undefined) {
+          now.setPageRefused?.(node.id, before === undefined ? FLEET_PAGE_PRESS_UNKNOWN : fleetPageChoiceGone(message.text));
+          return;
+        }
+        void pressNow.current(shown === undefined ? target.key : message.key, message.text, target.decision, message.review === true || before?.review === true || (shown === undefined && textReviewed(message.text)));
         return;
       }
       setOpenWhy(undefined);

@@ -2423,7 +2423,7 @@ describe("desktop/fleet-view — review fixes (PRD #2737)", () => {
     const step = screen.getByTestId("fleet-view-page-review-page");
     await act(async () => { fireEvent.click(within(step).getByRole("button", { name: /^Send/ })); });
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
-    expect(dispatcher()).toHaveTextContent(/the page changed, and no button on it sends/);
+    expect(dispatcher()).toHaveTextContent(/the page changed before your press of .* went out, and its choices are not the same now/);
   });
 
   /// Scenario: a page names `agent:x`, and the fact listed under that key is for another agent (a component's AgentRef that happened to use the id `agent:x`). Pressing the page's button opens nothing and says why, and the page's badge for it stays the page's own text.

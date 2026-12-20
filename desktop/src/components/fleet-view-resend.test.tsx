@@ -330,6 +330,8 @@ function expectNamesShown(words: string) {
     expect(within(dispatcher()).queryAllByRole("button", { name: drawnAs }).length, `the words name ${name}, which has to be on screen: ${words}`).toBeGreaterThan(0);
   }
 }
+/** What the dock says when the page changed before a press of `text` went out, and it no longer has that choice. */
+const changedWords = (text: string) => `Nothing was sent: the page changed before your press of “${text}” went out, and its choices are not the same now. Read the page, then choose again.`;
 /** Why a press of a page's button sent nothing, as the dock says it. */
 const refusals = () => within(dispatcher()).queryAllByTestId(/^fleet-view-page-refused-/).map((entry) => entry.textContent ?? "");
 /** What a held button says of itself: a page's once it is pressed, a structured one's title. */
@@ -696,7 +698,7 @@ describe("desktop/fleet-view — a click on the page being replaced (PRD #2737)"
     await fleet.update(listing([...page(`<p>No button</p>${NEWS}`), button("ship-b", "Ship B")], 8));
     await act(async () => { shown.click("#b"); });
     expect(fleet.sent()).toHaveLength(0);
-    expect(refusals()).toEqual(["Nothing was sent: the page changed, and no button on it sends “Ship B” any more."]);
+    expect(refusals()).toEqual([changedWords("Ship B")]);
     expect(structured("Ship B")).toBeEnabled();
     await click(structured("Ship B"));
     expect(fleet.sent().map(({ text, sourceComponentId }) => [text, sourceComponentId])).toEqual([["Ship B", "ship-b"]]);
@@ -1235,15 +1237,20 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(fleet.sent(), "a real press still goes").toHaveLength(1);
   });
 
-  /// Scenario: the page's frame posts a press of a button marked for review without the mark, or of a button of a decision without its decision. The confirm step opens all the same, and the other choice is held all the same. A press posted with the mark opens the step too, also when the page shown has none on that button.
-  it("desktop/fleet-view/049: the review mark and the decision are read from the page, not from its message", async () => {
+  /// Scenario: the page's frame posts a press of a button marked for review without the mark, which opens the confirm step all the same, and a press of a button of a decision without its decision or with another one, which is none of the page's choices: nothing is sent. A press posted with the mark opens the step too, also when the page shown has none on that button.
+  it("desktop/fleet-view/049: the review mark is read from the page, and the decision has to be the page's", async () => {
     const fleet = draw(listing(page(GUARDED)));
     await forge({ key: "#r", text: "Merge", review: false, decision: "pr-41" });
     expect(fleet.sent(), "confirmed first").toHaveLength(0);
     expect(screen.queryByTestId("fleet-view-page-review-page")).not.toBeNull();
-    await forge({ text: "Merge" });
+    await forge({ text: "Merge", decision: "pr-41" });
     expect(fleet.sent(), "with no key too").toHaveLength(0);
-    await forge({ key: "#h", text: "Hold" });
+    for (const decision of ["", "pr-42"]) {
+      await forge({ key: "#h", text: "Hold", decision });
+      expect(fleet.sent(), "not the choice the page has").toHaveLength(0);
+      expect(refusals()).toHaveLength(1);
+    }
+    await forge({ key: "#h", text: "Hold", decision: "pr-41" });
     expect(fleet.sent().map(({ text }) => text)).toEqual(["Hold"]);
     await pressText("Merge");
     expect(fleet.sent(), "Hold holds its decision").toHaveLength(1);
@@ -1284,7 +1291,7 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     const fleet = draw(listing(page(one("a", "Ship A"))));
     await clickDuringChange(fleet, change, next, { key: "#a", text: "Ship A" });
     expect(fleet.sent()).toHaveLength(0);
-    expect(refusals()).toEqual(["Nothing was sent: the page changed, and no button on it sends “Ship A” any more."]);
+    expect(refusals()).toEqual([changedWords("Ship A")]);
     expect(clears()).toHaveLength(0);
     await pressText();
     expect(fleet.sent().map(({ text }) => text), "what the new page has is free").toEqual(["Ship B"]);
@@ -1318,13 +1325,49 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
   });
 
-  /// Scenario: the same click, where the new page has that text on one choice of a decision and the old page had it on no decision. The press holds the decision's other choice.
-  it.each(CHANGES)("desktop/fleet-view/049: a click on the old page (%s) takes the new page's decision", async (change) => {
-    const decision = ' data-fleet-decision="pr-41"';
-    const fleet = draw(listing(page(one("a", "Ship A"))));
-    await clickDuringChange(fleet, change, `${one("ship-a", "Ship A", decision)}${one("hold", "Hold", decision)}`, { key: "#a", text: "Ship A" });
-    await pressText("Hold");
-    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
+  const of = (decision: string | undefined) => (decision === undefined ? "" : ` data-fleet-decision="${decision}"`);
+  const LONG = "q".repeat(250);
+  /** The decision the old page's Yes names, and the one the new page's does. */
+  const OTHER_QUESTION = [["another decision", "pr-41", "pr-42"], ["a decision, where the old one named none", undefined, "pr-42"], ["no decision, where the old one named one", "pr-41", undefined], ["another long decision name", `${LONG}1`, `${LONG}2`]] as const;
+
+  /// Scenario: the user clicks Yes as the next page comes in, whose Yes, with the same id or another, belongs to another decision, or only one of the two names a decision. Nothing is sent or held, and the dock says that the page changed, in words that are true with a Yes still on it. The new page's Yes sends when pressed.
+  it.each(CHANGES.flatMap((change) => OTHER_QUESTION.flatMap(([what, was, now]) => (["a", "yes"] as const).map((id) => [change, what, id, was, now] as const))))("desktop/fleet-view/049: a click on the old page (%s) never answers the new page's %s (id %s)", async (change, _what, id, was, now) => {
+    const fleet = draw(listing(page(one("a", "Yes", of(was)))));
+    const next = `${one(id, "Yes", of(now))}${one("no", "No", of(now))}`;
+    await clickDuringChange(fleet, change, next, { key: "#a", text: "Yes", decision: was ?? "" });
+    expect(fleet.sent()).toHaveLength(0);
+    expect(refusals()).toEqual([changedWords("Yes")]);
+    expect(clears()).toHaveLength(0);
+    await pressText("Yes");
+    expect(fleet.sent().map(({ text }) => text), "read and pressed on the new page").toEqual(["Yes"]);
+    expect(refusals()).toHaveLength(0);
+  });
+
+  /// Scenario: the same click, where the new page has two Yes buttons: the old id is now on the one of another decision, and the one of the same decision has a new id. It goes out once, as a press of the second: that decision's No is held, the other decision's No sends.
+  it.each(CHANGES)("desktop/fleet-view/049: a click on the old page (%s) goes out as the button of its own decision", async (change) => {
+    const fleet = draw(listing(page(one("a", "Yes", of("pr-41")))));
+    const next = `${one("a", "Yes", of("pr-42"))}${one("no-42", "No to 42", of("pr-42"))}${one("b", "Yes", of("pr-41"))}${one("no-41", "No to 41", of("pr-41"))}`;
+    await clickDuringChange(fleet, change, next, { key: "#a", text: "Yes", decision: "pr-41" }, 2);
+    await pressText("No to 41");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Yes"]);
+    await pressText("No to 42");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Yes", "No to 42"]);
+  });
+
+  /// Scenario: Yes is marked for review, and its confirm step is open when the page shown changes within the same view. If its Yes now belongs to another decision, or only one of the two names one, Send this text sends nothing and says that the page changed. If it is the same decision's, with a new id, or neither names one, it sends once, and that decision's No is held.
+  it.each([...OTHER_QUESTION.map(([what, was, now]) => [what, was, now, 0] as const), ["the same decision", "pr-41", "pr-41", 1] as const, ["no decision, as before", undefined, undefined, 1] as const])("desktop/fleet-view/049: a confirm step open while the page changes to %s", async (_what, was, now, count) => {
+    const review = " data-fleet-review";
+    const fleet = draw(listing(page(one("a", "Yes", of(was) + review))));
+    await pressText("Yes");
+    const next = listing(page(`${one("yes", "Yes", of(now) + review)}${one("no", "No", of(now))}`));
+    await fleet.update(next);
+    const step = screen.getByTestId("fleet-view-page-review-page");
+    await click(within(step).getByRole("button", { name: /^Send/ }));
+    expect(fleet.sent()).toHaveLength(count);
+    expect(refusals()).toEqual(count === 0 ? [changedWords("Yes")] : []);
+    expect(screen.queryByTestId("fleet-view-page-review-page")).toBeNull();
+    await pressText("No");
+    expect(fleet.sent().at(-1)?.text, "a decision answered holds its other choice").toBe(count === 1 && now !== undefined ? "Yes" : "No");
   });
 
   /// Scenario: the dispatcher sends two new pages. A press the frame posts for a button of a page two back matches nothing the app knows; nothing is sent and the dock says so.
