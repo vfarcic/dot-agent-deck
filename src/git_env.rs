@@ -303,4 +303,63 @@ mod tests {
             path.display()
         );
     }
+
+    const REPORT: &str = "DAD_TEST_CONSOLE_REPORT";
+
+    /// Not a test of its own: run by git for
+    /// [`git_started_without_a_console_opens_no_window`]. Says whether its
+    /// console has a window.
+    #[test]
+    fn stand_in_under_git() {
+        let Some(report) = std::env::var_os(REPORT) else {
+            return;
+        };
+        // SAFETY: `GetConsoleWindow` takes nothing and only reads.
+        let window = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+        let says = if window.is_null() { "none" } else { "a window" };
+        std::fs::write(report, says).unwrap();
+    }
+
+    /// Not a test of its own: the daemon of
+    /// [`git_started_without_a_console_opens_no_window`], a process with no
+    /// console that runs git as the deck does.
+    #[test]
+    fn stand_in_daemon() {
+        if std::env::var_os(REPORT).is_none() {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap().replace('\\', "/");
+        let out = super::git_at(&std::env::temp_dir())
+            .arg("-c")
+            .arg(format!(
+                "alias.report=!'{exe}' --exact git_env::tests::stand_in_under_git"
+            ))
+            .arg("report")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    /// Scenario: from a process with no console, as the daemon is, run git the
+    /// way the deck runs it, and have git run a program that looks for the
+    /// window of its console. There must be none: a console window flashes on
+    /// the user's desktop, and making it takes longer than git itself.
+    #[test]
+    fn git_started_without_a_console_opens_no_window() {
+        use std::os::windows::process::CommandExt as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let report = dir.path().join("report");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "git_env::tests::stand_in_daemon"])
+            .env(REPORT, &report)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(windows_sys::Win32::System::Threading::DETACHED_PROCESS)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status:?}");
+        assert_eq!(std::fs::read_to_string(report).unwrap(), "none");
+    }
 }

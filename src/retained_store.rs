@@ -2839,3 +2839,7 @@ mod seams {
 #[cfg(test)]
 #[path = "retained_store_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "retained_store_windows_tests.rs"]
+mod windows_tests;

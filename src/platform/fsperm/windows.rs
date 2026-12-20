@@ -1027,7 +1027,11 @@ fn owner_only_dacl(sddl: &str) -> io::Result<OwnedDacl> {
 /// Path-based because directories are created through `std::fs` and we never hold
 /// a handle to them. `SE_FILE_OBJECT` covers both files and directories.
 fn apply_owner_only_dacl_to_path(path: &Path) -> io::Result<()> {
-    let dacl = owner_only_dacl(&file_sddl(&current_user_sid()?))?;
+    apply_dacl_to_path(path, &owner_only_dacl(&file_sddl(&current_user_sid()?))?)
+}
+
+/// Store `dacl`, protected, on the file or directory at `path`.
+fn apply_dacl_to_path(path: &Path, dacl: &OwnedDacl) -> io::Result<()> {
     let wide: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -1540,6 +1544,91 @@ mod tests {
             ace_of(&render_dacl_sddl(intended.0)),
             "the stored ACE must be the owner-only ACE we asked for: {stored}"
         );
+    }
+
+    /// The accounts `path`'s stored DACL allows anything, whoever may open it.
+    fn allowed_on(path: &Path) -> Vec<String> {
+        use std::os::windows::io::AsRawHandle;
+        let file = open_itself(path, READ_CONTROL).expect("open to read the permissions");
+        let dacl = read_dacl(file.as_raw_handle() as HANDLE).expect("read the DACL");
+        assert!(dacl.present, "no DACL, which lets everyone in");
+        dacl.aces
+            .into_iter()
+            .filter(|ace| ace.kind != super::super::ACE_DENIED)
+            .map(|ace| ace.sid)
+            .collect()
+    }
+
+    /// PRD #2828: a file that was in the folder before it was locked, such as
+    /// the copy of the logon task `daemon install` writes, can still be read
+    /// and written afterwards, and so can a file put there later; each lets in
+    /// the owner alone, although other users could read the folder before.
+    #[test]
+    fn locking_a_folder_keeps_its_files_usable_by_the_owner_alone() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        grant_users(&dir, "(OI)(CI)(M)");
+        let sub = dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let (before, below) = (dir.join("daemon-task.xml"), sub.join("note"));
+        std::fs::write(&before, "one").unwrap();
+        std::fs::write(&below, "one").unwrap();
+        assert!(
+            allowed_on(&before).contains(&"S-1-5-32-545".to_string()),
+            "precondition: other users could read it"
+        );
+
+        let ours = current_user_sid().unwrap();
+        for text in ["two", "three"] {
+            ensure_owner_only_dir(&dir).unwrap();
+            let after = dir.join(format!("later-{text}"));
+            for file in [&before, &below, &after] {
+                std::fs::write(file, text)
+                    .unwrap_or_else(|e| panic!("write {} ({text}): {e}", file.display()));
+                assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+                assert_eq!(
+                    allowed_on(file),
+                    std::slice::from_ref(&ours),
+                    "{}",
+                    file.display()
+                );
+            }
+            assert_eq!(allowed_on(&dir), std::slice::from_ref(&ours));
+        }
+    }
+
+    /// PRD #2828: a version before this one locked the folder with an entry its
+    /// files did not inherit, which left the files in it letting nobody in.
+    /// Locking the folder again gives them back to the owner, and to nobody
+    /// else; a file with protected permissions of its own keeps them.
+    #[test]
+    fn locking_a_folder_gives_back_the_files_an_earlier_version_shut() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let dir = root.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let shut = dir.join("daemon.log");
+        std::fs::write(&shut, "log").unwrap();
+        let secret = dir.join("secrets.toml");
+        set_file_owner_only(&open_like_a_config_writer(&secret)).unwrap();
+
+        let ours = current_user_sid().unwrap();
+        apply_dacl_to_path(
+            &dir,
+            &owner_only_dacl(&format!("D:P(A;;FA;;;{ours})")).unwrap(),
+        )
+        .unwrap();
+        let refused = std::fs::read(&shut).expect_err("precondition: the file is shut");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let protected = allowed_on(&secret);
+
+        ensure_owner_only_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&shut).expect("read it again"),
+            "log"
+        );
+        assert_eq!(allowed_on(&shut), [ours]);
+        assert_eq!(allowed_on(&secret), protected);
     }
 
     /// The other half of the create-mode contract: the seam asks for `WRITE_DAC`

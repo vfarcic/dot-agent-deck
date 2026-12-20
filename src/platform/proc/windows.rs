@@ -1091,6 +1091,36 @@ mod tests {
         assert_eq!(terminate_pid(pid).unwrap(), TerminateSignal::AlreadyGone);
     }
 
+    /// PRD #2828: the job's only handle is the one the group holds, and no
+    /// program the daemon starts inherits it, so closing it, which the daemon's
+    /// own end does too, ends every process in the job.
+    #[test]
+    fn dropping_an_agents_group_ends_its_whole_tree() {
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+
+        let mut child = spawn_helper_tree();
+        let group = AgentProcessGroup::adopt(Some(child.id()));
+        let job = group.job.as_ref().expect("the child joins a job");
+        let mut flags = 0;
+        // SAFETY: the job handle is live and `flags` is a valid out-pointer.
+        assert_ne!(unsafe { GetHandleInformation(job.0, &mut flags) }, 0);
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0, "the handle is inheritable");
+
+        assert!(child.try_wait().unwrap().is_none(), "precondition: it runs");
+        drop(group);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut ended = false;
+        while !ended && std::time::Instant::now() < deadline {
+            ended = child.try_wait().unwrap().is_some();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !ended {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(ended, "the tree outlived the last handle to its job");
+    }
+
     /// Assign an **additional** live process to `group`'s job. Test-only, and the
     /// point of it: it reproduces — deterministically, with a pid we know — the
     /// state a real agent reaches by inheritance, where the job holds the direct
