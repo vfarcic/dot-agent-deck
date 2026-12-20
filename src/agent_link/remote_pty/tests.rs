@@ -3302,7 +3302,8 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
     assert!(!launch.try_sleep_since(mark), "a pane hidden since");
     let mark = launch.activity_mark().unwrap();
     writer.write_all(b"typed\n").unwrap();
-    read_until(&mut *reader, &mut seen, "typed");
+    // Both the terminal's echo and `cat`'s copy, so none is still to come.
+    read_until(&mut *reader, &mut seen, "typed\r\ntyped");
     assert!(!launch.try_sleep_since(mark), "keystrokes since");
     assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
     assert_eq!(launch.link_state(), LinkState::Connected);
