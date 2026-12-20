@@ -2412,8 +2412,8 @@ fn docs_screenshot_inbox_attention() {
 /// Scenario: Start the scripted Codex screen as `builder`, behind the real
 /// wrapper, which cannot get the deck's hooks trusted, and post it a message.
 /// Nothing can wake it, so its card says to ask the agent to run `dot-agent-deck
-/// inbox fetch` and to reinstall the deck integration. Capture that card
-/// beside the idle Codex.
+/// inbox fetch` and to reinstall the deck integration, cut at the card's edge.
+/// Open its pane and capture that card beside the idle Codex.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_codex_untrusted_hooks() {
@@ -2461,6 +2461,11 @@ fn docs_screenshot_codex_untrusted_hooks() {
         }),
     );
     assert_eq!(reply["ok"], true, "start the scripted Codex: {reply}");
+    // Started over the attach socket, so no pane took focus: once its card
+    // is drawn, Enter opens that card's pane, where the scripted Codex draws
+    // its screen.
+    deck.wait_for_string("Codex · builder");
+    deck.send_keys(b"\r");
     deck.wait_for_string("OpenAI Codex");
     common::post_message_on(
         deck.attach_socket_path(),
@@ -2469,7 +2474,13 @@ fn docs_screenshot_codex_untrusted_hooks() {
         "Implement the checkout retry flow.",
     )
     .expect("post a synthetic message");
-    let hint = common::search_key(WAKE_HOLD_NEEDS_FETCH);
+    // The card has one row for the hint and cuts it with `…` at this width,
+    // so the scene waits for its start, what the card shows.
+    let shown = WAKE_HOLD_NEEDS_FETCH
+        .split_once(" fetch;")
+        .expect("the hint names `inbox fetch`")
+        .0;
+    let hint = common::search_key(&shown[..shown.len() - " inbox".len()]);
     let page = deck.capture_screen_when("codex-untrusted-hooks", |screen| {
         let grid = screen.contents();
         let cards: String = common::role_pane_left_edge(&grid, "builder").map_or_else(
