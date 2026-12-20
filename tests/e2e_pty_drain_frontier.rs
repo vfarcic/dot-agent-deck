@@ -46,6 +46,8 @@ struct Fixture {
     /// A census can always read them, or find them gone, so none of them is
     /// ever the reason a census was incomplete.
     own: std::cell::RefCell<std::collections::HashSet<u64>>,
+    /// The pids of the daemon's `ps` children, one a line ([`recording_ps`]).
+    samplers: PathBuf,
     /// Holds `log`'s directory; declared last, so it outlives the daemon.
     _logs: tempfile::TempDir,
 }
@@ -55,6 +57,34 @@ struct Fixture {
 /// `missing` (`src/agent_pty_frontier.rs`, `zero_step`).
 const CENSUS_MISSING: &str = "another process may hold the master; the frontier is missing";
 
+/// Put a `ps` in `dir` that records its pid in the returned file, then runs
+/// the real one. The daemon runs `ps` twice a second while a pane is live
+/// (its shell-activity monitor), and until that child's `exec` it has the
+/// daemon's descriptors, the master among them: a census in that gap finds a
+/// real holder, as it should, and the frontier is `missing`. The pid is the
+/// same on both sides of the `exec`, so the file says which found holders
+/// were that child and not something else with the master.
+fn recording_ps(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|entry| entry.join("ps"))
+        .find(|path| path.is_file())
+        .expect("a `ps` on PATH, which the daemon runs");
+    let pids = dir.join("ps-pids");
+    let ps = dir.join("ps");
+    std::fs::write(
+        &ps,
+        format!(
+            "#!/bin/sh\necho $$ >> {}\nexec {} \"$@\"\n",
+            quote(&pids),
+            quote(&real)
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+    pids
+}
+
 impl Fixture {
     fn start(gated: bool) -> Self {
         // The gate directory is test-owned and lives until after the daemon.
@@ -63,6 +93,12 @@ impl Fixture {
         // which the default filter's `error` floor would drop.
         let logs = tempfile::tempdir_in(common::harness_temp_root()).unwrap();
         let log = logs.path().join("daemon-tracing.log");
+        let samplers = recording_ps(logs.path());
+        let path = std::env::join_paths(
+            std::iter::once(logs.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
         let daemon = common::spawn_daemon_serve_with_env(
             None,
             "0",
@@ -70,6 +106,7 @@ impl Fixture {
                 ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "claude@2.1.310"),
                 ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
                 ("RUST_LOG", "composer_frontier=warn"),
+                ("PATH", path.to_str().unwrap()),
             ],
         );
         let gate = daemon.home.join("frontier-gate");
@@ -112,6 +149,7 @@ impl Fixture {
             gate,
             own: std::cell::RefCell::new(own),
             log,
+            samplers,
             census_misses: std::cell::Cell::new(0),
             _logs: logs,
         }
@@ -150,16 +188,17 @@ impl Fixture {
 
     /// The offset a live, quiet reader takes for `request`, nothing having
     /// been written since it was asked. A request is `missing` legitimately
-    /// in one case: the census of the master's holders couldn't complete
-    /// (more of this user's tasks started since the spawn than its budget,
-    /// or one it couldn't read), which a loaded machine produces and which
-    /// production publishes as `missing` by design
-    /// (`src/composer_probe/master_holders.rs`). Then the daemon logged a
-    /// new census line with `Unknown`, and the same frontier is asked again,
-    /// within the same wait. Any other `missing` fails
-    /// ([`census_line_refusal`]): a census that found a holder (`Other`), or
-    /// one that called a gone task (`ENOENT`, `ESRCH`) or this fixture's own
-    /// agent or reaped child incomplete, which its contract never does.
+    /// in two cases, both of which a loaded machine produces and production
+    /// publishes as `missing` by design
+    /// (`src/composer_probe/master_holders.rs`): the census of the master's
+    /// holders couldn't complete (more of this user's tasks started since the
+    /// spawn than its budget, or one it couldn't read), which the daemon logs
+    /// as `Unknown`, or it found the daemon's own `ps` child before its
+    /// `exec` ([`recording_ps`]), logged as `Other`. Then the same frontier is
+    /// asked again, within the same wait. Any other `missing` fails
+    /// ([`census_line_refusal`]): a census that found another holder, or one
+    /// that called a gone task (`ENOENT`, `ESRCH`) or this fixture's own agent
+    /// or reaped child incomplete, which its contract never does.
     fn taken(&self, request: &Value) -> u64 {
         let request = std::cell::RefCell::new(request.clone());
         let answer = std::cell::RefCell::new(Value::Null);
@@ -167,11 +206,11 @@ impl Fixture {
             common::wait_until(WAIT, || {
                 let state = self.status(&request.borrow());
                 if state["state"] == "missing" {
-                    if let Err(why) = self.census_was_incomplete() {
+                    if let Err(why) = self.census_explains_it() {
                         panic!(
                             "a live, quiet reader must take this frontier unless its census of \
-                             the master's holders was incomplete: {state}\n{why}\ncensus lines: \
-                             {:?}",
+                             the master's holders was incomplete or found the daemon's `ps` \
+                             child: {state}\n{why}\ncensus lines: {:?}",
                             self.census_lines()
                         );
                     }
@@ -200,12 +239,11 @@ impl Fixture {
             .collect()
     }
 
-    /// `Ok` when every census line not yet accounted for says the reading
-    /// was genuinely incomplete ([`census_line_refusal`]), else why not.
-    /// Accounts for every line read. The daemon writes the line,
-    /// synchronously, before it settles the request, so a `missing` status
-    /// already has its line.
-    fn census_was_incomplete(&self) -> Result<(), String> {
+    /// `Ok` when every census line not yet accounted for is one `taken` may
+    /// ask again after ([`census_line_refusal`]), else why not. Accounts for
+    /// every line read. The daemon writes the line, synchronously, before it
+    /// settles the request, so a `missing` status already has its line.
+    fn census_explains_it(&self) -> Result<(), String> {
         let lines = self.census_lines();
         let new = &lines[self.census_misses.get().min(lines.len())..];
         self.census_misses.set(lines.len());
@@ -213,10 +251,29 @@ impl Fixture {
             return Err("no census line explains it".into());
         }
         let own = self.own.borrow();
-        match new.iter().find_map(|line| census_line_refusal(line, &own)) {
+        for holder in new.iter().filter_map(|line| census_holder(line)) {
+            // Found before its `exec`, so it may not have recorded itself yet.
+            if !own.contains(&holder) {
+                common::wait_until(WAIT, || self.sampler_pids().contains(&holder));
+            }
+        }
+        let samplers = self.sampler_pids();
+        match new
+            .iter()
+            .find_map(|line| census_line_refusal(line, &own, &samplers))
+        {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+
+    /// The `ps` children the daemon has started, by pid.
+    fn sampler_pids(&self) -> std::collections::HashSet<u64> {
+        std::fs::read_to_string(&self.samplers)
+            .unwrap_or_default()
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n')?.parse().ok())
+            .collect()
     }
 
     fn release(&self, attempt: u64) {
@@ -249,8 +306,15 @@ impl Drop for Fixture {
     }
 }
 
-/// Why census warning `line` does not show a genuinely incomplete reading,
-/// or `None` when it does. The daemon logs the census as
+/// The holder census warning `line` found: `holders=Other(<pid>)`.
+fn census_holder(line: &str) -> Option<u64> {
+    let (_, rest) = line.split_once("Other(")?;
+    rest.split(')').next()?.parse().ok()
+}
+
+/// Why census warning `line` is not one to ask again after, or `None` when
+/// it is: a genuinely incomplete reading, or one that found a `ps` child of
+/// the daemon's (`samplers`) before its `exec`. The daemon logs the census as
 /// `holders=Unknown { pid: <pid>, step: "<step>", errno: <Some(n)|None> }`.
 /// Only `Unknown` is incomplete: `Other` found a holder. And by
 /// `master_holders`' contract a task, process or descriptor that went away
@@ -259,13 +323,18 @@ impl Drop for Fixture {
 /// gone, so either means the census misclassified. A spent budget, or a
 /// same-user task it can't read (`EACCES`), is a census that couldn't
 /// complete on a busy machine.
-fn census_line_refusal(line: &str, own: &std::collections::HashSet<u64>) -> Option<String> {
+fn census_line_refusal(
+    line: &str,
+    own: &std::collections::HashSet<u64>,
+    samplers: &std::collections::HashSet<u64>,
+) -> Option<String> {
+    if let Some(holder) = census_holder(line) {
+        return (own.contains(&holder) || !samplers.contains(&holder))
+            .then(|| format!("the census found a holder that is no `ps` of the daemon's: {line}"));
+    }
     let Some(at) = line.find("Unknown {") else {
         return Some(format!("not an incomplete census (no Unknown): {line}"));
     };
-    if line.contains("Other(") {
-        return Some(format!("the census found a holder: {line}"));
-    }
     let fields = &line[at..];
     let field = |name: &str| {
         fields
@@ -305,7 +374,48 @@ fn burst(trial: usize) -> Vec<u8> {
     bytes
 }
 
+/// The reaped-child trials, over all [`LANES`].
+const TRIALS: usize = 1000;
+
+/// How many fixtures share the trials, each on a thread with its own daemon,
+/// pane, reader and capture. A frontier costs the daemon a census that reads
+/// every process's `/proc/<pid>/stat`: 20-40 ms on an idle box with 700
+/// processes and 150-300 ms with 64 CPU spinners on its 16 CPUs, most of a
+/// trial there, so 1,000 in a row outran nextest's 180 s.
+const LANES: usize = 8;
+
 fn trials(check_frontier: bool) {
+    let start = Instant::now();
+    let test = std::thread::current();
+    let asked_again: usize = std::thread::scope(|scope| {
+        let lanes: Vec<_> = (0..LANES)
+            .map(|lane| {
+                // Named for the test, which the harness's reports read.
+                std::thread::Builder::new()
+                    .name(test.name().unwrap_or_default().to_string())
+                    .spawn_scoped(scope, move || lane_trials(lane, check_frontier))
+                    .unwrap()
+            })
+            .collect();
+        lanes
+            .into_iter()
+            .map(|lane| {
+                lane.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .sum()
+    });
+    eprintln!(
+        "{TRIALS} reaped-child split-write trials over {LANES} lanes, \
+         frontier={check_frontier}: {:?}, {asked_again} asked again after the census",
+        start.elapsed(),
+    );
+}
+
+/// Every [`LANES`]th trial from `lane` on, one after another in one fixture,
+/// then the exact comparison of its raw capture. Returns how often a frontier
+/// was asked again after a census that published it `missing`.
+fn lane_trials(lane: usize, check_frontier: bool) -> usize {
     let mut fixture = Fixture::start(false);
     if check_frontier {
         let initial = fixture.enqueue();
@@ -315,9 +425,8 @@ fn trials(check_frontier: bool) {
             "quiet empty master starts at offset zero"
         );
     }
-    let start = Instant::now();
     let mut expected = Vec::new();
-    for trial in 0..1000 {
+    for trial in (lane..TRIALS).step_by(LANES) {
         let data = burst(trial);
         let reaped = fixture.agent.command("burst", &data);
         assert_eq!(
@@ -346,27 +455,23 @@ fn trials(check_frontier: bool) {
     let actual = fixture.capture.bytes();
     assert!(
         actual == expected,
-        "raw master capture differs: actual length {}, expected {}, first mismatch {:?}",
+        "lane {lane}: raw master capture differs: actual length {}, expected {}, first mismatch \
+         {:?}",
         actual.len(),
         expected.len(),
         actual.iter().zip(&expected).position(|(a, b)| a != b)
     );
-    eprintln!(
-        "1000 reaped-child split-write trials, frontier={check_frontier}: {:?}, {} asked again \
-         after an incomplete census",
-        start.elapsed(),
-        fixture.census_misses.get()
-    );
+    fixture.census_misses.get()
 }
 
-/// Scenario: Ask a quiet synthetic pane for its frontier, then reap a child that writes more than the line-discipline buffer in three split writes on each of 1,000 trials. Each request follows its child's reap and must place every captured byte behind its offset, with an exact raw master-stream comparison after a final capture barrier.
+/// Scenario: Ask eight quiet synthetic panes, each in its own daemon, for their frontiers, then share 1,000 trials between them, each reaping a child that writes more than the line-discipline buffer in three split writes. Each request follows its child's reap and must place every byte its pane captured behind its offset, with an exact raw master-stream comparison per pane after a final capture barrier.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_reaped_split_bursts_are_behind_the_reader_frontier() {
     trials(true);
 }
 
-/// Scenario: Run the same 1,000 reaped-child, large split-write trials through the existing master reader without requesting a frontier. Compare every output byte after a final capture barrier and report the fixture loop's time; this is a fixture and runtime-budget control, not frontier evidence.
+/// Scenario: Run the same 1,000 reaped-child, large split-write trials in the same eight panes through the existing master reader without requesting a frontier. Compare every output byte of each pane after a final capture barrier and report the fixture loop's time; this is a fixture and runtime-budget control, not frontier evidence.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_burst_fixture_and_capture_control() {
@@ -410,9 +515,10 @@ fn probe_062_a_backpressured_foreign_writer_delays_the_frontier() {
 /// [`census_line_refusal`] on the line the daemon logs, built from the real
 /// `Holders` value it formats: what a regression in `master_holders`' `gone`
 /// classification would print (a gone task as `Unknown` with `ENOENT` or
-/// `ESRCH`), and a census stuck on one of the fixture's own processes, are
-/// refused, so the frontier test fails on them instead of asking again; a
-/// spent budget and an unreadable foreign task stay retries.
+/// `ESRCH`), a census stuck on one of the fixture's own processes, and a
+/// holder that is not the daemon's own `ps` child are refused, so the frontier
+/// test fails on them instead of asking again; a spent budget, an unreadable
+/// foreign task and that `ps` child stay retries.
 #[test]
 fn census_line_refusal_tells_an_incomplete_census_from_a_misclassified_one() {
     use dot_agent_deck::composer_probe::master_holders::Holders;
@@ -421,6 +527,7 @@ fn census_line_refusal_tells_an_incomplete_census_from_a_misclassified_one() {
     };
     let unknown = |pid, step, errno| Holders::Unknown { pid, step, errno };
     let own: std::collections::HashSet<u64> = [4100, 4101].into_iter().collect();
+    let samplers: std::collections::HashSet<u64> = [4100, 5000].into_iter().collect();
     for (holders, refused) in [
         (unknown(0, "budget", None), false),
         (unknown(9000, "fd", Some(libc::EACCES)), false),
@@ -429,13 +536,15 @@ fn census_line_refusal_tells_an_incomplete_census_from_a_misclassified_one() {
         (unknown(9000, "fd", Some(libc::ESRCH)), true),
         (unknown(4101, "fd", Some(libc::EACCES)), true),
         (Holders::Other(9000), true),
+        (Holders::Other(4100), true),
+        (Holders::Other(5000), false),
     ] {
         let line = line(holders);
         assert_eq!(
-            census_line_refusal(&line, &own).is_some(),
+            census_line_refusal(&line, &own, &samplers).is_some(),
             refused,
             "{line}: {:?}",
-            census_line_refusal(&line, &own)
+            census_line_refusal(&line, &own, &samplers)
         );
     }
 }
