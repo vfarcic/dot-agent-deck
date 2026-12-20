@@ -1041,8 +1041,9 @@ pub fn fixture_git(dir: &Path, sandbox_root: &Path) -> std::process::Command {
 /// fixture directory, where [`TuiDeck`] and [`DaemonProc`] point it: its saved
 /// session, reminder states, schedules, logs and sockets, and the names it
 /// gives the temporary and lock files beside them. [`commit_fixture_repo`]
-/// ignores these and no name like them, so a fixture's own
-/// `session.toml.example` is committed.
+/// ignores these, and commits a fixture's own `session.toml.example`. Git has
+/// no pattern for a run of digits, so a temporary name's `[0-9]*` also takes
+/// a `session.toml.42.notes.tmp`.
 pub(crate) const DECK_FILES_IN_FIXTURE: &[&str] = &[
     "/session.toml",
     // `SavedSession::save`: `<name>.<pid>.tmp`.

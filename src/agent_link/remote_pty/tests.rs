@@ -2247,7 +2247,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     read_until(
         &mut *reader,
         &mut seen,
-        "typed-while-asleep\r\ntyped-while-asleep",
+        "typed-while-asleep\r\ntyped-while-asleep\r\n",
     );
     assert_eq!(sleeper.count("resume"), 2);
 
@@ -3303,7 +3303,7 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
     let mark = launch.activity_mark().unwrap();
     writer.write_all(b"typed\n").unwrap();
     // Both the terminal's echo and `cat`'s copy, so none is still to come.
-    read_until(&mut *reader, &mut seen, "typed\r\ntyped");
+    read_until(&mut *reader, &mut seen, "typed\r\ntyped\r\n");
     assert!(!launch.try_sleep_since(mark), "keystrokes since");
     assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
     assert_eq!(launch.link_state(), LinkState::Connected);
