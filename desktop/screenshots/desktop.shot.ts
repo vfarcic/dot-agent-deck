@@ -11,7 +11,7 @@ import { desktopScenario, SHOT_OPTIONS } from "./support";
  */
 
 /** Load a fixture state and open the agent dashboard through its rail control. */
-async function overview(page: Page, state: "docs" | "docs-fleet" | "docs-added" | "docs-pr" | "docs-generate" | "docs-restart" | "empty", query = ""): Promise<void> {
+async function overview(page: Page, state: "docs" | "docs-fleet" | "docs-hero" | "docs-added" | "docs-pr" | "docs-generate" | "docs-restart" | "empty", query = ""): Promise<void> {
   await page.goto(`/?fixture=1&state=${state}${query}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
@@ -80,6 +80,24 @@ desktopScenario("dashboard-fleet", async (page) => {
   await expect(page.getByTestId("overview-count-decks")).toContainText("2/2");
   await expect(page.locator(".overview-row")).toHaveCount(6);
   await expect(page.getByText("API implementation", { exact: true })).toBeVisible();
+});
+
+// Issue #2924 — the landing page's hero: the Dashboard across all three
+// daemons of the `docs-hero` state, at the hero's 2482×2044 pixels (1241×1022
+// CSS pixels at the config's scale factor of 2). The TUI attaches to one
+// daemon at a time, so its `hero` shows one of these orchestrations, Checkout
+// retry, in its tab instead.
+desktopScenario("hero", async (page) => {
+  await page.setViewportSize({ width: 1241, height: 1022 });
+  await overview(page, "docs-hero");
+  await page.getByTestId("deck-selector-toggle").click();
+  await page.getByTestId("deck-selector-option-all").click();
+  await expect(page.getByTestId("deck-selector-current")).toHaveText("All daemons");
+  await expect(page.getByTestId("daemon-group")).toHaveCount(3);
+  await expect(page.getByTestId("overview-count-decks")).toContainText("3/3");
+  await expect(page.locator(".overview-row")).toHaveCount(18);
+  await expect(page.getByText("coder-2", { exact: true })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
 });
 
 // Issue #2801 — desktop-only: the TUI attaches to one daemon at a time, so a

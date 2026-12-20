@@ -7729,7 +7729,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and declared shell or `cat` workers; no credential.
-- **Asserts:** the TUI new-pane flow visibly starts the orchestrator, the daemon's live pane list contains that role without either declared worker, and the tab has no declared-but-unstarted reviewer or coder slot.
+- **Asserts:** the TUI new-pane flow visibly starts the orchestrator, the daemon's live pane list contains that role without either declared worker, the tab has no declared-but-unstarted reviewer or coder slot, and its title reads `1 agent(s)`, counting neither (issue #2924).
 - **Test:** `on_demand_003_open_starts_only_the_orchestrator`.
 - **Does not assert:** real-agent operation, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -17787,6 +17787,20 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** the desktop's own projection or rendering (`question/desktop/*`), the TUI's rendering (`question/escalate/*`), or a real agent (`question/live/003`, `question/live/006`).
 - **Platform coverage:** mac+linux.
 
+##### question/hold/027 — Every Claude Code permission question from a deck pane is held, whatever its channel (issue #2901).
+- **Layer:** L1/fast unit (`src/hook.rs`, `question_hold_027_every_claude_permission_question_from_a_pane_is_held`, the hook's hold decision on events built from captured and edited Claude Code payloads).
+- **Agent:** none (captured Claude Code `PermissionRequest` payloads: a Bash prompt, an `AskUserQuestion` form, a plan approval).
+- **Asserts:** a Bash permission from a pane, on the held channel, is held; an `AskUserQuestion` form the deck cannot list whole, its channel `Unsupported`, is held too from a pane and not held without one, for each of a question with more than `MAX_OPTIONS` options, an option with no label and more than `MAX_QUESTIONS` questions; a plan approval is not held on the keys channel or on `Unsupported`.
+- **Does not assert:** the hook command acting on the decision or the card clearing (`question/hold/028`), or a real agent's oversized form.
+- **Platform coverage:** mac+linux.
+
+##### question/hold/028 — A form the deck cannot list whole leaves the card when it is denied at the keyboard (issue #2901).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_hook_delivery.rs`).
+- **Agent:** none (a Python stand-in in a deck pane: it raises synthetic Claude Code `AskUserQuestion` payloads through the real `hook` command and ends that hook with `SIGTERM` on a typed `no`, as Claude Code does on a keyboard No or Esc).
+- **Asserts:** for a form the deck lists whole (the control), one with more than `MAX_OPTIONS` options and one with an option that has no label: the TUI card shows `QUESTION` and Needs Input; the hook is still waiting when the dialog is denied; `QUESTION` then leaves the card with no further event from the agent, and Needs Input stays.
+- **Does not assert:** a real Claude Code drawing such a form (`question/live/003` denies a real prompt the deck lists whole), more questions than `MAX_QUESTIONS` (`question/hold/027`), or the desktop tile (`question/hold/026` covers both clients folding the clear).
+- **Platform coverage:** mac+linux.
+
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
@@ -17848,6 +17862,13 @@ The desktop's question age and its notification. These tests live in the webview
 - **Agent:** Real interactive `agy` on the cheap default test model (`antigravity_test_model`) in an isolated HOME, using the shipped hook installer and retaining permission prompts.
 - **Asserts:** A directive to remove a unique scratch sentinel draws the real permission menu and a pending Permission question whose first option is Allow Once before removal; typing `1` at the pane (Antigravity takes the digit with no Enter) removes the sentinel and the turn finishes Idle with no pending question.
 - **Does not assert:** Account or folder-trust setup menus, or remembered permission scopes.
+- **Platform coverage:** mac+linux.
+
+##### question/live/010 — A keyboard denial clears a Codex question without another prompt (issue #2927).
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
+- **Agent:** real interactive Codex, cheap `common::codex_test_model()`, read-only sandbox and on-request approvals.
+- **Asserts:** typing the number Codex draws beside "No, and tell Codex what to do differently" clears the question from the snapshot within 30 s and the card reads Idle, with no prompt sent after the denial; the sentinel stays absent.
+- **Does not assert:** which hook cleared it (`question/detect/006` covers `Interrupt` reading as Idle), Esc instead of No, or a dismissed `request_user_input` form.
 - **Platform coverage:** mac+linux.
 
 #### question/escalate

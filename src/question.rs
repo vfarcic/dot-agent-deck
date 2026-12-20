@@ -79,8 +79,11 @@ pub struct PendingQuestion {
     /// What a permission or plan prompt is about. `None` for a choice form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<QuestionTool>,
-    /// How the daemon will answer. A client reads `Unsupported` as "this one is
-    /// answered by keyboard".
+    /// How a daemon through v0.52.4 may answer. Nothing in this build answers,
+    /// but such a daemon can still be running when this build's hook raises a
+    /// question: it types into or replies on `Keys` and `Held`, and refuses
+    /// `Unsupported`, so the value must stay accurate
+    /// (`docs/develop/agent-questions.md`, issue #2926).
     pub channel: AnswerChannel,
     /// Set when the question came from a subagent's event
     /// ([`crate::event::SUBAGENT_ID_METADATA_KEY`]).
