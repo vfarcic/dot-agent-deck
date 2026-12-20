@@ -22351,11 +22351,25 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a capture from a real interface (`substrate/kind/042`), IPv6 or cooked link types.
 - **Platform coverage:** linux, mac.
 
+##### substrate/kind/046 — Two decks in one namespace are told apart.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** `remote list --discover` lists both with their ids; `cluster-deck check` fails each taken name with its id and passes a third; `cluster-deck verify` passes each by its own id; `remote test` reaches each once registered.
+- **Does not assert:** agents on the second deck, which gets no owner step.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/050 — Certificate-request grants in ate-system and in the deck's namespace each warn by name, and agents still start.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
 - **Agent:** shell stand-in; dummy git credential only.
 - **Asserts:** the connection check passes the `certificate_requests` line on a fresh install; after Roles granting `create` on PodCertificateRequests in `ate-system` and in the deck's namespace, the line warns naming both places (polled until both names appear), the settings' problems list the warning, and a new agent starts and answers a typed line.
 - **Does not assert:** a ClusterRole grant, a CertificateSigningRequests grant, or a grant removed again.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/053 — A plain render passes `verify` as a Helm install does.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** a Helm install and a `helm template` render applied with `kubectl` in the same namespace each pass every line of `cluster-deck verify`; a Service that selects the second's pod then fails that deck only.
+- **Does not assert:** a real GitOps controller.
 - **Platform coverage:** Linux with KinD.
 
 #### substrate/secret

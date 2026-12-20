@@ -137,6 +137,142 @@ fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {
     }
 }
 
+/// Scenario: On the KinD cluster, install one deck with the `helm` command `cluster-deck prepare` prints, and a second one in the same namespace by applying the chart's plain render with `kubectl`, as a GitOps tool does. `cluster-deck verify` passes both, every line of it, and then fails the second once a Service that selects its pod is created.
+#[spec("substrate/kind/053")]
+#[test]
+fn kind_053_a_plain_render_passes_verify_as_a_helm_install_does() {
+    let Some(install) = Install::first("kind053", None) else {
+        return;
+    };
+    let plain = install.add_deck("plain", true);
+    for (name, id) in [
+        (install.name.as_str(), install.id.as_str()),
+        ("plain", &plain),
+    ] {
+        let out = install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        assert!(said.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
+        assert!(said.contains(id), "{name}: {said}");
+    }
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "create",
+        "service",
+        "clusterip",
+        "exposes-it",
+        "--tcp=7432",
+    ]);
+    let selector = serde_json::json!({"spec": {"selector": {"deck.devopstoolkit.ai/id": plain}}});
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "patch",
+        "service",
+        "exposes-it",
+        "--type",
+        "merge",
+        "--patch",
+        &selector.to_string(),
+    ]);
+    let verify =
+        |name: &str| install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+    let out = verify("plain");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("selects the pod: exposes-it"),
+        "{}",
+        text(&out)
+    );
+    let out = verify(&install.name);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+/// Scenario: On the KinD cluster, install two decks in one namespace. `remote list --discover` lists both with their own ids; `cluster-deck check` says each name is taken, naming its id, and that a third is free beside them; `cluster-deck verify` passes each by its own id; and once both are registered here, `remote test` reaches each one.
+#[spec("substrate/kind/046")]
+#[test]
+fn kind_046_two_decks_in_one_namespace_are_told_apart() {
+    let Some(install) = Install::first("kind046", None) else {
+        return;
+    };
+    let second = install.add_deck("second", false);
+    assert_ne!(second, install.id);
+    let decks = [
+        (install.name.as_str(), install.id.as_str()),
+        ("second", second.as_str()),
+    ];
+    let kubeconfig = install.cluster.kubeconfig.to_str().unwrap();
+    let discover = [
+        "remote",
+        "list",
+        "--discover",
+        "--context",
+        &install.cluster.context,
+        "--kubeconfig",
+        kubeconfig,
+    ]
+    .map(String::from);
+    let found = text(&install.cli(&discover));
+    for (name, id) in decks {
+        assert!(
+            found.contains(&format!(
+                "  {name}  namespace {}, id {id}, running",
+                install.namespace
+            )),
+            "{name}:\n{found}"
+        );
+    }
+
+    let check = |name: &str| {
+        let mut args = install.args_for(name);
+        args.push("--allow-unknown-substrate-version".into());
+        install.cli(&prepend("cluster-deck", "check", &args))
+    };
+    for (name, id) in decks {
+        let out = check(name);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        assert!(
+            text(&out).contains(&format!("already has a deck named {name} (id {id})")),
+            "{}",
+            text(&out)
+        );
+        let out = install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert!(text(&out).contains(&format!("{name} (id {id})")));
+    }
+    let out = check("third");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("third is free"), "{}", text(&out));
+
+    register(&install);
+    let add = [
+        "remote",
+        "add",
+        "second",
+        "--kubernetes",
+        "--context",
+        &install.cluster.context,
+        "--namespace",
+        &install.namespace,
+        "--kubeconfig",
+        kubeconfig,
+    ]
+    .map(String::from);
+    assert!(
+        common::wait_until(Duration::from_secs(120), || install
+            .cli(&add)
+            .status
+            .success()),
+        "the second deck could not be added"
+    );
+    for (name, _) in decks {
+        let out = install.cli(&["remote", "test", name].map(String::from));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert!(text(&out).contains(&format!("{name} answered")));
+    }
+}
+
 /// A stand-in agent for the restart contract, after `substrate/restart/003`'s:
 /// it counts its own launches, records each typed line it applies in a
 /// ledger, runs a deck command (`inbox fetch`) in the background on

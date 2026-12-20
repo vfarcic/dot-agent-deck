@@ -196,6 +196,9 @@ impl Install {
                 values.to_str().unwrap(),
                 "--chart",
                 chart.to_str().unwrap(),
+                // The KinD cluster's Substrate is built from source, so its
+                // image names no release.
+                "--allow-unknown-substrate-version",
             ]
             .map(String::from),
         );
@@ -307,6 +310,76 @@ impl Install {
         Some(install)
     }
 
+    /// Install one more deck, `name`, in this install's namespace, whose
+    /// cleanup removes it: `prepare`, then either the `helm` command it
+    /// prints or, with `plain`, the chart rendered by `helm template` and
+    /// applied with `kubectl`, as a GitOps tool does it. The Substrate owner's
+    /// step is not run, so no agent can start on it. Answers its deck id.
+    #[allow(dead_code)]
+    pub fn add_deck(&self, name: &str, plain: bool) -> String {
+        let values = self.home.path().join(format!("{name}.yaml"));
+        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .map(|dir| dir.join("charts/dot-agent-deck"))
+            .find(|chart| chart.join("Chart.yaml").is_file())
+            .expect("the checkout holds charts/dot-agent-deck");
+        let mut args = self.args_for(name);
+        args.extend(
+            [
+                "--cpu",
+                "500m",
+                "--memory",
+                "1Gi",
+                "--values-file",
+                values.to_str().unwrap(),
+                "--chart",
+                chart.to_str().unwrap(),
+                "--allow-unknown-substrate-version",
+            ]
+            .map(String::from),
+        );
+        let prepared = self.cli(&prepend("cluster-deck", "prepare", &args));
+        assert!(prepared.status.success(), "prepare: {}", text(&prepared));
+        let images = self.home.path().join("images.yaml");
+        let helm = String::from_utf8_lossy(&prepared.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("helm upgrade --install"))
+            .map(|line| format!("{line} --values {}", images.display()))
+            .expect("prepare prints the helm command");
+        let line = if plain {
+            format!(
+                "set -o pipefail; {} | kubectl --kubeconfig {} --context {} --namespace {} apply --filename -",
+                helm.replacen("helm upgrade --install", "helm template", 1),
+                quote(self.cluster.kubeconfig.to_str().unwrap()),
+                quote(&self.cluster.context),
+                self.namespace
+            )
+        } else {
+            helm
+        };
+        let out = self.shell(&line, &[]);
+        assert!(out.status.success(), "{line}: {}", text(&out));
+        let id = std::fs::read_to_string(&values)
+            .unwrap()
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("id: "))
+            .map(|id| id.trim_matches('"').to_string())
+            .expect("the values file names the deck's id");
+        self.kubectl_ok(&[
+            "-n",
+            &self.namespace,
+            "rollout",
+            "status",
+            &format!(
+                "statefulset/{}",
+                dot_agent_deck::cluster_link::workload_name(&id)
+            ),
+            &format!("--timeout={ROLLOUT}"),
+        ]);
+        id
+    }
+
     /// The deck's StatefulSet, and its atespace.
     pub fn workload(&self) -> String {
         dot_agent_deck::cluster_link::workload_name(&self.id)
@@ -327,6 +400,11 @@ impl Install {
 
     /// `--context … --kubeconfig … --namespace … --name …`.
     pub fn target_args(&self) -> Vec<String> {
+        self.args_for(&self.name)
+    }
+
+    /// [`Self::target_args`] for the deck `name` in this namespace.
+    pub fn args_for(&self, name: &str) -> Vec<String> {
         [
             "--context",
             &self.cluster.context,
@@ -335,7 +413,7 @@ impl Install {
             "--namespace",
             &self.namespace,
             "--name",
-            &self.name,
+            name,
         ]
         .map(String::from)
         .to_vec()
@@ -915,7 +993,7 @@ impl GrantLock {
     }
 }
 
-fn prepend(a: &str, b: &str, rest: &[String]) -> Vec<String> {
+pub fn prepend(a: &str, b: &str, rest: &[String]) -> Vec<String> {
     [a.to_string(), b.to_string()]
         .into_iter()
         .chain(rest.iter().cloned())
