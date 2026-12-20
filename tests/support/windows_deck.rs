@@ -1,0 +1,334 @@
+//! The real daemon on native Windows, for tests that drive it as a client
+//! does: the built deck started with the creation flags the deck starts its
+//! daemon with, on pipes and in a state folder of its own (PRD #2828). Its
+//! stand-in agents are the test binary itself, run again with one of its
+//! `stand_in_*` tests named, which do nothing in an ordinary run.
+
+#![allow(dead_code)] // Each test file uses a different subset.
+
+#[path = "../../src/test_temp.rs"]
+pub mod test_temp;
+
+use std::os::windows::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient, StartAgentOptions};
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+
+/// How long a daemon or a pane may take to do what is waited for. Generous for
+/// a debug build on a loaded runner; every wait ends as soon as it is done.
+pub const WAIT: Duration = Duration::from_secs(60);
+
+/// Names the folder a stand-in writes what it did to; set only for one.
+pub const STAND_IN_DIR: &str = "DAD_TEST_STAND_IN_DIR";
+
+pub fn system32() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+        .join("System32")
+}
+
+pub fn wait_until(limit: Duration, mut holds: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if holds() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether process `pid` is running: not exited, whoever holds a handle to it.
+pub fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: `OpenProcess` takes no pointer; a null handle is checked below.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    // SAFETY: `handle` was opened above with the right to wait on it.
+    let waited = unsafe { WaitForSingleObject(handle, 0) };
+    // SAFETY: `handle` is a handle this function opened and closes once.
+    unsafe { CloseHandle(handle) };
+    waited == WAIT_TIMEOUT
+}
+
+/// Ends, when dropped, every process it was given that is still running.
+#[derive(Default)]
+pub struct Reaper(pub Vec<u32>);
+
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        for pid in self.0.iter().copied().filter(|pid| alive(*pid)) {
+            let _ = dot_agent_deck::platform::proc::force_kill_pid(pid);
+        }
+    }
+}
+
+pub fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("client runtime")
+}
+
+/// The pid of the daemon serving `attach`, or `None` when none does.
+pub fn serving_pid(runtime: &tokio::runtime::Runtime, attach: &Path) -> Option<u32> {
+    runtime.block_on(async {
+        let stream = dot_agent_deck::platform::ipc::IpcStream::connect(attach)
+            .await
+            .ok()?;
+        dot_agent_deck::platform::peercred::peer_pid(&stream).ok()
+    })
+}
+
+/// The hook and attach pipes of the daemon `name` under `dir`.
+pub fn pipes(dir: &Path, name: &str) -> (String, String) {
+    let unique = dir.file_name().expect("named").to_string_lossy();
+    let pipe = |role: &str| format!(r"\\.\pipe\dot-agent-deck-{unique}-{name}-{role}");
+    (pipe("hook"), pipe("attach"))
+}
+
+/// The variables that keep a daemon under `dir` away from the developer's own
+/// deck, agents and settings, with nothing but the system's programs on `PATH`.
+pub fn isolated(dir: &Path, name: &str) -> Vec<(String, String)> {
+    let text = |path: PathBuf| path.to_str().expect("UTF-8 path").to_string();
+    let home = dir.join(format!("{name}-home"));
+    std::fs::create_dir_all(&home).expect("create the home folder");
+    let (hook, attach) = pipes(dir, name);
+    vec![
+        ("PATH".into(), text(system32())),
+        ("CLAUDE_CONFIG_DIR".into(), text(home.join(".claude"))),
+        ("CODEX_HOME".into(), text(home.join(".codex"))),
+        ("DOT_AGENT_DECK_SOCKET".into(), hook),
+        ("DOT_AGENT_DECK_ATTACH_SOCKET".into(), attach),
+        ("DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS".into(), "0".into()),
+        (
+            "DOT_AGENT_DECK_STATE_DIR".into(),
+            text(dir.join(format!("{name}-state"))),
+        ),
+        (
+            "DOT_AGENT_DECK_SCHEDULES".into(),
+            text(dir.join(format!("{name}-schedules.toml"))),
+        ),
+        // A daemon this test lost track of ends by itself.
+        ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS".into(), "240".into()),
+    ]
+}
+
+/// How a test's daemon is started.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Start {
+    /// As the TUI and the CLI start one (`platform::detach`).
+    Detached,
+    /// By `daemon supervise`, which the logon task runs.
+    Supervised,
+}
+
+pub struct Daemon {
+    pub started: Child,
+    pub pid: u32,
+    pub attach: PathBuf,
+    pub runtime: tokio::runtime::Runtime,
+    pub dir: tempfile::TempDir,
+}
+
+impl Daemon {
+    pub fn start(how: Start) -> Self {
+        Self::start_with(how, &[])
+    }
+
+    /// [`Self::start`], the daemon's environment holding `more` too.
+    pub fn start_with(how: Start, more: &[(&str, &str)]) -> Self {
+        let dir = test_temp::tempdir().expect("tempdir");
+        let env = isolated(dir.path(), "deck");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("DOT_AGENT_DECK_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .envs(env)
+            .envs(more.iter().copied())
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        let log = std::fs::File::create(dir.path().join("daemon-output")).expect("a log file");
+        command.stderr(log);
+        match how {
+            Start::Detached => command
+                .args(["daemon", "serve"])
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
+            Start::Supervised => command.args(["daemon", "supervise"]),
+        };
+        let started = command.spawn().expect("start the daemon");
+        let attach = PathBuf::from(pipes(dir.path(), "deck").1);
+        let runtime = runtime();
+        let mut pid = None;
+        let answered = wait_until(WAIT, || {
+            pid = serving_pid(&runtime, &attach);
+            pid.is_some()
+        });
+        let daemon = Self {
+            started,
+            pid: pid.unwrap_or_default(),
+            attach,
+            runtime,
+            dir,
+        };
+        assert!(answered, "{how:?}: no daemon answered");
+        daemon
+    }
+
+    pub fn client(&self) -> DaemonClient {
+        DaemonClient::new(self.attach.clone())
+    }
+
+    pub fn start_agent(&self, command: &str, env: &[(String, String)]) -> String {
+        self.start_agent_with(StartAgentOptions {
+            command: Some(command.to_string()),
+            env: env.to_vec(),
+            ..StartAgentOptions::default()
+        })
+    }
+
+    /// Start an agent in the daemon's folder, unless `options` name another.
+    pub fn start_agent_with(&self, mut options: StartAgentOptions) -> String {
+        let command = options.command.clone();
+        options
+            .cwd
+            .get_or_insert_with(|| self.dir.path().to_str().unwrap().to_string());
+        self.runtime
+            .block_on(self.client().start_agent(options))
+            .unwrap_or_else(|e| panic!("start `{}`: {e:?}", command.unwrap_or_default()))
+    }
+
+    pub fn pane(&self, agent: &str) -> Pane<'_> {
+        let connection = self
+            .runtime
+            .block_on(self.client().attach(agent))
+            .expect("attach to the agent");
+        Pane {
+            runtime: &self.runtime,
+            connection,
+            shown: String::new(),
+        }
+    }
+
+    /// End the daemon the way Task Manager does, without a word to it.
+    pub fn kill(&self) {
+        let killed = Command::new(system32().join("taskkill.exe"))
+            .args(["/F", "/PID", &self.pid.to_string()])
+            .output()
+            .expect("run taskkill");
+        assert!(killed.status.success(), "{killed:?}");
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        // The process this test started first: a supervisor would otherwise
+        // answer the daemon's end with a new one.
+        let _ = self.started.kill();
+        let _ = self.started.wait();
+        if self.pid != 0 && alive(self.pid) {
+            let _ = dot_agent_deck::platform::proc::force_kill_pid(self.pid);
+        }
+        if std::thread::panicking() {
+            for log in ["daemon-output", r"deck-state\daemon.log"] {
+                eprintln!(
+                    "{log}:\n{}",
+                    std::fs::read_to_string(self.dir.path().join(log)).unwrap_or_default()
+                );
+            }
+        }
+    }
+}
+
+/// An attached client: what the pane showed since the last [`Self::wait_for`].
+pub struct Pane<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    connection: AttachConnection,
+    pub shown: String,
+}
+
+impl Pane<'_> {
+    /// Wait for `text` in what the pane shows, and forget what came before it.
+    pub fn wait_for(&mut self, text: &str, limit: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(at) = self.shown.find(text) {
+                self.shown.drain(..at + text.len());
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let output = self.runtime.block_on(async {
+                tokio::time::timeout(left, self.connection.next_output()).await
+            });
+            match output {
+                Ok(Ok(Some(bytes))) => self.shown.push_str(&String::from_utf8_lossy(&bytes)),
+                other => {
+                    return Err(format!(
+                        "the pane never showed {text:?} ({other:?}); it shows {:?}",
+                        self.shown
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The next output of the pane, or `None` when none comes in time.
+    pub fn next(&mut self, limit: Duration) -> Option<Vec<u8>> {
+        let output = self
+            .runtime
+            .block_on(async { tokio::time::timeout(limit, self.connection.next_output()).await });
+        output.ok()?.ok()?.map(|bytes| bytes.to_vec())
+    }
+
+    pub fn type_bytes(&mut self, bytes: &[u8]) {
+        self.runtime
+            .block_on(self.connection.write_input(bytes))
+            .expect("type into the pane");
+    }
+}
+
+/// This test binary, as a command line for a pane, running one `stand_in_*`.
+pub fn stand_in(name: &str) -> String {
+    format!(
+        "\"{}\" --exact {name} --nocapture",
+        std::env::current_exe().unwrap().display()
+    )
+}
+
+/// What a stand-in wrote to `name` in `dir`, once it has.
+pub fn written(dir: &Path, name: &str) -> String {
+    let path = dir.join(name);
+    assert!(
+        wait_until(WAIT, || path.exists()),
+        "the stand-in never wrote {}",
+        path.display()
+    );
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Write `text` to `name` in `dir` so that a reader never sees half of it.
+pub fn publish(dir: &Path, name: &str, text: &str) {
+    let partial = dir.join(format!("{name}.partial"));
+    std::fs::write(&partial, text).unwrap();
+    std::fs::rename(partial, dir.join(name)).unwrap();
+}
+
+/// The folder this process is to write to as a stand-in, or `None` in an
+/// ordinary run.
+pub fn stand_in_dir() -> Option<PathBuf> {
+    std::env::var_os(STAND_IN_DIR).map(PathBuf::from)
+}

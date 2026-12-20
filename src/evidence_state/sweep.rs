@@ -168,4 +168,31 @@ mod tests {
         // Codex on a Unix PTY names the cell.
         assert_eq!(events(b"\x1b[?2026h\x1b[1;1H\x1b[Jrow\r\nrow"), []);
     }
+
+    /// The sign may be read on every system because no agent on a Unix PTY
+    /// draws it: not one of the recordings of them holds a sweep.
+    #[test]
+    fn no_recording_of_an_agent_on_a_unix_pty_holds_a_sweep() {
+        let mut folders =
+            vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")];
+        let (mut read, mut sweeping) = (0, Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    // Recorded on Windows.
+                    if !path.ends_with("conpty") {
+                        folders.push(path);
+                    }
+                } else if path.extension().is_some_and(|extension| extension == "bin") {
+                    read += 1;
+                    if events(&std::fs::read(&path).unwrap()).contains(&SweepEvent::Sweeping) {
+                        sweeping.push(path);
+                    }
+                }
+            }
+        }
+        assert!(read >= 185, "only {read} recordings read");
+        assert!(sweeping.is_empty(), "{sweeping:?}");
+    }
 }
