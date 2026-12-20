@@ -2412,7 +2412,7 @@ fn docs_screenshot_inbox_attention() {
 /// Scenario: Start the scripted Codex screen as `builder`, behind the real
 /// wrapper, which cannot get the deck's hooks trusted, and post it a message.
 /// Nothing can wake it, so its card says to ask the agent to run `dot-agent-deck
-/// inbox fetch` and to reinstall the deck integration, cut at the card's edge.
+/// inbox fetch` and to reinstall the deck integration, wrapped over its rows.
 /// Open its pane and capture that card beside the idle Codex.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
@@ -2474,13 +2474,9 @@ fn docs_screenshot_codex_untrusted_hooks() {
         "Implement the checkout retry flow.",
     )
     .expect("post a synthetic message");
-    // The card has one row for the hint and cuts it with `…` at this width,
-    // so the scene waits for its start, what the card shows.
-    let shown = WAKE_HOLD_NEEDS_FETCH
-        .split_once(" fetch;")
-        .expect("the hint names `inbox fetch`")
-        .0;
-    let hint = common::search_key(&shown[..shown.len() - " inbox".len()]);
+    // The card wraps the hint over its empty rows; the search key drops the
+    // spaces and borders between them, so the whole hint is waited for.
+    let hint = common::search_key(WAKE_HOLD_NEEDS_FETCH);
     let page = deck.capture_screen_when("codex-untrusted-hooks", |screen| {
         let grid = screen.contents();
         let cards: String = common::role_pane_left_edge(&grid, "builder").map_or_else(

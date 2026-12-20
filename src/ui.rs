@@ -32018,7 +32018,11 @@ fn render_session_card(
     // PRD #2050: a notice about how the agent runs (the daemon's agent notice,
     // shown first in this row) says what to do in a sentence longer than a
     // card is wide, so it wraps over up to [`CARD_AGENT_NOTICE_ROWS`] rows, as
-    // the desktop tile shows it whole; the other notices keep one row.
+    // the desktop tile shows it whole. PRD #2828: so does why the deck holds
+    // the doorbell, which can say two things to do (Codex's untrusted hooks:
+    // run `inbox fetch`, reinstall the integration); the other notices keep
+    // one row.
+    let mut wrapped_hold: Option<usize> = None;
     if !is_placeholder && let Some(notice) = session.inbox_notice() {
         let is_agent_notice = session
             .card_inbox()
@@ -32026,6 +32030,12 @@ fn render_session_card(
             .is_some_and(|agent| !agent.is_empty() && agent == notice);
         if is_agent_notice {
             wrapped_notice = Some(attention.len());
+        } else if session
+            .card_inbox()
+            .and_then(|inbox| inbox.hold_text())
+            .is_some_and(|hold| hold == notice)
+        {
+            wrapped_hold = Some(attention.len());
         }
         attention.push((
             notice,
@@ -32072,7 +32082,10 @@ fn render_session_card(
     // [`CARD_AGENT_NOTICE_ROWS`].
     // PRD #1790 PR C: the restore warning wraps too, sharing those rows with
     // the notice when the card has both.
-    let wraps = usize::from(wrapped_notice.is_some()) + usize::from(wrapped_warning.is_some());
+    // PRD #2828: and the doorbell's hold, which shares them the same way.
+    let wraps = usize::from(wrapped_notice.is_some())
+        + usize::from(wrapped_warning.is_some())
+        + usize::from(wrapped_hold.is_some());
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
@@ -32081,6 +32094,18 @@ fn render_session_card(
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
     let wrapped = |index: usize, (text, style): (String, Style)| -> Vec<Line<'static>> {
+        // PRD #2828: the hold's last row, or its only one, ends at a word.
+        if wrapped_hold == Some(index) {
+            let rows = if shares_row && index == 0 {
+                1
+            } else {
+                notice_rows
+            };
+            return card_wrapped_rows_at_words(&text, w, rows)
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, style)))
+                .collect();
+        }
         let wraps_here = wrapped_notice == Some(index) || wrapped_warning == Some(index);
         if !wraps_here || (shares_row && index == 0) || notice_rows == 1 {
             return vec![plain((text, style))];
@@ -32226,6 +32251,49 @@ fn card_wrapped_rows(text: &str, width: usize, max_rows: usize) -> Vec<String> {
         rows.push(truncate_with_ellipsis(&rest, width));
     }
     rows
+}
+
+/// PRD #2828: [`card_wrapped_rows`], but the last row, when the text runs
+/// on, is cut at a word, so no word is shown in part ([`truncate_at_word`]).
+fn card_wrapped_rows_at_words(text: &str, width: usize, max_rows: usize) -> Vec<String> {
+    let max_rows = max_rows.max(1);
+    let mut rows = crate::upgrade_dialog::wrap(text, width.max(1));
+    if rows.len() > max_rows {
+        let rest = rows[max_rows - 1..].join(" ");
+        rows.truncate(max_rows - 1);
+        rows.push(truncate_at_word(&rest, width));
+    }
+    rows
+}
+
+/// PRD #2828: `input` cut to `max_width` columns with `…`, as
+/// [`truncate_with_ellipsis`] cuts it, but before the last word that would
+/// not fit whole. A first word wider than the row is cut where the row ends.
+fn truncate_at_word(input: &str, max_width: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if max_width == 0 || input.width() <= max_width {
+        return truncate_with_ellipsis(input, max_width);
+    }
+    let budget = max_width - 1;
+    let mut used = 0usize;
+    let mut cut = None;
+    for (i, c) in input.char_indices() {
+        if c == ' ' && used <= budget {
+            cut = Some(i);
+        }
+        let w = c.width().unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+    }
+    match cut
+        .map(|i| input[..i].trim_end())
+        .filter(|kept| !kept.is_empty())
+    {
+        Some(kept) => format!("{kept}…"),
+        None => truncate_with_ellipsis(input, max_width),
+    }
 }
 
 /// Title columns a card keeps before its inbox line gives up its words for
@@ -52323,6 +52391,28 @@ mod tests {
         assert!(
             matches!(result, Action::StopAndQuit),
             "Enter on Yes must confirm Stop, got {result:?}"
+        );
+    }
+
+    /// PRD #2828: the held-doorbell row is cut before the word that does not
+    /// fit, never inside it, and only a first word wider than the row is cut
+    /// where the row ends.
+    #[test]
+    fn a_hold_row_is_cut_before_a_word_that_does_not_fit() {
+        assert_eq!(
+            truncate_at_word("run inbox fetch now", 30),
+            "run inbox fetch now"
+        );
+        assert_eq!(truncate_at_word("run inbox fetch now", 14), "run inbox…");
+        assert_eq!(
+            truncate_at_word("run inbox fetch now", 16),
+            "run inbox fetch…"
+        );
+        assert_eq!(truncate_at_word("reinstall it", 6), "reins…");
+        assert_eq!(truncate_at_word("a b", 0), "");
+        assert_eq!(
+            card_wrapped_rows_at_words("one two three four five six", 9, 2),
+            vec!["one two".to_string(), "three…".to_string()]
         );
     }
 

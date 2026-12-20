@@ -17144,6 +17144,13 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** the default fifteen-minute bound end to end; a real agent whose turn end the deck missed (#2347's blocked prompt); the desktop header (`desktop/src/lib/inboxWords.test.ts` pins its words, `inbox/status/030` the tile).
 - **Platform coverage:** Unix PTY (lane 1); all (fast).
 
+##### inbox/status/046 — The held-doorbell line wraps on a TUI card, so a Codex that does not trust the deck's hooks shows both things to do (PRD #2828).
+- **Layer:** L1 (`tests/render_dashboard.rs`), the card renderer fed a daemon `AgentRecord` with `wake_hold: needs_fetch` through the TUI's hydration path, and insta snapshots.
+- **Agent:** none (a synthetic card).
+- **Asserts:** at the width of a dashboard card (59 columns) the hold line wraps over the card's empty rows and its rows joined are the whole `needs_fetch` words, `reinstall the deck integration` included; at 34 columns it takes three rows and the last ends with `…` after a whole word of the hint.
+- **Does not assert:** the desktop tile, which shows the words whole (`inbox/status/030`); the hold sharing rows with an agent notice or a restore warning on one card; Minimal density, where the hold has one row.
+- **Platform coverage:** all (fast).
+
 ##### inbox/claude/001 — Supported Claude installs one status handler and one day-long native waiter per managed event.
 - **Layer:** Fast CLI (`tests/inbox_claude.rs`), isolated HOME and version stub, no daemon or credential.
 - **Agent:** none.

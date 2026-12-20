@@ -1231,7 +1231,7 @@ pub const STOP_UNCHECKED: &str =
 /// What to do about [`STOP_UNCHECKED`]. A deck that does not answer is not
 /// stopped by `--force` either ([`StopError::ForceUnchecked`]), which prints the
 /// command that ends its process.
-pub const STOP_UNCHECKED_HINT: &str = "Try again. If the deck still does not answer, dot-agent-deck daemon stop --force prints the command that ends it; run that command";
+pub const STOP_UNCHECKED_HINT: &str = "Try again. If the deck still does not answer, dot-agent-deck daemon stop --force prints the command that ends it; run that command.";
 
 /// PRD #1886 audit A2: what `daemon stop --force` says when the daemon did not
 /// answer whether this caller may stop it. Followed by the process's own
