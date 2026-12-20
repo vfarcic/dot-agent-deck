@@ -11733,7 +11733,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 ##### startup-trust/card/002 — Declining the folder-trust question leaves no card waiting for an answer.
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
 - **Agent:** the `claude` stand-in of `startup-trust/card/001`, which clears its question and exits when it is declined, as measured.
-- **Asserts:** Needs Input and the question are gone from the dashboard after the user declines.
+- **Asserts:** Needs Input and the question are gone after the user declines, and the dashboard still has the agent's card without them.
 - **Does not assert:** what the ended agent's pane shows.
 - **Platform coverage:** mac+linux (unix-only file).
 
@@ -11749,6 +11749,13 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Agent:** the `claude` stand-in, started as one whose folder is trusted.
 - **Asserts:** the card reads Idle once the session started, with no Needs Input or trust question in the second after it.
 - **Does not assert:** a status shown for less than the harness's sampling interval.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/005 — An agent killed at its folder-trust question leaves no card waiting for an answer.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in of `startup-trust/card/001`, sent SIGKILL while its question is up, so it never clears it.
+- **Asserts:** the agent's card stays on the dashboard, with neither Needs Input nor the question.
+- **Does not assert:** a Codex killed there, whose wrapper reports the exit; a newer agent in the same pane (`startup_question::a_dead_agents_question_ends_and_its_successors_does_not` in `src/daemon.rs`).
 - **Platform coverage:** mac+linux (unix-only file).
 
 #### startup-trust/live

@@ -2839,6 +2839,12 @@ pub struct AgentBus {
     /// reader read before then is older than that event, and is not applied
     /// over it ([`AgentPtyRegistry::hook_received_after`]).
     hook_receipt: Mutex<Option<Instant>>,
+    /// PRD #2905: the same of the latest such event that is not only a wrapper
+    /// saying what it saw of its child's terminal
+    /// ([`crate::event::AgentEvent::is_wrapper_observation`]).
+    agent_report: Mutex<Option<Instant>>,
+    /// PRD #2905: the support queries of its agent answered so far.
+    query_replies: Mutex<QueryReplies>,
     /// PRD #211 (review): the line-read instant of the latest such event the
     /// hook loop has finished ingesting ([`AgentPtyRegistry::note_hook_applied`]).
     hook_applied: Mutex<Option<Instant>>,
@@ -3043,6 +3049,8 @@ impl AgentBus {
             composer_bell,
             spawned_as: None,
             hook_receipt: Mutex::new(None),
+            agent_report: Mutex::new(None),
+            query_replies: Mutex::default(),
             hook_applied: Mutex::new(None),
         }
     }
@@ -3213,6 +3221,17 @@ impl AgentBus {
             }
             _ => crate::doorbell_activation::LatchedRelease::Unseen,
         }
+    }
+
+    /// PRD #2905: the agent whose startup question this generation's reader
+    /// reads, if it reads one.
+    fn startup_question_agent(&self) -> Option<AgentType> {
+        let state = self.state.lock().unwrap();
+        state
+            .status_osc
+            .as_ref()
+            .filter(|(_, reader)| reader.reads_startup_question())
+            .map(|(agent, _)| agent.clone())
     }
 
     /// PRD #211: the OSC 7501 status sequences read since the last call, in
@@ -4178,11 +4197,52 @@ fn read_plain(
     }
 }
 
+/// The most support queries one generation is answered. An agent asks once as
+/// it starts; output can print the query any number of times.
+const MAX_QUERY_REPLIES: usize = 8;
+
+/// PRD #2905: a generation's turn to have its support query answered
+/// ([`answer_status_query`]): one at a time, at most [`MAX_QUERY_REPLIES`] in
+/// all. So a program that prints the query and never reads its input has at
+/// most one reply waiting ahead of the user's keys, and all of them together
+/// are too few bytes to fill a terminal nobody reads.
+struct QueryReplyTurn(Arc<AgentBus>);
+
+impl QueryReplyTurn {
+    fn take(bus: &Arc<AgentBus>) -> Option<Self> {
+        let mut replies = bus.query_replies.lock().unwrap();
+        if replies.in_flight || replies.given == MAX_QUERY_REPLIES {
+            return None;
+        }
+        replies.in_flight = true;
+        replies.given += 1;
+        Some(Self(Arc::clone(bus)))
+    }
+}
+
+impl Drop for QueryReplyTurn {
+    fn drop(&mut self) {
+        self.0.query_replies.lock().unwrap().in_flight = false;
+    }
+}
+
+/// The replies a generation's support queries have had ([`QueryReplyTurn`]).
+#[derive(Debug, Default)]
+struct QueryReplies {
+    in_flight: bool,
+    given: usize,
+}
+
 /// PRD #2905: answer generation `agent_id`'s OSC 7501 support query as a
 /// terminal does, with [`crate::status_osc::QUERY_REPLY`]. The daemon answers
 /// rather than a client, since an agent can start with none attached. Best
-/// effort: an agent that gets no answer reports nothing, as before.
-async fn answer_status_query(registry: Weak<AgentPtyRegistry>, agent_id: String) {
+/// effort: an agent that gets no answer reports nothing, as before. `_turn` is
+/// held until the reply is written or refused.
+async fn answer_status_query(
+    registry: Weak<AgentPtyRegistry>,
+    agent_id: String,
+    _turn: QueryReplyTurn,
+) {
     let writer = {
         let Some(registry) = registry.upgrade() else {
             return;
@@ -4225,8 +4285,13 @@ fn pump_reader(
         // PRD #2905: the agent asked whether its terminal reads its status.
         if cost.status_query
             && let Some(runtime) = &runtime_handle
+            && let Some(turn) = QueryReplyTurn::take(&bus)
         {
-            runtime.spawn(answer_status_query(registry.clone(), agent_id.clone()));
+            runtime.spawn(answer_status_query(
+                registry.clone(),
+                agent_id.clone(),
+                turn,
+            ));
         }
         // PRD #211: the agent's own status reports, handed to the daemon in
         // the order they were written.
@@ -4312,6 +4377,14 @@ fn pump_reader(
     // registry leaves nothing to wake.
     if let Some(registry) = registry.upgrade() {
         registry.signal_agent_exit(&agent_id);
+        // PRD #2905: after `exited` is published, so nothing this generation
+        // said can raise its question again behind this.
+        if let (Some(pane), Some(agent)) = (pane_id_env.as_deref(), bus.startup_question_agent()) {
+            let sink = registry.startup_question_end_sink.lock().unwrap().clone();
+            if let Some(sink) = sink {
+                sink(pane.to_string(), agent_id.clone(), agent);
+            }
+        }
     }
     // Issue #2028: the e2e hold between the exit's publication and its
     // telemetry, with no lock held.
@@ -6969,9 +7042,6 @@ impl InputRecorder {
         let Some(pane_id) = self.pane_id_env.as_deref() else {
             return;
         };
-        if matches!(source, ByteSource::TerminalReply) {
-            return;
-        }
         let mut state = self.state.lock().unwrap();
         // Issue #542: checked under `state`'s lock — see [`PaneWriter::retired`].
         if self.retired.load(Ordering::SeqCst) {
@@ -6983,9 +7053,9 @@ impl InputRecorder {
             ByteSource::Deck => state.note_deck_bytes(pane_id, accepted),
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => state.note_deck_bytes(pane_id, accepted),
-            ByteSource::Ring(_) | ByteSource::TerminalReply => {
-                state.note_deck_bytes(pane_id, accepted)
-            }
+            ByteSource::Ring(_) => state.note_deck_bytes(pane_id, accepted),
+            // The terminal's own answer is nobody's typing.
+            ByteSource::TerminalReply => return,
             ByteSource::User => state.note_user_bytes(pane_id, accepted),
         }
         // PRD #1666 part 3 (Q35-21, OQ2): the user's own submit or clear, in
@@ -8897,6 +8967,9 @@ pub struct AgentPtyRegistry {
     /// `None` for a registry with no owning daemon (in-process unit tests),
     /// where publishing is a silent no-op. See [`DeliveryNotice`].
     delivery_notice_sink: Mutex<Option<DeliveryNoticeSink>>,
+    /// PRD #2905: told of the end of each generation whose startup question is
+    /// read ([`Self::set_startup_question_end_sink`]).
+    startup_question_end_sink: Mutex<Option<StartupQuestionEndSink>>,
     /// PRD #211: where the OSC 7501 status a pane's agent writes is reported.
     /// `None` for a registry with no owning daemon, which drops it.
     status_signal_sink: Mutex<Option<StatusSignalSink>>,
@@ -11458,6 +11531,11 @@ pub struct DeliveryNotice {
 /// broadcast, neither of which the registry owns.
 pub type DeliveryNoticeSink = Arc<dyn Fn(DeliveryNotice) + Send + Sync>;
 
+/// PRD #2905: told of a generation whose output ended, by its pane, its id and
+/// the agent whose startup question its reader read
+/// ([`AgentPtyRegistry::set_startup_question_end_sink`]).
+pub type StartupQuestionEndSink = Arc<dyn Fn(String, String, AgentType) + Send + Sync>;
+
 /// PRD #211: OSC 7501 status sequences one generation wrote, read off its PTY
 /// output by the reader thread ([`crate::status_osc`]).
 #[derive(Debug, Clone)]
@@ -11598,6 +11676,7 @@ impl AgentPtyRegistry {
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
             typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
+            startup_question_end_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
             delegation_seq: AtomicU64::new(1),
@@ -11864,6 +11943,23 @@ impl AgentPtyRegistry {
     /// (every in-process unit test) simply drops notices.
     pub fn set_delivery_notice_sink(&self, sink: DeliveryNoticeSink) {
         *self.delivery_notice_sink.lock().unwrap() = Some(sink);
+    }
+
+    /// PRD #2905: `sink` is called with the pane, generation and agent of each
+    /// generation whose startup question is read, once its output has ended: an
+    /// agent that died at that question takes it back no more. Called from the
+    /// pane's reader thread, which is no runtime thread.
+    pub fn set_startup_question_end_sink(&self, sink: StartupQuestionEndSink) {
+        *self.startup_question_end_sink.lock().unwrap() = Some(sink);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn startup_question_end_sink_for_test(&self) -> StartupQuestionEndSink {
+        self.startup_question_end_sink
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a sink is installed")
     }
 
     /// PRD #211: install the daemon's sink for [`StatusSignals`]. A registry
@@ -14255,6 +14351,44 @@ impl AgentPtyRegistry {
         if receipt.is_none_or(|latest| latest < at) {
             *receipt = Some(at);
         }
+    }
+
+    /// PRD #2905: the event generation `agent_id` sent on the line read at `at`
+    /// ([`Self::note_hook_receipt`]) is its own report, not a wrapper's
+    /// observation of its terminal. Kept as the latest such instant.
+    pub fn note_agent_report(&self, agent_id: &str, at: Instant) {
+        let Some(bus) = self.generation_bus(agent_id) else {
+            return;
+        };
+        let mut report = bus.agent_report.lock().unwrap();
+        if report.is_none_or(|latest| latest < at) {
+            *report = Some(at);
+        }
+    }
+
+    /// PRD #2905: a hook of `agent`'s own, attested to generation `agent_id`,
+    /// says its session runs. Spawned as that agent, the generation's OSC 7501
+    /// reader raises no further startup question
+    /// ([`crate::status_osc::Osc7501Scanner::session_started`]).
+    pub fn note_session_hook(&self, agent_id: &str, agent: &AgentType) {
+        let Some(bus) = self.generation_bus(agent_id) else {
+            return;
+        };
+        if bus.spawned_as.as_ref() != Some(agent) {
+            return;
+        }
+        if let Some((_, reader)) = bus.state.lock().unwrap().status_osc.as_mut() {
+            reader.session_started();
+        }
+    }
+
+    /// PRD #2905: [`Self::hook_received_after`] for the question an agent asks
+    /// before its session starts: whether one of its own reports was received
+    /// after `at`. A wrapper's boot and output frames come with the very output
+    /// that carries the question, so they are no newer word on it.
+    pub fn agent_report_received_after(&self, agent_id: &str, at: Instant) -> bool {
+        self.generation_bus(agent_id)
+            .is_some_and(|bus| bus.agent_report.lock().unwrap().is_some_and(|r| r > at))
     }
 
     /// PRD #211 (review): the hook loop finished ingesting the event attested
@@ -16972,7 +17106,7 @@ impl AgentPtyRegistry {
     /// already on the pane and never clears it, so once a successor is
     /// published this stays `false`; a generation that exited with nothing
     /// published after it still holds the pane.
-    fn publication_owns_pane(&self, pane_id_env: &str, agent_id: &str) -> bool {
+    pub(crate) fn publication_owns_pane(&self, pane_id_env: &str, agent_id: &str) -> bool {
         let inner = self.inner.lock();
         inner
             .agents
@@ -23391,6 +23525,18 @@ mod tests {
     // PRD #42 M1: the `pid_to_pgid` boundary-check unit tests moved with the
     // function to `crate::platform::proc` (see `src/platform/proc/unix.rs`).
 
+    /// PRD #2905: an agent's support query is answered one at a time, and eight
+    /// times in all.
+    #[test]
+    fn support_queries_have_one_reply_in_flight_and_eight_in_all() {
+        let bus = Arc::new(AgentBus::new());
+        let held = QueryReplyTurn::take(&bus).expect("the first query");
+        assert!(QueryReplyTurn::take(&bus).is_none(), "one is in flight");
+        drop(held);
+        let more = std::iter::from_fn(|| QueryReplyTurn::take(&bus).map(drop)).count();
+        assert_eq!(more, 7);
+    }
+
     /// PRD #1589: the idle-member seam opens no PTY. `close_agents`' tests give
     /// one instance hundreds of members, and a PTY per member exhausted macOS's
     /// system-wide cap on CI (`openpty` failing with `ENXIO`).
@@ -29296,6 +29442,7 @@ mod spawn_tests {
             live: live_type.map(|agent_type| crate::state::SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: crate::state::SessionStatus::Working,
                 agent_type,

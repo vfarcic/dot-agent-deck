@@ -34,6 +34,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::untrusted_text::is_bidi_format_char;
+
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 /// The bytes after `ESC ]` that open a status sequence.
@@ -191,6 +193,20 @@ impl Osc7501Scanner {
         }
     }
 
+    /// Whether this reads an agent's startup question alone.
+    pub fn reads_startup_question(&self) -> bool {
+        self.startup.is_some()
+    }
+
+    /// The agent's session started, as its first hook says: no further startup
+    /// question is read and no query answered. A question still up is read to
+    /// its end, so this ends none.
+    pub fn session_started(&mut self) {
+        if let Some(startup) = &mut self.startup {
+            startup.over = true;
+        }
+    }
+
     /// Whether the agent has asked, since the last call, if its terminal reads
     /// these sequences, and is to be answered ([`QUERY_REPLY`]).
     pub fn take_query(&mut self) -> bool {
@@ -307,27 +323,35 @@ impl Osc7501Scanner {
 /// runs: Claude Code and Codex ask whether to trust a folder they have not
 /// started in before.
 ///
-/// `blocked` raises the question, and a `clear` of its record, or another
-/// state for the same record, ends it. Any other state with no question up
-/// says the session has started: from there on the agent's hooks are its
-/// status, and nothing more is read. Measured on Claude Code 2.1.353 and Codex
-/// 0.178.0, which both write `blocked`, then `clear` when the question is
+/// `blocked` raises a question, and a `clear` of its record, or another state
+/// for the same record, ends it; with an earlier question still up, the card
+/// is told of that one again. Any other state with no question up says the
+/// session has started, as does the agent's first hook
+/// ([`Osc7501Scanner::session_started`]): from there on the agent's hooks are
+/// its status, and no question is read. Measured on Claude Code 2.1.353 and
+/// Codex 0.178.0, which both write `blocked`, then `clear` when the question is
 /// answered either way, then `idle` when the session starts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct StartupQuestion {
-    /// The record of the question on screen: `Some(None)` for the root.
-    waiting: Option<Option<String>>,
+    /// The questions on screen and the records they are under (`None` for the
+    /// root), oldest first, at most [`MAX_STARTUP_QUESTIONS`].
+    waiting: Vec<(Option<String>, OscSignal)>,
     /// The session started.
     over: bool,
 }
 
+/// The most questions a [`StartupQuestion`] remembers; a further one takes the
+/// oldest's place. No agent was seen to ask two at once, and output can print
+/// any number.
+const MAX_STARTUP_QUESTIONS: usize = 4;
+
 impl StartupQuestion {
     /// What of `signal`, a report of record `id`, the card is told.
     fn read(&mut self, mut signal: OscSignal, id: Option<String>) -> Option<OscSignal> {
-        if self.over {
-            return None;
-        }
         if signal.state == OscState::Blocked {
+            if self.over {
+                return None;
+            }
             if id.as_deref() == Some("startup/trust")
                 || signal
                     .msg
@@ -336,32 +360,48 @@ impl StartupQuestion {
             {
                 signal.msg = Some(TRUST_QUESTION.to_string());
             }
-            self.waiting = Some(id);
+            self.waiting.retain(|(asked, _)| *asked != id);
+            if self.waiting.len() == MAX_STARTUP_QUESTIONS {
+                self.waiting.remove(0);
+            }
+            self.waiting.push((id, signal.clone()));
             return Some(signal);
         }
-        let Some(asked) = &self.waiting else {
-            self.over = signal.state != OscState::Clear;
-            return None;
-        };
-        let ended = match (signal.state, &id) {
-            // A clear takes its record and every record under it.
-            (OscState::Clear, None) => true,
-            (OscState::Clear, Some(cleared)) => asked.as_ref().is_some_and(|asked| {
-                asked
-                    .strip_prefix(cleared.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            }),
-            _ => id == *asked,
-        };
-        if !ended {
+        let asked = self.waiting.len();
+        self.waiting
+            .retain(|(asked, _)| !ends_question(signal.state, id.as_deref(), asked.as_deref()));
+        if self.waiting.is_empty() {
+            self.over |= signal.state != OscState::Clear;
+        }
+        if self.waiting.len() == asked {
             return None;
         }
-        self.waiting = None;
-        self.over = signal.state != OscState::Clear;
+        if let Some((_, earlier)) = self.waiting.last() {
+            return Some(earlier.clone());
+        }
         signal.state = OscState::Clear;
         signal.kind = None;
         signal.msg = None;
         Some(signal)
+    }
+}
+
+/// Whether `state`, anything but `blocked`, reported for record `id` ends the
+/// question under record `asked`.
+fn ends_question(state: OscState, id: Option<&str>, asked: Option<&str>) -> bool {
+    match (state, id) {
+        // A clear takes its record and every record under it.
+        (OscState::Clear, None) => true,
+        (OscState::Clear, Some(cleared)) => asked.is_some_and(|asked| {
+            asked
+                .strip_prefix(cleared)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        }),
+        // The agent's own state: its session runs. Codex keeps its startup
+        // questions under `startup/`, where its session's state leaves them;
+        // one under any other record is not a startup question of its.
+        (_, None) => asked.is_none_or(|asked| !asked.starts_with("startup/")),
+        _ => id == asked,
     }
 }
 
@@ -406,8 +446,9 @@ pub fn parse_body(body: &[u8], truncated: bool) -> Option<OscSignal> {
     })
 }
 
-/// Agent text as a card may show it: control characters dropped, whitespace
-/// runs folded to one space, at most [`MAX_MESSAGE_CHARS`].
+/// Agent text as a card may show it: control and bidirectional-formatting
+/// characters dropped ([`crate::untrusted_text::strip_control_and_bidi`]),
+/// whitespace runs folded to one space, at most [`MAX_MESSAGE_CHARS`].
 pub fn clean_message(text: &str) -> String {
     let mut out = String::new();
     let mut count = 0;
@@ -417,7 +458,7 @@ pub fn clean_message(text: &str) -> String {
             space = !out.is_empty();
             continue;
         }
-        if c.is_control() {
+        if c.is_control() || is_bidi_format_char(c) {
             continue;
         }
         if space {
@@ -654,6 +695,7 @@ mod tests {
     #[test]
     fn a_message_is_cleaned_and_bounded() {
         assert_eq!(clean_message("  a\u{1b}[31m\n\tb  "), "a[31m b");
+        assert_eq!(clean_message("a\u{202e}b \u{2066}\u{200f}c"), "ab c");
         assert_eq!(
             clean_message(&"x".repeat(MAX_MESSAGE_CHARS * 2))
                 .chars()
@@ -832,5 +874,81 @@ mod tests {
             vec![StatusUpdate::Idle, StatusUpdate::Working]
         );
         assert!(!agy.take_query());
+    }
+
+    /// Scenario: a question under a made-up record is up when Codex starts its
+    /// session: its `idle` ends it, and leaves Codex's own question up. The
+    /// agent's first hook stops the reader raising questions or answering a
+    /// query, and a question still up is read to its end.
+    #[test]
+    fn a_started_session_ends_the_reading_and_no_question_of_codexs() {
+        const FORGED: &[u8] = b"\x1b]7501;state=blocked:app=codex:kind=permission:id=made-up\x1b\\";
+        const IDLE: &[u8] = b"\x1b]7501;state=idle:app=codex\x1b\\";
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        assert_eq!(
+            updates(&mut scanner, FORGED),
+            vec![StatusUpdate::Permission(None)]
+        );
+        assert_eq!(updates(&mut scanner, IDLE), vec![StatusUpdate::Idle]);
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, CODEX_TRUST);
+        scanner.session_started();
+        assert!(updates(&mut scanner, IDLE).is_empty());
+        assert!(updates(&mut scanner, FORGED).is_empty());
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/trust\x1b\\"
+            ),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+
+        let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
+        scanner.session_started();
+        assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
+        assert!(!scanner.take_query());
+        assert!(updates(&mut scanner, CLAUDE_TRUST).is_empty());
+    }
+
+    /// Scenario: two startup questions are up at once. Ending the newer shows
+    /// the older again, and ending that one leaves none. Any number of them
+    /// takes bounded room.
+    #[test]
+    fn the_end_of_one_startup_question_leaves_the_other() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, CODEX_TRUST);
+        updates(
+            &mut scanner,
+            b"\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/hooks\x1b\\",
+        );
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/hooks\x1b\\"
+            ),
+            vec![asks_trust()]
+        );
+        assert_eq!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=clear:id=startup/trust\x1b\\"
+            ),
+            vec![StatusUpdate::Idle]
+        );
+        for n in 0..100 {
+            let asks = format!("\x1b]7501;state=blocked:app=codex:id=startup/{n}\x1b\\");
+            updates(&mut scanner, asks.as_bytes());
+        }
+        assert_eq!(
+            scanner.startup.as_ref().unwrap().waiting.len(),
+            MAX_STARTUP_QUESTIONS
+        );
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=clear\x1b\\"),
+            vec![StatusUpdate::Idle]
+        );
     }
 }

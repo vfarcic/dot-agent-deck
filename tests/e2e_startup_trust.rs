@@ -126,6 +126,10 @@ fn startup_trust_card_002_declining_trust_leaves_no_question() {
     pane.shows("a declined question should be gone", |grid| {
         !grid.contains("Needs Input") && !grid.contains(QUESTION)
     });
+    pane.deck.send_bytes(b"\x04");
+    pane.shows("the dashboard should still have its card", |grid| {
+        grid.contains("Dir:") && !grid.contains("Needs Input") && !grid.contains(QUESTION)
+    });
 }
 
 /// Scenario: Codex waits at its own folder-trust question, which it reports without asking its terminal first. The user sees Needs Input and "Trust this folder?" on its card, trusts the folder in the pane, and the card leaves Needs Input.
@@ -157,5 +161,23 @@ fn startup_trust_card_004_a_trusted_folder_shows_no_question() {
     );
     pane.shows("the session's card should be idle", |grid| {
         grid.contains("Idle")
+    });
+}
+
+/// Scenario: Claude Code waits at its trust question and its process is killed, so it never takes the question back. The card stops saying it waits for an answer, since there is nothing left to answer.
+#[spec("startup-trust/card/005")]
+#[test]
+fn startup_trust_card_005_an_agent_killed_at_the_question_leaves_none() {
+    let pane = Pane::launch("./killable/claude", "asked");
+    pane.asks();
+    let pid = std::fs::read_to_string(pane.deck.workdir().join("agent.pid"))
+        .expect("the stand-in wrote its pid")
+        .trim()
+        .parse::<libc::pid_t>()
+        .expect("a pid");
+    // SAFETY: signals the stand-in this test started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    pane.shows("a dead agent asks nothing", |grid| {
+        grid.contains("Dir:") && !grid.contains("Needs Input") && !grid.contains(QUESTION)
     });
 }

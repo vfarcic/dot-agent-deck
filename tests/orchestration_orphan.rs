@@ -135,6 +135,7 @@ fn card(orphaned: bool) -> SessionState {
         orchestration_orphaned: orphaned,
         subagent_wait: None,
         output_set_status: false,
+        startup_question: None,
         pending_question: None,
         pull_request: None,
         pull_request_revision: 0,
