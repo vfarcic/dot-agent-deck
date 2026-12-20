@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { FLEET_MESSAGE_LABEL, FLEET_MESSAGE_SOURCE_ID, fleetRestartLostWords, type FleetPageButtonPress } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
@@ -654,10 +654,9 @@ describe("desktop/fleet-view — a listed delivery on its way holds its text wit
 });
 
 describe("desktop/fleet-view — a click on the page being replaced (PRD #2737)", () => {
-  /// Scenario: the dispatcher's next view gives the pressed button another id, or replaces it with a structured button, but the frame still shows the old page when the user clicks; that press's answer is lost, or it waits, is queued in the inbox or is still being sent. Once the new page is shown, the button that now sends that text sends nothing and says why in words that name only what is on screen; a lost press's lets go once the user clears it in the next view.
-  it.each((["whose answer was lost", "still being sent", ...ON_ITS_WAY] as const).flatMap((hold) => (["a page button with a new id", "a structured button beside the page"] as const).map((shape) => [hold, shape] as const)))("desktop/fleet-view/049: a press %s that landed while the page was being replaced holds %s", async (hold, shape) => {
-    const beside = shape === "a structured button beside the page";
-    const after = beside ? [...page(`<p>No button</p>${NEWS}`), button("ship-b", "Ship B")] : pageOf("ship-b");
+  /// Scenario: the dispatcher's next view gives the pressed button another id, but the frame still shows the old page when the user clicks; that press's answer is lost, or it waits, is queued in the inbox or is still being sent. Once the new page is shown, the button that now sends that text sends nothing and says why in words that name only what is on screen; a lost press's lets go once the user clears it in the next view.
+  it.each(["whose answer was lost", "still being sent", ...ON_ITS_WAY] as const)("desktop/fleet-view/049: a press %s that landed while the page was being replaced holds a page button with a new id", async (hold) => {
+    const after = pageOf("ship-b");
     const fleet = draw(listing(pageOf("b")));
     const shown = pageNow()!;
     const toPage = vi.mocked(shown.win.postMessage);
@@ -668,7 +667,7 @@ describe("desktop/fleet-view — a click on the page being replaced (PRD #2737)"
     if (hold === "whose answer was lost") fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
     if (hold === "still being sent") fleet.runtime.sendFleetControl.mockImplementationOnce(() => new Promise(() => undefined));
     await act(async () => { shown.click("#b"); });
-    expect(fleet.sent(), "the view shown does send that text").toHaveLength(1);
+    expect(fleet.sent(), "the page shown does send that text").toHaveLength(1);
     await act(async () => {
       toPage.mockImplementation(deliver);
       for (const data of delayed) (deliver as (data: unknown) => void)(data);
@@ -677,12 +676,7 @@ describe("desktop/fleet-view — a click on the page being replaced (PRD #2737)"
     const { requestId } = fleet.sent()[0];
     const listed = hold in LISTED ? [shipB(requestId, "page", hold as Listed, { revision: 8 })] : [];
     await fleet.update(listing(after, 8, listed));
-    let words: string;
-    if (beside) {
-      await click(structured("Ship B"));
-      expect(structured("Ship B")).toBeDisabled();
-      words = structured("Ship B").getAttribute("title") ?? "";
-    } else words = await heldWords();
+    const words = await heldWords();
     expect(fleet.sent(), "the first press may still reach the dispatcher").toHaveLength(1);
     expect(words).toContain("“Ship B”");
     expectNamesShown(words);
@@ -690,9 +684,22 @@ describe("desktop/fleet-view — a click on the page being replaced (PRD #2737)"
     await fleet.update(listing(after, 9));
     expect(clears()).toHaveLength(1);
     await click(clears()[0]);
-    if (beside) await click(structured("Ship B"));
-    else await pressText();
+    await pressText();
     expect(fleet.sent(), "once cleared, the button sends").toHaveLength(2);
+  });
+
+  /// Scenario: the dispatcher's next view has a page without Ship B and a structured button beside it that sends Ship B; the user clicks Ship B on the old page as it goes. Nothing is sent, the dock says the page changed, and the structured button is free: pressing it sends Ship B once.
+  it("desktop/fleet-view/049: a click on the page being replaced is not sent for a structured button beside the new page", async () => {
+    const fleet = draw(listing(pageOf("b")));
+    const shown = pageNow()!;
+    vi.mocked(shown.win.postMessage).mockImplementation(() => undefined);
+    await fleet.update(listing([...page(`<p>No button</p>${NEWS}`), button("ship-b", "Ship B")], 8));
+    await act(async () => { shown.click("#b"); });
+    expect(fleet.sent()).toHaveLength(0);
+    expect(refusals()).toEqual(["Nothing was sent: the page changed, and no button on it sends “Ship B” any more."]);
+    expect(structured("Ship B")).toBeEnabled();
+    await click(structured("Ship B"));
+    expect(fleet.sent().map(({ text, sourceComponentId }) => [text, sourceComponentId])).toEqual([["Ship B", "ship-b"]]);
   });
 });
 
@@ -1162,21 +1169,6 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(fleet.sent().map(({ text }) => text)).toEqual([texts[0]]);
   });
 
-  /// Scenario: the theme and the page change together, so the frame loads the new page instead of merging it. A click on the old page that arrives meanwhile still sends.
-  it("desktop/fleet-view/049: a click on the old page is heard while the frame loads the new one", async () => {
-    const fleet = draw(listing(pageOf("a", "Ship A")));
-    const shown = pageNow()!;
-    document.documentElement.dataset.theme = "light";
-    const before = dispatcher().querySelector("iframe")!.getAttribute("srcdoc");
-    document.documentElement.dataset.theme = "dark";
-    await fleet.update(listing(pageOf("b"), 8));
-    expect(dispatcher().querySelector("iframe")!.getAttribute("srcdoc"), "the frame loads a new document").not.toBe(before);
-    expect(shown.win).toBe(dispatcher().querySelector("iframe")!.contentWindow);
-    await forge({ key: "#a", text: "Ship A" });
-    delete document.documentElement.dataset.theme;
-    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
-  });
-
   /// Scenario: a message is listed as not confirmed, in the view it was sent in, in a later view, or followed by a newer message. Its receipt under the message box offers "I checked, clear this"; clearing it sends nothing and removes the receipt, and when the dispatcher later stops no warning comes of it. Without clearing, one does.
   it.each((["in its own view", "in a later view", "followed by a newer message"] as const).flatMap((where) => ([["cleared", 0], ["not cleared", 1]] as const).map(([end, count]) => [where, end, count] as const))
   )("desktop/fleet-view/049: a message listed as not confirmed, %s and %s, leaves this many warnings: %s", async (where, _end, count) => {
@@ -1262,8 +1254,81 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(screen.queryByTestId("fleet-view-page-review-page")).toHaveTextContent("Ship B");
   });
 
-  /// Scenario: the dispatcher sends two new pages. A press the frame posts for a button of the page just before the one shown still sends, as a click that landed during the change does; one of the page before that sends nothing.
-  it("desktop/fleet-view/049: only the page shown and the one just before it can send", async () => {
+  /** The two ways the frame changes to a new page: merged into the document shown, or, when the theme changes with it, loaded as a new one. */
+  const CHANGES = ["merged in", "loaded anew"] as const;
+  /** The page changes to `next` (revision 8), and the frame then posts a press made on the old one, `times` over. */
+  async function clickDuringChange(fleet: ReturnType<typeof draw>, change: (typeof CHANGES)[number], next: string, data: Record<string, unknown>, times = 1) {
+    pageNow();
+    const srcdoc = () => dispatcher().querySelector("iframe")!.getAttribute("srcdoc");
+    const before = srcdoc();
+    if (change === "loaded anew") {
+      document.documentElement.dataset.theme = "dark";
+      onTestFinished(() => { delete document.documentElement.dataset.theme; });
+    }
+    await fleet.update(listing(page(next), 8));
+    const drawn = dispatcher().querySelector("iframe")!;
+    if (change === "loaded anew") {
+      expect(srcdoc(), "the frame loads a new document").not.toBe(before);
+      /* Its bridge is run again when the test next reads it. */
+      pages.delete(drawn);
+    }
+    const win = drawn.contentWindow;
+    await act(async () => {
+      for (let at = 0; at < times; at += 1) window.dispatchEvent(new MessageEvent("message", { source: win, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId: "", ...data } }));
+    });
+  }
+  const one = (id: string, text: string, rest = "") => `<button id="${id}" data-fleet-prompt="${text}"${rest}>B</button>`;
+
+  /// Scenario: the user clicks Ship A as the dispatcher's next page, which has no button that sends it, comes in. Nothing is sent, and the dock says that the page changed and names the text. The press holds nothing: when a later page has Ship A again, it sends at once, and no warning comes when the dispatcher stops.
+  it.each(CHANGES.flatMap((change) => ([["gone", one("b", "Ship B")], ["sending another text", one("a", "Ship B")]] as const).map(([what, next]) => [change, what, next] as const)))("desktop/fleet-view/049: a click on the old page (%s) whose button is %s sends nothing and says so", async (change, _what, next) => {
+    const fleet = draw(listing(page(one("a", "Ship A"))));
+    await clickDuringChange(fleet, change, next, { key: "#a", text: "Ship A" });
+    expect(fleet.sent()).toHaveLength(0);
+    expect(refusals()).toEqual(["Nothing was sent: the page changed, and no button on it sends “Ship A” any more."]);
+    expect(clears()).toHaveLength(0);
+    await pressText();
+    expect(fleet.sent().map(({ text }) => text), "what the new page has is free").toEqual(["Ship B"]);
+    await fleet.update(listing(page(one("a", "Ship A")), 9, [shipB(fleet.sent()[0].requestId, "page", "delivered")]));
+    await pressText("Ship A");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B", "Ship A"]);
+    expect(refusals()).toHaveLength(0);
+  });
+
+  /// Scenario: the same click, with a double click, on a button the new page still has, with its id or another one. It goes out once, as a press of the new page, and that page's button carries it: pressing it again sends nothing.
+  it.each(CHANGES.flatMap((change) => (["a", "ship-a"] as const).map((id) => [change, id] as const)))("desktop/fleet-view/049: a click on the old page (%s) whose button the new page has (id %s) goes out once", async (change, id) => {
+    const fleet = draw(listing(page(one("a", "Ship A"))));
+    await clickDuringChange(fleet, change, `${one("b", "Ship B")}${one(id, "Ship A")}`, { key: "#a", text: "Ship A" }, 2);
+    expect(fleet.sent().map(({ text, revision }) => [text, revision])).toEqual([["Ship A", 8]]);
+    await pressText("Ship A");
+    expect(fleet.sent()).toHaveLength(1);
+    expect(refusals()[0]).toContain("“Ship A”");
+    const entry = press(fleet.sent()[0].requestId, "page", "Ship A", LISTED.delivered);
+    await fleet.update(listing(page(`${one("b", "Ship B")}${one(id, "Ship A")}`), 8, [entry]));
+    expect(pageNow()!.doc.getElementById(id)!.getAttribute("data-fleet-stage"), "the button shown has the press").toMatch(/^(delivered|working)$/);
+  });
+
+  /// Scenario: the same click, where the new page's button for that text is marked for review and the old one was not. The confirm step opens, and nothing is sent before it.
+  it.each(CHANGES)("desktop/fleet-view/049: a click on the old page (%s) is confirmed first when the new page's button asks for it", async (change) => {
+    const fleet = draw(listing(page(one("a", "Ship A"))));
+    await clickDuringChange(fleet, change, one("ship-a", "Ship A", " data-fleet-review"), { key: "#a", text: "Ship A" });
+    expect(fleet.sent()).toHaveLength(0);
+    const review = screen.getByTestId("fleet-view-page-review-page");
+    expect(review).toHaveTextContent("Ship A");
+    await click(within(review).getByRole("button", { name: /^Send/ }));
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
+  });
+
+  /// Scenario: the same click, where the new page has that text on one choice of a decision and the old page had it on no decision. The press holds the decision's other choice.
+  it.each(CHANGES)("desktop/fleet-view/049: a click on the old page (%s) takes the new page's decision", async (change) => {
+    const decision = ' data-fleet-decision="pr-41"';
+    const fleet = draw(listing(page(one("a", "Ship A"))));
+    await clickDuringChange(fleet, change, `${one("ship-a", "Ship A", decision)}${one("hold", "Hold", decision)}`, { key: "#a", text: "Ship A" });
+    await pressText("Hold");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
+  });
+
+  /// Scenario: the dispatcher sends two new pages. A press the frame posts for a button of a page two back matches nothing the app knows; nothing is sent and the dock says so.
+  it("desktop/fleet-view/049: a press of a page two back is refused", async () => {
     const fleet = draw(listing(pageOf("a", "Ship A")));
     pageNow();
     await fleet.update(listing(pageOf("b"), 8));
@@ -1271,9 +1336,8 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     await forge({ key: "#a", text: "Ship A" });
     expect(fleet.sent()).toHaveLength(0);
     expect(refusals()).toHaveLength(1);
-    await forge({ key: "#b", text: "Ship B" });
     await pressText("Ship C");
-    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B", "Ship C"]);
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship C"]);
   });
 
   /** Pages whose HTML reads one way as the dispatcher wrote it and could read another once the frame has it. */

@@ -228,8 +228,14 @@ export function displayText(value: string, max: number): string {
   return clampText(sanitizeText(value), max);
 }
 
-/** Every mark a reader takes for a double quotation mark, and two or more single ones in a row, which look like one; invisible characters between them do not part them. */
-const QUOTE_LIKE = /["\u201C-\u201F\u2033\u2036\u02BA\u02DD\u02EE\u05F4\u275D\u275E\u2760\u301D-\u301F\uFF02\u{1F676}-\u{1F678}]|['`\u00B4\u2018-\u201B\u2032\u2035\u02B9\u02BB-\u02BD\u05F3\u275B\u275C\u275F\uFF07](?:[\u200B-\u200D\u2060\uFEFF]*['`\u00B4\u2018-\u201B\u2032\u2035\u02B9\u02BB-\u02BD\u05F3\u275B\u275C\u275F\uFF07])+/gu;
+/** What a reader takes for a double quotation mark: the marks themselves, the double and longer primes, accents that stand alone, the ditto mark, and other scripts' look-alikes. */
+const DOUBLE_QUOTE_LIKE = '"\\u201C-\\u201F\\u2033\\u2034\\u2036\\u2037\\u2057\\u02BA\\u02DD\\u02EE\\u02F5\\u02F6\\u05F2\\u05F4\\u1CD3\\u275D\\u275E\\u2760\\u2E42\\u3003\\u301D-\\u301F\\u309B\\uFF02\\u{1F676}-\\u{1F678}';
+/** What a reader takes for a single one: two in a row look like a double one. */
+const SINGLE_QUOTE_LIKE = "'`\\u00B4\\u2018-\\u201B\\u2032\\u2035\\u02B9\\u02BB-\\u02BF\\u02C8\\u02CA\\u02CB\\u02F4\\u0374\\u0384\\u055A\\u055B\\u055D\\u05F3\\u07F4\\u07F5\\u1FBD\\u1FBF\\u1FEF\\u1FFD\\u1FFE\\u275B\\u275C\\u275F\\uA78C\\uFF07\\uFF40";
+/** What does not part two marks: characters drawn as nothing, and the thinnest spaces. */
+const UNSEEN = "\\u00AD\\u034F\\u200A-\\u200D\\u2060-\\u2064\\uFE00-\\uFE0F\\uFEFF";
+/** A run of those marks that reads as a double quotation mark: any with a double one in it, or two or more single ones. */
+const QUOTE_LIKE = new RegExp(`[${SINGLE_QUOTE_LIKE}${DOUBLE_QUOTE_LIKE}](?:[${UNSEEN}]*[${SINGLE_QUOTE_LIKE}${DOUBLE_QUOTE_LIKE}])+|[${DOUBLE_QUOTE_LIKE}]`, "gu");
 
 /** How much of a button's text a sentence of the app quotes: enough to tell which button it was. */
 const QUOTED_CHARACTERS = 40;
@@ -237,7 +243,7 @@ const QUOTED_CHARACTERS = 40;
 /**
  * PRD #2737 — text somebody else wrote (a dispatcher's button), in the app's own quotation marks inside one of the app's
  * sentences: cleaned as {@link displayText} cleans it, at most `max` characters and an ellipsis, so what the sentence says
- * after it is never cut off, and with each quotation mark of its own drawn as a plain `'`, so it cannot end the app's and
+ * after it is never cut off, and with each quotation mark of its own, or run of them, drawn as one plain `'`, so it cannot end the app's and
  * go on as the app's own words.
  */
 export function quotedText(value: string, max: number = QUOTED_CHARACTERS): string {

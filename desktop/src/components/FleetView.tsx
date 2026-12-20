@@ -925,7 +925,7 @@ function itemParts(view: ParsedView, node: Component): { reference: string | und
 
 /** What a page button with no prompt, and a press again with no text, say: nothing is sent. */
 const FLEET_PAGE_PRESS_EMPTY = "Nothing was sent: the button has no text.";
-/** What a press a page's frame posted says when its key and text are no button of the page shown, nor of the one just before it. */
+/** What a press a page's frame posted says when its key and text are no button of the page shown, nor of the one just before it. A press of that one, on a choice the page shown no longer has, is `fleetPageNoLongerDeclared`. */
 const FLEET_PAGE_PRESS_UNKNOWN = "Nothing was sent: that press matches no button of the page shown. Press the button on the page again.";
 const FLEET_PRESS_AGAIN_EMPTY = "Nothing was sent: the press has no text.";
 
@@ -1542,7 +1542,7 @@ function fleetHoldWhy({ press }: FleetKeptPressStage, way: FleetHoldWay): string
   }
 }
 
-/** What Send in a page's confirm step says when the page shown now no longer has a button that sends that text. */
+/** What Send in a page's confirm step, a click that landed on the page being replaced, and Press again say when the page shown now has no button that sends that text. */
 function fleetPageNoLongerDeclared(text: string): string {
   return `Nothing was sent: the page changed, and no button on it sends ${quotedText(text)} any more.`;
 }
@@ -1920,10 +1920,10 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   };
   const pressNow = useRef(pagePress);
   pressNow.current = pagePress;
-  /* The page's button that sends `text`: the one with the key `button` if it still does, else the first. */
-  const buttonSending = (text: string, button: string | undefined) => {
+  /* The button of the page shown that sends `text`: the one with the key `button` if it still does, else one of the same `decision`, else the first. */
+  const buttonSending = (text: string, button: string | undefined, decision?: string) => {
     const sending = fleetPageButtons(htmlNow.current).filter((one) => one.text === text);
-    return sending.find((one) => one.key === button) ?? sending[0];
+    return sending.find((one) => one.key === button) ?? sending.find((one) => decision !== undefined && one.decision === decision) ?? sending[0];
   };
   /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. */
   const textReviewed = (text: string) => fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
@@ -2016,12 +2016,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         return;
       }
       if (message.kind === "prompt") {
-        /* What the dock says of an empty or too long text comes first (`pagePress`). Any other press has to be of a button the page declares, and what that button declares is read there. A review mark the message has counts too: the page a click landed on as it was replaced may have had it. */
-        const pressed = fleetPagePressed([htmlNow.current, pageHolds.current === undefined || pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current], message);
+        /* What the dock says of an empty or too long text comes first (`pagePress`). Any other press has to be of a button the page declares, and what that button declares is read there. */
+        const pressed = fleetPagePressed([htmlNow.current], message);
         if (pressed === undefined && message.text !== "" && !codePointPrefix(message.text, FLEET_LIMITS.sentText).cut) {
-          now.setPageRefused?.(node.id, FLEET_PAGE_PRESS_UNKNOWN);
+          /* A click that landed on the page being replaced goes out as a press of the view shown now. So it is sent only if the page shown still declares its text, as from the confirm step, and as a press of the button that sends it there: a choice the dispatcher withdrew never reaches it as if made in its new view. */
+          const before = fleetPagePressed([pageHolds.current === undefined || pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current], message);
+          const target = before && buttonSending(message.text, message.key, before.decision);
+          if (target === undefined) {
+            now.setPageRefused?.(node.id, before === undefined ? FLEET_PAGE_PRESS_UNKNOWN : fleetPageNoLongerDeclared(message.text));
+            return;
+          }
+          void pressNow.current(target.key, message.text, target.decision, before?.review === true || message.review === true || textReviewed(message.text));
           return;
         }
+        /* A review mark the message has counts too: the same button on the page a click landed on as it was replaced may have had it. */
         void pressNow.current(message.key, message.text, pressed?.decision, pressed?.review === true || message.review === true);
         return;
       }
