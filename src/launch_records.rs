@@ -175,6 +175,14 @@ pub struct LaunchRecord {
     /// reads it, so a later process given the same pid is not taken for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid_start: Option<u64>,
+    /// PRD #2828: on Windows, the name of the job that holds the agent's whole
+    /// tree and ends it with the daemon
+    /// ([`crate::platform::proc::AgentProcessGroup::held_by`]), which is what
+    /// [`process_gone`] asks there. Absent when the tree was not held that
+    /// way, on Unix, and from every record written before it existed (still
+    /// schema v1: an older reader ignores it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     /// PRD #1790 round 7: the launch nonce a restore drew for this start and
     /// handed the spawn as [`ENV_LAUNCH_NONCE`], so the fence it placed
     /// before the spawn can find this record, rather than an older launch's
@@ -574,9 +582,29 @@ impl std::fmt::Display for ProcessNotGone {
 /// platform that cannot read a start time.
 ///
 /// It checks the agent's own process only: a child of it still running in
-/// its session is the restore verb's to look for.
+/// its session is the restore verb's to look for. On Windows it answers for the
+/// whole tree, through the job the record names ([`LaunchRecord::job`]), and
+/// can wait there for processes that are ending: blocking.
 pub fn process_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
     process_gone_with(record, crate::platform::proc::probe_process)
+}
+
+/// How long [`process_gone`] waits on Windows for processes that were told to
+/// end, before it calls them running.
+#[cfg(windows)]
+const ENDING_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether nothing is left of the agent whose job is `job` and whose first
+/// process is `first`, its pid and start time. Blocks for up to
+/// [`ENDING_FOR`].
+#[cfg(windows)]
+pub(crate) fn job_gone(job: &str, first: Option<(u32, u64)>) -> Result<(), ProcessNotGone> {
+    use crate::platform::proc::{JobState, job_state};
+    match job_state(job, first, ENDING_FOR) {
+        JobState::Gone => Ok(()),
+        JobState::Running => Err(ProcessNotGone::StillRunning),
+        JobState::Unknown => Err(ProcessNotGone::OldProcessUnknown),
+    }
 }
 
 /// [`process_gone`] with the process probe injected, for a test.
@@ -588,6 +616,10 @@ pub fn process_gone_with(
     let (Some(pid), Some(started)) = (record.pid, record.pid_start) else {
         return Err(ProcessNotGone::OldProcessUnknown);
     };
+    #[cfg(windows)]
+    if let Some(job) = &record.job {
+        return job_gone(job, Some((pid, started)));
+    }
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(ProcessNotGone::OldProcessUnknown);
     }
@@ -767,6 +799,22 @@ pub fn read_attempt(state_dir: &Path, attempt: &AttemptId) -> io::Result<Option<
 /// when the listing was cut short ([`LaunchRead::truncated`]).
 pub fn read_all_with_stats(state_dir: &Path) -> io::Result<LaunchRead> {
     read_limited(state_dir, MAX_LISTED)
+}
+
+/// [`read_all_with_stats`], as the daemon judges which agents come back: a
+/// record that does not say how the agent's processes were held names no
+/// process on Windows, where its pid alone proves nothing
+/// ([`LaunchRecord::job`]). So each check that asks for the old process finds
+/// it unknown, before anybody is offered a restore that would be refused.
+pub fn read_to_restore(state_dir: &Path) -> io::Result<LaunchRead> {
+    let mut read = read_all_with_stats(state_dir)?;
+    if cfg!(windows) {
+        for record in read.records.iter_mut().filter(|r| r.job.is_none()) {
+            record.pid = None;
+            record.pid_start = None;
+        }
+    }
+    Ok(read)
 }
 
 /// [`read_all_with_stats`] with the listing's size passed in.
@@ -1094,6 +1142,7 @@ mod tests {
             ts_ms,
             pid: None,
             pid_start: None,
+            job: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,

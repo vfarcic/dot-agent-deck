@@ -588,6 +588,40 @@ pub(crate) fn create_file_owner_only(path: &Path) -> io::Result<std::fs::File> {
     Ok(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
+/// Why an account that is not trusted ([`is_trusted`]) could change the folder
+/// `dir` holds open or what is in it, or `None` when none could.
+pub(crate) fn others_can_change(dir: &std::fs::File) -> Option<String> {
+    let judged = current_user_sid().and_then(|ours| {
+        let security = file_security(dir.as_raw_handle() as HANDLE)?;
+        Ok(foreign_writer(&security, Role::Holder, &ours))
+    });
+    match judged {
+        Ok(foreign) => foreign.map(|foreign| foreign.describe("it", account_label)),
+        Err(e) => Some(format!("its permissions cannot be read ({e})")),
+    }
+}
+
+/// Whether `file` is a regular file of this user's that no account which is not
+/// trusted ([`is_trusted`]) can write.
+pub(crate) fn only_this_user_writes(file: &std::fs::File) -> bool {
+    let handle = file.as_raw_handle() as HANDLE;
+    file.metadata().is_ok_and(|meta| meta.is_file())
+        && verify_file_owner_is_current_user(handle).is_ok()
+        && current_user_sid()
+            .and_then(|ours| Ok(foreign_writer(&file_security(handle)?, Role::File, &ours)))
+            .is_ok_and(|foreign| foreign.is_none())
+}
+
+/// Why an account other than this one could read or change `file`, or `None`
+/// when none could. Administrators can give themselves the right to, as root
+/// can on Unix.
+pub(crate) fn others_can_open(file: &std::fs::File) -> Option<String> {
+    let handle = file.as_raw_handle() as HANDLE;
+    verify_file_owner_is_current_user(handle)
+        .and_then(|()| verify_dacl_owner_only(handle))
+        .err()
+}
+
 /// Take from every account that is not trusted ([`is_trusted`]) the right to
 /// change the folder `dir` holds open and what is in it, and leave them what
 /// else they may do, such as reading it: `chmod go-w`. A folder nobody else may

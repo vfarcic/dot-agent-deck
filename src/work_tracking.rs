@@ -129,6 +129,9 @@ pub struct LaunchDetails<'a> {
     /// ([`crate::launch_records::LaunchRecord::pid`]).
     pub pid: Option<u32>,
     pub pid_start: Option<u64>,
+    /// The job that holds its processes
+    /// ([`crate::launch_records::LaunchRecord::job`]).
+    pub job: Option<&'a str>,
     /// The launch nonce a restore handed the spawn
     /// ([`crate::launch_records::LaunchRecord::launch_nonce`]).
     pub launch_nonce: Option<&'a str>,
@@ -1097,6 +1100,7 @@ impl WorkTracker {
             ts_ms: crate::launch_records::now_ms(),
             pid: launch.pid,
             pid_start: launch.pid.and(launch.pid_start),
+            job: launch.job.map(str::to_string),
             launch_nonce: launch.launch_nonce.map(str::to_string),
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
             seat,

@@ -1093,12 +1093,9 @@ impl Telemetry {
         // PRD #1790 stage 3: a restore spawn already put the shim first.
         if let Some(shim) = self.shim_dir.as_deref().and_then(Path::to_str)
             && let Some(path) = base.get("PATH")
-            && path != shim
-            && !path.starts_with(&format!("{shim}:"))
+            && !super::shim::leads(shim, path)
         {
-            // An empty `PATH` is the current directory, and stays so after
-            // the shim: `<shim>:` ends in an empty entry.
-            env.push(("PATH".to_string(), format!("{shim}:{path}")));
+            env.push(("PATH".to_string(), super::shim::in_front(shim, path)));
         }
         let prepared = PreparedRun {
             env,

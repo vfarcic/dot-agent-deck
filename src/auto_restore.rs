@@ -797,15 +797,13 @@ pub enum Hold {
 }
 
 /// Each of `dirs` as a [`Hold::Path`], and the identity of it and of each
-/// of its ancestors as a [`Hold::Identity`] (Unix only). Blocking.
+/// of its ancestors as a [`Hold::Identity`]. Blocking.
 fn holds_of(dirs: Vec<PathBuf>) -> Vec<Hold> {
     let mut holds: Vec<Hold> = Vec::new();
     for dir in dirs {
-        #[cfg(unix)]
         for ancestor in dir.ancestors() {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = std::fs::metadata(ancestor) {
-                let hold = Hold::Identity(meta.dev(), meta.ino());
+            if let Some(folder) = crate::launch_records::FolderIdentity::of_path(ancestor) {
+                let hold = Hold::Identity(folder.dev, folder.ino);
                 if !holds.contains(&hold) {
                     holds.push(hold);
                 }
@@ -1028,8 +1026,8 @@ impl AutoRestore {
                     return Some(AUTO_RESTORE_PENDING);
                 };
                 let could_match =
-                    blocking(move || {
-                        match crate::launch_records::read_all_with_stats(&state_dir) {
+                    blocking(
+                        move || match crate::launch_records::read_to_restore(&state_dir) {
                             Ok(read) if !read.truncated && read.skipped == 0 => {
                                 read.records.iter().any(|record| {
                                     let cwd = record.cwd.clone().unwrap_or_default();
@@ -1037,8 +1035,8 @@ impl AutoRestore {
                                 })
                             }
                             _ => true,
-                        }
-                    })
+                        },
+                    )
                     .await;
                 could_match.then_some(AUTO_RESTORE_PENDING)
             }
@@ -1127,7 +1125,6 @@ impl AutoRestore {
     }
 
     /// Take agent `agent_id`'s held saved task, so it is sent once.
-    #[cfg(unix)]
     pub(crate) fn take_saved_task(&self, agent_id: &str) -> Option<HeldTask> {
         self.lock().held_tasks.remove(agent_id)
     }
@@ -1292,7 +1289,7 @@ pub async fn snapshot_refusal(
         };
         let launches = journal
             .state_dir()
-            .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+            .and_then(|dir| crate::launch_records::read_to_restore(dir).ok());
         let complete = !crate::work_tracking::launch_read_incomplete(&snap.read.stats)
             && launches
                 .as_ref()
@@ -1544,7 +1541,7 @@ pub enum Switch {
 /// Whether automatic restore is on: [`AUTO_RESTORE_ENV`] when it holds a
 /// value it understands, else `[daemon] restore_after_restart` (default on
 /// when there is no config file; held when the file exists and could not be
-/// read). Never on off Unix, where no agent can be restored.
+/// read).
 pub fn switch() -> Switch {
     if let Some(decided) = switch_from_environment() {
         return decided;
@@ -1553,12 +1550,8 @@ pub fn switch() -> Switch {
     switch_from(env.as_deref(), crate::config::restore_after_restart())
 }
 
-/// [`switch`] when it is decided without reading the config file: off Unix,
-/// or by a value of [`AUTO_RESTORE_ENV`] this build understands.
+/// [`switch`] when it is decided without reading the config file: by a value of [`AUTO_RESTORE_ENV`] this build understands.
 fn switch_from_environment() -> Option<Switch> {
-    if !cfg!(unix) {
-        return Some(Switch::Off);
-    }
     std::env::var(AUTO_RESTORE_ENV)
         .ok()
         .as_deref()
@@ -1601,8 +1594,9 @@ fn stable_after() -> Duration {
 }
 
 /// This computer's boot id (decision D1): Linux's
-/// `/proc/sys/kernel/random/boot_id`, macOS's `kern.bootsessionuuid`;
-/// `None` where neither can be read.
+/// `/proc/sys/kernel/random/boot_id`, macOS's `kern.bootsessionuuid`, on
+/// Windows the start's own time (`platform::boot`); `None` where it cannot be
+/// read.
 pub fn boot_id() -> Option<String> {
     #[cfg(feature = "e2e")]
     if let Some(boot) = std::env::var(BOOT_ID_ENV)
@@ -1641,15 +1635,19 @@ pub fn boot_id() -> Option<String> {
         let text = text.trim_end_matches('\0').trim().to_string();
         (!text.is_empty()).then_some(text)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        crate::platform::boot::Boot::current().map(|boot| boot.id.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
 }
 
 /// When this computer booted, in milliseconds since the Unix epoch (review
-/// R9): Linux's `btime` in `/proc/stat`, macOS's `kern.boottime`; `None`
-/// where neither can be read.
+/// R9): Linux's `btime` in `/proc/stat`, macOS's `kern.boottime`, Windows'
+/// own note of it (`platform::boot`); `None` where it cannot be read.
 pub fn boot_time_ms() -> Option<u64> {
     #[cfg(feature = "e2e")]
     if let Ok(value) = std::env::var(BOOT_TIME_MS_ENV) {
@@ -1697,7 +1695,11 @@ pub fn boot_time_ms() -> Option<u64> {
             .checked_mul(1000)?
             .checked_add(u64::try_from(tv.tv_usec).ok()? / 1000)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        crate::platform::boot::Boot::current().map(|boot| boot.at_ms)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
@@ -2107,7 +2109,7 @@ fn plan(
         .collect();
     candidates.retain(|run| !rebooted.contains(run));
     // An incomplete read brings nothing back; its agents are named, with why.
-    let launch_read = crate::launch_records::read_all_with_stats(state_dir);
+    let launch_read = crate::launch_records::read_to_restore(state_dir);
     let launches: Vec<LaunchRecord> = match &launch_read {
         Ok(read) if !snap.list.incomplete && !read.truncated && read.skipped == 0 => {
             read.records.clone()
@@ -3067,8 +3069,7 @@ pub fn forecast_agents(
     journal.flush();
     let read = journal.read().ok();
     let state_dir = journal.state_dir();
-    let mut launches =
-        state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    let mut launches = state_dir.and_then(|dir| crate::launch_records::read_to_restore(dir).ok());
     if let Some(launches) = launches.as_mut() {
         for (id, outside) in decided {
             let Some(attempt) = id.parse().ok().and_then(|agent| journal.attempt_id(agent)) else {
@@ -3247,7 +3248,7 @@ pub struct LocalForecast {
 pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
     let switch = switch();
     let read = crate::work_journal::read_journal(state_dir)?;
-    let launches = crate::launch_records::read_all_with_stats(state_dir).ok();
+    let launches = crate::launch_records::read_to_restore(state_dir).ok();
     let mut ended: HashSet<&AttemptId> = HashSet::new();
     let mut started: Vec<(&AttemptId, u64)> = Vec::new();
     for line in &read.lines {
@@ -3905,6 +3906,7 @@ mod tests {
                     ts_ms: 1,
                     pid: Some(1),
                     pid_start: Some(1),
+                    job: None,
                     launch_nonce: None,
                     outside_launcher: false,
                     seat: None,

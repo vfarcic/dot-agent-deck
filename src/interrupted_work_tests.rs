@@ -823,6 +823,7 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         ts_ms: 5,
         pid: None,
         pid_start: None,
+        job: None,
         launch_nonce: None,
         outside_launcher: false,
         seat: None,

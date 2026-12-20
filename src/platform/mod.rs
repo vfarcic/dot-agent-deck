@@ -20,6 +20,8 @@
 //! them so the Unix build is byte-for-byte unchanged and the Windows
 //! named-pipe build compiles.
 
+#[cfg(windows)]
+pub(crate) mod boot;
 /// PRD #164 item 6: the console calls `dot-agent-deck wrap` makes on Windows.
 #[cfg(windows)]
 pub mod console;

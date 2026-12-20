@@ -76,8 +76,10 @@
 //! [`terminate_pid`] only classifies liveness and [`force_kill_pid`] escalates
 //! with `TerminateProcess`. No wire format branches on the platform.
 
+mod agent_job;
 mod detached;
 
+pub use agent_job::{JobState, end_job, job_state};
 pub use detached::{Detached, spawn_detached};
 
 use std::time::Duration;
@@ -162,6 +164,9 @@ pub struct AgentProcessGroup {
     /// grouping could not be established (see [`Self::adopt`]) — teardown then
     /// degrades to a single-process kill and says so.
     job: Option<OwnedHandle>,
+    /// The job's name ([`agent_job`]), when the agent's whole tree is in it and
+    /// ends with it.
+    name: Option<String>,
 }
 
 // SAFETY: unlike a mutex — whose ownership is thread-affine (see
@@ -252,7 +257,7 @@ impl AgentProcessGroup {
     /// only if `ends_with_handle`. A job that cannot be given that limit is
     /// used without it, and says so.
     fn adopt_into(pid: Option<u32>, ends_with_handle: bool) -> Self {
-        let unassigned = Self { job: None };
+        let unassigned = Self::default();
 
         let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
             tracing::warn!(
@@ -263,19 +268,39 @@ impl AgentProcessGroup {
             return unassigned;
         };
 
-        // SAFETY: NULL attributes = default security descriptor (the job is
-        // unnamed, so it is reachable only through this handle); NULL name = an
-        // anonymous job. Returns a null handle on failure, checked below.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            tracing::warn!(
-                pid,
-                error = %std::io::Error::last_os_error(),
-                "CreateJobObjectW failed; agent descendants may survive teardown"
-            );
-            return unassigned;
-        }
-        let job = OwnedHandle(job);
+        let named = ends_with_handle
+            .then(agent_job::create)
+            .and_then(|made| match made {
+                Ok(made) => Some(made),
+                Err(error) => {
+                    tracing::warn!(
+                        pid,
+                        %error,
+                        "cannot give the agent's job a name; after a restart of the daemon the \
+                         agent is not brought back by itself"
+                    );
+                    None
+                }
+            });
+        let (job, mut name) = match named {
+            Some((job, name)) => (job, Some(name)),
+            None => {
+                // SAFETY: NULL attributes = default security descriptor (the job
+                // is unnamed, so it is reachable only through this handle); NULL
+                // name = an anonymous job. Returns a null handle on failure,
+                // checked below.
+                let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+                if job.is_null() {
+                    tracing::warn!(
+                        pid,
+                        error = %std::io::Error::last_os_error(),
+                        "CreateJobObjectW failed; agent descendants may survive teardown"
+                    );
+                    return unassigned;
+                }
+                (OwnedHandle(job), None)
+            }
+        };
         // Before the child joins, so that it is never in the job without it.
         if ends_with_handle && let Err(error) = end_with_last_handle(&job, 0) {
             tracing::warn!(
@@ -283,6 +308,7 @@ impl AgentProcessGroup {
                 %error,
                 "cannot have the agent's processes end with the daemon; they may outlive it"
             );
+            name = None;
         }
 
         // PROCESS_SET_QUOTA + PROCESS_TERMINATE are exactly the rights
@@ -314,7 +340,25 @@ impl AgentProcessGroup {
             return unassigned;
         }
 
-        Self { job: Some(job) }
+        if name.is_some() && !agent_job::holds_children_of(&job, pid) {
+            tracing::warn!(
+                pid,
+                "the agent started a process before it was in its job; after a restart of the \
+                 daemon the agent is not brought back by itself"
+            );
+            name = None;
+        }
+        Self {
+            job: Some(job),
+            name,
+        }
+    }
+
+    /// The name of the job that holds the agent's whole tree and ends it with
+    /// the daemon, which a later daemon can ask ([`job_state`]). `None` when
+    /// the deck cannot promise that.
+    pub fn held_by(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// Reap the agent and every descendant in its job. Returns `false` when
@@ -983,7 +1027,18 @@ fn creation_time(pid: u32) -> Option<u64> {
 /// process group ([`crate::platform::detach`] asks for the breakaway). That
 /// takes it out of this job alone: in a deck pane the pane's own job is around
 /// it and lets nothing out ([`AgentProcessGroup`]).
-pub struct WrapJob(#[allow(dead_code)] OwnedHandle);
+pub struct WrapJob(OwnedHandle);
+
+impl WrapJob {
+    /// Let what is left in the job run on when this process ends.
+    pub fn let_go(self) {
+        use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+
+        if let Err(error) = set_limits(&self.0, JOB_OBJECT_LIMIT_BREAKAWAY_OK) {
+            tracing::warn!(%error, "what the agent left running ends with it");
+        }
+    }
+}
 
 // SAFETY: as for `AgentProcessGroup`: a job handle has no thread affinity, and
 // this one is owned by the struct alone and closed once, on drop.
@@ -993,15 +1048,22 @@ unsafe impl Sync for WrapJob {}
 /// Have the processes in `job` end when its last handle closes, with `more`
 /// limits (`JOB_OBJECT_LIMIT_*`) beside that one.
 fn end_with_last_handle(job: &OwnedHandle, more: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    set_limits(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more)
+}
+
+/// Give `job` the limits `flags` (`JOB_OBJECT_LIMIT_*`) and no other.
+fn set_limits(job: &OwnedHandle, flags: u32) -> std::io::Result<()> {
     use windows_sys::Win32::System::JobObjects::{
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
     };
 
     // SAFETY: a plain-old-data struct of integers and nested structs of
     // integers, for which all zeroes is a valid value.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more;
+    limits.BasicLimitInformation.LimitFlags = flags;
     // SAFETY: `job.0` is a live job handle; the struct and its true size are
     // passed together, and the call copies it.
     let set = unsafe {

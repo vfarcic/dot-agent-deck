@@ -563,14 +563,10 @@ fn config_file_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
 /// Remove the per-run configuration files in `dir`, the deck's own directory
 /// for them, left by a daemon that ended without removing them: called
 /// before any run of this daemon exists. Another daemon on the same state
-/// directory shares `dir`, so on Unix a file is removed only when the Devin
-/// it was written for has exited ([`process_is_live`]); elsewhere every one
-/// is. See `remove_config_files_where`.
+/// directory shares `dir`, so a file is removed only when the Devin
+/// it was written for has exited ([`process_is_live`]). See `remove_config_files_where`.
 pub fn remove_leftover_config_files(dir: &Path) {
-    #[cfg(unix)]
     remove_config_files_where(dir, |_, pid| !process_is_live(pid));
-    #[cfg(not(unix))]
-    remove_config_files_where(dir, |_, _| true);
 }
 
 /// Remove run `run_id`'s per-run configuration files in `dir`: its run ended.
@@ -597,6 +593,18 @@ fn process_is_live(pid: &[u8]) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// The Windows half. The id there is that of the launch shim, which stays for
+/// as long as its Devin.
+#[cfg(windows)]
+fn process_is_live(pid: &[u8]) -> bool {
+    use crate::platform::proc::{TerminateSignal, terminate_pid};
+    let pid = std::str::from_utf8(pid)
+        .ok()
+        .and_then(|pid| pid.parse().ok());
+    // On Windows this sends nothing: it only says whether the process is gone.
+    pid.is_some_and(|pid| !matches!(terminate_pid(pid), Ok(TerminateSignal::AlreadyGone)))
 }
 
 /// Remove the per-run configuration files in `dir` whose run and Devin

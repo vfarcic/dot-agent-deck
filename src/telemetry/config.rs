@@ -66,7 +66,11 @@ pub fn process_env() -> EnvMap {
 pub(crate) fn env_from(vars: impl IntoIterator<Item = (OsString, OsString)>) -> EnvMap {
     vars.into_iter()
         .filter_map(|(k, v)| {
-            let k = k.into_string().ok()?;
+            let mut k = k.into_string().ok()?;
+            // Windows reads a name in any case, and spells this one `Path`.
+            if cfg!(windows) && k.eq_ignore_ascii_case("PATH") {
+                k = "PATH".to_string();
+            }
             let v = match v.into_string() {
                 Ok(v) => v,
                 Err(_) if SET_WHEN_UNREADABLE.contains(&k.as_str()) => UNREADABLE.to_string(),

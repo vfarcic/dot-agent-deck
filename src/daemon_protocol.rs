@@ -1522,38 +1522,18 @@ fn invalid_client_id_message() -> String {
 /// build stops accepting it; do not leave a name here that the dispatch no
 /// longer has an arm for.
 ///
-/// **The Windows list is the Unix one without the restore group**
-/// ([`CAP_RESTORE_AGENTS`], [`CAP_AUTO_RESTORE`], [`CAP_SEND_SAVED_TASK`],
-/// [`CAP_DISMISS_RESTART_NOTICE`] and [`CAP_RESTORE_TEAMS`]): no agent is
-/// brought back there yet.
+/// The list is the same on every platform. A Windows daemon from before PRD
+/// #2828 names neither the restore group ([`CAP_RESTORE_AGENTS`],
+/// [`CAP_AUTO_RESTORE`], [`CAP_SEND_SAVED_TASK`],
+/// [`CAP_DISMISS_RESTART_NOTICE`] and [`CAP_RESTORE_TEAMS`]) nor the verbs that
+/// start a team.
 ///
 /// [`CAP_PREPARE_ORCHESTRATION`] (with its legacy spelling
 /// [`CAP_PREPARE_WORKFLOW`]), [`CAP_START_PREPARED_AGENT`],
 /// [`CAP_PREPARED_ROLE_COMMAND`] and [`CAP_PREPARE_DEADLINE`] travel together:
 /// they are one feature split across two round trips. A Windows daemon from
-/// before PRD #2828 names none of them and refuses both verbs with
+/// before PRD #2828 refuses both verbs with
 /// [`PROJECT_ERR_UNSUPPORTED_PLATFORM`].
-///
-/// [`CAP_STOP_DAEMON`] and [`CAP_FOCUS_GAINED`] are on both lists: neither is a
-/// project verb, and neither [`AttachRequest::StopDaemon`]'s dispatch arm nor
-/// [`AttachRequest::FocusGained`]'s is `#[cfg]`-gated, so both are answered on
-/// every platform this builds for. PRD #1223's [`CAP_LIST_DIRECTORIES`],
-/// [`CAP_NEW_AGENT_OPTIONS`] and [`CAP_AUTHORING_KIND`] are on both lists for the
-/// same reason: none of their dispatch arms is `#[cfg]`-gated — and so is issue
-/// #1240's [`CAP_LIST_DIRECTORIES_OPTIONS`], a field of the first, and issue
-/// #1540's [`CAP_LAST_COMMAND`].
-/// Issue #1445's
-/// [`CAP_RECORD_ORCHESTRATOR_CONTEXT`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated, and neither is issue #1555's
-/// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`].
-/// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated either, and neither is issue #824's
-/// [`CAP_PROJECT_ROLE_COMMANDS`], nor PRD #1258's [`CAP_HOST_METRICS`].
-/// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
-/// both lists: the delegate path that starts an instance is not
-/// `#[cfg]`-gated.
-#[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
     CAP_RESOLVE_PROJECT,
@@ -1598,54 +1578,6 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_SEND_SAVED_TASK,
     CAP_DISMISS_RESTART_NOTICE,
     CAP_RESTORE_TEAMS,
-    CAP_REARM_ORCHESTRATOR,
-    CAP_AGENT_OPENED,
-    CAP_FLEET_VIEW,
-    CAP_FLEET_VIEW_CATALOG_VERSIONS,
-    CAP_FLEET_VIEW_MESSAGE,
-    CAP_TYPED_PRESSES,
-    CAP_ON_DEMAND_ORCHESTRATION,
-];
-#[cfg(not(unix))]
-pub const DAEMON_CAPABILITIES: &[&str] = &[
-    CAP_LIST_PROJECTS,
-    CAP_RESOLVE_PROJECT,
-    CAP_PREPARE_ORCHESTRATION,
-    CAP_PREPARE_WORKFLOW,
-    CAP_START_PREPARED_AGENT,
-    CAP_STOP_DAEMON,
-    CAP_FOCUS_GAINED,
-    CAP_LIST_DIRECTORIES,
-    CAP_NEW_AGENT_OPTIONS,
-    CAP_AUTHORING_KIND,
-    CAP_PREPARED_ROLE_COMMAND,
-    CAP_LIST_DIRECTORIES_OPTIONS,
-    CAP_PREPARE_DEADLINE,
-    CAP_LAST_COMMAND,
-    CAP_RECORD_ORCHESTRATOR_CONTEXT,
-    CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT,
-    CAP_RESTART_DAEMON,
-    CAP_INBOX,
-    CAP_INBOX_ACTIONS,
-    CAP_GENERATE_CONFIG,
-    CAP_HOST_METRICS,
-    CAP_CLOSE_AGENTS,
-    CAP_HELLO_FOLLOW_ON,
-    CAP_DECK_OUTCOMES,
-    CAP_ADDRESSED_MESSAGE,
-    CAP_ADDRESSED_MESSAGE_AGENT,
-    CAP_UNIT_FOLLOW_UP,
-    CAP_KEEP_WORKTREE,
-    CAP_PROJECT_TRUST,
-    CAP_TRUST_REQUESTS,
-    CAP_AGENT_PERMISSIONS,
-    CAP_PROJECT_ROLE_COMMANDS,
-    CAP_AGENT_CARDS,
-    CAP_AGENT_LABEL_EVENTS,
-    CAP_AGENT_CARDS_TREE,
-    CAP_AGENT_CARDS_BATCH,
-    CAP_AGENT_CARDS_CATALOG_EDIT,
-    CAP_INTERRUPTED_WORK,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,

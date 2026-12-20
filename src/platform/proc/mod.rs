@@ -247,10 +247,10 @@ pub(crate) use windows::join_wrap_job;
 pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
-    AgentProcessGroup, Detached, PinnedProcess, children_of, current_ppid, executable_of,
-    exit_with_ancestors, force_kill_child_and_wait, force_kill_child_group, force_kill_pid,
-    foreground_pgid, parent_pid_of, pin_process, process_start_of, process_table,
-    process_table_async, send_sigterm_to_child_group, spawn_detached,
+    AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, current_ppid, end_job,
+    executable_of, exit_with_ancestors, force_kill_child_and_wait, force_kill_child_group,
+    force_kill_pid, foreground_pgid, job_state, parent_pid_of, pin_process, process_start_of,
+    process_table, process_table_async, send_sigterm_to_child_group, spawn_detached,
     terminate_child_with_grace_and_wait, terminate_pid,
 };
 

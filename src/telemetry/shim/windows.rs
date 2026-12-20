@@ -1,0 +1,533 @@
+//! The launch shim on Windows (PRD #2828).
+//!
+//! Windows runs no `sh` script and finds a program by its extension, so the
+//! shim for `claude` is a `claude.exe`: the deck's own program under that name,
+//! as a hard link, which takes no space and no time. Started as an agent, it
+//! does what the script and its entrypoint do on Unix ([`super`]).
+//!
+//! A Windows program cannot turn into another one. So the shim starts the agent
+//! and stays until it has ended:
+//!
+//! - the agent shares the shim's console and streams, and gets its command line
+//!   as it was written ([`super::command_line`]);
+//! - Ctrl-C goes to both, and the shim takes no notice of it;
+//! - the shim ends with the agent's exit code;
+//! - a shim that is ended takes the agent with it, through a job. What an agent
+//!   that ended by itself leaves running stays.
+//!
+//! An agent npm installed is a `.cmd`. It is run the way `cmd.exe` runs it when
+//! it is typed.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use super::command_line::{Line, Quotes, breaks, for_cmd_exe, with_added};
+use super::{DIR_NAME, Decided, PROGRAMS, file_name, not_started};
+use crate::platform::exe_lookup::{LookupStyle, is_batch_file, system_program};
+use crate::platform::{fsperm, held_dir, paths, proc};
+
+/// The file that tells a shim directory from any other, whichever deck made it.
+const MARKER: &str = "about-these-programs.txt";
+
+const ABOUT: &str = "\
+DOT Deck (dot-agent-deck) made this folder. Each program in it starts the agent\r\n\
+of the same name that is installed on this computer. The deck puts the folder\r\n\
+first on the PATH of the agents it starts, which is how it can bring them back\r\n\
+with their conversation after a restart. Deleting it is safe while no deck runs;\r\n\
+the deck makes it again when it starts.\r\n";
+
+/// What an older shim that still runs is called until it can be deleted.
+const OLD_SUFFIX: &str = ".old";
+
+/// Put a shim for each program into `config_dir`'s [`DIR_NAME`] that is the deck
+/// at `deck`, and return that folder, which is this user's alone. A shim that is
+/// this deck already stays; another deck's is replaced, also while it runs.
+pub fn install(config_dir: &Path, deck: &str) -> io::Result<PathBuf> {
+    let dir = config_dir.join(DIR_NAME);
+    if !dir.to_str().is_some_and(|dir| !dir.contains([';', '"'])) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the shim directory's path cannot go on PATH",
+        ));
+    }
+    fsperm::ensure_owner_only_dir(config_dir)?;
+    // Only ever made private, never made so again: Windows hands the rights of a
+    // folder down to what is in it, and here that is the deck's own program.
+    fsperm::create_dir_owner_only(&dir)?;
+    let held = held_dir::HeldDir::open(&dir)?;
+    if let Some(why) = fsperm::others_can_change(held.file()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
+    let dir = paths::without_verbatim_prefix(&held.path().to_string_lossy()).into_owned();
+    let dir = PathBuf::from(dir);
+    remove_leftovers(&dir);
+    std::fs::write(dir.join(MARKER), ABOUT)?;
+
+    // What the next program can be linked to: the deck, and where it cannot be
+    // linked, being on another disk or not this user's, a copy of it.
+    let mut source = PathBuf::from(deck);
+    for name in PROGRAMS {
+        let shim = dir.join(file_name(name));
+        if is_current(&source, &shim) {
+            source = shim;
+            continue;
+        }
+        let staged = dir.join(format!(".{name}.{}", std::process::id()));
+        if std::fs::hard_link(&source, &staged).is_err() {
+            std::fs::copy(&source, &staged)?;
+        }
+        if let Err(error) = replace(&staged, &shim) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error);
+        }
+        source = shim;
+    }
+    Ok(dir)
+}
+
+/// Whether `shim` is `source`, or a copy of it. Copying keeps the time a file
+/// was changed.
+fn is_current(source: &Path, shim: &Path) -> bool {
+    if same_file(source, shim) {
+        return true;
+    }
+    let stamp = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    };
+    stamp(source).is_some_and(|source| stamp(shim) == Some(source))
+}
+
+fn same_file(one: &Path, other: &Path) -> bool {
+    let identity = |path| held_dir::file_identity(&std::fs::File::open(path).ok()?);
+    identity(one).is_some_and(|one| identity(other) == Some(one))
+}
+
+/// Give `staged` the name `shim`. Windows replaces no program that runs, but it
+/// does rename one.
+fn replace(staged: &Path, shim: &Path) -> io::Result<()> {
+    std::fs::rename(staged, shim).or_else(|_| {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+        let nonce = u64::from_ne_bytes(nonce);
+        std::fs::rename(
+            shim,
+            shim.with_extension(format!("{nonce:016x}{OLD_SUFFIX}")),
+        )?;
+        std::fs::rename(staged, shim)
+    })
+}
+
+/// Delete what [`install`] put aside or did not finish. One that still runs
+/// cannot be deleted, and is left for the next time.
+fn remove_leftovers(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(OLD_SUFFIX) || name.starts_with('.') {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The agent this process was started as and the shim directory it is in, when
+/// it is a shim.
+pub(super) fn invoked_as() -> Option<(&'static str, PathBuf)> {
+    let program = std::env::current_exe().ok()?;
+    let stem = program.file_stem()?.to_str()?;
+    let name = PROGRAMS
+        .into_iter()
+        .find(|name| stem.eq_ignore_ascii_case(name))?;
+    is_shim(&program).then(|| Some((name, program.parent()?.to_path_buf())))?
+}
+
+/// Whether the program at `path` is a shim, of this deck or another: it lies,
+/// links followed, in a folder a deck marked. Windows resolves every other way
+/// to write the path on the way: short names, case, a `subst` drive.
+pub(super) fn is_shim(path: &Path) -> bool {
+    std::fs::canonicalize(path)
+        .is_ok_and(|path| path.parent().is_some_and(|dir| dir.join(MARKER).is_file()))
+}
+
+/// The program `name` as Windows would find it on `path`, passing over every
+/// shim, and over this very program wherever else it may have been linked. What
+/// lies in the current folder is not looked at: it can be a project's.
+pub(super) fn resolve(name: &str, path: Option<&OsStr>, _dir: &Path) -> Option<PathBuf> {
+    let this = std::env::current_exe().ok();
+    let names = LookupStyle::host().startable_names(name);
+    std::env::split_paths(path?)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            names
+                .iter()
+                .map(move |name| dir.join(name))
+                .collect::<Vec<_>>()
+        })
+        .find(|candidate| {
+            candidate.is_file()
+                && !is_shim(candidate)
+                && !this.as_ref().is_some_and(|this| same_file(this, candidate))
+        })
+}
+
+/// Whether `program` is the agent itself rather than something that may change
+/// its environment first: a program, or the batch file npm writes for the
+/// agent's package.
+pub(super) fn launcher_is_certain(name: &str, program: &Path) -> bool {
+    if !is_batch_file(program) {
+        return super::read_up_to(program, 2).is_some_and(|head| head.starts_with(b"MZ"));
+    }
+    let package = match name {
+        "codex" => r"node_modules\@openai\codex\",
+        "claude" => r"node_modules\@anthropic-ai\claude-code\",
+        _ => return false,
+    };
+    const MOST: u64 = 4 * 1024;
+    super::read_up_to(program, MOST).is_some_and(|text| {
+        let text = String::from_utf8_lossy(&text);
+        text.len() as u64 <= MOST
+            && text.contains("SET dp0=%~dp0")
+            && text.contains(&format!(r"%dp0%\{package}"))
+            && !["HOME", "OTEL_"].iter().any(|named| text.contains(named))
+    })
+}
+
+/// Run the agent `name` with `args`, and end as it ends.
+pub(super) fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
+    let own = args.len();
+    let decided = match Decided::of(name, dir, args) {
+        Ok(decided) => decided,
+        Err(code) => return code,
+    };
+    let program = &decided.plan.program;
+    let quotes = if is_batch_file(program) {
+        Quotes::Doubled
+    } else {
+        Quotes::Escaped
+    };
+    let (in_front, kept) = decided.plan.added;
+    let wide = |args: &[OsString]| -> Vec<Line> {
+        args.iter().map(|arg| arg.encode_wide().collect()).collect()
+    };
+    let (first, rest) = decided.plan.args.split_at(in_front);
+    let second = &rest[kept..rest.len() - (own - kept)];
+    let arguments = with_added(&command_line(), &wide(first), kept, &wide(second), quotes);
+
+    let started = command_for(program, &arguments).and_then(|mut command| {
+        decided.prepare(&mut command);
+        // Before the agent exists, so that it is in the job and no key ends the
+        // shim first. Without either the agent still runs.
+        let job = proc::join_wrap_job().ok();
+        let _ = crate::platform::console::survive_ctrl_c_and_break();
+        let status = command.spawn()?.wait()?;
+        if let Some(job) = job {
+            job.let_go();
+        }
+        Ok(status)
+    });
+    match started {
+        // All of the code, of which an `ExitCode` holds one byte.
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => not_started(name, &error),
+    }
+}
+
+/// The line this process was started with.
+fn command_line() -> Line {
+    use windows_sys::Win32::System::Environment::GetCommandLineW;
+    // SAFETY: Windows answers a NUL-terminated line that stays as it is for as
+    // long as the process lives.
+    unsafe {
+        let line = GetCommandLineW();
+        let len = (0..).take_while(|&at| *line.add(at) != 0).count();
+        std::slice::from_raw_parts(line, len).to_vec()
+    }
+}
+
+/// What starts `program` with `arguments`.
+fn command_for(program: &Path, arguments: &[u16]) -> io::Result<Command> {
+    if !is_batch_file(program) {
+        let mut command = Command::new(program);
+        command.raw_arg(OsString::from_wide(arguments));
+        return Ok(command);
+    }
+    if breaks(arguments) {
+        return through_sh(program, arguments);
+    }
+    let program: Line = program.as_os_str().encode_wide().collect();
+    let mut command = Command::new(system_program("cmd.exe")?);
+    command
+        .args(["/d", "/e:on", "/v:off", "/s", "/c"])
+        .raw_arg(OsString::from_wide(&for_cmd_exe(&program, arguments)));
+    Ok(command)
+}
+
+/// Start the script for `sh` that npm puts beside the batch file `program`:
+/// `cmd.exe` would stop at the line break in `arguments` and run the agent with
+/// half of them.
+fn through_sh(program: &Path, arguments: &[u16]) -> io::Result<Command> {
+    let script = program.with_extension("");
+    let sh = std::env::var_os("PATH")
+        .and_then(|path| crate::platform::exe_lookup::find_program(&path, "sh"))
+        .filter(|_| script.is_file())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "not started: an argument holds a line break, which Windows cannot hand to {}; \
+                     install Git for Windows with its sh on PATH, or leave the line break out",
+                    program.display()
+                ),
+            )
+        })?;
+    let mut command = Command::new(sh);
+    command.arg(script).raw_arg(OsString::from_wide(arguments));
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    /// Something to install as the deck: a program that waits when it is asked.
+    fn deck_in(dir: &Path) -> PathBuf {
+        let deck = dir.join("deck.exe");
+        std::fs::copy(system_program("ping.exe").unwrap(), &deck).unwrap();
+        deck
+    }
+
+    fn installed(root: &Path, deck: &Path) -> PathBuf {
+        install(&root.join("telemetry"), deck.to_str().unwrap()).expect("install the shims")
+    }
+
+    #[test]
+    fn the_shims_are_the_deck_itself_and_stay_when_it_is_the_same() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let dir = installed(root.path(), &deck);
+        for name in PROGRAMS {
+            let shim = dir.join(file_name(name));
+            assert!(same_file(&deck, &shim), "{name}");
+            assert!(is_shim(&shim), "{name}");
+        }
+        assert!(!is_shim(&deck));
+        assert_eq!(installed(root.path(), &deck), dir);
+        assert!(same_file(&deck, &dir.join("claude.exe")));
+    }
+
+    /// An upgrade, Scoop's change of folder, an uninstall: the deck is replaced
+    /// or gone while a shim made of it still runs.
+    #[test]
+    fn a_replaced_deck_gets_shims_of_its_own_while_an_old_one_runs() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let dir = installed(root.path(), &deck);
+        let mut old = Command::new(dir.join("claude.exe"))
+            .args(["-n", "31", "127.0.0.1"])
+            .envs(crate::test_isolation::unreachable_endpoints())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("run a shim");
+
+        std::fs::rename(&deck, root.path().join("deck.before.exe")).expect("move the deck away");
+        std::fs::copy(system_program("where.exe").unwrap(), &deck).unwrap();
+        assert_eq!(installed(root.path(), &deck), dir);
+        for name in PROGRAMS {
+            assert!(same_file(&deck, &dir.join(file_name(name))), "{name}");
+        }
+        assert!(old.try_wait().unwrap().is_none(), "the old one ended");
+
+        old.kill().unwrap();
+        old.wait().unwrap();
+        installed(root.path(), &deck);
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(OLD_SUFFIX))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        // With no shim running, the deck's own file can be replaced and deleted,
+        // although its shims are links to it.
+        std::fs::copy(system_program("ping.exe").unwrap(), &deck).expect("write over the deck");
+        std::fs::remove_file(&deck).expect("delete the deck");
+        assert!(dir.join("claude.exe").is_file());
+    }
+
+    /// What is in the shim directory is the deck's own program, whose rights
+    /// installing the shims again must not narrow to one user.
+    #[test]
+    fn installing_twice_leaves_the_decks_rights_alone() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let rights = || {
+            let file = std::fs::File::open(&deck).unwrap();
+            let handle = std::os::windows::io::AsRawHandle::as_raw_handle(&file);
+            format!("{:?}", fsperm::read_dacl(handle).unwrap())
+        };
+        let before = rights();
+        installed(root.path(), &deck);
+        installed(root.path(), &deck);
+        assert_eq!(rights(), before);
+    }
+
+    #[test]
+    fn a_folder_others_could_write_to_gets_no_shims() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let dir = root.path().join("telemetry").join(DIR_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opened = Command::new(system_program("icacls.exe").unwrap())
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
+            .output()
+            .unwrap();
+        assert!(opened.status.success(), "{opened:?}");
+        let refused = install(&root.path().join("telemetry"), deck.to_str().unwrap());
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
+    /// However the shim folder is written on `PATH`, and whatever is linked to a
+    /// shim, the agent is what is found, or nothing.
+    #[test]
+    fn no_spelling_of_a_shim_is_taken_for_the_agent() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let dir = installed(root.path(), &deck);
+        let junction = root.path().join("junction");
+        crate::project_resolve::folder_links::link_folder(&dir, &junction);
+        let drive = Drive::for_folder(&dir);
+        let shown = dir.to_str().unwrap();
+        let spellings: Vec<PathBuf> = [
+            shown.to_string(),
+            shown.to_uppercase(),
+            shown.to_lowercase(),
+            format!(r"{shown}\."),
+            format!(r"{shown}\..\{DIR_NAME}\"),
+            format!(r"\\?\{shown}"),
+            junction.to_str().unwrap().to_string(),
+            short(&dir),
+            format!(r"{}\", drive.0),
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        for spelling in &spellings {
+            assert!(spelling.join("claude.exe").is_file(), "{spelling:?}");
+        }
+        let path = std::env::join_paths(&spellings).unwrap();
+        assert_eq!(resolve("claude", Some(&path), &dir), None);
+
+        let agent = root.path().join("agent");
+        std::fs::create_dir(&agent).unwrap();
+        std::fs::write(agent.join("claude.cmd"), "@echo off\r\n").unwrap();
+        // The script for `sh` beside it starts nothing on Windows.
+        std::fs::write(agent.join("claude"), "#!/bin/sh\n").unwrap();
+        let path = std::env::join_paths(spellings.iter().chain([&agent])).unwrap();
+        assert_eq!(
+            resolve("claude", Some(&path), &dir),
+            Some(agent.join("claude.cmd"))
+        );
+    }
+
+    /// A drive letter that stands for a folder, until it is dropped.
+    struct Drive(String);
+
+    impl Drive {
+        fn for_folder(folder: &Path) -> Self {
+            let subst = system_program("subst.exe").unwrap();
+            ('G'..='Z')
+                .rev()
+                .map(|letter| format!("{letter}:"))
+                .find(|drive| {
+                    Command::new(&subst)
+                        .arg(drive)
+                        .arg(folder)
+                        .output()
+                        .is_ok_and(|made| made.status.success())
+                })
+                .map(Self)
+                .expect("a free drive letter")
+        }
+    }
+
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let _ = Command::new(system_program("subst.exe").unwrap())
+                .args([&self.0, "/d"])
+                .output();
+        }
+    }
+
+    /// The shim of a deck linked under another name in a folder nobody marked:
+    /// this program itself is no agent either.
+    #[test]
+    fn this_program_is_never_the_agent() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let this = std::env::current_exe().unwrap();
+        let linked = root.path().join("claude.exe");
+        if std::fs::hard_link(&this, &linked).is_err() {
+            // The test program is on another disk: no such link there.
+            return;
+        }
+        let path = std::env::join_paths([root.path()]).unwrap();
+        assert_eq!(resolve("claude", Some(&path), root.path()), None);
+    }
+
+    #[test]
+    fn a_folder_relative_to_the_project_is_not_searched() {
+        assert_eq!(
+            resolve("claude", Some(OsStr::new(r".;bin;\")), Path::new("")),
+            None
+        );
+    }
+
+    /// `path` with the short names Windows gives long ones, where the disk has
+    /// them, and as it is where not.
+    fn short(path: &Path) -> String {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buf = [0u16; 1024];
+        // SAFETY: `wide` is NUL-terminated, and `buf` is passed with its length.
+        let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        assert!(len > 0 && (len as usize) < buf.len());
+        String::from_utf16(&buf[..len as usize]).unwrap()
+    }
+
+    /// A line break goes to the script for `sh`, and is refused in words where
+    /// there is none.
+    #[test]
+    fn a_line_break_never_reaches_a_batch_file() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let batch = root.path().join("claude.cmd");
+        std::fs::write(&batch, "@echo off\r\n").unwrap();
+        let line: Line = "\"one\ntwo\"".encode_utf16().collect();
+        let refused = command_for(&batch, &line).unwrap_err().to_string();
+        assert!(refused.contains("line break"), "{refused}");
+        assert!(command_for(&batch, &line[..4]).is_ok());
+        assert!(command_for(&root.path().join("claude.exe"), &line).is_ok());
+    }
+
+    #[test]
+    fn npms_launchers_are_certain_and_others_are_not() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let batch = |text: &str| {
+            let path = root.path().join("codex.cmd");
+            std::fs::write(&path, text).unwrap();
+            launcher_is_certain("codex", &path)
+        };
+        let npms = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\
+            endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+        assert!(batch(npms));
+        assert!(!batch(&format!("SET CODEX_HOME=C:\\x\r\n{npms}")));
+        assert!(!batch("@codex-real.exe %*\r\n"));
+        assert!(launcher_is_certain(
+            "codex",
+            &system_program("ping.exe").unwrap()
+        ));
+    }
+}

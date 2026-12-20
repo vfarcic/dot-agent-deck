@@ -1848,6 +1848,12 @@ impl VerifiedProjectDir {
         })
     }
 
+    /// Where the folder really is. The path names it for as long as this lives.
+    #[cfg(windows)]
+    pub(crate) fn path(&self) -> &Path {
+        self.held.path()
+    }
+
     /// Keep the folder where it is until `process`, just started in it, has
     /// opened it as its own.
     #[cfg(windows)]

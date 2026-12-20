@@ -92,7 +92,7 @@ use std::sync::Arc;
 /// ([`shim`]) running this binary, subscribe the tracker to `event_tx`, and
 /// hand `registry` the handle so the agents it spawns get runs. With telemetry
 /// off the returned handle does nothing, nothing is subscribed, and
-/// `registry` is left alone. On Unix the shim is written either way (PRD
+/// `registry` is left alone. The shim is written either way (PRD
 /// #1790 stage 3), and once it is installed [`prepare_spawn`] puts its
 /// directory first on an ordinary spawn's `PATH` either way (PR C), with the
 /// pass-through switch set when the spawn has no run.
@@ -108,13 +108,11 @@ pub fn start_for_daemon(
     // Issue #1981 M8: the daemon's warnings and errors, when the binary
     // installed the layer that collects them.
     logs::start_for_daemon(&env);
-    let telemetry = start_from(
-        &env,
-        config_dir,
-        crate::platform::paths::executable_path().as_deref(),
-        event_tx,
-        registry,
-    );
+    let deck = crate::platform::paths::executable_path();
+    if deck.is_none() {
+        shim::record_missing();
+    }
+    let telemetry = start_from(&env, config_dir, deck.as_deref(), event_tx, registry);
     let registry = Arc::downgrade(registry);
     telemetry.set_dispatch_lookup(Box::new(move |run| {
         dispatch_name(&*registry.upgrade()?, run)
@@ -182,14 +180,12 @@ fn start_from(
 ) -> Arc<Telemetry> {
     launch::remove_leftover_config_files(&config_dir);
     exporter::remove_leftover_usage_files(&config_dir);
-    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut telemetry = Telemetry::start_in(env, config_dir.clone());
     // PRD #1790 stage 3: the shim is written whether or not telemetry is on,
     // since a restore resumes an agent through it. PR C: once installed, an
     // ordinary spawn's `PATH` gains its directory either way (`prepare_spawn`,
     // from `shim::installed_dir`), for the launch mark; only with telemetry on
     // does the handle hold the directory as well (`set_shim_dir`).
-    #[cfg(unix)]
     if let Some(deck) = deck {
         match shim::install(&config_dir, deck) {
             Ok(dir) => {
@@ -198,15 +194,16 @@ fn start_from(
                     telemetry.set_shim_dir(dir);
                 }
             }
-            Err(e) => tracing::warn!(
-                "telemetry: the PATH shim could not be written ({e}); Codex and Devin will not \
-                 switch on their own telemetry, and no agent can be restored with its \
-                 conversation"
-            ),
+            Err(e) => {
+                tracing::warn!(
+                    "telemetry: the PATH shim could not be written ({e}); Codex and Devin will \
+                     not switch on their own telemetry, and no agent can be restored with its \
+                     conversation"
+                );
+                shim::record_missing();
+            }
         }
     }
-    #[cfg(not(unix))]
-    let _ = deck;
     let telemetry = Arc::new(telemetry);
     telemetry.subscribe(event_tx.subscribe());
     if telemetry.is_enabled() {
@@ -284,7 +281,6 @@ pub fn prepare_spawn(
         crate::launch_mark::SHIM_PASSTHROUGH_ENV.to_string(),
         if run.is_some() { "" } else { "1" }.to_string(),
     ));
-    #[cfg(unix)]
     if run.is_none()
         && let Some(path) = shim_first_on_path(
             &opts.env,
@@ -301,7 +297,6 @@ pub fn prepare_spawn(
 /// a daemon whose own `PATH` is `daemon_path`, gets with the installed shim
 /// directory `shim_dir` first; `None` when there is no shim, no `PATH`, or
 /// the shim is already first (a restore spawn puts it there itself).
-#[cfg(unix)]
 fn shim_first_on_path(
     env: &[(String, String)],
     daemon_path: Option<&str>,
@@ -311,15 +306,10 @@ fn shim_first_on_path(
     let path = env
         .iter()
         .rev()
-        .find(|(k, _)| k == "PATH")
+        .find(|(k, _)| k == "PATH" || (cfg!(windows) && k.eq_ignore_ascii_case("PATH")))
         .map(|(_, v)| v.as_str())
         .or(daemon_path)?;
-    if path == shim || path.starts_with(&format!("{shim}:")) {
-        return None;
-    }
-    // An empty `PATH` is the current directory, and stays so after the
-    // shim: `<shim>:` ends in an empty entry.
-    Some(format!("{shim}:{path}"))
+    (!shim::leads(shim, path)).then(|| shim::in_front(shim, path))
 }
 
 fn prepare_run_for_spawn(

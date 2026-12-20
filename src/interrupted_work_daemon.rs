@@ -222,7 +222,7 @@ pub(crate) fn snapshot(
         ..LaunchRead::default()
     };
     let launches = match journal.state_dir() {
-        Some(dir) => crate::launch_records::read_all_with_stats(dir).unwrap_or(incomplete_launches),
+        Some(dir) => crate::launch_records::read_to_restore(dir).unwrap_or(incomplete_launches),
         None => incomplete_launches,
     };
     let kept = retained.map_or(

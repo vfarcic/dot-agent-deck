@@ -1560,8 +1560,7 @@ fn force_kill_and_wait(pty: &mut AgentPty) {
 /// PRD #1790 round 7: what a spawn on this thread forked, as
 /// [`spawn_with_dir`] saw it right after `spawn_command` returned: the
 /// child's pid and its start time, read before anything could reap it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Forked {
     /// No child was started: the spawn failed before `spawn_command`, or
     /// `spawn_command` failed, which leaves no child (a child whose `exec`
@@ -1569,10 +1568,15 @@ pub(crate) enum Forked {
     Nothing,
     /// A child was started, named by pid and start time when both were read.
     Child(Option<crate::platform::proc::SessionMember>),
+    /// PRD #2828: a child was started on Windows and put in the job `job`,
+    /// which holds whatever it starts; `first` is its pid and start time.
+    #[cfg(windows)]
+    Held { job: String, first: (u32, u64) },
 }
 
 thread_local! {
-    static FORK_WATCH: std::cell::Cell<Option<Forked>> = const { std::cell::Cell::new(None) };
+    static FORK_WATCH: std::cell::RefCell<Option<Forked>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// PRD #1790 round 7: watches the spawns this thread runs while it is held,
@@ -1584,29 +1588,39 @@ pub(crate) struct ForkWatch(());
 
 impl ForkWatch {
     /// Start watching. Dropping the watch stops it.
-    #[cfg(unix)]
     pub(crate) fn arm() -> Self {
-        FORK_WATCH.with(|watch| watch.set(Some(Forked::Nothing)));
+        FORK_WATCH.set(Some(Forked::Nothing));
         ForkWatch(())
     }
 
     /// What the spawns since [`Self::arm`] forked; the last one wins.
-    #[cfg(unix)]
     pub(crate) fn forked(self) -> Forked {
-        FORK_WATCH
-            .with(|watch| watch.get())
-            .unwrap_or(Forked::Nothing)
+        FORK_WATCH.take().unwrap_or(Forked::Nothing)
     }
 
     /// Record a fork, when a watch is armed on this thread.
     fn note(pid: Option<u32>) {
-        FORK_WATCH.with(|watch| {
-            if watch.get().is_some() {
+        FORK_WATCH.with_borrow_mut(|watch| {
+            if watch.is_some() {
                 let member = pid.and_then(|pid| {
                     crate::platform::proc::process_start_of(pid)
                         .map(|start| crate::platform::proc::SessionMember { pid, start })
                 });
-                watch.set(Some(Forked::Child(member)));
+                *watch = Some(Forked::Child(member));
+            }
+        });
+    }
+
+    /// Record the job the child was put in, when a watch is armed on this
+    /// thread and the child is known.
+    #[cfg(windows)]
+    fn note_job(job: Option<&str>) {
+        FORK_WATCH.with_borrow_mut(|watch| {
+            if let (Some(Forked::Child(Some(child))), Some(job)) = (&*watch, job) {
+                *watch = Some(Forked::Held {
+                    job: job.to_string(),
+                    first: (child.pid, child.start),
+                });
             }
         });
     }
@@ -1614,7 +1628,7 @@ impl ForkWatch {
 
 impl Drop for ForkWatch {
     fn drop(&mut self) {
-        FORK_WATCH.with(|watch| watch.set(None));
+        FORK_WATCH.set(None);
     }
 }
 
@@ -2729,6 +2743,8 @@ fn spawn_with_dir(
     // single-process kill (logged) instead of failing an otherwise-healthy spawn.
     let child_pid = child.process_id();
     let process_group = crate::platform::proc::AgentProcessGroup::adopt(child_pid);
+    #[cfg(windows)]
+    ForkWatch::note_job(process_group.held_by());
     // Issue #1897: and into its own cgroup, where the daemon has a delegated
     // subtree, as early as the spawn allows. Infallible and a no-op elsewhere.
     if let Some(pid) = child_pid {
@@ -13439,7 +13455,6 @@ impl AgentPtyRegistry {
     /// PRD #1790 Stage 4: unit `unit_id`'s route, registered orphaned with
     /// no caller when the unit came back before its dispatcher, reports to
     /// `caller` from now on ([`crate::dispatch_return::DispatchReturns::adopt_caller`]).
-    #[cfg(unix)]
     pub(crate) fn adopt_orphaned_dispatch_caller(
         &self,
         unit_id: &str,
@@ -16489,6 +16504,7 @@ impl AgentPtyRegistry {
                 // PRD #1790 stage 3: the child's identity, so a restore can
                 // tell whether this agent is gone.
                 child.process_id().map(|pid| (pid, child_started)),
+                process_group.held_by().map(str::to_string),
                 launch_nonce.clone(),
                 pane_kind,
                 spawn_authoring_kind,
@@ -16638,6 +16654,7 @@ impl AgentPtyRegistry {
                 name,
                 membership,
                 identity,
+                job,
                 launch_nonce,
                 launched_kind,
                 launched_authoring_kind,
@@ -16658,6 +16675,7 @@ impl AgentPtyRegistry {
                     membership: membership.as_ref(),
                     pid: identity.map(|(pid, _)| pid),
                     pid_start: identity.and_then(|(_, started)| started),
+                    job: job.as_deref(),
                     launch_nonce: launch_nonce.as_deref(),
                     pane_kind: Some(*launched_kind),
                     authoring_kind: *launched_authoring_kind,
@@ -19885,6 +19903,18 @@ impl AgentPtyRegistry {
             authority: Arc::clone(&authority),
         });
         Some((pid, agent.child_started, authority))
+    }
+
+    /// PRD #2828: the job that holds `id`'s processes
+    /// ([`crate::platform::proc::AgentProcessGroup::held_by`]), and its child's
+    /// pid and start time. `None` when `id` is not a running agent now, or its
+    /// job does not hold all of it.
+    #[cfg(windows)]
+    pub(crate) fn job_of(&self, id: &str) -> Option<(String, (u32, u64))> {
+        let inner = self.inner.lock();
+        let agent = inner.agents.get(id)?;
+        let job = agent.process_group.held_by()?.to_string();
+        Some((job, (agent.child.process_id()?, agent.child_started?)))
     }
 
     /// PRD #1666 part 3, round 5-wake: the pid of `id`'s child and when that

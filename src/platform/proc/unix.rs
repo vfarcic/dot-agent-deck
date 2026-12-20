@@ -33,6 +33,11 @@ impl AgentProcessGroup {
     pub fn adopt(_pid: Option<u32>) -> Self {
         Self
     }
+
+    /// `None`: a Unix agent is found by its session, not by a name.
+    pub fn held_by(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// PRD #92 F1 followup (defensive): convert a portable-pty `process_id()`

@@ -260,11 +260,18 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
+    # PRD #2828: `JOB_OBJECT_QUERY`, with which a later daemon asks for an
+    # agent's job.
+    "Win32_System_SystemServices",
+    # PRD #2828: the command line the launch shim got (`telemetry::shim`).
+    "Win32_System_Environment",
     # PRD #2828: whether a started process has opened its working folder
     # (`platform::held_dir`).
     "Wdk_System_Threading",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
+    # PRD #2828: which start of the computer is running (`platform::boot`).
+    "Wdk_System_SystemInformation",
 ] }
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's
 # owner and permissions (`platform::task_scheduler`); `schtasks` does not, and

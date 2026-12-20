@@ -15,7 +15,7 @@ The command-line deck (the TUI, the daemon and the CLI) builds, runs and is test
 
 ### What has to work first
 
-- **Restore after a daemon restart** on a Windows daemon: [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828).
+- **Agents that come back after a restart**, with the real agents on a Windows machine: CI brings back stand-ins. Check that each of Claude Code and Codex comes back with its conversation, that `claude doctor`, `claude update` and Codex's own update find the agent's files rather than the deck's program of the same name, and that the antivirus leaves `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin` alone. Fast Startup needs a PC, since a cloud machine does not have it.
 - **Codex** on a Windows desktop: `dot-agent-deck wrap` runs on Windows and its CI tests pass (`tests/windows_wrap.rs`), with stand-ins for Codex. A real Codex ran under it on a Windows 11 machine on 2026-12-20, with a stand-in for the model service; a run with a real sign-in is left.
 - **Remote machines to and from Windows**: `remote add`, `remote test`, `remote doctor` and `connect` with a Windows laptop, and with a Windows machine as the remote, pass their CI tests with stand-ins for `ssh` and for `cmd.exe`. A first run against a real Windows OpenSSH client and server (2026-12-20) found that no deck command started on a Windows remote. That is fixed, and the items it blocked passed the same day with a build that has the fix.
 - **The VM checklist**, gone through by a person on a real Windows 11 machine and a Windows OpenSSH server. It covers the remote machine items above, `daemon install` and `hooks install` over ssh, Codex under `wrap`, Antigravity's hooks, the measurement Devin's gap waits for, and a deck under a folder with a space in its name. It is in the body of PRD #164's pull request that brought remote machines, Codex and Antigravity to Windows. Read five of its items as follows, because the text there is wrong or out of date: closing the terminal leaves Codex running, as W3 says and item 10 does not; item 15 records `windows-amd64`, not `windows`; item 26 reads six SKIP, not seven; and in item 40 `remote add` gives up after the 10 seconds ssh may take to connect, while the overall time limit is `connect`'s and `remote doctor`'s.
@@ -160,11 +160,18 @@ Text you paste arrives as one paste, however many lines it has, and is not sent 
 - **`the deck cannot keep other accounts from changing` the project's `.dot-agent-deck` folder** usually means that another account made it. Delete or rename that folder and start the team again.
 - **`prepare the orchestration again`** means that the project folder or its configuration changed while the team was starting. Start the team again.
 
+### Getting agents back on native Windows
+
+When the deck restarts, after an upgrade or a crash for example, it brings your agents and teams back with their conversations, as on macOS and Linux. [Interrupted work](../interrupted-work.md) lists what did not come back and offers to restore it.
+
+- **After "Shut down", agents may come back by themselves at your next sign-in.** With Fast Startup, which many PCs have turned on, Windows does not count shutting down as a restart. After **Restart** they are listed for you to restore instead. To leave them listed every time, run `dot-agent-deck config set daemon.restore_after_restart false`.
+- **`where claude` lists a program of the deck first** when you run it in one of the deck's panes. The deck starts your agents through small programs of the same name, in `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin`; each one starts the agent you installed.
+- **`Won't come back after a restart: the deck's launcher could not be set up or was removed`** on a card means that those programs are missing, for example because an antivirus program took them away. The agent itself works. Allow that folder in your antivirus program, restart the deck, and start the agent again.
+- **`an argument holds a line break`** means that an agent installed with npm was started with text of several lines on its command line, which Windows cannot pass on. Install Git for Windows with its `sh` on your `Path`, or leave the line break out.
+
 ### What native Windows does not do yet
 
-- **Getting agents back after a restart**: when the daemon restarts, its agents are gone, a team's too. The deck neither brings them back by itself nor restores one you pick, and it cannot send a [saved task](../interrupted-work.md#send-saved-task). Finish your agents' work before you stop or upgrade the deck.
 - **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
-- **Token counts and costs of an agent started inside another agent**: [telemetry](../telemetry.md) has them for the agents the deck starts, but what an agent started by one of those used is not reported on its own.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **The desktop app.**
 
@@ -198,7 +205,7 @@ Use that name wherever this page says `<task name>`.
 The XML file in that line is a copy of the task definition for you to read; Task Scheduler keeps its own. The daemon's output goes to `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. Starting at logon has not been tested on a Windows machine yet; if the service misbehaves, check `schtasks /Query /TN <task name> /V /FO LIST` and that log, and please report it.
 
 - **It starts at logon, not at boot**, and stops when you log off. An unattended machine needs automatic sign-in to come back after a reboot.
-- **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Either way the agents it ran are gone, and the new daemon does not bring them back, so let them finish before you upgrade. Battery power, idle time and running for days do not stop it.
+- **A crash or a kill starts it again** about two seconds later, and an upgrade restarts it on the new release, as on Linux. Either way the agents it ran end, and the new daemon [brings them back with their conversations](#getting-agents-back-on-native-windows). Battery power, idle time and running for days do not stop it.
 - **`daemon stop` stops it until your next logon**, also with `--force`, or until you run `schtasks /Run /TN <task name>`.
 - **Keep the deck on a local disk, where only you and administrators can change files**, such as a folder in your user profile or a Scoop install without `--global`. The task runs the deck as you at every logon, so `daemon install` refuses a copy someone else could replace: one another account on the computer can change, one on a network path or a mapped network drive, and one on a disk without file permissions, such as a FAT or exFAT USB drive.
 - **A console window can appear for a moment** when the task starts at logon.

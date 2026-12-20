@@ -443,30 +443,40 @@ fn read_regular_bounded(path: &Path, max: u64) -> RegularRead {
     }
 }
 
-/// [`read_regular_bounded`] off Unix, where there is no `O_NOFOLLOW`: the
-/// path itself must be a regular file (not followed), checked before it is
-/// opened, and the read is bounded the same way. The check and the open are
-/// two lookups, so a symlink put there in between is followed: a reader
-/// whose answer authorises a deletion ([`marked_launch_in`]) does not trust
-/// these bytes off Unix.
-#[cfg(not(unix))]
+/// [`read_regular_bounded`] on Windows: the path is opened once, a link as the
+/// link itself, and what was opened is checked and read.
+#[cfg(windows)]
 fn read_regular_bounded(path: &Path, max: u64) -> RegularRead {
     use std::io::Read as _;
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RegularRead::Absent,
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        // A folder opens too, so that it can be told from a refusal.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return RegularRead::Absent;
+        }
         Err(_) => return RegularRead::Refused,
     };
-    if meta.file_type().is_symlink() {
-        return RegularRead::Refused;
-    }
-    if !meta.is_file() {
-        return RegularRead::NotRegular;
+    match file.metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => return RegularRead::Refused,
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return RegularRead::NotRegular,
+        Err(_) => return RegularRead::Refused,
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
-        .and_then(|file| file.take(max.saturating_add(1)).read_to_end(&mut bytes));
-    match read {
+    match file.take(max.saturating_add(1)).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 <= max => RegularRead::Bytes(bytes),
         _ => RegularRead::Refused,
     }
@@ -709,11 +719,6 @@ pub fn marked_launch_in(git_dir: &Path) -> MarkedLaunch {
         RegularRead::Bytes(body) if body.is_empty() => return MarkedLaunch::NotMarked,
         RegularRead::Bytes(body) => body,
     };
-    // Off Unix the read could have followed a symlink put there between its
-    // check and its open, so nothing it read authorises a removal.
-    if !cfg!(unix) {
-        return MarkedLaunch::Unnamed;
-    }
     serde_json::from_slice::<Doc>(&body)
         .ok()
         .and_then(|doc| doc.creator.launch)
