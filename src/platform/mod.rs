@@ -26,6 +26,8 @@ pub mod console;
 pub mod detach;
 pub mod exe_lookup;
 pub mod fsperm;
+#[cfg(windows)]
+pub(crate) mod held_dir;
 pub(crate) mod helper;
 pub mod ipc;
 pub mod lock;

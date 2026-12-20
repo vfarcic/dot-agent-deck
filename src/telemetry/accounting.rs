@@ -1683,7 +1683,7 @@ pub(crate) fn file_identity(_file: &File, meta: &std::fs::Metadata) -> Option<(u
 
 #[cfg(windows)]
 pub(crate) fn file_identity(file: &File, _meta: &std::fs::Metadata) -> Option<(u64, u64)> {
-    windows_files::identity(file)
+    crate::platform::held_dir::file_identity(file)
 }
 
 /// Whether a line could be a record its reader uses: the cheap pre-filter

@@ -243,7 +243,6 @@ fn work_done_057_spawn_reservation_drop_survives_an_unwind() {
             SpawnReservation {
                 registry: Arc::as_ref(registry),
                 id: Some("unwind-agent".into()),
-                #[cfg(unix)]
                 prior_binding: None,
             }
         },

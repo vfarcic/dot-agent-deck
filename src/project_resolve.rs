@@ -405,9 +405,8 @@ pub fn canonicalize_project_dir(path: &Path) -> Result<PathBuf, ProjectResolveEr
 ///   [`crate::bounded_read::read_capped`] applies the cap again, which is what
 ///   catches a file growing between the two.
 ///
-/// On a platform with no `O_NOFOLLOW` on `OpenOptions` the symlink check is a
-/// separate `symlink_metadata` lookup from the open, which is a **narrower**
-/// guarantee than the Unix path's — stated here rather than papered over.
+/// Windows has no `O_NOFOLLOW`: there the opened file is refused unless it is
+/// the very one at `path`, which the target of a link is not.
 pub fn read_config_file(path: &Path) -> Result<String, ProjectResolveError> {
     read_config_file_stamped(path).map(|(text, _)| text)
 }
@@ -426,7 +425,7 @@ pub(crate) fn read_config_file_stamped(
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(ProjectResolveError::ConfigIsSymlink);
@@ -434,6 +433,10 @@ pub(crate) fn read_config_file_stamped(
     }
 
     let file = match options.open(path) {
+        #[cfg(windows)]
+        Ok(file) if !is_the_file_at(&file, path) => {
+            return Err(ProjectResolveError::ConfigIsSymlink);
+        }
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(ProjectResolveError::NoConfig);
@@ -596,6 +599,14 @@ pub(crate) fn parse_project_config(
         }
     }
     Ok(config)
+}
+
+/// Whether `file`, opened by `path`, is what is at `path` itself rather than
+/// what a link there leads to.
+#[cfg(windows)]
+pub(crate) fn is_the_file_at(file: &std::fs::File, path: &Path) -> bool {
+    let opened = crate::prep_token::inode_identity_of(file);
+    opened.is_some() && opened == crate::prep_token::inode_identity_at(path)
 }
 
 /// Name a rejected file type. Mirrors [`crate::bounded_read`]'s helper; kept
@@ -1371,6 +1382,13 @@ pub fn prepare_orchestration_before(
         split(&err, Some(dir.as_path()))
     })?;
 
+    // Before the user is asked to approve what could not be started here.
+    #[cfg(windows)]
+    if let Some(err) = crate::orchestrator_context::unsuitable_project(&dir) {
+        warn!(reason = %err, "prepare-orchestration refused: Windows starts no team there");
+        return Err(publish_refusal(&err, &dir));
+    }
+
     // PRD #1885: nothing from an orchestration whose commands and prompts are
     // not the approved text is published or launched. Refused here, before the
     // publish, with a typed code a new client recognises (it asks the user to
@@ -1391,13 +1409,8 @@ pub fn prepare_orchestration_before(
 
     // The project directory's own identity, read BEFORE the publish so it
     // describes the directory this preparation actually resolved and wrote into.
-    // A `None` here is not a soft failure: it means the platform has no inode
-    // identity, and the verb that reaches this code is refused on such a
-    // platform (`crate::daemon_protocol::PROJECT_ERR_UNSUPPORTED_PLATFORM`).
-    let project_identity = std::fs::symlink_metadata(&dir)
-        .ok()
-        .as_ref()
-        .and_then(crate::prep_token::inode_identity);
+    // A `None`, for a directory that is gone by now, matches no later start's.
+    let project_identity = crate::prep_token::inode_identity_at(&dir);
 
     // Issue #1233 item 4: the last point at which refusing costs nothing.
     if expired() {
@@ -1622,11 +1635,10 @@ pub fn revalidate_preparation(
 }
 
 /// What [`revalidate_approved_roles`] passed: the roles the approved
-/// orchestration declares, and on Unix the project directory those checks
-/// verified, still open.
+/// orchestration declares, and the project directory those checks verified,
+/// still open.
 struct ApprovedProject {
     roles: Vec<ApprovedRole>,
-    #[cfg(unix)]
     dir: VerifiedProjectDir,
 }
 
@@ -1654,24 +1666,10 @@ fn revalidate_approved_roles(
     // path now names no directory (`ENOENT`), a symlink (`ELOOP` under
     // `O_NOFOLLOW`) or a non-directory (`ENOTDIR`) — none of which is the
     // directory this preparation approved.
-    #[cfg(unix)]
-    let verified_dir = {
-        let verified =
-            VerifiedProjectDir::open(&dir).map_err(|_| PreparationStale::ProjectReplaced)?;
-        if Some(verified.identity()) != binding.project_identity {
-            return Err(PreparationStale::ProjectReplaced);
-        }
-        verified
-    };
-    #[cfg(not(unix))]
-    {
-        let identity = std::fs::symlink_metadata(&dir)
-            .ok()
-            .as_ref()
-            .and_then(crate::prep_token::inode_identity);
-        if identity != binding.project_identity {
-            return Err(PreparationStale::ProjectReplaced);
-        }
+    let verified_dir =
+        VerifiedProjectDir::open(&dir).map_err(|_| PreparationStale::ProjectReplaced)?;
+    if Some(verified_dir.identity()) != binding.project_identity {
+        return Err(PreparationStale::ProjectReplaced);
     }
 
     let (config, revision) =
@@ -1735,7 +1733,6 @@ fn revalidate_approved_roles(
     }
     Ok(ApprovedProject {
         roles: approved_roles,
-        #[cfg(unix)]
         dir: verified_dir,
     })
 }
@@ -1777,8 +1774,8 @@ pub struct PreparedRoleConfig {
 }
 
 /// What [`verify_prepared_start_role`] answers: the configured role the request
-/// was matched to, and — on Unix — the project directory the staleness checks
-/// verified, **held open** (issue #1233 item 2).
+/// was matched to, and the project directory the staleness checks verified,
+/// **held open** (issue #1233 item 2).
 ///
 /// **Daemon-side only**, like [`PreparedRoleConfig`]: nothing here reaches the
 /// wire.
@@ -1790,7 +1787,6 @@ pub struct VerifiedPreparedStart {
     /// [`crate::agent_pty::AgentPtyRegistry::spawn_agent_in`], so the child is
     /// started in the object that was checked rather than in whatever the
     /// pathname names by then.
-    #[cfg(unix)]
     pub project_dir: VerifiedProjectDir,
 }
 
@@ -1807,13 +1803,20 @@ pub struct VerifiedPreparedStart {
 /// [`crate::agent_pty::spawn_in`]) or at least re-compare the pathname against it
 /// (every other Unix).
 ///
-/// `cfg(unix)` because the verbs that mint a prepared start are refused on every
-/// other platform (`crate::daemon_protocol::PROJECT_ERR_UNSUPPORTED_PLATFORM`),
-/// and there is no inode identity to hold there anyway.
-#[cfg(unix)]
+/// Windows starts a process by the folder's path too, and there the open handle
+/// keeps that path naming this folder for as long as this value lives
+/// (`crate::platform::held_dir`).
 #[derive(Debug)]
 pub struct VerifiedProjectDir {
+    #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
+    #[cfg(windows)]
+    held: crate::platform::held_dir::HeldDir,
+    /// The folder inside it, which keeps the project from being emptied and
+    /// turned into a junction where it stands. `None` when there is none to
+    /// hold.
+    #[cfg(windows)]
+    inside: Option<crate::platform::held_dir::HeldDir>,
     identity: crate::prep_token::InodeIdentity,
     /// PR #2660 fix22: the same directory's identity as a launch record
     /// keeps it, birth time and generation included where the filesystem
@@ -1821,8 +1824,38 @@ pub struct VerifiedProjectDir {
     folder: crate::launch_records::FolderIdentity,
 }
 
-#[cfg(unix)]
 impl VerifiedProjectDir {
+    /// Hold the folder at `path`, refusing a link, and read its identity from
+    /// the handle.
+    #[cfg(windows)]
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        use crate::platform::held_dir::HeldDir;
+
+        let held = HeldDir::open(path)?;
+        let folder = crate::launch_records::FolderIdentity::of_open_dir(held.file())
+            .ok_or_else(|| std::io::Error::other("Windows does not say which folder this is"))?;
+        let inside = held
+            .path()
+            .join(crate::orchestrator_context::CONTEXT_DIR_NAME);
+        Ok(Self {
+            inside: HeldDir::open(&inside).ok(),
+            held,
+            identity: crate::prep_token::InodeIdentity {
+                dev: folder.dev,
+                ino: folder.ino,
+            },
+            folder,
+        })
+    }
+
+    /// Keep the folder where it is until `process`, just started in it, has
+    /// opened it as its own.
+    #[cfg(windows)]
+    pub(crate) fn hold_until_entered(&self, process: std::os::windows::io::BorrowedHandle<'_>) {
+        let held = (self.held.clone(), self.inside.clone());
+        crate::platform::held_dir::hold_until_entered(process, held);
+    }
+
     /// Open `path` as a directory without following a final symlink, and read
     /// its identity from the descriptor.
     ///
@@ -1830,6 +1863,7 @@ impl VerifiedProjectDir {
     /// ever meant to be visible to a forked child *before* the exec, which is
     /// where the Linux spawn path's `chdir` runs. `O_NONBLOCK` is not needed:
     /// `O_DIRECTORY` refuses a FIFO before any blocking open could happen.
+    #[cfg(unix)]
     pub fn open(path: &Path) -> std::io::Result<Self> {
         use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -2253,7 +2287,6 @@ pub fn verify_prepared_start_role(
     };
     Ok(VerifiedPreparedStart {
         role,
-        #[cfg(unix)]
         project_dir: approved.dir,
     })
 }
@@ -2285,13 +2318,17 @@ fn read_published_context(
     let metadata = file
         .metadata()
         .map_err(|_| PreparationStale::ContextUnreadable)?;
+    #[cfg(windows)]
+    if !is_the_file_at(&file, path) {
+        return Err(PreparationStale::ContextNotRegularFile);
+    }
     if !metadata.is_file() {
         return Err(PreparationStale::ContextNotRegularFile);
     }
     if metadata.len() > max {
         return Err(PreparationStale::ContextTooLarge);
     }
-    let identity = crate::prep_token::inode_identity(&metadata);
+    let identity = crate::prep_token::inode_identity_of(&file);
     let content =
         crate::bounded_read::read_capped(file, max, crate::orchestrator_context::CONTEXT_FILE_NAME)
             .map_err(|_| PreparationStale::ContextUnreadable)?;

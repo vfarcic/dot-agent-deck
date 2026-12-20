@@ -239,7 +239,8 @@ pub struct FolderIdentity {
     pub dev: u64,
     pub ino: u64,
     /// The directory's birth time, as seconds and nanoseconds since the Unix
-    /// epoch (`statx`'s `stx_btime` on Linux, `st_birthtime` on macOS).
+    /// epoch (`statx`'s `stx_btime` on Linux, `st_birthtime` on macOS, the
+    /// creation time on Windows).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub born: Option<(i64, u32)>,
     /// The directory's inode generation (`FS_IOC_GETVERSION`, Linux only),
@@ -370,16 +371,42 @@ impl FolderIdentity {
 
     /// The identity of the directory `file` holds open, `None` when it is no
     /// directory.
-    #[cfg(unix)]
     pub fn of_open_dir(file: &std::fs::File) -> Option<Self> {
         let meta = file.metadata().ok()?;
         if !meta.is_dir() {
             return None;
         }
-        Some(Self {
-            generation: generation_of(file),
-            ..Self::of_metadata(&meta)
-        })
+        #[cfg(unix)]
+        {
+            Some(Self {
+                generation: generation_of(file),
+                ..Self::of_metadata(&meta)
+            })
+        }
+        #[cfg(windows)]
+        {
+            let (dev, ino) = crate::platform::held_dir::file_identity(file)?;
+            Some(Self {
+                born: born_at(&meta),
+                ..Self::of_inode(dev, ino)
+            })
+        }
+    }
+
+    /// The identity of the directory `path` names, a link followed; `None`
+    /// when it names no directory.
+    #[cfg(windows)]
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        };
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .ok()?;
+        Self::of_open_dir(&file)
     }
 
     /// The identity of the directory `path` names, a final symlink followed
@@ -407,16 +434,21 @@ impl FolderIdentity {
     #[cfg(unix)]
     fn of_metadata(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt as _;
-        let born = meta
-            .created()
-            .ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos())));
         Self {
-            born,
+            born: born_at(meta),
             ..Self::of_inode(meta.dev(), meta.ino())
         }
     }
+}
+
+/// When the directory with `meta` was created, for [`FolderIdentity::born`].
+fn born_at(meta: &std::fs::Metadata) -> Option<(i64, u32)> {
+    let since = meta
+        .created()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some((i64::try_from(since.as_secs()).ok()?, since.subsec_nanos()))
 }
 
 /// The inode generation of the file `file` holds open, where the filesystem

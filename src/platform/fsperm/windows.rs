@@ -39,7 +39,7 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    LocalFree,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -55,12 +55,14 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
+    CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 
 use super::foreign_writer::{
-    ACE_ALLOWED_CALLBACK, AclEntry, Role, Security, foreign_writer, is_administrators, is_trusted,
+    ACE_ALLOWED_CALLBACK, AclEntry, Foreign, Role, Security, foreign_writer, is_administrators,
+    is_trusted,
 };
 
 /// Security-descriptor string for a **named pipe** instance: we are the owner and
@@ -555,6 +557,145 @@ pub(crate) fn create_dir_owner_only(path: &Path) -> io::Result<bool> {
     Err(err)
 }
 
+/// Create the file `path` with a protected current-user-only DACL in the same
+/// call, so it never exists under an inherited one. Refused with
+/// `AlreadyExists` when anything is there, a link included, which is not
+/// followed. The handle can be written, and what it wrote can be read by others
+/// this user starts.
+pub(crate) fn create_file_owner_only(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle as _;
+
+    let sd = security_descriptor_from_sddl(&file_sddl(&current_user_sid()?))?;
+    let attrs = sd.security_attributes();
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated path and `attrs` points at `sd`'s
+    // descriptor; both outlive the call, which retains neither.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE | READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &attrs,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call above just made this handle, and nothing else owns it.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+/// Take from every account that is not trusted ([`is_trusted`]) the right to
+/// change the folder `dir` holds open and what is in it, and leave them what
+/// else they may do, such as reading it: `chmod go-w`. A folder nobody else may
+/// change stays as it is. An error says why others can still change it: one of
+/// another account is not repaired, since its owner can take any right back.
+pub(crate) fn keep_others_from_changing(dir: &std::fs::File) -> Result<(), String> {
+    let ours =
+        current_user_sid().map_err(|e| format!("the current user's SID cannot be read ({e})"))?;
+    let judge = |dir: &std::fs::File| {
+        let security = file_security(dir.as_raw_handle() as HANDLE)
+            .map_err(|e| format!("its permissions cannot be read ({e})"))?;
+        Ok::<_, String>(foreign_writer(&security, Role::Holder, &ours))
+    };
+    let refused = |foreign: Foreign| foreign.describe("it", account_label);
+    match judge(dir)? {
+        None => return Ok(()),
+        Some(foreign @ (Foreign::Owner(_) | Foreign::UnknownAce(_))) => {
+            return Err(refused(foreign));
+        }
+        Some(Foreign::Writer(_) | Foreign::NoDacl) => {}
+    }
+    let repair = || {
+        let path = crate::platform::held_dir::final_path(dir)?;
+        let writable = open_itself(&path, WRITE_DAC)?;
+        let identity = crate::platform::held_dir::file_identity;
+        if identity(dir).is_none() || identity(&writable) != identity(dir) {
+            return Err(io::Error::other("it was replaced"));
+        }
+        take_rights_to_change(&writable, &ours)
+    };
+    repair().map_err(|e| format!("its permissions cannot be changed ({e})"))?;
+    match judge(dir)? {
+        None => Ok(()),
+        Some(foreign) => Err(refused(foreign)),
+    }
+}
+
+/// Store `file`'s own DACL on it again without the rights by which an account
+/// that is not trusted could change it, and cut off from what the folder above
+/// would hand down.
+fn take_rights_to_change(file: &std::fs::File, ours: &str) -> io::Result<()> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: as in `read_dacl`.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    win32_error_to_result(rc, "GetSecurityInfo (the folder's DACL)")?;
+    let _sd = OwnedSecurityDescriptor(sd);
+    if dacl.is_null() {
+        // Everyone may do everything, and there is no entry to change.
+        let own = owner_only_dacl(&dir_sddl(ours))?;
+        return store_protected_dacl(handle, own.acl);
+    }
+    // SAFETY: `dacl` points into the descriptor `_sd` keeps alive.
+    let entries = unsafe { acl_entries(dacl) }?.unwrap_or_default();
+    for (index, entry) in (0u32..).zip(&entries) {
+        let mut ace: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: an index below the count, and a valid out-pointer.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the entry lies in the descriptor's own memory, which is ours
+        // to write until it is freed, and starts with a header; the kinds whose
+        // mask is written share `ACCESS_ALLOWED_ACE`'s layout.
+        unsafe {
+            (*ace.cast::<ACE_HEADER>()).AceFlags &= !INHERITED_ACE;
+            if let Some(mask) = entry.without_rights_to_change(ours) {
+                (*ace.cast::<ACCESS_ALLOWED_ACE>()).Mask = mask;
+            }
+        }
+    }
+    store_protected_dacl(handle, dacl)
+}
+
+/// `INHERITED_ACE`: the entry came from the folder above. One that stays when
+/// that folder no longer hands anything down is the object's own.
+const INHERITED_ACE: u8 = 0x10;
+
+/// Store `dacl`, protected, on the file or folder behind `handle`, which needs
+/// `WRITE_DAC`.
+fn store_protected_dacl(handle: HANDLE, dacl: *const ACL) -> io::Result<()> {
+    // SAFETY: the caller's handle and DACL are live for the call, which copies
+    // what it needs; the nulls mean "leave the owner and the group".
+    let rc = unsafe {
+        SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null(),
+        )
+    };
+    win32_error_to_result(rc, "SetSecurityInfo (the folder's DACL)")
+}
+
 /// The DACL stored on the object behind `handle`, as data. The handle needs
 /// `READ_CONTROL`, which `GENERIC_READ` includes.
 pub(crate) fn read_dacl(handle: HANDLE) -> io::Result<super::DaclSummary> {
@@ -825,24 +966,47 @@ const FILE_PERSISTENT_ACLS: u32 = 8;
 /// files can pass [`foreign_writer`] while that server's administrators change
 /// them. A FAT or exFAT disk keeps no permissions at all.
 fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::{Component, Prefix};
-
-    let network = matches!(
-        root.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    ) || {
-        let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: `wide` is NUL-terminated and outlives the call.
-        unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
-    };
-    if network {
+    if is_on_network(root) {
         return Some(format!(
             "`{}` is on the network, where this computer does not decide who can change files",
             root.display()
         ));
     }
+    match keeps_permissions(opened) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "the disk `{}` keeps no file permissions, so anyone who can use it can change files",
+            root.display()
+        )),
+        Err(e) => Some(format!(
+            "the file system of `{}` cannot be read ({e})",
+            root.display()
+        )),
+    }
+}
+
+/// Whether `path`, an absolute one, is on another computer: a share, or a drive
+/// connected to one.
+pub(crate) fn is_on_network(path: &Path) -> bool {
+    use std::path::{Component, PathBuf, Prefix};
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) {
+        return true;
+    }
+    let root: PathBuf = [Component::Prefix(prefix), Component::RootDir]
+        .into_iter()
+        .collect();
+    let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is NUL-terminated and outlives the call.
+    unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+}
+
+/// Whether the disk the file or folder `opened` is on keeps permissions, as
+/// NTFS does and FAT does not.
+pub(crate) fn keeps_permissions(opened: &std::fs::File) -> io::Result<bool> {
     let mut flags = 0u32;
     // SAFETY: the handle is open for as long as `opened`, `flags` is a stack
     // local, and the nulls are the documented "do not report this" form.
@@ -859,18 +1023,9 @@ fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
         )
     } != 0;
     if !read {
-        let e = io::Error::last_os_error();
-        return Some(format!(
-            "the file system of `{}` cannot be read ({e})",
-            root.display()
-        ));
+        return Err(io::Error::last_os_error());
     }
-    (flags & FILE_PERSISTENT_ACLS == 0).then(|| {
-        format!(
-            "the disk `{}` keeps no file permissions, so anyone who can use it can change files",
-            root.display()
-        )
-    })
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
 }
 
 /// Why someone besides the user, SYSTEM, Administrators and TrustedInstaller

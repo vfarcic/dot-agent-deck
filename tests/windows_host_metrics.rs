@@ -3,6 +3,9 @@
 //! the TUI and the desktop app use. No agent is started.
 #![cfg(windows)]
 
+#[path = "common/child_lifetime_bound.rs"]
+mod child_lifetime_bound;
+
 use std::sync::Arc;
 
 use dot_agent_deck::agent_pty::AgentPtyRegistry;
@@ -14,6 +17,7 @@ use spec::spec;
 #[spec("protocol/host-metrics/018")]
 #[tokio::test]
 async fn protocol_host_metrics_018_a_windows_daemon_serves_its_host() {
+    child_lifetime_bound::arm();
     let pipe = std::path::PathBuf::from(format!(
         r"\\.\pipe\dot-agent-deck-test-host-metrics-{}",
         std::process::id()

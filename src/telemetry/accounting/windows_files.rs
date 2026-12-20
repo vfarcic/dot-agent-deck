@@ -11,15 +11,15 @@
 
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsRawHandle as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_NAME_NORMALIZED, GetFileInformationByHandle, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
 };
+
+use crate::platform::held_dir::final_path;
 
 /// The file at `path`, a path with no link in it, opened for reading; an
 /// error when it is a link, or was reached through one.
@@ -69,48 +69,9 @@ fn refused(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why)
 }
 
-/// Where the object behind `file` is, spelled as [`std::fs::canonicalize`]
-/// spells a path.
-fn final_path(file: &File) -> io::Result<PathBuf> {
-    let mut buf = vec![0_u16; 512];
-    loop {
-        // SAFETY: the handle is open for the call, and `buf` is ours and as
-        // long as the length says.
-        let len = unsafe {
-            GetFinalPathNameByHandleW(
-                file.as_raw_handle(),
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-            )
-        } as usize;
-        match len {
-            0 => return Err(io::Error::last_os_error()),
-            // The path's length; a buffer too small gets the size it needs.
-            _ if len < buf.len() => {
-                return Ok(std::ffi::OsString::from_wide(&buf[..len]).into());
-            }
-            _ => buf.resize(len + 1, 0),
-        }
-    }
-}
-
 /// Whether the object behind `file` belongs to this user or to the computer's
 /// administrators. A file an elevated agent wrote belongs to the
 /// Administrators group, whose members can change any file here anyway.
 pub(super) fn owned_by_this_user(file: &File) -> bool {
     crate::platform::fsperm::verify_owner_is_user_or_administrators(file.as_raw_handle()).is_ok()
-}
-
-/// What tells one file from another that took its name: the volume's serial
-/// number and the file's index on it.
-pub(super) fn identity(file: &File) -> Option<(u64, u64)> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open for the call, and `info` is a valid
-    // out-pointer of the type it fills.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return None;
-    }
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some((u64::from(info.dwVolumeSerialNumber), index))
 }

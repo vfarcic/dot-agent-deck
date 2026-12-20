@@ -56,6 +56,11 @@ pub use windows::{
 // the spool does itself.
 #[cfg(windows)]
 pub(crate) use windows::{create_dir_owner_only, verify_dacl_owner_only};
+/// PRD #2828: what a team's instructions need of a folder and a file.
+#[cfg(windows)]
+pub(crate) use windows::{
+    create_file_owner_only, is_on_network, keep_others_from_changing, keeps_permissions,
+};
 // Windows-only (PRD #2828): whether this process runs as administrator, which
 // decides the label on its pipes.
 #[cfg(windows)]

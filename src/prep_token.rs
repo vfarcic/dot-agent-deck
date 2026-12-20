@@ -156,30 +156,57 @@ pub const MAX_LIVE_PREP_TOKENS: usize = 64;
 /// every one of them does then what is on disk is byte-identical to what was
 /// approved.
 ///
-/// `None` on a platform where `std` exposes no such identity. That is not a
-/// silent degradation of the launch verb's guarantee, because the verb itself is
-/// refused there — see
-/// [`crate::daemon_protocol::PROJECT_ERR_UNSUPPORTED_PLATFORM`].
+/// On Windows it is the volume and the file's number on it, which needs the file
+/// open ([`inode_identity_of`], [`inode_identity_at`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InodeIdentity {
     pub dev: u64,
     pub ino: u64,
 }
 
-/// The `(dev, ino)` pair of `metadata`, where the platform has one.
+/// The `(dev, ino)` pair of `metadata`.
+#[cfg(unix)]
 pub fn inode_identity(metadata: &std::fs::Metadata) -> Option<InodeIdentity> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some(InodeIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    })
+}
+
+/// The identity of the file or folder `file` holds open.
+pub fn inode_identity_of(file: &std::fs::File) -> Option<InodeIdentity> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        Some(InodeIdentity {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-        })
+        inode_identity(&file.metadata().ok()?)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = metadata;
-        None
+        let (dev, ino) = crate::platform::held_dir::file_identity(file)?;
+        Some(InodeIdentity { dev, ino })
+    }
+}
+
+/// The identity of what is at `path`, which for a link is the link itself;
+/// `None` when nothing is there.
+pub fn inode_identity_at(path: &std::path::Path) -> Option<InodeIdentity> {
+    #[cfg(unix)]
+    {
+        inode_identity(&std::fs::symlink_metadata(path).ok()?)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        // Asking for no access opens what others hold open, too.
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .ok()?;
+        inode_identity_of(&file)
     }
 }
 

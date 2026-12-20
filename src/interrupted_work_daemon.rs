@@ -424,26 +424,14 @@ fn shown_report(
     shown
 }
 
-/// A directory's identity on disk: its device and inode. `None` off Unix,
-/// where only the canonical path is compared.
+/// A directory's identity on disk: its device and inode, or on Windows its
+/// volume and number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DirIdentity(Option<(u64, u64)>);
+struct DirIdentity((u64, u64));
 
 impl DirIdentity {
     fn of(dir: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(dir).ok()?;
-        if !meta.is_dir() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some(DirIdentity(Some((meta.dev(), meta.ino()))))
-        }
-        #[cfg(not(unix))]
-        {
-            Some(DirIdentity(None))
-        }
+        crate::launch_records::FolderIdentity::of_path(dir).map(|id| Self((id.dev, id.ino)))
     }
 }
 
@@ -813,7 +801,7 @@ async fn reclaim_with(
     // start agents in, this item's or (PR #2785 review) another's whose
     // folder is inside it.
     let bringing = registry.auto_restore().still_bringing_back();
-    if bringing.holds(&item) || bringing.holds_folder(&worktree, identity.0) {
+    if bringing.holds(&item) || bringing.holds_folder(&worktree, Some(identity.0)) {
         return refuse(RefusalReason::BeingRestored);
     }
 

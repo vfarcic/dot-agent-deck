@@ -8654,7 +8654,6 @@ async fn handle_connection(
             // HELD OPEN from the verification until `spawn_agent_in` returns, so
             // the child starts in the object that was checked rather than in
             // whatever the pathname names by the time the PTY forks.
-            #[cfg(unix)]
             let mut prepared_dir: Option<crate::project_resolve::VerifiedProjectDir> = None;
             // Issue #1395: the per-publish context file this preparation bound,
             // taken from the daemon's own binding (never from the request) so
@@ -8708,10 +8707,7 @@ async fn handle_connection(
                 .await;
                 let refusal = match outcome {
                     Ok(Ok(verified)) => {
-                        #[cfg(unix)]
-                        {
-                            prepared_dir = Some(verified.project_dir);
-                        }
+                        prepared_dir = Some(verified.project_dir);
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9054,13 +9050,10 @@ async fn handle_connection(
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
-            #[cfg(unix)]
             let spawned = match prepared_dir.as_ref() {
                 Some(dir) => registry.spawn_agent_in_reporting_fork(opts, dir),
                 None => registry.spawn_agent_reporting_fork(opts),
             };
-            #[cfg(not(unix))]
-            let spawned = registry.spawn_agent_reporting_fork(opts);
             // Published or failed. Audit A4: a published agent stays admitted
             // while the automatic restore may still bring one back, so the
             // restore does not depend on its launch record having been
@@ -9071,7 +9064,6 @@ async fn handle_connection(
             // The child has entered its directory (or the spawn failed), so the
             // held descriptor has done its job; it is `CLOEXEC` and never reached
             // the agent.
-            #[cfg(unix)]
             drop(prepared_dir);
             match spawned {
                 Ok(id) => {

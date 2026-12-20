@@ -1125,7 +1125,6 @@ pub struct AgentPty {
 
 /// PRD #1790: where a prepared start's launch record says its child started.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum PreparedLaunchFolder {
     /// An absolute path that, when it was checked, named the verified
     /// directory (a final symlink followed, as `chdir` follows it).
@@ -1146,12 +1145,15 @@ pub(crate) enum PreparedLaunchFolder {
 /// moved, or removed, from the path the start asked for, and the record
 /// says so ([`PreparedLaunchFolder::MovedFrom`]) instead of naming the
 /// replacement the child never entered. `None` for a start with no path.
-#[cfg(unix)]
 pub(crate) fn prepared_launch_folder(
     requested: Option<&str>,
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Option<PreparedLaunchFolder> {
     let requested = std::path::absolute(requested?).ok()?;
+    #[cfg(windows)]
+    let named =
+        crate::launch_records::FolderIdentity::of_path(&requested) == Some(dir.folder_identity());
+    #[cfg(unix)]
     let names_dir = |metadata: std::io::Result<std::fs::Metadata>| {
         metadata
             .ok()
@@ -1165,7 +1167,9 @@ pub(crate) fn prepared_launch_folder(
     // by `prepared_spawn_cwd` against the held directory, and a restore
     // checks a recorded path again (`agent_restore::verified_folder`)
     // before it starts an agent there.
-    if names_dir(std::fs::metadata(&requested)) {
+    #[cfg(unix)]
+    let named = names_dir(std::fs::metadata(&requested));
+    if named {
         return Some(PreparedLaunchFolder::At(
             requested.to_string_lossy().into_owned(),
         ));
@@ -1253,21 +1257,11 @@ pub(crate) fn effective_start_dir(cwd: Option<&str>, env: &[(String, String)]) -
 /// The identity of the directory `path` names (symlinks followed, as a
 /// `chdir` follows them), or `None` when it names no directory: its device
 /// and inode numbers, and its birth time and generation where the
-/// filesystem reports them ([`crate::launch_records::FolderIdentity`]). Off
-/// Unix there is no identity to read, so always `None`.
+/// filesystem reports them ([`crate::launch_records::FolderIdentity`]).
 fn dir_identity(path: &str) -> Option<crate::launch_records::FolderIdentity> {
-    #[cfg(unix)]
-    {
-        crate::launch_records::FolderIdentity::of_path(std::path::Path::new(path))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
-    }
+    crate::launch_records::FolderIdentity::of_path(std::path::Path::new(path))
 }
 
-#[cfg(unix)]
 /// Whether two read identities name one directory
 /// ([`crate::launch_records::FolderIdentity::same_directory`]); `false`
 /// when either is missing.
@@ -1333,24 +1327,16 @@ fn confirm_launch_dir(
     Option<String>,
     Option<crate::launch_records::FolderIdentity>,
 ) {
-    #[cfg(not(unix))]
-    {
-        let _ = (fell_back_from, before);
-        (resolved, None, None)
+    let Some(path) = resolved else {
+        return (None, None, None);
+    };
+    if fell_back_from.is_some_and(|requested| dir_identity(&requested).is_some()) {
+        return (None, None, None);
     }
-    #[cfg(unix)]
-    {
-        let Some(path) = resolved else {
-            return (None, None, None);
-        };
-        if fell_back_from.is_some_and(|requested| dir_identity(&requested).is_some()) {
-            return (None, None, None);
-        }
-        if same_dir(dir_identity(&path), before) {
-            return (Some(path), None, before);
-        }
-        (None, Some(path), None)
+    if same_dir(dir_identity(&path), before) {
+        return (Some(path), None, before);
     }
+    (None, Some(path), None)
 }
 
 #[cfg(test)]
@@ -1796,12 +1782,8 @@ impl PaneForks {
 }
 
 /// The verified directory a spawn may be asked to enter: only a prepared start
-/// has one, and only on Unix, where the prepared verbs exist.
-#[cfg(unix)]
+/// has one.
 type SpawnDir<'a> = Option<&'a crate::project_resolve::VerifiedProjectDir>;
-/// Uninhabited off Unix, so every spawn there takes the pathname.
-#[cfg(not(unix))]
-type SpawnDir<'a> = Option<&'a std::convert::Infallible>;
 
 /// Spawn a new PTY-attached child process.
 pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
@@ -1837,10 +1819,15 @@ pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
 ///   in the replacement. That refusal comes from the child, after
 ///   `spawn` has returned `Ok`: the window is closed, but a swap inside it is
 ///   reported by the pane, not by the start.
-/// * **Both:** a pathname that is not a directory at spawn time is refused,
+/// * **Windows:** the process is started by pathname and opens its folder
+///   itself, after the spawn has returned. `dir` holds the folder open in a way
+///   that keeps that pathname naming it, and is held until the process has
+///   opened it ([`crate::platform::held_dir`]). The pathname is compared with
+///   `dir` right before the spawn and again once the process is in the folder.
+/// * **All:** a pathname that is not a directory at spawn time is refused,
 ///   never silently replaced by `$HOME` — which is what portable-pty's
 ///   `as_command` does with a cwd that fails its `is_dir()` filter.
-/// * **Both:** a relative program that exists under the cwd string is exec'd
+/// * **Both Unix routes:** a relative program that exists under the cwd string is exec'd
 ///   by `/bin/sh` from the child's own working directory rather than by the
 ///   path portable-pty would have built from that string, and only once it
 ///   is checked to be an executable regular file there — otherwise the spawn
@@ -1859,7 +1846,6 @@ pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
 /// the `dup2` onto 0–2 — which is why
 /// [`crate::project_resolve::VerifiedProjectDir::open`] keeps `N` above 2. A
 /// `chdir` failure there is returned from `spawn` as an error, not ignored.
-#[cfg(unix)]
 pub fn spawn_in(
     opts: SpawnOptions<'_>,
     dir: &crate::project_resolve::VerifiedProjectDir,
@@ -1938,6 +1924,28 @@ fn prepared_spawn_cwd(
     Ok(path.into())
 }
 
+/// The folder a prepared start's child is started in on Windows: `path` as a
+/// program can be started in it, which must name the folder `dir` holds. It
+/// goes on doing so for as long as `dir` lives.
+#[cfg(windows)]
+fn prepared_spawn_cwd(
+    path: Option<&str>,
+    dir: &crate::project_resolve::VerifiedProjectDir,
+) -> Result<std::ffi::OsString, AgentPtyError> {
+    let Some(path) = path else {
+        return Err(AgentPtyError::PreparedDirChanged(
+            "a prepared start carried no working directory",
+        ));
+    };
+    let cwd = crate::platform::held_dir::startable(std::path::Path::new(path));
+    if crate::launch_records::FolderIdentity::of_path(&cwd) != Some(dir.folder_identity()) {
+        return Err(AgentPtyError::PreparedDirChanged(
+            "the prepared working directory is not the one that was verified",
+        ));
+    }
+    Ok(cwd.into())
+}
+
 /// PRD #1666 G6: the directory a Pi child's relative agent dir is resolved
 /// in, which is where the child enters. For a prepared start, on every Unix,
 /// the refresh is anchored to the verified directory object itself, held
@@ -1966,9 +1974,11 @@ fn pi_refresh_cwd<'a>(
             path,
         });
     }
-    #[cfg(not(unix))]
-    if let Some(never) = dir {
-        match *never {}
+    // The folder stays at its path while `dir` holds it.
+    #[cfg(windows)]
+    if let Some(dir) = dir {
+        prepared_spawn_cwd(cwd, dir)
+            .map_err(|error| format!("{}: {error}", cwd.unwrap_or("(no working directory)")))?;
     }
     Ok(cwd.map_or(ChildDir::Inherited, |cwd| {
         ChildDir::Path(std::path::Path::new(cwd))
@@ -2386,6 +2396,13 @@ fn spawn_with_dir(
     if verified_dir.is_none()
         && let Some(dir) = opts.cwd
     {
+        // `cmd.exe` starts in no folder named by a `\\?\` path, which is how
+        // Windows spells a canonical one.
+        #[cfg(windows)]
+        cmd.cwd(crate::platform::held_dir::startable(std::path::Path::new(
+            dir,
+        )));
+        #[cfg(unix)]
         cmd.cwd(dir);
     }
 
@@ -2603,6 +2620,12 @@ fn spawn_with_dir(
     let mut agent_argv: Option<Vec<std::ffi::OsString>> = None;
     // PRD #164: once the environment is complete, since a bare name is looked
     // up on the agent's own `PATH`. The record keeps the command as asked for.
+    // The folder first, since a name may be looked up in it.
+    #[cfg(windows)]
+    if let Some(dir) = verified_dir {
+        cmd.cwd(prepared_spawn_cwd(opts.cwd, dir)?);
+        prepared_launch = Some(prepared_launch_folder(opts.cwd, dir));
+    }
     #[cfg(windows)]
     if let Some(command) = windows_command {
         agent_argv = Some(cmd.get_argv().clone());
@@ -2625,20 +2648,13 @@ fn spawn_with_dir(
         }
         cmd.cwd(cwd);
     }
-    #[cfg(not(unix))]
-    if let Some(never) = verified_dir {
-        match *never {}
-    }
 
     let argv = agent_argv.unwrap_or_else(|| cmd.get_argv().clone());
     let pathname_start = prepared_launch.is_none();
     // PR #2660 fix20: a prepared start's recorded path names the verified
     // directory ([`prepared_launch_folder`]), whose identity is recorded
     // with it.
-    #[cfg(unix)]
     let prepared_identity = verified_dir.map(|dir| dir.folder_identity());
-    #[cfg(not(unix))]
-    let prepared_identity: Option<crate::launch_records::FolderIdentity> = None;
     #[cfg(test)]
     if let Some(hook) = BEFORE_LAUNCH_RESOLVE.with(|hook| hook.borrow_mut().take()) {
         hook();
@@ -2723,7 +2739,20 @@ fn spawn_with_dir(
     // step below: a failure in `take_writer` / `try_clone_reader` (or a
     // panic between them) would otherwise orphan the child. The guard is
     // taken on the success path and its child moved into the AgentPty.
+    #[cfg(windows)]
+    let process = child.as_raw_handle();
     let child_guard = ChildGuard::new(child, process_group);
+    // PRD #2828: the child opens its folder by path on its own, after the spawn
+    // has returned.
+    #[cfg(windows)]
+    if let Some((dir, process)) = verified_dir.zip(process) {
+        // SAFETY: the handle is the child's, which `child_guard` owns until
+        // past this block.
+        dir.hold_until_entered(unsafe {
+            std::os::windows::io::BorrowedHandle::borrow_raw(process)
+        });
+        prepared_spawn_cwd(opts.cwd, dir)?;
+    }
 
     // Drop the slave — we interact through the master side only.
     drop(pair.slave);
@@ -10501,8 +10530,7 @@ struct RegistryInner {
     /// exactly when the pane has no record left. Never pruned, for
     /// `hook_token_panes`' reason: it grows by one entry per prepared pane, and
     /// forgetting one is what would hand its next generation back to the
-    /// pathname. Unix-only, like the prepared start that fills it.
-    #[cfg(unix)]
+    /// pathname.
     prepared_pane_dirs: HashMap<String, crate::prep_token::InodeIdentity>,
     /// Issue #318: the paneless half of [`Self::hook_token_panes`] — the
     /// registry id of every spawn this daemon minted a token for WITHOUT a pane
@@ -10776,7 +10804,6 @@ struct SpawnReservation<'a> {
     id: Option<String>,
     /// The pane, and its binding before this start; `None` when this start
     /// recorded no binding.
-    #[cfg(unix)]
     prior_binding: Option<(String, Option<crate::prep_token::InodeIdentity>)>,
 }
 
@@ -10784,10 +10811,7 @@ impl<'a> SpawnReservation<'a> {
     /// The agent is published: give up the reservation and keep the binding,
     /// while the caller holds the registry lock.
     fn publish_locked(mut self, inner: &mut RegistryInner) {
-        #[cfg(unix)]
-        {
-            self.prior_binding = None;
-        }
+        self.prior_binding = None;
         if let Some(id) = &self.id {
             inner.pending_turned.remove(id);
         }
@@ -10829,7 +10853,6 @@ impl<'a> SpawnReservation<'a> {
                 inner.abandoned_turns.push((pane, id));
             }
         }
-        #[cfg(unix)]
         if let Some((pane, prior)) = self.prior_binding.take() {
             match prior {
                 Some(identity) => {
@@ -10845,11 +10868,7 @@ impl<'a> SpawnReservation<'a> {
 
 impl Drop for SpawnReservation<'_> {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        let armed = self.id.is_some() || self.prior_binding.is_some();
-        #[cfg(not(unix))]
-        let armed = self.id.is_some();
-        if armed {
+        if self.id.is_some() || self.prior_binding.is_some() {
             // A poisoned lock means some other thread panicked mid-mutation;
             // there is nothing useful to do here and panicking in `Drop` would
             // abort. The stale entry is bounded by one per panicking spawn. A
@@ -11478,7 +11497,6 @@ impl AgentPtyRegistry {
                 agents: HashMap::new(),
                 unconfirmed_agents: HashMap::new(),
                 hook_token_panes: HashSet::new(),
-                #[cfg(unix)]
                 prepared_pane_dirs: HashMap::new(),
                 hook_token_paneless_agents: HashSet::new(),
                 pane_generations: HashMap::new(),
@@ -15238,7 +15256,6 @@ impl AgentPtyRegistry {
 
     /// PRD #1790 audit 8: [`Self::spawn_agent_in`], answering a failure as
     /// [`Self::spawn_agent_reporting_fork`] does.
-    #[cfg(unix)]
     pub fn spawn_agent_in_reporting_fork(
         self: &Arc<Self>,
         opts: SpawnOptions<'_>,
@@ -15269,7 +15286,6 @@ impl AgentPtyRegistry {
     /// struct is built as a literal at a couple of hundred sites with no
     /// `..Default::default()`, and a held descriptor is a property of one call,
     /// not something a respawn could replay.
-    #[cfg(unix)]
     pub fn spawn_agent_in(
         self: &Arc<Self>,
         opts: SpawnOptions<'_>,
@@ -15294,7 +15310,6 @@ impl AgentPtyRegistry {
     /// child is then started through the descriptor this returns, so a
     /// replacement after this check is not entered either on Linux
     /// ([`spawn_in`]).
-    #[cfg(unix)]
     fn reverify_prepared_pane(
         &self,
         pane: &str,
@@ -15414,12 +15429,10 @@ impl AgentPtyRegistry {
         // Issue #1396 item 3: a later generation of a pane a prepared start
         // created starts in the directory object that start verified, or not
         // at all — never by whatever its replayed pathname names by now.
-        #[cfg(unix)]
         let reverified = match (dir, pane_id_env.as_deref()) {
             (None, Some(pane)) => self.reverify_prepared_pane(pane, opts.cwd)?,
             _ => None,
         };
-        #[cfg(unix)]
         let dir = dir.or(reverified.as_ref());
 
         // Point the child at THIS daemon's hook socket rather than letting it
@@ -17421,20 +17434,11 @@ impl AgentPtyRegistry {
                 .iter()
                 .find(|(_, a)| a.pane_id_env.as_deref() == Some(pane_id_env))
                 .map(|(id, a)| (id.clone(), a.cwd.clone()));
-            #[cfg(unix)]
             let verified_dir = match checked.as_ref() {
                 Some((_, cwd)) => self.reverify_prepared_pane(pane_id_env, cwd.as_deref())?,
                 None => None,
             };
-            // No prepared start exists off Unix, so there is never a directory
-            // to carry; the type keeps the loop's two arms the same shape.
-            #[cfg(not(unix))]
-            let verified_dir: Option<std::convert::Infallible> = None;
-            #[cfg(unix)]
-            let prepared = verified_dir.is_some();
-            #[cfg(not(unix))]
-            let prepared = false;
-            if !prepared
+            if verified_dir.is_none()
                 && let Some((_, Some(cwd))) = checked.as_ref()
                 && !std::path::Path::new(cwd).is_dir()
             {
@@ -17885,8 +17889,6 @@ impl AgentPtyRegistry {
         // instant the successor's token attests.
         let replacement = self.begin_replacement(pane_id_env, &in_flight.agent_id);
         let window = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // Off Unix `verified_dir` is an uninhabited `None`, so this is the
-            // pathname spawn there.
             let new_agent_id = self.spawn_agent_with_dir(
                 opts,
                 verified_dir.as_ref(),
@@ -21668,7 +21670,6 @@ impl AgentPtyRegistry {
             // spawn will carry. See `RegistryInner::hook_token_paneless_agents`.
             inner.hook_token_paneless_agents.insert(id.clone());
         }
-        #[cfg(unix)]
         let prior_binding = match (pane_id_env, dir) {
             (Some(pane), Some(dir)) => {
                 let prior = inner
@@ -21678,12 +21679,9 @@ impl AgentPtyRegistry {
             }
             _ => None,
         };
-        #[cfg(not(unix))]
-        let _ = dir;
         let reservation = SpawnReservation {
             registry: self,
             id: Some(id.clone()),
-            #[cfg(unix)]
             prior_binding,
         };
         Ok((id, reservation))
