@@ -167,6 +167,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "hero",
+        description: "The landing page's and the README's pair of hero images (issue #2924), one made-up fleet. Desktop: the Dashboard across three daemons at 1241×1022, standalone agents above two on-demand orchestrations listed under their orchestrators with their worker instances. TUI: one of those orchestrations, Checkout retry, in its tab at 155×59 cells, the orchestrator's pane beside the cards of coder-1, coder-2, reviewer-1 and tester-1.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "deck-order-menu",
         description: "The desktop Dashboard across two daemons with the second one's ⋯ menu open: Move up, and Move down disabled because it is last, beside the drag handle left of each daemon's name (issue #2801).",
         clients: &[Client::Desktop],

@@ -23606,6 +23606,30 @@ pub(crate) fn build_pane_status(state: &AppState) -> HashMap<&str, SessionStatus
         .collect()
 }
 
+/// How many agents the deck's title counts: every session, less the dead-slot
+/// placeholders no card on the active tab stands for (issue #2924). Opening an
+/// on-demand orchestration seeds a placeholder for each worker role it declares
+/// and has not started, and [`shown_role_pane_ids`] leaves those out of the
+/// tab, so counting them made the title read `1/3 agent(s)` over the one agent
+/// running. A dead slot the active tab does draw, such as a fixed team's exited
+/// role, is still counted, so the title never counts fewer than it shows.
+fn title_session_total(state: &AppState, tab_view: &ActiveTabView) -> usize {
+    let shown: &[String] = match tab_view {
+        ActiveTabView::Orchestration { role_pane_ids, .. } => role_pane_ids,
+        ActiveTabView::Dashboard { .. } => &[],
+    };
+    state
+        .sessions
+        .values()
+        .filter(|session| {
+            session
+                .pane_id
+                .as_ref()
+                .is_none_or(|pane| !is_dead_slot_pane_id(pane) || shown.contains(pane))
+        })
+        .count()
+}
+
 /// The deck's title row: the product name, the session count, and — when the
 /// grid could not paint every card — the `  (↑a ↓b)` overflow indicator from
 /// [`scroll_indicator`].
@@ -24940,7 +24964,7 @@ fn render_frame(
     let session_ids: Vec<&String> = filtered.iter().map(|(id, _)| *id).collect();
 
     // Title bar
-    let total_sessions = state.sessions.len();
+    let total_sessions = title_session_total(state, tab_view);
     let showing = sessions.len();
 
     if sessions.is_empty() {
@@ -62384,6 +62408,50 @@ mod config_drift_tests {
             shown_role_pane_ids(&eager, &names, &ids, 0),
             vec![ids[0].clone(), ids[3].clone()]
         );
+    }
+
+    /// Issue #2924: the title counts agents, not the placeholders of declared
+    /// on-demand roles nothing started, on the orchestration's own tab and on
+    /// the Dashboard. A dead slot with a card, a fixed team's exited role,
+    /// still counts on its tab.
+    #[test]
+    fn title_counts_no_dead_slot_without_a_card() {
+        let local = on_demand_config();
+        let mut slots = vec![
+            Some("p-orchestrator".to_string()),
+            None,
+            None,
+            Some("p-reviewer-1".to_string()),
+        ];
+        let mut state = AppState::default();
+        for pane in slots.iter().flatten() {
+            state.insert_placeholder_session(pane.clone(), None, Some(AgentType::ClaudeCode), None);
+        }
+        fill_dead_slots_with_placeholders(
+            &mut slots,
+            &crate::state::OrchestrationIdentity {
+                id: "orch-od".to_string(),
+                name: "od".into(),
+            },
+            "/w",
+            &mut state,
+        );
+        let ids: Vec<String> = slots.into_iter().flatten().collect();
+        assert_eq!(state.sessions.len(), 4, "two agents and two placeholders");
+        let tab = |config: &OrchestrationConfig| ActiveTabView::Orchestration {
+            role_pane_ids: shown_role_pane_ids(config, &[], &ids, 0),
+            split_narrow: false,
+            zoomed: false,
+        };
+        assert_eq!(title_session_total(&state, &tab(&local)), 2);
+        let dashboard = ActiveTabView::Dashboard {
+            exclude_pane_ids: Vec::new(),
+            zoomed: false,
+        };
+        assert_eq!(title_session_total(&state, &dashboard), 2);
+        let mut eager = local;
+        eager.on_demand = false;
+        assert_eq!(title_session_total(&state, &tab(&eager)), 4);
     }
 
     /// Review R4: a declared role named like an instance of another declared

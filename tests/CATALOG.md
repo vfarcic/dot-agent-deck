@@ -7889,7 +7889,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** shell orchestrator and declared shell or `cat` workers; no credential.
-- **Asserts:** the TUI new-pane flow visibly starts the orchestrator, the daemon's live pane list contains that role without either declared worker, and the tab has no declared-but-unstarted reviewer or coder slot.
+- **Asserts:** the TUI new-pane flow visibly starts the orchestrator, the daemon's live pane list contains that role without either declared worker, the tab has no declared-but-unstarted reviewer or coder slot, and its title reads `1 agent(s)`, counting neither (issue #2924).
 - **Test:** `on_demand_003_open_starts_only_the_orchestrator`.
 - **Does not assert:** real-agent operation, desktop rendering or restart restoration.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
