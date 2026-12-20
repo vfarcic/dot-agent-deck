@@ -35,14 +35,12 @@
 //!
 //! Unix starts a teardown with `killpg(SIGTERM)`. Windows has nothing to put in
 //! its place (PRD #163 records the difference). `CTRL_BREAK_EVENT`, which this
-//! backend used to send, cannot reach an agent: `GenerateConsoleCtrlEvent`
-//! signals processes on the *caller's* console, and an agent's is its pane's, so no
-//! agent loses time to finish by its absence.
-//! It takes a process-group id as well, which an agent's pid is not, because
-//! `portable-pty` does not pass `CREATE_NEW_PROCESS_GROUP`. What such a call can
-//! do is end the caller: sent for a child that was just ending, the key went to
-//! every process on the console and ended whole CI runs (PRD #2828). A
-//! daemon that runs in somebody's terminal has a console to lose too.
+//! backend used to send, never reached an agent, so none loses time to finish by
+//! its absence: `GenerateConsoleCtrlEvent` signals processes on the *caller's*
+//! console, and an agent's is its pane's. Measured on Windows (PRD #2828), the key
+//! sent for an agent in a pane also left the sender alone, while for a child that
+//! ran on the sender's console, leading no process group of its own, it ended the
+//! sender. The deck has no such child; tests have, and it ended whole CI runs.
 //!
 //! So [`terminate_child_with_grace_and_wait`] polls `try_wait` for the same grace
 //! budget as on Unix, so that an agent that ends by itself is not cut off, and
@@ -1477,9 +1475,9 @@ mod tests {
         );
     }
 
-    /// Ending an agent must not end the one who ends it, as a daemon that runs in
-    /// somebody's terminal. Each case runs in a process with a console of its own,
-    /// and the last ones do what the deck did before: send it Ctrl-Break.
+    /// Ending a child must not end the one who ends it. Each case runs in a
+    /// process with a console of its own, which a key sent for "child" ended when
+    /// the deck still sent one (see the module docs).
     #[test]
     fn ending_an_agent_never_ends_the_sender() {
         use std::os::windows::process::CommandExt as _;
@@ -1501,23 +1499,13 @@ mod tests {
                 .unwrap()
                 .success()
         };
-        let cases = [
-            "pane",
-            "child",
-            "ending",
-            "ended",
-            "key pane",
-            "key child",
-            "key ending",
-            "key ended",
-        ];
+        let cases = ["pane", "child", "ending", "ended"];
         let seen = cases.map(|case| (case, sender_lives(case)));
-        assert_eq!(seen, cases.map(|case| (case, !case.starts_with("key"))));
+        assert_eq!(seen, cases.map(|case| (case, true)));
     }
 
     /// One case of the test above.
     fn end_an_agent(case: &str) {
-        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
         let pane = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize::default())
             .unwrap();
@@ -1540,12 +1528,7 @@ mod tests {
             Box::new(crate::platform::proc::test_child::StdChild(child))
         };
         let group = AgentProcessGroup::adopt(child.process_id());
-        if case.starts_with("key") {
-            // SAFETY: no pointers involved.
-            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.process_id().unwrap()) };
-        } else {
-            send_sigterm_to_child_group(&mut child, "test");
-        }
+        send_sigterm_to_child_group(&mut child, "test");
         terminate_child_with_grace_and_wait(
             &mut child,
             Duration::from_millis(500),

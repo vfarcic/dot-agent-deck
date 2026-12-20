@@ -2,14 +2,22 @@
 //!
 //! A Windows program gets its arguments as one line and splits it itself, and
 //! not every program splits alike. So the shim hands the agent the very line it
-//! got, and only adds arguments between the ones that are there. An agent npm
-//! installed is a batch file, which `cmd.exe` runs; `cmd.exe` reads the line
-//! once more on the way, so it gets it written such that reading it gives the
-//! line back.
+//! got, and only adds arguments between the ones that are there.
+//!
+//! A batch file cannot be given the line like that. `cmd.exe` reads it to start
+//! the file and again where the file passes its `%*` on, and what is harmless in
+//! the first reading can be a command of its own in the second: `a&calc`, or
+//! what follows the quote of `"say \"hi\" & calc"`. What npm installs is such a
+//! file, always with the same text, so the shim reads there which program it
+//! starts and starts that one itself ([`npms_target`]). For any other batch file
+//! each argument is written anew, so that it stays one word in both readings
+//! ([`for_batch_file`]).
 //!
 //! Plain text in, plain text out, so the rules are tested on every host.
 
 use std::ops::Range;
+
+use crate::platform::shell::{CmdExeLine, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path};
 
 /// A line, in the units Windows keeps it in.
 pub(super) type Line = Vec<u16>;
@@ -71,27 +79,15 @@ fn arguments(tail: &[u16]) -> Vec<Range<usize>> {
     }
 }
 
-/// How a quote inside an added argument is written. Programs agree on
-/// [`Quotes::Escaped`], but `cmd.exe` would take such a quote for the end of
-/// the argument; those that npm starts read [`Quotes::Doubled`] too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Quotes {
-    Escaped,
-    Doubled,
-}
-
 /// `argument` as one word of a line.
-fn quoted(argument: &[u16], quotes: Quotes) -> Line {
+pub(super) fn quoted(argument: &[u16]) -> Line {
     let mut word = vec![QUOTE];
     let mut backslashes = 0;
     for &unit in argument {
         if unit == QUOTE {
             // Those before a quote would otherwise belong to it.
             word.extend(std::iter::repeat_n(BACKSLASH, backslashes));
-            word.push(match quotes {
-                Quotes::Escaped => BACKSLASH,
-                Quotes::Doubled => QUOTE,
-            });
+            word.push(BACKSLASH);
         }
         backslashes = if unit == BACKSLASH {
             backslashes + 1
@@ -107,13 +103,7 @@ fn quoted(argument: &[u16], quotes: Quotes) -> Line {
 
 /// The arguments of `line`, the command line this process got, with `first` in
 /// front of them and `second` after the first `kept` of them.
-pub(super) fn with_added(
-    line: &[u16],
-    first: &[Line],
-    kept: usize,
-    second: &[Line],
-    quotes: Quotes,
-) -> Line {
+pub(super) fn with_added(line: &[u16], first: &[Line], kept: usize, second: &[Line]) -> Line {
     let tail = &line[after_program(line)..];
     let own = arguments(tail);
     let start = own.first().map_or(tail.len(), |own| own.start);
@@ -127,41 +117,90 @@ pub(super) fn with_added(
             out.extend_from_slice(piece);
         }
     };
-    first.iter().for_each(|word| add(&quoted(word, quotes)));
+    first.iter().for_each(|word| add(&quoted(word)));
     add(&tail[start..split]);
-    second.iter().for_each(|word| add(&quoted(word, quotes)));
+    second.iter().for_each(|word| add(&quoted(word)));
     add(&tail[split..]);
     out
 }
 
-/// Whether `line` holds a line break, at which `cmd.exe` stops reading.
-pub(super) fn breaks(line: &[u16]) -> bool {
-    line.iter()
-        .any(|&unit| unit == u16::from(b'\n') || unit == u16::from(b'\r'))
+/// What the launcher npm wrote starts.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NpmsTarget<'a> {
+    /// The package's file, from the launcher's own folder.
+    pub file: &'a str,
+    /// Whether Node runs it: the `node.exe` in that folder, or the one on `PATH`.
+    /// Otherwise it is a program itself.
+    pub by_node: bool,
 }
 
-/// What follows `/c` for `cmd.exe /s` to run the batch file `program` with
-/// `arguments`, such that `program` sees them as they are.
-pub(super) fn for_cmd_exe(program: &[u16], arguments: &[u16]) -> Line {
-    let mut line = vec![QUOTE];
-    let mut quoted = false;
-    let blank = [u16::from(b' ')];
-    let whole = [&[QUOTE][..], program, &[QUOTE], &blank, arguments].concat();
-    for &unit in &whole {
-        match u8::try_from(unit) {
-            Ok(b'"') => quoted = !quoted,
-            // `cmd.exe` has no way to write one that is meant. This one is
-            // followed by a variable that is always empty, so it stands alone.
-            Ok(b'%') => line.extend("%%cd:~,".encode_utf16()),
-            Ok(b'&' | b'|' | b'<' | b'>' | b'^' | b'(' | b')') if !quoted => {
-                line.push(u16::from(b'^'));
-            }
-            _ => {}
-        }
-        line.push(unit);
+/// What the launcher with this `text` starts, when it is one npm wrote
+/// (`cmd-shim`) and does nothing besides. Anything else in it, such as a
+/// variable it sets, answers `None`.
+pub(super) fn npms_target(text: &str) -> Option<NpmsTarget<'_>> {
+    const HEAD: &[&str] = &[
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+    ];
+    const NODE: &[&str] = &[
+        r#"IF EXIST "%dp0%\node.exe" ("#,
+        r#"SET "_prog=%dp0%\node.exe""#,
+        ") ELSE (",
+        r#"SET "_prog=node""#,
+        "SET PATHEXT=%PATHEXT:;.JS;=;%",
+        ")",
+    ];
+    const RUN_NODE: &str = r#"endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%" "#;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let (last, before) = lines.split_last()?;
+    let before = before.strip_prefix(HEAD)?;
+    let (by_node, start) = match before {
+        [] => (false, *last),
+        node if node == NODE => (true, last.strip_prefix(RUN_NODE)?.trim_start()),
+        _ => return None,
+    };
+    let file = start
+        .strip_prefix(r#""%dp0%\"#)?
+        .strip_suffix("%*")?
+        .trim_end()
+        .strip_suffix('"')?;
+    (!file.is_empty() && !file.contains(['%', '"', '^'])).then_some(NpmsTarget { file, by_node })
+}
+
+/// How `cmd.exe` is started so that the batch file `program` hands on `args` as
+/// they are, or why it cannot be: the rule of
+/// [`crate::platform::shell::cmd_exe_batch_arg`].
+pub(super) fn for_batch_file(program: &str, args: &[&str]) -> Result<CmdExeLine, &'static str> {
+    /// `cmd.exe` takes lines of 8,191 characters, the batch file's own too, in
+    /// which the arguments come after the path of what it starts.
+    const MOST: usize = 8_191 - 600;
+    let mut line = cmd_exe_path(program);
+    for arg in args {
+        line.push(' ');
+        line.push_str(&cmd_exe_batch_arg(arg)?);
     }
-    line.push(QUOTE);
-    line
+    let line = cmd_exe_line(&line);
+    if line
+        .args
+        .iter()
+        .any(|arg| arg.encode_utf16().count() > MOST)
+    {
+        return Err(
+            "the arguments are longer than a batch file can be given; put the text in a file \
+             and have the agent read that",
+        );
+    }
+    Ok(line)
 }
 
 #[cfg(test)]
@@ -196,7 +235,7 @@ mod tests {
             (r#"cl"aud e.exe" "Größe 日本""#, r#""Größe 日本""#),
         ] {
             for kept in [0, 1] {
-                let same = with_added(&line(got), &[], kept, &[], Quotes::Escaped);
+                let same = with_added(&line(got), &[], kept, &[]);
                 assert_eq!(text(&same), arguments);
             }
         }
@@ -206,16 +245,11 @@ mod tests {
     fn additions_go_where_they_belong() {
         let got = line(r#"codex -c "a b" resume"#);
         let (first, second) = ([line("one"), line("t wo")], [line(r#"x="y""#)]);
-        let added = |quotes| text(&with_added(&got, &first, 2, &second, quotes));
         assert_eq!(
-            added(Quotes::Doubled),
-            r#""one" "t wo" -c "a b" "x=""y""" resume"#
-        );
-        assert_eq!(
-            added(Quotes::Escaped),
+            text(&with_added(&got, &first, 2, &second)),
             r#""one" "t wo" -c "a b" "x=\"y\"" resume"#
         );
-        let none = with_added(&line("codex"), &first, 0, &[], Quotes::Escaped);
+        let none = with_added(&line("codex"), &first, 0, &[]);
         assert_eq!(text(&none), r#""one" "t wo""#);
     }
 
@@ -231,32 +265,61 @@ mod tests {
 
     #[test]
     fn an_added_argument_is_one_word_again() {
-        use Quotes::{Doubled, Escaped};
-        for (argument, quotes, word) in [
-            (r"plain", Escaped, r#""plain""#),
-            (r"", Escaped, r#""""#),
-            (r"C:\a b\", Escaped, r#""C:\a b\\""#),
-            (r#"a\"b"#, Escaped, r#""a\\\"b""#),
-            (r#"a\"b"#, Doubled, r#""a\\""b""#),
+        for (argument, word) in [
+            (r"plain", r#""plain""#),
+            (r"", r#""""#),
+            (r"C:\a b\", r#""C:\a b\\""#),
+            (r#"a\"b"#, r#""a\\\"b""#),
         ] {
-            let word_of = quoted(&line(argument), quotes);
+            let word_of = quoted(&line(argument));
             assert_eq!(text(&word_of), word);
             assert_eq!(arguments(&word_of).len(), 1, "{word}");
         }
     }
 
+    const NPMS_HEAD: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
+
+    /// Both launchers `cmd-shim` 8 writes, copied from its source.
     #[test]
-    fn cmd_exe_reads_the_line_as_it_was() {
-        let batch = line(r"C:\100% & more\claude.cmd");
-        assert_eq!(
-            text(&for_cmd_exe(&batch, &line(r#"a&b "c&d" ^ 5%"#))),
-            r#"""C:\100%%cd:~,% & more\claude.cmd" a^&b "c&d" ^^ 5%%cd:~,%""#
+    fn npms_launcher_says_what_it_starts() {
+        let node = format!(
+            "{NPMS_HEAD}\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
         );
+        assert_eq!(
+            npms_target(&node),
+            Some(NpmsTarget {
+                file: r"node_modules\@openai\codex\bin\codex.js",
+                by_node: true
+            })
+        );
+        let program = format!("{NPMS_HEAD}\"%dp0%\\node_modules\\a b\\claude.exe\"   %*\r\n");
+        assert_eq!(
+            npms_target(&program),
+            Some(NpmsTarget {
+                file: r"node_modules\a b\claude.exe",
+                by_node: false
+            })
+        );
+        for other in [
+            node.replace("CALL :find_dp0\r\n", "CALL :find_dp0\r\n@SET A=b\r\n"),
+            node.replace("\"%_prog%\"  ", "\"%_prog%\" --flag "),
+            node.replace(r"bin\codex.js", r"bin\%X%.js"),
+            node.replace("%*", "--also %*"),
+            format!("{node}echo more\r\n"),
+            "@codex-real.exe %*\r\n".into(),
+            String::new(),
+        ] {
+            assert_eq!(npms_target(&other), None, "{other}");
+        }
     }
 
     #[test]
-    fn a_line_break_is_seen() {
-        assert!(breaks(&line("a\nb")) && breaks(&line("a\rb")));
-        assert!(!breaks(&line("a\tb")));
+    fn a_batch_files_line_is_refused_when_it_cannot_be_handed_on() {
+        let batch = r"C:\100% & more\claude.cmd";
+        assert!(for_batch_file(batch, &["a&calc", r#"x " & calc & " y"#]).is_ok());
+        assert!(for_batch_file(batch, &["one\ntwo"]).is_err());
+        assert!(for_batch_file(batch, &[&"a".repeat(7_000)]).is_ok());
+        let long = for_batch_file(batch, &[&"a".repeat(8_000)]).unwrap_err();
+        assert!(long.contains("longer"), "{long}");
     }
 }

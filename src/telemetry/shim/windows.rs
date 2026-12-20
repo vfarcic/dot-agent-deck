@@ -15,8 +15,8 @@
 //! - a shim that is ended takes the agent with it, through a job. What an agent
 //!   that ended by itself leaves running stays.
 //!
-//! An agent npm installed is a `.cmd`. It is run the way `cmd.exe` runs it when
-//! it is typed.
+//! An agent npm installed is a `.cmd`. The shim starts what that file would
+//! start; any other batch file is run by `cmd.exe`.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -25,9 +25,9 @@ use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use super::command_line::{Line, Quotes, breaks, for_cmd_exe, with_added};
+use super::command_line::{Line, for_batch_file, npms_target, quoted, with_added};
 use super::{DIR_NAME, Decided, PROGRAMS, file_name, not_started};
-use crate::platform::exe_lookup::{LookupStyle, is_batch_file, system_program};
+use crate::platform::exe_lookup::{LookupStyle, find_program, is_batch_file, system_program};
 use crate::platform::{fsperm, held_dir, paths, proc};
 
 /// The file that tells a shim directory from any other, whichever deck made it.
@@ -204,32 +204,29 @@ pub(super) fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
         Err(code) => return code,
     };
     let program = &decided.plan.program;
-    let quotes = if is_batch_file(program) {
-        Quotes::Doubled
-    } else {
-        Quotes::Escaped
-    };
     let (in_front, kept) = decided.plan.added;
     let wide = |args: &[OsString]| -> Vec<Line> {
         args.iter().map(|arg| arg.encode_wide().collect()).collect()
     };
     let (first, rest) = decided.plan.args.split_at(in_front);
     let second = &rest[kept..rest.len() - (own - kept)];
-    let arguments = with_added(&command_line(), &wide(first), kept, &wide(second), quotes);
+    let line = with_added(&command_line(), &wide(first), kept, &wide(second));
 
-    let started = command_for(program, &arguments).and_then(|mut command| {
-        decided.prepare(&mut command);
-        // Before the agent exists, so that it is in the job and no key ends the
-        // shim first. Without either the agent still runs.
-        let job = proc::join_wrap_job().ok();
-        let _ = crate::platform::console::survive_ctrl_c_and_break();
-        let status = command.spawn()?.wait()?;
-        if let Some(job) = job {
-            job.let_go();
-        }
-        Ok(status)
-    });
-    match started {
+    let mut command = match command_for(program, &decided.plan.args, &line) {
+        Ok(command) => command,
+        Err(error) => return not_started(name, &error),
+    };
+    decided.prepare(&mut command);
+    // Before the agent exists, so that it is in the job and no key ends the
+    // shim first. Without either the agent still runs.
+    let job = proc::join_wrap_job().ok();
+    let _ = crate::platform::console::survive_ctrl_c_and_break();
+    let ended = command.spawn().and_then(|mut agent| agent.wait());
+    // On an error too: the job would end this process before it says why.
+    if let Some(job) = job {
+        job.let_go();
+    }
+    match ended {
         // All of the code, of which an `ExitCode` holds one byte.
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => not_started(name, &error),
@@ -248,45 +245,63 @@ fn command_line() -> Line {
     }
 }
 
-/// What starts `program` with `arguments`.
-fn command_for(program: &Path, arguments: &[u16]) -> io::Result<Command> {
-    if !is_batch_file(program) {
+/// What starts `program` with `args`, which are `line` as it was written. What is
+/// started does not look for programs in the working folder, which can be
+/// somebody else's project, as no agent in a pane of its own does.
+fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Command> {
+    let mut command = if !is_batch_file(program) {
         let mut command = Command::new(program);
-        command.raw_arg(OsString::from_wide(arguments));
-        return Ok(command);
-    }
-    if breaks(arguments) {
-        return through_sh(program, arguments);
-    }
-    let program: Line = program.as_os_str().encode_wide().collect();
-    let mut command = Command::new(system_program("cmd.exe")?);
-    command
-        .args(["/d", "/e:on", "/v:off", "/s", "/c"])
-        .raw_arg(OsString::from_wide(&for_cmd_exe(&program, arguments)));
+        command.raw_arg(OsString::from_wide(line));
+        command
+    } else if let Some((program, script)) = npm_starts(program) {
+        let mut command = Command::new(program);
+        if let Some(script) = script {
+            let script: Line = script.as_os_str().encode_wide().collect();
+            command.raw_arg(OsString::from_wide(&quoted(&script)));
+        }
+        command.raw_arg(OsString::from_wide(line));
+        command
+    } else {
+        let refused = |why: &str| {
+            let why = format!("not started through {}: {why}", program.display());
+            io::Error::new(io::ErrorKind::InvalidInput, why)
+        };
+        let args: Option<Vec<&str>> = args.iter().map(|arg| arg.to_str()).collect();
+        let (Some(batch), Some(args)) = (program.to_str(), args) else {
+            return Err(refused("its path or an argument is not Unicode text"));
+        };
+        let line = for_batch_file(batch, &args).map_err(refused)?;
+        let mut command = Command::new(system_program("cmd.exe")?);
+        command.args(["/d", "/e:on", "/v:off"]);
+        command.args(line.args).envs(line.env);
+        command
+    };
+    crate::platform::shell::skip_working_directory(&mut command);
     Ok(command)
 }
 
-/// Start the script for `sh` that npm puts beside the batch file `program`:
-/// `cmd.exe` would stop at the line break in `arguments` and run the agent with
-/// half of them.
-fn through_sh(program: &Path, arguments: &[u16]) -> io::Result<Command> {
-    let script = program.with_extension("");
-    let sh = std::env::var_os("PATH")
-        .and_then(|path| crate::platform::exe_lookup::find_program(&path, "sh"))
-        .filter(|_| script.is_file())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "not started: an argument holds a line break, which Windows cannot hand to {}; \
-                     install Git for Windows with its sh on PATH, or leave the line break out",
-                    program.display()
-                ),
-            )
-        })?;
-    let mut command = Command::new(sh);
-    command.arg(script).raw_arg(OsString::from_wide(arguments));
-    Ok(command)
+/// What the launcher npm wrote at `batch` starts: a program, or Node with the
+/// script. `None` when it is no such launcher or its target is not there, for
+/// `cmd.exe` to say so.
+fn npm_starts(batch: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    const MOST: u64 = 4 * 1024;
+    let text = super::read_up_to(batch, MOST)?;
+    let target = npms_target(std::str::from_utf8(&text).ok()?)?;
+    let dir = batch.parent()?;
+    let file = dir.join(target.file);
+    if !file.is_file() {
+        return None;
+    }
+    if !target.by_node {
+        return (!is_batch_file(&file)).then_some((file, None));
+    }
+    let beside = dir.join("node.exe");
+    let node = if beside.is_file() {
+        beside
+    } else {
+        find_program(&std::env::var_os("PATH")?, "node").filter(|node| !is_batch_file(node))?
+    };
+    Some((node, Some(file)))
 }
 
 #[cfg(test)]
@@ -496,20 +511,6 @@ mod tests {
         let len = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
         assert!(len > 0 && (len as usize) < buf.len());
         String::from_utf16(&buf[..len as usize]).unwrap()
-    }
-
-    /// A line break goes to the script for `sh`, and is refused in words where
-    /// there is none.
-    #[test]
-    fn a_line_break_never_reaches_a_batch_file() {
-        let root = crate::test_temp::tempdir().unwrap();
-        let batch = root.path().join("claude.cmd");
-        std::fs::write(&batch, "@echo off\r\n").unwrap();
-        let line: Line = "\"one\ntwo\"".encode_utf16().collect();
-        let refused = command_for(&batch, &line).unwrap_err().to_string();
-        assert!(refused.contains("line break"), "{refused}");
-        assert!(command_for(&batch, &line[..4]).is_ok());
-        assert!(command_for(&root.path().join("claude.exe"), &line).is_ok());
     }
 
     #[test]
