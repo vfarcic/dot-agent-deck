@@ -152,7 +152,8 @@ fn kind_053_a_plain_render_passes_verify_as_a_helm_install_does() {
         let out = install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
         let said = text(&out);
         assert_eq!(out.status.code(), Some(0), "{name}: {said}");
-        assert!(said.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
+        let lines = String::from_utf8_lossy(&out.stdout);
+        assert!(lines.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
         assert!(said.contains(id), "{name}: {said}");
     }
     install.kubectl_ok(&[
