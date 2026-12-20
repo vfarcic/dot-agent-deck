@@ -9462,7 +9462,7 @@ pub struct AgentPtyRegistry {
     deck_kind: crate::substrate::cluster_deck::DeckKind,
     /// The unit tests' credentials in place of the installation's
     /// ([`Self::credentials`]), so one can change under a running agent.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     test_credentials: Mutex<Option<crate::substrate::credential_list::CredentialList>>,
     /// PRD #2662 M9a: a cluster deck's actor map, once its daemon opened it
     /// ([`crate::substrate::cluster_state`]).
@@ -12295,7 +12295,7 @@ impl AgentPtyRegistry {
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
             deck_network: crate::substrate::deck_network::DeckNetwork::default(),
             deck_kind: crate::substrate::cluster_deck::DeckKind::Machine,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             test_credentials: Mutex::new(None),
             restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
