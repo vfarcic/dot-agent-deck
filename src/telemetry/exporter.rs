@@ -3049,40 +3049,6 @@ mod tests {
         spans
     }
 
-    /// [`Telemetry::shutdown`] the way the daemon calls it, with the final
-    /// flush answered as the exporter answers it, and every span it queued.
-    /// The budget is the stop client's whole window (the most `shutdown`
-    /// takes) rather than a flat one sized for an idle box, and answering the
-    /// flush means the test waits for the shutdown to finish, not for that
-    /// budget to run out.
-    async fn shut_down_answering_the_flush(
-        telemetry: &Arc<Telemetry>,
-        rx: &mut mpsc::Receiver<ExportMsg>,
-    ) -> Vec<SpanRecord> {
-        let mut shutting = tokio::spawn({
-            let telemetry = Arc::clone(telemetry);
-            async move { telemetry.shutdown(STOP_CLIENT_WINDOW).await }
-        });
-        let mut spans = Vec::new();
-        loop {
-            tokio::select! {
-                msg = rx.recv() => match msg {
-                    Some(ExportMsg::Span(span)) => spans.push(*span),
-                    Some(ExportMsg::Flush { ack, .. }) => {
-                        let _ = ack.send(());
-                    }
-                    None => break,
-                },
-                joined = &mut shutting => {
-                    joined.unwrap();
-                    break;
-                }
-            }
-        }
-        spans.extend(captured(rx));
-        spans
-    }
-
     fn attr(span: &SpanRecord, key: AttrKey) -> Option<&AttrValue> {
         span.attributes
             .iter()
@@ -3824,29 +3790,39 @@ mod tests {
     }
 
     /// The same, for daemon shutdown: events broadcast before it are applied
-    /// before every run is ended.
-    ///
-    /// The run reads its usage from a Claude Code configuration directory of
-    /// its own, empty: left to the process's `HOME`, shutdown searched the
-    /// developer's real `~/.claude/projects` for the session's transcript,
-    /// and on a box under IO pressure that search outlasted the shutdown
-    /// budget, so the run's final spans were dropped as a slow shutdown's are
-    /// (`left: idle, right: working`). The test is about the order the events
-    /// are applied in, not about how fast a real home directory reads.
-    #[tokio::test]
+    /// before every run is ended. On a paused clock, which does not advance
+    /// while the run's usage is read on a blocking thread, so a loaded machine
+    /// cannot spend the budget before the final spans are queued.
+    #[tokio::test(start_paused = true)]
     async fn a_status_broadcast_before_shutdown_survives() {
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(16);
         telemetry.subscribe(events);
+        // An empty Claude Code configuration directory of the run's own, so
+        // that its usage is not looked for in the developer's `~/.claude`.
         let claude_config = tempfile::tempdir().unwrap();
         let spawn_env = [(
             "CLAUDE_CONFIG_DIR".to_string(),
             claude_config.path().display().to_string(),
         )];
         begin(&telemetry, generation("p1", "a1"), &spawn_env);
+        telemetry.settled().await;
+        // The ingest task stays paused until the shutdown waits behind the
+        // events: running, it applies them as they are broadcast, and the
+        // run ends `working` whether or not shutdown drains them. Resumed, it
+        // reads at most one event before it takes the shutdown, so the last
+        // is applied by the shutdown's own drain or not at all.
+        let (resume, nudge) = pause_ingest(&telemetry).await;
         tx.send(of("p1", "a1", EventType::SessionStart)).unwrap();
         tx.send(of("p1", "a1", EventType::ToolStart)).unwrap();
-        let spans = shut_down_answering_the_flush(&telemetry, &mut rx).await;
+        tokio::join!(telemetry.shutdown(Duration::from_secs(2)), async {
+            // A paused clock moves only once every task waits, which for the
+            // shutdown is on the ingest task it has queued its command for.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            resume.send(()).unwrap();
+        });
+        nudge.await.unwrap();
+        let spans = captured(&mut rx);
         let seen = statuses(&spans);
         assert_eq!(
             seen.last(),
