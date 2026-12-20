@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -75,6 +75,16 @@ describe("usage-file lines", () => {
 		assert.equal(usageFilePath({ [USAGE_FILE_ENV]: "run.usage.jsonl" }, "linux"), undefined);
 		assert.equal(usageFilePath({ [USAGE_FILE_ENV]: "" }, "linux"), undefined);
 		assert.equal(usageFilePath({}, "linux"), undefined);
+	});
+});
+
+describe("appending to the usage file on Windows", () => {
+	test("the deck's file is appended to, though Node says everyone can write it", () => {
+		const file = join(mkdtempSync(join(tmpdir(), "pi-usage-")), "run.usage.jsonl");
+		writeFileSync(file, "");
+		chmodSync(file, 0o666);
+		assert.equal(appendUsageLine(file, "one", "win32"), "appended");
+		assert.equal(readFileSync(file, "utf8"), "one\n");
 	});
 });
 

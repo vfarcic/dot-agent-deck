@@ -71,6 +71,42 @@ pub fn home_dir_with_tmp_fallback() -> PathBuf {
     }
 }
 
+/// The folder an agent built on Node or Bun (Claude Code, Pi, OpenCode) takes
+/// `~` to be, in the environment `var` reads. It decides where the agent keeps
+/// its own files, so the deck has to look where the agent does.
+///
+/// Unix: `$HOME`. Windows: `%USERPROFILE%`, else this user's profile folder,
+/// which is what `os.homedir()` answers there. `HOME` is not read on Windows,
+/// because those agents do not read it either: Git Bash sets one, and it can
+/// name another folder.
+pub fn node_agent_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |key: &str| var(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    #[cfg(unix)]
+    {
+        set("HOME")
+    }
+    #[cfg(windows)]
+    {
+        set("USERPROFILE").or_else(dirs::home_dir)
+    }
+}
+
+/// The folder Codex takes `~` to be, in the environment `var` reads.
+///
+/// Unix: `$HOME`. Windows: this user's profile folder from the system, which
+/// no variable changes: Codex asks `dirs::home_dir`, as this does.
+pub fn codex_agent_home(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        var("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    #[cfg(windows)]
+    {
+        let _ = var;
+        dirs::home_dir()
+    }
+}
+
 /// `path` without the `\\?\` prefix Windows' [`std::fs::canonicalize`] puts on
 /// every path, when what follows is a drive or a UNC share: the spelling a user
 /// knows, and one this module accepts in an agent's hook command, which a

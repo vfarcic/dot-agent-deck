@@ -370,6 +370,26 @@ pub fn verify_file_owner_is_current_user(handle: HANDLE) -> Result<(), String> {
     super::file_owner_is_trusted(&owner, &ours, &default_owner)
 }
 
+/// Verify that the file or folder behind `handle` belongs to this user, or to
+/// the system or the computer's administrators ([`is_trusted`]), who can change
+/// any file on it anyway.
+///
+/// Wider than [`verify_file_owner_is_current_user`], for a file another program
+/// of this user's wrote: one that ran elevated leaves files the Administrators
+/// group owns, and a daemon that is not elevated has to accept them. The handle
+/// needs `READ_CONTROL`, which a file opened for reading holds.
+pub(crate) fn verify_owner_is_user_or_administrators(handle: HANDLE) -> Result<(), String> {
+    let owner = object_owner_sid_of(handle, SE_FILE_OBJECT)
+        .map_err(|err| format!("cannot read the owner SID: {err}"))?;
+    let ours =
+        current_user_sid().map_err(|err| format!("cannot read the current user's SID: {err}"))?;
+    if is_trusted(&owner, &ours) {
+        Ok(())
+    } else {
+        Err(format!("owned by {owner}, another user"))
+    }
+}
+
 /// Owner SID of the kernel object behind `handle`, in canonical string form.
 ///
 /// `SE_KERNEL_OBJECT` (not `SE_FILE_OBJECT`): both callers hold kernel objects (a

@@ -115,7 +115,7 @@ None of these has been tried on a Windows desktop yet. "Should" means the deck i
 |---|---|---|
 | Claude Code | Should | Should, with Claude Code 2.1.139 or newer |
 | OpenCode | Should | Should |
-| Pi | Should | Only after you [set `PI_CODING_AGENT_DIR`](#pi-on-native-windows) |
+| Pi | Should | [Should](#pi-on-native-windows) |
 | Codex | Should | Should |
 | Devin | Should | **No** |
 | Antigravity | Should | Should |
@@ -133,18 +133,14 @@ Give the deck the name you type in a terminal, such as `claude` or `opencode`; t
 
 #### Pi on native Windows
 
-The deck reads Pi's status through an extension it puts in Pi's folder, and on Windows it needs to be told where that folder is. Set it once, then open a new terminal and restart the daemon with `dot-agent-deck daemon restart`:
-
-```powershell
-setx PI_CODING_AGENT_DIR "$env:USERPROFILE\.pi\agent"
-```
+The deck reads Pi's status through an extension it puts in Pi's folder, `%USERPROFILE%\.pi\agent`, or the folder `PI_CODING_AGENT_DIR` names. There is nothing to set up. If you install Pi while the deck is running, restart the daemon with `dot-agent-deck daemon restart`.
 
 ### What native Windows does not do yet
 
 - **Orchestrations and workflows**, a team of agents started together, are not supported. The TUI does not stop you from opening one, but do not rely on it.
 - **Getting agents back after a restart**: when the daemon restarts, its agents are gone. The deck neither brings them back by itself nor restores one you pick, and it cannot send a [saved task](../interrupted-work.md#send-saved-task). Finish your agents' work before you stop or upgrade the deck.
-- **Host metrics**: the **Host of this deck** overlay says `Host metrics are not available from this deck.`
-- **Token counts and costs in telemetry**: agent runs are [exported](../telemetry.md), without what they used.
+- **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
+- **Token counts and costs of an agent started inside another agent**: [telemetry](../telemetry.md) has them for the agents the deck starts, but what an agent started by one of those used is not reported on its own.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **The desktop app.**
 

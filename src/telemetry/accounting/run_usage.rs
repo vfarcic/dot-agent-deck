@@ -987,11 +987,15 @@ mod tests {
     /// ancestor is replaced by a symlink after it was found is not followed
     /// out of it, so the run is incomplete rather than reading the file the
     /// symlink leads to.
-    #[cfg(unix)]
     #[test]
     fn a_codex_ancestor_swapped_after_admission_is_not_followed() {
         let home = tempfile::tempdir().unwrap();
-        let day = home.path().join("sessions/2026/10/26");
+        let day = home
+            .path()
+            .join("sessions")
+            .join("2026")
+            .join("10")
+            .join("26");
         let rollout = day.join("rollout-swap.jsonl");
         append(&rollout, &[CODEX_TOTAL]);
         let usage = RunUsage::new(&AgentType::Codex, codex_dirs(home.path()), 0);
@@ -1006,21 +1010,20 @@ mod tests {
             ],
         );
         std::fs::rename(&day, home.path().join("moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &day).unwrap();
+        super::super::link_dir(&outside, &day);
         let run = exported(&usage.finish("run8", EndReason::Exited, None));
         assert_eq!(run["deck.tokens.unavailable_reason"], text("incomplete"));
         assert!(!run.contains_key("gen_ai.usage.input_tokens"));
     }
 
     /// A Claude Code project directory that is a symlink is not read through.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_claude_project_directory_is_not_read() {
         let config = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         append(&outside.path().join("s-9.jsonl"), &[COST_STATE]);
         std::fs::create_dir_all(config.path().join("projects")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), config.path().join("projects/-w")).unwrap();
+        super::super::link_dir(outside.path(), &config.path().join("projects").join("-w"));
         let usage = RunUsage::new(&AgentType::ClaudeCode, claude_dirs(config.path()), 0);
         usage.observe(&claude_event("s-9", "/w"));
         let run = exported(&usage.finish("run9", EndReason::Exited, None));

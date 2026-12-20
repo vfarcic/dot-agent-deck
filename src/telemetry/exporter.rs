@@ -124,51 +124,25 @@ pub const MAX_RESPONSE_BODY: usize = 64 * 1024;
 pub const USAGE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The directory, under the per-run configuration directory, that holds the
 /// usage files the deck's Pi extension and OpenCode plugin append to.
-#[cfg(unix)]
 pub(crate) const USAGE_DIR: &str = "usage";
 /// How many tokens one attempt to take a usage lease tries
 /// ([`take_usage_lease`]).
-#[cfg(unix)]
 const LEASE_TOKENS: usize = 4;
 /// How long after an attempt to take a usage lease failed a later run's
 /// start tries again ([`LeaseSlot`]).
 const LEASE_RETRY_AFTER: Duration = Duration::from_secs(10);
 /// How old a lease file still being made is before a starting daemon's
 /// cleanup removes it ([`remove_leftover_usage_files`]).
-#[cfg(unix)]
 const ABANDONED_LEASE_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The deck's usage directory, [`USAGE_DIR`] in `config_dir`, made if it is
 /// not there and opened as a [`TrustedDir`] when it is a directory of this
-/// user's — not a symlink — that no other user can enter: one with group or
-/// other permissions is narrowed to the owner first. `config_dir` itself is
-/// resolved once, as any trusted root is. `None` otherwise, and then no run
-/// gets a usage file; elsewhere than Unix no run gets one either.
+/// user's — not a symlink — that no other user can enter: one open to others
+/// is narrowed to the owner first. `config_dir` itself is resolved once, as
+/// any trusted root is. `None` otherwise, and then no run gets a usage file.
 fn private_dir(config_dir: &Path) -> Option<TrustedDir> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(config_dir)
-            .ok()?;
-        let root = TrustedDir::open(config_dir)?;
-        root.make_dir(std::ffi::OsStr::new(USAGE_DIR), 0o700).ok()?;
-        let dir = root.subdir(Path::new(USAGE_DIR))?;
-        if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
-            dir.set_mode(0o700).ok()?;
-            if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
-                return None;
-            }
-        }
-        Some(dir)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = config_dir;
-        None
-    }
+    crate::platform::fsperm::create_owner_only_dir(config_dir).ok()?;
+    TrustedDir::open(config_dir)?.private_subdir(USAGE_DIR.as_ref())
 }
 
 /// Create run `run_id`'s usage file in `dir`, named for the daemon's lease
@@ -177,32 +151,26 @@ fn private_dir(config_dir: &Path) -> Option<TrustedDir> {
 /// reused. `None` when it cannot be made.
 fn new_usage_file(dir: TrustedDir, run_id: &str, lease: &str) -> Option<UsageFile> {
     let name = locate::usage_file_name(run_id, lease)?;
-    #[cfg(unix)]
-    {
-        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-        drop(dir.open_raw(Path::new(&name), flags, 0o600).ok()?);
-    }
+    drop(dir.create_new(name.as_ref()).ok()?);
     Some(UsageFile { dir, name })
 }
 
 /// This daemon's lease on its usage files (PRD #1858): a file in the usage
 /// directory, named by a token of its own, on which the daemon holds an
-/// exclusive `flock` for as long as it runs — the lock goes when its
-/// descriptor closes, a crash included. Its usage files carry the token
-/// ([`locate::usage_file_name`]), so a daemon that starts later removes them
-/// only once it can take the lock itself ([`remove_leftover_usage_files`]),
-/// which no process id decides.
+/// exclusive lock (`flock`, or `LockFileEx` on Windows) for as long as it runs
+/// — the lock goes when the file closes, a crash included. Its usage files
+/// carry the token ([`locate::usage_file_name`]), so a daemon that starts later
+/// removes them only once it can take the lock itself
+/// ([`remove_leftover_usage_files`]), which no process id decides.
 struct UsageLease {
     token: String,
     /// Holds the lock.
-    #[cfg(unix)]
-    _held: std::os::fd::OwnedFd,
+    _held: std::fs::File,
 }
 
 /// A lease token: 16 bytes from the operating system's random source, as
 /// hexadecimal. `None` when that source fails: there is no fallback, as a
 /// token from a clock or a counter could be another daemon's.
-#[cfg(unix)]
 fn lease_token() -> Option<String> {
     let mut token = [0u8; 16];
     getrandom::fill(&mut token).ok()?;
@@ -217,42 +185,32 @@ fn lease_token() -> Option<String> {
 /// replaced. A token whose file cannot be made, locked or renamed is given
 /// up for another, at most [`LEASE_TOKENS`] of them. `None` when none could
 /// be, or the random source fails, and then no run gets a usage file.
-#[cfg(unix)]
 fn take_usage_lease(dir: &TrustedDir) -> Option<UsageLease> {
     take_usage_lease_with(dir, lease_token, |_| {})
 }
 
 /// [`take_usage_lease`], with its tokens from `token` and `made` called with
 /// each token between making its file and locking it: a test's seam.
-#[cfg(unix)]
 fn take_usage_lease_with(
     dir: &TrustedDir,
     mut token: impl FnMut() -> Option<String>,
     mut made: impl FnMut(&str),
 ) -> Option<UsageLease> {
-    use std::os::fd::AsRawFd as _;
-    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     for _ in 0..LEASE_TOKENS {
         let token = token()?;
         let making = locate::lease_file_name(&token, false);
         let lease = locate::lease_file_name(&token, true);
         // A name that is there already is not this daemon's to remove.
-        let Ok(held) = dir.open_raw(Path::new(&making), flags, 0o600) else {
+        let Ok(held) = dir.create_new(making.as_ref()) else {
             continue;
         };
         made(&token);
-        // SAFETY: `held` is an open descriptor.
-        let locked = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        let locked = matches!(crate::platform::lock::try_lock_file(&held), Ok(true));
         if locked && dir.rename_new(making.as_ref(), lease.as_ref()).is_ok() {
             return Some(UsageLease { token, _held: held });
         }
         dir.remove(making.as_ref());
     }
-    None
-}
-
-#[cfg(not(unix))]
-fn take_usage_lease(_dir: &TrustedDir) -> Option<UsageLease> {
     None
 }
 
@@ -297,7 +255,6 @@ impl LeaseSlot {
 
     /// The lease held, if any.
     #[cfg(test)]
-    #[cfg(unix)]
     fn with_held<T>(&self, f: impl FnOnce(&UsageLease) -> T) -> Option<T> {
         match &*self.0.lock().unwrap_or_else(|p| p.into_inner()) {
             LeaseState::Held(lease) => Some(f(lease)),
@@ -324,63 +281,49 @@ impl LeaseSlot {
 /// the rename falls back to a link, a removal of the old name that fails
 /// leaves both names on the held lease, and its usage files carry the token
 /// they share; the held lock keeps both. Every open
-/// and removal is made beneath the usage directory's descriptor, with no
-/// symlink followed. Elsewhere than Unix no run has a usage file, and nothing
-/// is removed.
+/// and removal is made beneath the usage directory ([`TrustedDir`]), with no
+/// symlink followed.
 pub(crate) fn remove_leftover_usage_files(config_dir: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd as _;
-        let Some(dir) =
-            TrustedDir::open(config_dir).and_then(|root| root.subdir(Path::new(USAGE_DIR)))
-        else {
-            return;
-        };
-        let names = dir.entry_names(usize::MAX);
-        for lease_file in &names {
-            let name = lease_file.as_encoded_bytes();
-            // `None` for a lease file still being made.
-            let lease = locate::lease_of_file(name);
-            if lease.is_none() && locate::lease_being_made(name).is_none() {
-                continue;
-            }
-            let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-            let Ok(held) = dir.open_raw(Path::new(lease_file), flags, 0) else {
-                continue;
-            };
-            let Ok(meta) = held
-                .try_clone()
-                .map(std::fs::File::from)
-                .and_then(|file| file.metadata())
-            else {
-                continue;
-            };
-            let abandoned = || {
-                meta.modified()
-                    .ok()
-                    .and_then(|at| at.elapsed().ok())
-                    .is_some_and(|age| age >= ABANDONED_LEASE_AGE)
-            };
-            if !meta.is_file() || (lease.is_none() && !abandoned()) {
-                continue;
-            }
-            // SAFETY: `held` is an open descriptor.
-            if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                continue;
-            }
-            for name in &names {
-                if lease.is_some()
-                    && locate::usage_file_lease(name.as_encoded_bytes()) == lease
-                    && dir.has_file(Path::new(name))
-                {
-                    dir.remove(name);
-                }
-            }
-            dir.remove(lease_file);
+    let Some(dir) = TrustedDir::open(config_dir).and_then(|root| root.subdir(Path::new(USAGE_DIR)))
+    else {
+        return;
+    };
+    let names = dir.entry_names(usize::MAX);
+    for lease_file in &names {
+        let name = lease_file.as_encoded_bytes();
+        // `None` for a lease file still being made.
+        let lease = locate::lease_of_file(name);
+        if lease.is_none() && locate::lease_being_made(name).is_none() {
+            continue;
         }
+        let Ok(held) = dir.open_file(Path::new(lease_file)) else {
+            continue;
+        };
+        let Ok(meta) = held.metadata() else {
+            continue;
+        };
+        let abandoned = || {
+            meta.modified()
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age >= ABANDONED_LEASE_AGE)
+        };
+        if !meta.is_file() || (lease.is_none() && !abandoned()) {
+            continue;
+        }
+        if !matches!(crate::platform::lock::try_lock_file(&held), Ok(true)) {
+            continue;
+        }
+        for name in &names {
+            if lease.is_some()
+                && locate::usage_file_lease(name.as_encoded_bytes()) == lease
+                && dir.has_file(Path::new(name))
+            {
+                dir.remove(name);
+            }
+        }
+        dir.remove(lease_file);
     }
-    #[cfg(not(unix))]
-    let _ = config_dir;
 }
 
 enum ExportMsg {
@@ -1126,7 +1069,13 @@ impl Telemetry {
         let usage_file = usage_dirs
             .usage_file
             .as_ref()
-            .and_then(|f| f.dir.path().join(&f.name).to_str().map(str::to_string))
+            .and_then(|f| {
+                let path = f.dir.path().join(&f.name);
+                // The spelling a user knows: the directory was resolved, and
+                // Windows resolves one to a `\\?\` path.
+                path.to_str()
+                    .map(|p| crate::platform::paths::without_verbatim_prefix(p).into_owned())
+            })
             .unwrap_or_default();
         env.push((USAGE_FILE_ENV.to_string(), usage_file));
         // PRD #1858: the lease a nested Pi's or OpenCode's own usage file is
@@ -1194,10 +1143,18 @@ impl Telemetry {
                 .map(|(_, v)| OsString::from(v))
                 .or_else(|| std::env::var_os(key))
         };
-        let home = var("HOME");
-        let claude_config =
-            locate::claude_config_dir(var("CLAUDE_CONFIG_DIR").as_deref(), home.as_deref());
-        let codex_home = locate::codex_home(var("CODEX_HOME").as_deref(), home.as_deref());
+        let claude_config = locate::claude_config_dir(
+            var("CLAUDE_CONFIG_DIR").as_deref(),
+            crate::platform::paths::node_agent_home(var)
+                .as_deref()
+                .map(Path::as_os_str),
+        );
+        let codex_home = locate::codex_home(
+            var("CODEX_HOME").as_deref(),
+            crate::platform::paths::codex_agent_home(var)
+                .as_deref()
+                .map(Path::as_os_str),
+        );
         let usage = self
             .exporting
             .as_ref()
@@ -3333,16 +3290,19 @@ mod tests {
     /// made new and only this user's, in a directory no other user can
     /// enter, over one it inherited from the pane it was started from; a run
     /// of another agent is handed an empty value over the inherited one.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_pi_or_opencode_run_gets_its_own_usage_file() {
-        use std::os::unix::fs::PermissionsExt as _;
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("state");
         // A directory left open to others is narrowed before it is used.
         std::fs::create_dir_all(dir.join(USAGE_DIR)).unwrap();
-        std::fs::set_permissions(dir.join(USAGE_DIR), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            dir.join(USAGE_DIR),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        assert!(!only_this_users(&dir.join(USAGE_DIR)));
         let telemetry = Arc::new(Telemetry::start_with(
             &env(&ON),
             Settings {
@@ -3355,6 +3315,10 @@ mod tests {
             "/parent.usage.jsonl".to_string(),
         )];
         let usage_dir = std::fs::canonicalize(dir.join(USAGE_DIR)).unwrap();
+        // As a program is told it: without Windows' `\\?\` prefix.
+        let usage_dir = PathBuf::from(
+            crate::platform::paths::without_verbatim_prefix(usage_dir.to_str().unwrap()).as_ref(),
+        );
         for agent in [AgentType::Pi, AgentType::OpenCode, AgentType::ClaudeCode] {
             let start = RunStart {
                 agent: agent.clone(),
@@ -3386,21 +3350,91 @@ mod tests {
             assert!(lease_held(&lease_file), "{agent:?}");
             let meta = std::fs::symlink_metadata(&file).unwrap();
             assert!(meta.is_file() && meta.len() == 0, "{agent:?}");
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{agent:?}");
+            assert!(only_this_users(&file), "{agent:?}");
             // A run whose agent never started leaves no file behind.
             drop(run);
             assert!(!file.exists(), "{agent:?}");
         }
-        let mode = std::fs::metadata(dir.join(USAGE_DIR))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700);
+        assert!(only_this_users(&dir.join(USAGE_DIR)));
+    }
+
+    /// Whether no other user can open `path`, a file or folder.
+    fn only_this_users(path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            mode & 0o077 == 0 && mode & 0o600 == 0o600
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use std::os::windows::io::AsRawHandle as _;
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap();
+            crate::platform::fsperm::verify_dacl_owner_only(opened.as_raw_handle()).is_ok()
+        }
+    }
+
+    /// PRD #2828: where an agent's records are looked for when neither it nor
+    /// the deck names a folder: the home the agent itself uses. That is
+    /// `HOME` on Unix. On Windows it is `USERPROFILE` for Claude Code and the
+    /// account's profile folder for Codex, and a `HOME`, which Git Bash sets,
+    /// changes neither. A folder the spawn names wins over all of them.
+    #[tokio::test]
+    async fn records_are_looked_for_in_the_home_the_agent_uses() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        let entry = |key: &str, name: &str| {
+            let value = path(name).to_str().unwrap().to_string();
+            (key.to_string(), value)
+        };
+        let telemetry = Telemetry::start_with(&env(&ON), Settings::default());
+        let found = |agent: AgentType, spawn_env: &[(String, String)]| {
+            let start = RunStart {
+                agent,
+                ..run_start("p1")
+            };
+            let dirs = telemetry.usage_dirs(&start, spawn_env);
+            let nested = dirs.nested.unwrap();
+            // An agent started inside this one is looked for in the same places.
+            assert!(
+                dirs.claude_config
+                    .is_none_or(|d| Some(d) == nested.claude_config)
+            );
+            assert!(dirs.codex_home.is_none_or(|d| Some(d) == nested.codex_home));
+            (nested.claude_config.unwrap(), nested.codex_home.unwrap())
+        };
+        let unset = [
+            ("CLAUDE_CONFIG_DIR".to_string(), String::new()),
+            ("CODEX_HOME".to_string(), String::new()),
+        ];
+        let mut spawn_env = unset.to_vec();
+        spawn_env.extend([entry("HOME", "unix"), entry("USERPROFILE", "windows")]);
+        #[cfg(unix)]
+        let (claude_home, codex_home) = (path("unix"), path("unix"));
+        #[cfg(windows)]
+        let (claude_home, codex_home) = (path("windows"), dirs::home_dir().unwrap());
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            assert_eq!(
+                found(agent, &spawn_env),
+                (claude_home.join(".claude"), codex_home.join(".codex"))
+            );
+        }
+        spawn_env.extend([
+            entry("CLAUDE_CONFIG_DIR", "claude"),
+            entry("CODEX_HOME", "codex"),
+        ]);
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            assert_eq!(found(agent, &spawn_env), (path("claude"), path("codex")));
+        }
     }
 
     /// PRD #1858: a usage directory that is a symlink, or another user's,
     /// is not used: the run gets an empty value, never a path into it.
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_unsafe_usage_directory_gives_no_usage_file() {
         let home = tempfile::tempdir().unwrap();
@@ -3408,7 +3442,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let elsewhere = home.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, dir.join(USAGE_DIR)).unwrap();
+        super::super::accounting::link_dir(&elsewhere, &dir.join(USAGE_DIR));
         let telemetry = Arc::new(Telemetry::start_with(
             &env(&ON),
             Settings {
@@ -3426,13 +3460,9 @@ mod tests {
     }
 
     /// Whether another open file description holds `path`'s lock.
-    #[cfg(unix)]
     fn lease_held(path: &Path) -> bool {
-        use std::os::fd::AsRawFd as _;
         let file = std::fs::File::open(path).unwrap();
-        // SAFETY: `file` is open.
-        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        !free
+        !crate::platform::lock::try_lock_file(&file).unwrap()
     }
 
     /// PRD #1858: the usage files a daemon that ended without reading them
@@ -3444,7 +3474,6 @@ mod tests {
     /// lease file still being made is not a lease: it goes only once it is
     /// [`ABANDONED_LEASE_AGE`] old and unlocked, and takes no usage file
     /// with it.
-    #[cfg(unix)]
     #[test]
     fn leftover_usage_files_go_unless_their_lease_is_held() {
         let home = tempfile::tempdir().unwrap();
@@ -3505,30 +3534,24 @@ mod tests {
 
     /// An exclusive lock on `path` through an open file description of its
     /// own, as another daemon holds its lease.
-    #[cfg(unix)]
     fn lock(path: &Path) -> std::fs::File {
-        use std::os::fd::AsRawFd as _;
         let file = std::fs::File::open(path).unwrap();
-        // SAFETY: `file` is open.
-        assert_eq!(
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        assert!(crate::platform::lock::try_lock_file(&file).unwrap());
         file
     }
 
     /// The usage directory under `home`, made, and opened as the daemon
     /// opens it.
-    #[cfg(unix)]
     fn usage_dir(home: &Path) -> TrustedDir {
         private_dir(home).unwrap()
     }
 
-    /// The inode of the entry `name` in `dir`.
-    #[cfg(unix)]
-    fn inode(dir: &Path, name: &str) -> u64 {
-        use std::os::unix::fs::MetadataExt as _;
-        std::fs::symlink_metadata(dir.join(name)).unwrap().ino()
+    /// Whether `held` is the file the entry `name` in `dir` names.
+    fn is_entry(held: &std::fs::File, dir: &Path, name: &str) -> bool {
+        let identity = |file: &std::fs::File| {
+            super::super::accounting::file_identity(file, &file.metadata().unwrap()).unwrap()
+        };
+        identity(held) == identity(&std::fs::File::open(dir.join(name)).unwrap())
     }
 
     /// PRD #1858: a daemon whose lease file is made but not yet locked when
@@ -3537,10 +3560,8 @@ mod tests {
     /// no file of a lease that is held. Then a daemon whose file went before
     /// it locked it, as cleanup takes an abandoned one, takes another token
     /// and still ends with a lease.
-    #[cfg(unix)]
     #[test]
     fn a_lease_being_made_survives_another_daemons_cleanup() {
-        use std::os::unix::fs::MetadataExt as _;
         let home = tempfile::tempdir().unwrap();
         let dir = usage_dir(home.path());
         let usage = home.path().join(USAGE_DIR);
@@ -3560,8 +3581,7 @@ mod tests {
         assert_eq!(paused, std::slice::from_ref(&lease.token));
         let name = format!("{}.lease", lease.token);
         assert!(lease_held(&usage.join(&name)));
-        let held = std::fs::File::from(lease._held.try_clone().unwrap());
-        assert_eq!(held.metadata().unwrap().ino(), inode(&usage, &name));
+        assert!(is_entry(&lease._held, &usage, &name));
         assert!(!usage.join(format!("{}.lease-new", lease.token)).exists());
         assert!(usage.join(&live).exists());
         assert!(usage.join(format!("{running}.lease")).exists());
@@ -3586,10 +3606,8 @@ mod tests {
     /// gives the token up, leaves nothing of it behind, and takes the next.
     /// With no other token it takes no lease at all, and neither does a
     /// daemon whose random source fails.
-    #[cfg(unix)]
     #[test]
     fn a_repeated_token_never_replaces_a_held_lease() {
-        use std::os::unix::fs::MetadataExt as _;
         let home = tempfile::tempdir().unwrap();
         let dir = usage_dir(home.path());
         let usage = home.path().join(USAGE_DIR);
@@ -3600,19 +3618,18 @@ mod tests {
         };
         let first = take_usage_lease_with(&dir, tokens(vec![same.clone()]), |_| {}).unwrap();
         let name = format!("{same}.lease");
-        let held = std::fs::File::from(first._held.try_clone().unwrap());
-        assert_eq!(held.metadata().unwrap().ino(), inode(&usage, &name));
+        assert!(is_entry(&first._held, &usage, &name));
 
         let second =
             take_usage_lease_with(&dir, tokens(vec![same.clone(), next.clone()]), |_| {}).unwrap();
         assert_eq!(second.token, next);
-        assert_eq!(held.metadata().unwrap().ino(), inode(&usage, &name));
+        assert!(is_entry(&first._held, &usage, &name));
         assert!(lease_held(&usage.join(&name)));
         assert!(!usage.join(format!("{same}.lease-new")).exists());
 
         assert!(take_usage_lease_with(&dir, tokens(vec![same.clone()]), |_| {}).is_none());
         assert!(take_usage_lease_with(&dir, || None, |_| unreachable!()).is_none());
-        assert_eq!(held.metadata().unwrap().ino(), inode(&usage, &name));
+        assert!(is_entry(&first._held, &usage, &name));
         let mut names: Vec<_> = std::fs::read_dir(&usage)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -3626,7 +3643,6 @@ mod tests {
     /// PRD #1858: a daemon that could not take its usage lease tries again on
     /// a later run's start once [`LEASE_RETRY_AFTER`] has passed, not before,
     /// and keeps the lease it then takes.
-    #[cfg(unix)]
     #[test]
     fn a_failed_lease_is_taken_again_on_a_later_run() {
         let home = tempfile::tempdir().unwrap();
