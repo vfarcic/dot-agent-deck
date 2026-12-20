@@ -3,16 +3,21 @@
 use crate::common::TuiDeck;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::AttachRequest;
-use dot_agent_deck::fleet_view_store::{
-    FleetDelivery, FleetViewSnapshot, MESSAGE_VIEW_LINE, PRESS_VIEW_LINE,
-};
+use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot};
 use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest, TypedPressResult};
+
+#[path = "fleet_view_lines.rs"]
+pub mod lines;
 
 /// Read what the user sees immediately before choosing a control. A dispatcher
 /// can resend its view while its pane settles, so the first composed snapshot
 /// is not necessarily the view the user presses in. Keep its revision, identity,
 /// component and text together; never update only a saved request's revision.
 pub fn current_view(deck: &TuiDeck, pane: &str) -> FleetViewSnapshot {
+    stored_view(deck, pane).expect("the composed view remains visible at press time")
+}
+
+fn stored_view(deck: &TuiDeck, pane: &str) -> Option<FleetViewSnapshot> {
     let response =
         crate::common::attach_request_on(deck.attach_socket_path(), &AttachRequest::ListFleetViews)
             .expect("read the Fleet view shown at press time");
@@ -24,7 +29,47 @@ pub fn current_view(deck: &TuiDeck, pane: &str) -> FleetViewSnapshot {
         .into_iter()
         .find(|entry| entry.dispatcher_pane_id == pane)
         .and_then(|entry| entry.view)
-        .expect("the composed view remains visible at press time")
+}
+
+/// The line the deck must add under `press`. A press goes by what was
+/// pressed: a button of a page, which names its `HtmlPage`, or any other
+/// control. A message goes by whether the dispatcher's view has a page.
+fn added_line(deck: &TuiDeck, press: &PressSource) -> &'static str {
+    let pages = |pane: &str| -> Vec<String> {
+        let messages = stored_view(deck, pane).map(|view| view.messages);
+        messages
+            .iter()
+            .filter_map(|messages| messages.as_array())
+            .flatten()
+            .filter_map(|message| message["updateComponents"]["components"].as_array())
+            .flatten()
+            .filter(|component| component["component"] == "HtmlPage")
+            .filter_map(|page| page["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    match press {
+        PressSource::FleetControl {
+            dispatcher_pane_id,
+            source_component_id,
+            ..
+        } => {
+            if pages(dispatcher_pane_id).contains(source_component_id) {
+                lines::PRESS_PAGE
+            } else {
+                lines::PRESS_WHOLE_VIEW
+            }
+        }
+        PressSource::FleetMessage {
+            dispatcher_pane_id, ..
+        } => {
+            if pages(dispatcher_pane_id).is_empty() {
+                lines::MESSAGE_WHOLE_VIEW
+            } else {
+                lines::MESSAGE_PAGE
+            }
+        }
+        PressSource::CardAction { .. } => panic!("a card action gets no Fleet line: {press:?}"),
+    }
 }
 
 pub fn press(
@@ -33,6 +78,8 @@ pub fn press(
     route: Route,
     shown: &str,
 ) -> TypedPressResult {
+    // Read before the press: the dispatcher can send a new view right after it.
+    let line = added_line(deck, &request.press);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -56,10 +103,6 @@ pub fn press(
     assert_eq!(result.route, Some(route), "{result:?}");
     assert!(result.delivery_id.is_some(), "{result:?}");
     if route != Route::Inbox {
-        let line = match request.press {
-            PressSource::FleetMessage { .. } => MESSAGE_VIEW_LINE,
-            _ => PRESS_VIEW_LINE,
-        };
         assert_eq!(
             result.typed_text.as_deref(),
             Some(format!("{shown}\n{line}").as_str()),

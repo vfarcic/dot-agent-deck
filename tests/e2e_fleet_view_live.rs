@@ -739,10 +739,7 @@ fn press_live_fleet(launch: Launch) {
         &text,
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    let expected_turn = format!(
-        "{text}\n{}",
-        dot_agent_deck::fleet_view_store::PRESS_VIEW_LINE
-    );
+    let expected_turn = format!("{text}\n{}", typed::lines::PRESS_WHOLE_VIEW);
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
         dispatcher_entry(deck, pane).is_some_and(|e| {
@@ -925,10 +922,7 @@ fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_pres
         &text,
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    let expected_turn = format!(
-        "{text}\n{}",
-        dot_agent_deck::fleet_view_store::PRESS_VIEW_LINE
-    );
+    let expected_turn = format!("{text}\n{}", typed::lines::PRESS_PAGE);
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
             has_user_turn(deck, &expected_turn)
@@ -1030,10 +1024,7 @@ fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
 
-    let expected_turn = format!(
-        "{message_text}\n{}",
-        dot_agent_deck::fleet_view_store::MESSAGE_VIEW_LINE
-    );
+    let expected_turn = format!("{message_text}\n{}", typed::lines::MESSAGE_WHOLE_VIEW);
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
             has_user_turn(deck, &expected_turn)
