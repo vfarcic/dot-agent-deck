@@ -247,11 +247,26 @@ pub(crate) use windows::join_wrap_job;
 pub(crate) use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
-    AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,
-    force_kill_child_group, force_kill_pid, foreground_pgid, parent_pid_of, pin_process,
-    process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
+    AgentProcessGroup, Detached, PinnedProcess, children_of, current_ppid, executable_of,
+    exit_with_ancestors, force_kill_child_and_wait, force_kill_child_group, force_kill_pid,
+    foreground_pgid, parent_pid_of, pin_process, process_start_of, process_table,
+    process_table_async, send_sigterm_to_child_group, spawn_detached,
     terminate_child_with_grace_and_wait, terminate_pid,
 };
+
+/// The process that started this one, or `None` when it is gone on a system
+/// where its number may name another process by now (Windows; on Unix an
+/// orphan answers its adoptive parent).
+pub fn parent_process_id() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(std::os::unix::process::parent_id())
+    }
+    #[cfg(windows)]
+    {
+        parent_pid_of(std::process::id()).filter(|parent| *parent != 0)
+    }
+}
 
 /// PRD #1666 part 3, round 5-wake (plan §1.3): the session process `pid`
 /// belongs to (`getsid(2)`), or `None` when it cannot be read (no such

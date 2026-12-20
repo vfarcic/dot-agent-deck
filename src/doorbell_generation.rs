@@ -64,6 +64,10 @@ pub struct GenerationDoorbell {
     /// terminal, so the master's line discipline is the agent's.
     #[cfg(unix)]
     master: Option<std::os::fd::OwnedFd>,
+    /// Where the pane's input mode is read on Windows, once its program runs
+    /// (PRD #2828).
+    #[cfg(windows)]
+    mode_pane: OnceLock<crate::console_mode::Pane>,
     /// An unwrapped generation's settle anchor: when its first Clean frame
     /// showed the empty ready composer, `CLOCK_MONOTONIC` nanoseconds. Set
     /// once.
@@ -114,6 +118,8 @@ impl GenerationDoorbell {
             wrapped,
             #[cfg(unix)]
             master: master.and_then(duplicate),
+            #[cfg(windows)]
+            mode_pane: OnceLock::new(),
             unwrapped_anchor: OnceLock::new(),
             first_admitted: AtomicBool::new(false),
             gap_withdrawn: AtomicBool::new(false),
@@ -236,11 +242,11 @@ impl GenerationDoorbell {
     /// `ECHO` clear on the deck's own PTY master, read now. A wrapped pane's
     /// evidence comes from its wrapper's reports instead.
     pub fn unwrapped_mode(&self) -> Result<(), &'static str> {
-        if self.wrapped {
-            return Err(crate::input_mode::ModeClause::Unverified.as_str());
-        }
         #[cfg(unix)]
         {
+            if self.wrapped {
+                return Err(crate::input_mode::ModeClause::Unverified.as_str());
+            }
             let Some(master) = &self.master else {
                 return Err(crate::input_mode::ModeClause::Unverified.as_str());
             };
@@ -257,10 +263,61 @@ impl GenerationDoorbell {
                 Ok(())
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            Err(crate::input_mode::ModeClause::Unverified.as_str())
+            self.newest_mode(crate::console_mode::WHILE_WAITING)
+                .unwrap_or(Err(crate::input_mode::ModeClause::Unverified.as_str()))
         }
+    }
+
+    /// Read the pane's input mode from `pane` from now on.
+    #[cfg(windows)]
+    pub fn read_mode_from(&self, pane: crate::console_mode::Pane) {
+        let _ = self.mode_pane.set(pane);
+    }
+
+    /// The newest reading of the pane's input mode, and another asked for when
+    /// it is older than `every`; `None` before the first. For what types
+    /// nothing: a card's reason, and whether to go on with a ring.
+    #[cfg(windows)]
+    pub fn newest_mode(&self, every: std::time::Duration) -> Option<Result<(), &'static str>> {
+        match self.mode_pane.get() {
+            Some(pane) => pane.newest(every),
+            None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
+        }
+    }
+
+    /// The input mode for one step that writes: `None` until a reading that
+    /// started after the step was first asked for is in
+    /// ([`crate::console_mode::Pane::for_step`]).
+    #[cfg(windows)]
+    pub fn mode_for_step(&self) -> Option<Result<(), &'static str>> {
+        match self.mode_pane.get() {
+            Some(pane) => pane.for_step(),
+            None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
+        }
+    }
+
+    /// No step waits for its reading any more: the next one is a new one.
+    #[cfg(windows)]
+    pub fn forget_mode_step(&self) {
+        if let Some(pane) = self.mode_pane.get() {
+            pane.forget_step();
+        }
+    }
+
+    /// Whether the first-ring window is counted from the agent's first empty
+    /// box on screen. Elsewhere than on Windows a wrapped agent's is counted
+    /// from its wrapper's input-mode report, and on Windows no wrapper sends
+    /// one.
+    pub fn settles_from_screen(&self) -> bool {
+        !self.wrapped || cfg!(windows)
+    }
+
+    /// The first empty box [`Self::note_ready_frame`] noted.
+    #[cfg(windows)]
+    pub fn screen_anchor(&self) -> Option<u64> {
+        self.unwrapped_anchor.get().copied()
     }
 
     /// PRD #1666 part 3 (Q160b, revact29 finding 1): whether the pane's

@@ -76,6 +76,10 @@
 //! [`terminate_pid`] only classifies liveness and [`force_kill_pid`] escalates
 //! with `TerminateProcess`. No wire format branches on the platform.
 
+mod detached;
+
+pub use detached::{Detached, spawn_detached};
+
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE};
@@ -758,10 +762,43 @@ pub async fn process_table_async(_roots: &[i32]) -> Option<Vec<super::ProcessInf
 // Orphan watchdog (test-gated, OFF in production).
 // ---------------------------------------------------------------------------
 
-/// Audit F3: the executable process `pid` runs. Not implemented on Windows, so
-/// `None`: the caller falls back to not checking.
-pub fn executable_of(_pid: u32) -> Option<std::path::PathBuf> {
-    None
+/// Audit F3: the program file process `pid` runs, as a drive-letter path.
+/// `None` when the process is gone or this user may not query it.
+pub fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;
+    // The longest path Windows has, so one call is enough.
+    let mut path = vec![0u16; 32 * 1024];
+    let mut len = path.len() as u32;
+    // SAFETY: `process` is open with the right the call needs, and `len` is
+    // the buffer's true length, which the call replaces with the path's.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
+    };
+    (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
+}
+
+/// The running processes `pid` started, each with when it started, or `None`
+/// when no snapshot can be taken. One that merely carries the number of an
+/// earlier process `pid` as its parent's is left out, as in
+/// [`parent_pid_of`].
+pub fn children_of(pid: u32) -> Option<Vec<(u32, u64)>> {
+    let mut named = Vec::new();
+    each_process(|entry| {
+        if entry.th32ParentProcessID == pid && entry.th32ProcessID != pid {
+            named.push(entry.th32ProcessID);
+        }
+        false
+    })?;
+    let started = creation_time(pid)?;
+    Some(
+        named
+            .into_iter()
+            .filter_map(|child| Some((child, creation_time(child)?)))
+            .filter(|(_, at)| *at >= started)
+            .collect(),
+    )
 }
 
 /// PRD #1666 hardening M2 (PR #1735 review): the parent of process `pid`,
@@ -802,9 +839,75 @@ fn followable_parent(pid: u32) -> Option<Option<u32>> {
     }
 }
 
+/// End this process, quietly, once its parent is gone, or any of the first
+/// `generations` processes above it. Windows tells nobody that a parent ended,
+/// and may give its number to another process, so each is held open from now
+/// and waited on. One that is already gone is not waited for, nor is what was
+/// above it.
+pub fn exit_with_ancestors(generations: usize) {
+    use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        INFINITE, PROCESS_SYNCHRONIZE, WaitForMultipleObjects,
+    };
+    let mut held = Vec::new();
+    let mut pid = std::process::id();
+    for _ in 0..generations {
+        let Some(parent) = parent_pid_of(pid).filter(|parent| *parent != 0) else {
+            break;
+        };
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let Ok(Some(handle)) = open_process(parent, access) else {
+            break;
+        };
+        // Asked again with the handle held, so it is the parent's and not
+        // that of a process that got its number meanwhile.
+        if parent_pid_of(pid) != Some(parent) {
+            break;
+        }
+        held.push(AncestorHandle(handle));
+        pid = parent;
+    }
+    if held.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let held = held;
+        let handles: Vec<HANDLE> = held.iter().map(|ancestor| ancestor.0.0).collect();
+        // SAFETY: `handles` are open process handles, each opened with the
+        // right to wait on it, and `held` keeps them open meanwhile.
+        let ended =
+            unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+        if ended != WAIT_FAILED && ended - WAIT_OBJECT_0 < handles.len() as u32 {
+            std::process::exit(0);
+        }
+    });
+}
+
+/// A process handle [`exit_with_ancestors`] waits on in another thread.
+struct AncestorHandle(OwnedHandle);
+
+// SAFETY: as for [`PinnedProcess`]: a process handle has no thread of its own,
+// and this one is closed exactly once.
+unsafe impl Send for AncestorHandle {}
+
 /// `pid`'s parent as a Toolhelp snapshot records it, or `None` when the
 /// snapshot cannot be taken or does not list `pid`.
 fn recorded_parent(pid: u32) -> Option<u32> {
+    let mut found = None;
+    each_process(|entry| {
+        if entry.th32ProcessID == pid {
+            found = Some(entry.th32ParentProcessID);
+        }
+        found.is_some()
+    })?;
+    found
+}
+
+/// Show `look` every process of a snapshot until it answers `true`, or answer
+/// `None` when no snapshot can be taken.
+fn each_process(
+    mut look: impl FnMut(&windows_sys::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W) -> bool,
+) -> Option<()> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -816,25 +919,19 @@ fn recorded_parent(pid: u32) -> Option<u32> {
     if snapshot == INVALID_HANDLE_VALUE {
         return None;
     }
+    let snapshot = OwnedHandle(snapshot);
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..PROCESSENTRY32W::default()
     };
-    let mut found = None;
     // SAFETY: `snapshot` is a valid snapshot handle and `entry` a stack value
     // whose `dwSize` is set as both calls require; they write only into it.
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
-    while more {
-        if entry.th32ProcessID == pid {
-            found = Some(entry.th32ParentProcessID);
-            break;
-        }
+    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0;
+    while more && !look(&entry) {
         // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        more = unsafe { Process32NextW(snapshot.0, &mut entry) } != 0;
     }
-    // SAFETY: `snapshot` is a handle this function opened and closes once.
-    unsafe { CloseHandle(snapshot) };
-    found
+    Some(())
 }
 
 /// PR #1735 third review (F2): when process `pid` started, in `FILETIME`

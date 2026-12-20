@@ -73,26 +73,18 @@ pub const TEST_KNOBS: [&str; 7] = [
     crate::inbox_oneshot::ENV_TEST_HOLD_AFTER_PRINT,
 ];
 
-#[cfg(not(unix))]
-pub fn wait_receipt_stream(_json: &str) -> std::process::ExitCode {
-    eprintln!("inbox wait --stream is not supported on this platform.");
-    std::process::ExitCode::FAILURE
-}
+pub use stream::wait_receipt_stream;
 
-#[cfg(unix)]
-pub use unix::wait_receipt_stream;
-
-#[cfg(unix)]
-mod unix {
+mod stream {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::process::ExitCode;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
     use crate::event::{InboxAttemptCaps, InboxAttemptRef, InboxStreamControl, InboxWaitReply};
     use crate::inbox_receipt::{Cap, GenerationSpool, RecordKey, RecordStage};
+    use crate::platform::ipc::{Duplex, IpcClient};
 
     /// Keepalives without a snapshot after which the component counts as
     /// dead.
@@ -260,7 +252,7 @@ mod unix {
         (at.id.clone(), at.a, at.e)
     }
 
-    fn write_line(writer: &Mutex<UnixStream>, line: &str) -> std::io::Result<()> {
+    fn write_line(writer: &Mutex<Duplex>, line: &str) -> std::io::Result<()> {
         let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
         writer.write_all(format!("{line}\n").as_bytes())?;
         writer.flush()
@@ -374,7 +366,7 @@ mod unix {
 
     pub fn wait_receipt_stream(json: &str) -> ExitCode {
         let path = crate::endpoint_resolve::client_socket_path();
-        let Ok(socket) = UnixStream::connect(&path) else {
+        let Ok(socket) = IpcClient::connect(&path).and_then(IpcClient::into_duplex) else {
             return ExitCode::SUCCESS;
         };
         let Ok(writer) = socket.try_clone() else {

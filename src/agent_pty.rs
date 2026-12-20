@@ -8772,6 +8772,9 @@ pub struct AgentPtyRegistry {
     /// One re-projection at a time, the publisher's or a spawn's own, so two
     /// never finish in the reverse of the order they read in.
     doorbell_publishing: Mutex<()>,
+    /// Reads the input mode of this registry's panes (PRD #2828).
+    #[cfg(windows)]
+    mode_reader: Mutex<crate::console_mode::Reader>,
     /// Test seam: holds the publisher before each run while set.
     #[cfg(test)]
     publisher_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
@@ -11523,6 +11526,8 @@ impl AgentPtyRegistry {
             doorbell_evidence: Mutex::new(HashMap::new()),
             doorbell_publisher: std::sync::OnceLock::new(),
             doorbell_publishing: Mutex::new(()),
+            #[cfg(windows)]
+            mode_reader: Mutex::new(crate::console_mode::Reader::of_this_program()),
             #[cfg(test)]
             publisher_gate: Mutex::new(None),
             #[cfg(test)]
@@ -16420,6 +16425,23 @@ impl AgentPtyRegistry {
             master.as_raw_fd(),
         )
         .with_switch(doorbell_switch);
+        #[cfg(windows)]
+        if let Some((pid, start)) = child.process_id().zip(child_started) {
+            let target = if child_role == ChildRole::Wrapper {
+                crate::console_mode::Target::Inside {
+                    wrapper: pid,
+                    start,
+                }
+            } else {
+                crate::console_mode::Target::Pane { pid, start }
+            };
+            let reader = self.mode_reader.lock().unwrap().clone();
+            doorbell.read_mode_from(crate::console_mode::Pane::new(
+                reader,
+                preallocated_id.clone(),
+                target,
+            ));
+        }
         #[cfg(feature = "e2e")]
         let doorbell = doorbell.with_standin(standin);
         let doorbell = Arc::new(doorbell);

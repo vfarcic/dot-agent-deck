@@ -53,6 +53,8 @@ pub mod clipboard;
 pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
+// PRD #2828: the daemon's reader of a Windows pane's input mode.
+pub mod console_mode;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod close_cli;

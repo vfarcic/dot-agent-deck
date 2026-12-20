@@ -33,6 +33,10 @@ pub type IpcReadHalf = tokio::net::unix::OwnedReadHalf;
 /// protocol relies on to signal the peer independently of the read half.
 pub type IpcWriteHalf = tokio::net::unix::OwnedWriteHalf;
 
+/// One connection read on one thread while another writes it, with a deadline
+/// for each. The Windows type of this name answers to the same methods.
+pub type Duplex = std::os::unix::net::UnixStream;
+
 /// PRD #741 M3: the Unix write half half-closes on drop, so it may be boxed into
 /// a [`TransportWriteHalf`](crate::platform::transport::TransportWriteHalf).
 ///
@@ -476,6 +480,12 @@ impl IpcClient {
     /// ([`crate::inbox_oneshot::Connection`]).
     pub fn into_std(self) -> std::os::unix::net::UnixStream {
         self.0
+    }
+
+    /// [`Self::into_std`] under the name both systems have: this connection,
+    /// read on one thread while another writes it ([`Duplex`]).
+    pub fn into_duplex(self) -> io::Result<Duplex> {
+        Ok(self.into_std())
     }
 
     /// Half-close the write side, leaving the read side open. Lift of the

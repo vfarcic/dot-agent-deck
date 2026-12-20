@@ -451,6 +451,11 @@ enum Commands {
         #[arg(long = "agent-session", allow_hyphen_values = true)]
         agent_session: Option<String>,
     },
+    /// Read panes' console input modes for the daemon (PRD #2828). Run by the
+    /// daemon, not by hand.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ConsoleModeReader,
     /// Report a question an agent is asking, and hold the connection open
     /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
     /// plugin and Pi extension, not by hand: the deck shows the question until
@@ -3380,6 +3385,8 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(windows)]
+        Some(Commands::ConsoleModeReader) => dot_agent_deck::console_mode::helper::run(),
         Some(Commands::AwaitAnswer {
             agent,
             question,

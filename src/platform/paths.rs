@@ -454,9 +454,9 @@ fn token_sid_string(which: TokenSid) -> std::io::Result<String> {
     sid_in_token(token.0, which)
 }
 
-/// The user SID of the account whose `token` this is, for a test that needs
-/// another account's SID.
-#[cfg(all(windows, test))]
+/// The user SID of the account whose `token` this is: a pipe client's, or in a
+/// test another account's.
+#[cfg(windows)]
 pub(crate) fn user_sid_in_token(
     token: windows_sys::Win32::Foundation::HANDLE,
 ) -> std::io::Result<String> {

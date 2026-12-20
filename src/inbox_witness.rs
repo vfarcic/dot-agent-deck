@@ -96,6 +96,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::event::InboxAttemptRef;
+use crate::platform::ipc::Duplex;
 
 /// The longest a witness watches a transcript for the attempts it was
 /// handed.
@@ -273,7 +274,6 @@ fn claude_hooks() -> crate::event::InboxOneShotSender {
 
 impl Plan {
     /// Every attempt the witness looks for.
-    #[cfg(unix)]
     fn expected(&self) -> Vec<InboxAttemptRef> {
         let mut out: Vec<InboxAttemptRef> = Vec::new();
         let batch = self
@@ -614,30 +614,45 @@ pub fn settle_turn(scanner: &mut Scanner, started: Instant, deadline: Instant) -
 
 /// Start the witness for `plan`, detached from the hook: its own process
 /// group, nothing on the hook's stdout or stderr, so Claude Code goes on as
-/// soon as the hook exits. `connection` is the hook's receipt socket, the
+/// soon as the hook exits. `connection` is the hook's receipt connection, the
 /// witness's stdin.
-#[cfg(unix)]
-pub fn spawn(
-    plan: &Plan,
-    connection: Option<std::os::unix::net::UnixStream>,
-) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
+pub fn spawn(plan: &Plan, connection: Option<Duplex>) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let plan = serde_json::to_string(plan).map_err(std::io::Error::other)?;
-    let stdin = match connection {
-        Some(stream) => Stdio::from(std::os::fd::OwnedFd::from(stream)),
-        None => Stdio::null(),
-    };
-    std::process::Command::new(exe)
-        .args(["inbox", "witness", "--plan"])
-        .arg(plan)
-        .stdin(stdin)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        let stdin = match connection {
+            Some(stream) => Stdio::from(std::os::fd::OwnedFd::from(stream)),
+            None => Stdio::null(),
+        };
+        std::process::Command::new(exe)
+            .args(["inbox", "witness", "--plan"])
+            .arg(plan)
+            .stdin(stdin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(drop)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        crate::platform::proc::spawn_detached(
+            &exe,
+            &[
+                "inbox".into(),
+                "witness".into(),
+                "--plan".into(),
+                plan.into(),
+            ],
+            connection.as_ref().map(AsHandle::as_handle),
+            None,
+        )
         .map(drop)
+    }
 }
 
 /// `dot-agent-deck inbox witness --plan <json>`: watch, commit what the agent
@@ -646,26 +661,19 @@ pub fn run(plan: &str) -> ExitCode {
     let Ok(plan) = serde_json::from_str::<Plan>(plan) else {
         return ExitCode::FAILURE;
     };
-    #[cfg(unix)]
-    {
-        run_unix(plan);
-        ExitCode::SUCCESS
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = plan;
-        ExitCode::FAILURE
-    }
+    let connection = plan
+        .batch
+        .as_ref()
+        .and_then(|_| crate::platform::stdio::stdin_connection().ok());
+    witness(connection, plan);
+    ExitCode::SUCCESS
 }
 
-#[cfg(unix)]
-fn run_unix(plan: Plan) {
+/// [`run`] with `connection` the one the hook handed over, if it did.
+pub fn witness(connection: Option<Duplex>, plan: Plan) {
     use std::io::Write;
-    use std::os::fd::AsFd;
     let started = Instant::now();
-    let connection = plan.batch.as_ref().and_then(|_| {
-        let fd = std::io::stdin().as_fd().try_clone_to_owned().ok()?;
-        let stream = std::os::unix::net::UnixStream::from(fd);
+    if let Some(stream) = &connection {
         // Whatever the deck sends meanwhile is read and dropped, so its
         // writes never stall on a peer that is not reading.
         if let Ok(mut reader) = stream.try_clone() {
@@ -674,8 +682,7 @@ fn run_unix(plan: Plan) {
                 while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
             });
         }
-        Some(stream)
-    });
+    }
     let deadline = started + Duration::from_millis(plan.within_ms);
     let expected = plan.expected();
     let mut scanner = Scanner::with_turn(plan.transcript.clone(), plan.turn.clone());
@@ -722,7 +729,13 @@ fn run_unix(plan: Plan) {
         );
         let _ = stream.set_write_timeout(Some(crate::inbox_oneshot::RECEIPTS_ANSWER_WAIT));
         let _ = stream.write_all(line.as_bytes());
-        let _ = stream.shutdown(std::net::Shutdown::Write);
+        // A named pipe cannot end one direction, and the turn below is watched
+        // for up to two minutes: there the reader above has to let go too.
+        let _ = stream.shutdown(if cfg!(windows) {
+            std::net::Shutdown::Both
+        } else {
+            std::net::Shutdown::Write
+        });
     }
     // Issue #2347: the batch is settled first, so whatever a dropped prompt
     // carried is waiting again by the time its turn reads over.

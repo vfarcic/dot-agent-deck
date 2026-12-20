@@ -11,13 +11,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
-#[cfg(unix)]
-use crate::event::InboxOneShotSender;
 use crate::event::{
     DaemonMessage, InboxClaimReply, InboxClaimRequest, InboxComponent, InboxFetchConsumer,
-    InboxFetchRequest, InboxListReply, InboxListRequest, InboxOfferRequest, InboxPostReply,
-    InboxPublishRequest, InboxWaitMode, InboxWaitReply, InboxWaitRequest, InboxWaitSession,
-    InboxWake,
+    InboxFetchRequest, InboxListReply, InboxListRequest, InboxOfferRequest, InboxOneShotSender,
+    InboxPostReply, InboxPublishRequest, InboxWaitMode, InboxWaitReply, InboxWaitRequest,
+    InboxWaitSession, InboxWake,
 };
 use crate::inbox_hub::AGENT_FRAMING;
 
@@ -116,17 +114,6 @@ fn turn_ended_blocked(value: &serde_json::Value) -> bool {
         )
 }
 
-fn parent_pid() -> Option<u32> {
-    #[cfg(unix)]
-    {
-        Some(std::os::unix::process::parent_id())
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
 /// Exit status of `inbox wait --stream` run outside a deck pane, without a
 /// capability token, or without `--adapter-integration` — a stream this deck
 /// does not serve. The Pi extension stops respawning its watcher on it
@@ -213,7 +200,7 @@ pub fn wait(agent: &str, stream: bool, receipt: Receipt) -> ExitCode {
             InboxWaitMode::Once
         },
         session,
-        pid: parent_pid(),
+        pid: crate::platform::proc::parent_process_id(),
         adapter_integration: receipt.adapter_integration,
         doorbell_only: receipt.doorbell_only,
         resumed: receipt.resumed,
@@ -264,6 +251,12 @@ pub fn announce(agent: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// [`exit_when_orphaned`] on Windows, where both are held open and waited on.
+#[cfg(windows)]
+fn exit_when_orphaned() {
+    crate::platform::proc::exit_with_ancestors(2);
+}
+
 /// How often a Once waiter checks that the agent that ran it is still there.
 #[cfg(unix)]
 const ORPHAN_POLL: Duration = Duration::from_secs(1);
@@ -272,7 +265,7 @@ const ORPHAN_POLL: Duration = Duration::from_secs(1);
 /// is gone. Its stdin is the hook JSON, closed as soon as it is read, so EOF
 /// cannot say so; an orphaned waiter would otherwise keep the dead generation
 /// "armed" and hold off the doorbell. The waiter watches its parent and, on
-/// Linux, its parent's parent — Claude Code runs a hook through `sh -c`, which
+/// Linux and Windows, its parent's parent — Claude Code runs a hook through `sh -c`, which
 /// may or may not `exec` it — and exits 0, unwoken, when either changes.
 #[cfg(unix)]
 fn exit_when_orphaned() {
@@ -322,7 +315,6 @@ fn parent_of(_pid: u32) -> Option<u32> {
 /// may not use is asked nothing, and the waiter says that and exits 1
 /// ([`crate::inbox_oneshot::RECEIPTS_FOREIGN_SOCKET`]). Without it, it is
 /// a stand-in for an older waiter and sends `json` unasked.
-#[cfg(unix)]
 fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
     use crate::inbox_oneshot::{Connection, OneShotBatch, Opened, Piece, Pinned, Receiver};
     exit_when_orphaned();
@@ -403,7 +395,7 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
         Pinned::Open(spool) => batch.caps_from(spool),
         _ => None,
     };
-    let Ok(mut stderr) = raw_stderr() else {
+    let Ok(mut stderr) = crate::platform::stdio::raw_stderr() else {
         // Nothing reached Claude: the deck is told so, and requeues the batch.
         batch.decline(&mut connection, Receiver::Waiter);
         return ExitCode::FAILURE;
@@ -425,26 +417,6 @@ fn wait_once(json: &str, question: Option<&str>) -> ExitCode {
         // Nothing reached Claude, and the deck was told so.
         ExitCode::FAILURE
     }
-}
-
-/// This process's stderr as the descriptor itself, with no buffer between a
-/// write and the pipe, so every byte a write accepted is one Claude can read.
-#[cfg(unix)]
-fn raw_stderr() -> std::io::Result<std::fs::File> {
-    use std::os::fd::AsFd;
-    Ok(std::fs::File::from(
-        std::io::stderr().as_fd().try_clone_to_owned()?,
-    ))
-}
-
-/// The one-shot receipt protocol runs on Unix only, as the receipt stream
-/// does: elsewhere the waiter exits quietly. The deck may still type its
-/// doorbell line, but Claude's prompt hook injects nothing there either
-/// (`hook::deck_prompt_submit`), so nothing here shows a message body
-/// reaching Claude on Windows; it is untested until Windows ships.
-#[cfg(not(unix))]
-fn wait_once(_json: &str, _question: Option<&str>) -> ExitCode {
-    ExitCode::SUCCESS
 }
 
 /// Send one inbox request and read its one-line answer.
@@ -472,13 +444,10 @@ fn refusal(line: &str) -> Option<String> {
 /// hook is ([`fetch_one_shot`]): it asks the deck whether it serves this
 /// command, fetches on that connection, and commits what it wrote and flushed
 /// to stdout. A deck that does not confirm it serves it, an older one
-/// included, is sent nothing that could take mail. The one-shot is Unix only:
-/// elsewhere it takes nothing and says so (H5: the deck no longer serves the
-/// legacy fetch). A process standing in for an older dot-agent-deck
+/// included, is sent nothing that could take mail. A process standing in for an older dot-agent-deck
 /// ([`crate::inbox_oneshot::declared_hook_integration`], a test knob) sends
 /// the legacy fetch an older one sends, which a current deck refuses.
 pub fn fetch(json: bool) -> ExitCode {
-    #[cfg(unix)]
     if crate::inbox_oneshot::declared_hook_integration().is_some() {
         let Some(identity) = identity() else {
             eprintln!("{NOT_IN_PANE}");
@@ -493,25 +462,13 @@ pub fn fetch(json: bool) -> ExitCode {
             identity,
             &crate::endpoint_resolve::client_socket_path(),
             crate::inbox_oneshot::receipts_answer_wait(),
-            raw_stdout(),
+            crate::platform::stdio::raw_stdout(),
             &|| crate::inbox_oneshot::Pinned::from_env(&pane, &agent),
             &mut std::io::stderr(),
         );
     }
-    #[cfg(not(unix))]
-    {
-        let _ = json;
-        eprintln!("{FETCH_NOT_ON_THIS_PLATFORM}");
-        ExitCode::FAILURE
-    }
-    #[cfg(unix)]
     fetch_as(json, None, None, None)
 }
-
-/// PRD #1666 part 3 (H5): what `inbox fetch` says where it cannot take
-/// messages on receipts, which the deck requires.
-#[cfg(not(unix))]
-const FETCH_NOT_ON_THIS_PLATFORM: &str = "Could not fetch messages: dot-agent-deck inbox fetch does not run on this platform yet, so no message was taken and they stay waiting.";
 
 /// PRD #1666 part 3 (H4): what `inbox fetch` says when the deck did not
 /// confirm that it serves this command on receipts
@@ -552,7 +509,6 @@ pub const CLI_NOTHING_PRINTED: &str = "Could not fetch messages: none of them wa
 /// may have read the whole request but its newline (a final line with none is
 /// read at the end of a connection) and served it, so it is worded as a fetch
 /// sent.
-#[cfg(unix)]
 fn request_not_sent(part_sent: bool, timed_out: bool) -> &'static str {
     match (part_sent, timed_out) {
         (false, true) => CLI_RECEIPTS_TIMED_OUT,
@@ -583,7 +539,6 @@ pub const CLI_CUT_SHORT: &str = "Could not print every message: what was printed
 ///
 /// `wait` bounds the question and, from its answer, the fetch's request and
 /// reply ([`crate::inbox_oneshot::RECEIPTS_ANSWER_WAIT`]).
-#[cfg(unix)]
 fn fetch_one_shot<W: Write>(
     json: bool,
     identity: Identity,
@@ -790,17 +745,6 @@ fn fetch_one_shot<W: Write>(
             .unwrap_or_default()
     );
     ExitCode::FAILURE
-}
-
-/// This process's stdout as the descriptor itself, with no buffer between a
-/// write and the pipe, so every byte a write accepted is one the agent can
-/// read.
-#[cfg(unix)]
-fn raw_stdout() -> std::io::Result<std::fs::File> {
-    use std::os::fd::AsFd;
-    Ok(std::fs::File::from(
-        std::io::stdout().as_fd().try_clone_to_owned()?,
-    ))
 }
 
 /// PRD #1666 S8: `dot-agent-deck inbox fetch --json --doorbell <id>`, run by

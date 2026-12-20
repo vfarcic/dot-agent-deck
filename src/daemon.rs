@@ -6965,10 +6965,17 @@ fn waiter_background_origin(
     )
 }
 
-/// Whether `exe` is a POSIX-style shell, by its file name.
+/// Whether `exe` is a shell, by its file name: a POSIX-style one, or with
+/// `.exe` after it, in any case, also one of Windows' own.
 fn is_shell(exe: &std::path::Path) -> bool {
     let name = exe.file_name().and_then(|name| name.to_str()).unwrap_or("");
     let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    let lower = name.to_ascii_lowercase();
+    let name = match lower.strip_suffix(".exe") {
+        Some("cmd" | "powershell" | "pwsh") => return true,
+        Some(name) => name,
+        None => name,
+    };
     matches!(
         name,
         "sh" | "dash" | "bash" | "zsh" | "ksh" | "mksh" | "ash" | "fish" | "busybox"

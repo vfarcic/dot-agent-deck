@@ -73,6 +73,10 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent};
 
 use crate::platform::fsperm::{pipe_security_descriptor, verify_object_owner_is_current_user};
 
+mod duplex;
+
+pub use duplex::Duplex;
+
 /// Owned read half of an [`IpcStream`] — [`tokio::io::ReadHalf`] over the
 /// stream, identical in shape to the Unix backend's alias.
 pub type IpcReadHalf = tokio::io::ReadHalf<IpcStream>;
@@ -543,6 +547,12 @@ impl IpcClient {
     /// and the reason this can remain honest about doing nothing.
     pub fn shutdown_write(&self) -> io::Result<()> {
         Ok(())
+    }
+
+    /// This connection as a stream read on one thread while another writes
+    /// it (PRD #2828), with no deadline set.
+    pub fn into_duplex(self) -> io::Result<Duplex> {
+        Duplex::from_handle(self.handle)
     }
 
     fn raw(&self) -> HANDLE {

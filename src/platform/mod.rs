@@ -38,6 +38,8 @@ pub mod proc;
 #[cfg(all(test, windows))]
 pub(crate) mod second_account;
 pub mod shell;
+/// PRD #2828: the standard streams of a process that hands a message over.
+pub mod stdio;
 /// PRD #164: reading a Task Scheduler task's owner and permissions.
 #[cfg(windows)]
 pub(crate) mod task_scheduler;

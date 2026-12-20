@@ -319,11 +319,14 @@ pub fn monotonic_ns() -> Option<u64> {
     (rc == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
 }
 
-/// No `CLOCK_MONOTONIC` off Unix: no mode evidence can be dated, so the
-/// doorbell types nothing there.
+/// Nanoseconds since this process first asked. Off Unix only the daemon reads
+/// it, and compares it with nothing another process wrote: there the mode is
+/// read by [`crate::console_mode`], not reported by a wrapper.
 #[cfg(not(unix))]
 pub fn monotonic_ns() -> Option<u64> {
-    None
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(std::time::Instant::now);
+    u64::try_from(first.elapsed().as_nanos()).ok()
 }
 
 /// What one supervisory tick of [`InputModeWatch`] produced.
