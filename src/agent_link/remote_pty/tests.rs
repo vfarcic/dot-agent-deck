@@ -2242,7 +2242,13 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     wait_link(&launch, LinkState::Asleep);
     writer.write_all(b"typed-while-asleep\n").unwrap();
     wait_link(&launch, LinkState::Connected);
-    read_until(&mut *reader, &mut seen, "typed-while-asleep");
+    // The terminal's echo and then `cat`'s copy: a copy still on its way
+    // would be activity, which the next sleep gives way to.
+    read_until(
+        &mut *reader,
+        &mut seen,
+        "typed-while-asleep\r\ntyped-while-asleep",
+    );
     assert_eq!(sleeper.count("resume"), 2);
 
     // A wake during the suspend resumes only once the suspend returned.
