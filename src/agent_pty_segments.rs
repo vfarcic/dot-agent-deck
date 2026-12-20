@@ -992,7 +992,7 @@ pub(super) fn probe_ended(
                     ProbeRefusal::Admission(
                         crate::composer_probe::admission::Refusal::Estimate(until),
                     ) => input.probe_estimate(now, until),
-                    _ if writer_refusal_counts(refusal) => input.probe_failed(now),
+                    _ if writer_refusal_counts(refusal) => input.probe_refused(now),
                     _ => input.probe_moved(now),
                 }
             }
@@ -1017,7 +1017,9 @@ pub(super) fn probe_ended(
 /// (`Schedule::estimate`, #2129): a few quick resizes chain Codex's
 /// cursor-query waits, the refresh nudge's edges move the estimate while the
 /// attempt waits for it, and the full backoff step that refusal cost delayed
-/// the check by 30 s. Every other refusal counts, as before. A
+/// the check by 30 s. Every other refusal counts, as before, but for a check
+/// made early because the screen came back, which counts for none of them
+/// (`Schedule::refused`, PRD #2737). A
 /// lapse retry's refusal counts nothing here: its asker decides.
 #[cfg(target_os = "linux")]
 pub(super) fn scheduling_refused(
@@ -1029,13 +1031,7 @@ pub(super) fn scheduling_refused(
     if ask == ProbeAsk::Lapse {
         return;
     }
-    match refusal {
-        crate::composer_probe::admission::Refusal::Surface => input.probe_surface(now),
-        crate::composer_probe::admission::Refusal::Estimate(until) => {
-            input.probe_estimate(now, until);
-        }
-        _ => input.probe_failed(now),
-    }
+    input.probe_scheduling_refused(refusal, now);
 }
 
 /// Whether a probe the writer refused at its arm section counts as a failed
@@ -1368,7 +1364,7 @@ impl AgentPtyRegistry {
             Err(refusal) => {
                 input.note_probe_refused("the check couldn't be opened");
                 if ask != ProbeAsk::Lapse {
-                    input.probe_failed(now);
+                    input.probe_refused(now);
                 }
                 return ProbeOutcome::Refused(format!("{refusal:?}"));
             }

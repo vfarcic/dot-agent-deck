@@ -1989,7 +1989,6 @@ mod tests {
         std::sync::Arc::default()
     }
 
-    /// Scenario: The user cancels a typed press that has waited past the inbox bound, first before the handoff starts and then, for a second press, while the handoff is under way: it has prepared the post and is held before it claims the press. Either way the cancel wins, the press stays cancelled, and the agent's live inbox, which would take a post, took none (issue #2736, second review: auditor B1, reviewer B2.2; third review: auditor S1, reviewer S2).
     /// PRD #2737: a press held by a refused check says each reason once,
     /// whatever the decision does in between, and the next press says its
     /// own.
@@ -2015,6 +2014,7 @@ mod tests {
         assert!(new("t-2", "a dialog is open"), "another press");
     }
 
+    /// Scenario: The user cancels a typed press that has waited past the inbox bound, first before the handoff starts and then, for a second press, while the handoff is under way: it has prepared the post and is held before it claims the press. Either way the cancel wins, the press stays cancelled, and the agent's live inbox, which would take a post, took none (issue #2736, second review: auditor B1, reviewer B2.2; third review: auditor S1, reviewer S2).
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_delivery_a_press_cancelled_before_the_inbox_handoff_is_not_posted() {
         use crate::typed_delivery::TypedState;

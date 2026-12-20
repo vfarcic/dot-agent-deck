@@ -2129,22 +2129,27 @@ impl GenerationInput {
             .is_some_and(|live| live.parked.is_empty() && live.schedule.due(now, epoch))
     }
 
-    /// A due attempt failed at `now`: refused by admission, or its job
-    /// refused or failed at the writer.
+    /// A due attempt failed at `now`: its write failed, or its asker counts
+    /// it.
     pub fn probe_failed(&self, now: Instant) {
         if let Some(live) = self.state.lock_recovering().live.as_mut() {
             live.schedule.failed(now);
         }
     }
 
-    /// Admission refused a due attempt at `now` when it was scheduled only
-    /// because the frame didn't show the composer
-    /// ([`super::probe::Schedule::surface`], #2147): the next is due soon,
-    /// and only every [`super::probe::SURFACE_PER_FAILURE`]th in a row is a
-    /// failure.
-    pub fn probe_surface(&self, now: Instant) {
+    /// Admission refused a due attempt at `now` when it was scheduled
+    /// ([`super::probe::Schedule::scheduling_refused`]).
+    pub fn probe_scheduling_refused(&self, refusal: super::admission::Refusal, now: Instant) {
         if let Some(live) = self.state.lock_recovering().live.as_mut() {
-            live.schedule.surface(now);
+            live.schedule.scheduling_refused(refusal, now);
+        }
+    }
+
+    /// A due attempt was refused at `now`, with nothing written, for
+    /// something that counts ([`super::probe::Schedule::refused`]).
+    pub fn probe_refused(&self, now: Instant) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.schedule.refused(now);
         }
     }
 

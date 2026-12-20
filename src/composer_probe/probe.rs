@@ -132,9 +132,10 @@ pub const SURFACE_PER_FAILURE: u32 = 4;
 /// How many checks one wait after [`SURFACE_PER_FAILURE`] screen refusals may
 /// make early, because the screen shows the composer again
 /// ([`Schedule::screen_returned`]), each at least [`SURFACE_RECHECK`] after
-/// the last check. This bounds what a screen that keeps changing costs: the
-/// wait keeps its end whatever the early checks meet, so each step of
-/// [`BACKOFF`] adds at most this many, and the steps still grow.
+/// the last check. This bounds what a screen that keeps changing costs: an
+/// early check that is refused leaves the wait its end, so each step of
+/// [`BACKOFF`] adds at most this many, and the steps still grow. One that is
+/// written and fails starts the next step, as any check does.
 pub const EARLY_PER_PAUSE: u32 = 4;
 
 /// How many refusals in a row when scheduled for the query-wait estimate
@@ -347,6 +348,32 @@ impl Schedule {
         }
         self.failed(now);
         true
+    }
+
+    /// Admission refused an attempt at `now` when it was scheduled: for the
+    /// screen alone ([`Self::surface`]), for the query-wait estimate alone
+    /// ([`Self::estimate`]), or for anything else ([`Self::refused`]).
+    pub fn scheduling_refused(&mut self, refusal: super::admission::Refusal, now: Instant) {
+        match refusal {
+            super::admission::Refusal::Surface => {
+                self.surface(now);
+            }
+            super::admission::Refusal::Estimate(until) => {
+                self.estimate(now, until);
+            }
+            _ => self.refused(now),
+        }
+    }
+
+    /// An attempt was refused at `now`, with nothing written, for something
+    /// that counts: a failure ([`Self::failed`]). An early attempt's
+    /// ([`Self::screen_returned`]) counts nothing, as a key still on its way
+    /// to the pane says nothing about the box: failing it would put the next
+    /// attempt a whole backoff step later than with no early one.
+    pub fn refused(&mut self, now: Instant) {
+        if !self.early_refused(now, None) {
+            self.failed(now);
+        }
     }
 
     /// An attempt failed at `now`: refused, uncertain, or lapsed.
@@ -923,10 +950,12 @@ mod tests {
         assert!(!s.due(soon + BACKOFF[1] - ms(1), 0));
     }
 
-    /// Scenario: A screen keeps changing between showing the input box and not, so every early check is refused: when scheduled, at the writer, or for the query-wait estimate. Over two hours no two checks come closer than two seconds, each wait makes at most four early ones and still ends when it would have, and the waits grow as they do for a screen that never recovers (PRD #2737).
+    /// Scenario: A screen keeps changing between showing the input box and not, so every early check is refused: when scheduled, at the writer, for the query-wait estimate, for a key of the user's still being written or a key sequence half written, or taken back at the writer. Over two hours no two checks come closer than two seconds, each wait makes at most four early ones and still ends when it would have, and the waits grow as they do for a screen that never recovers (PRD #2737).
     #[spec("inbox/probe/101")]
     #[test]
     fn probe_101_a_screen_that_keeps_changing_is_checked_a_bounded_number_of_times() {
+        use crate::composer_probe::admission::Refusal;
+        use crate::composer_probe::planner::Boundary;
         let tick = Duration::from_millis(200);
         let horizon = Duration::from_secs(2 * 60 * 60);
         let t = Instant::now();
@@ -971,6 +1000,13 @@ mod tests {
             ("for the estimate", &|s, at| {
                 assert!(!s.estimate(at, at + Duration::from_secs(3)));
             }),
+            ("a key being written", &|s, at| {
+                s.scheduling_refused(Refusal::HumanTicket, at);
+            }),
+            ("a key sequence half written", &|s, at| {
+                s.scheduling_refused(Refusal::OffGround(Boundary::Inside), at);
+            }),
+            ("taken back at the writer", &|s, at| s.refused(at)),
         ] {
             let asks = run(true, refuse);
             assert_eq!(
