@@ -306,10 +306,14 @@ fn restart_044_a_full_screen_agent_does_not_hide_the_restart_notice() {
         deck.snapshot_grid()
     );
     wait_for_notice(&deck, &id);
-    assert_eq!(
-        agent_size(deck.attach_socket_path(), &agent),
-        resized,
-        "the TUI's reattach sized the adopted agent to its pane"
+    // The card shows the notice once the deck lists the agent, which can be
+    // before the TUI's pane has attached to it again and given it its size.
+    assert!(
+        common::wait_until(std::time::Duration::from_secs(10), || {
+            agent_size(deck.attach_socket_path(), &agent) == resized
+        }),
+        "the TUI's reattach sized the adopted agent to its pane, {resized:?}: {:?}",
+        agent_size(deck.attach_socket_path(), &agent)
     );
 
     let redrawn = draws(&deck.snapshot_grid());
