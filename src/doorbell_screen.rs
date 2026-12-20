@@ -904,12 +904,18 @@ const CLAUDE_LIST_INDENT: usize = 4;
 /// style (one foreground, no background, no change of bold, dim or inverse
 /// part-way) and either:
 /// - starts in the right half, as the effort level and paste hint do at every
-///   measured width and through the recorded resizes, or
+///   measured width and through the recorded resizes, and isn't the rest of
+///   a list entry's description: at 80 and 81 columns the last row of the
+///   slash list of 2.1.353 is such a piece, right under its entry
+///   ([`claude_list_entry`], recorded 2026-12-20), or
 /// - has the measured shape of a notice long enough to start left of the
 ///   midpoint (the quota warning at 80 and 120 columns): it ends exactly
 ///   [`CLAUDE_NOTICE_RIGHT_INSET`] cells short of the right edge, starts right
-///   of [`CLAUDE_LIST_INDENT`], and stands alone, the row above it blank,
-///   where a list's last row has the rest of the list above it, or
+///   of [`CLAUDE_LIST_INDENT`], and has no list above it: the row above it is
+///   blank, or its text starts at column 0, as the transcript's last line
+///   does once the conversation fills the screen (`✻ Worked for 3s · done …`,
+///   recorded on 2.1.353). A list's last row has the rest of the list above
+///   it, whose rows start further right in every recording, or
 /// - starts at column 0 and stands alone, the row above it blank: the notice
 ///   Claude Code 2.1.339 draws there after Esc interrupts a turn (`∷
 ///   Interrupted · What should Claude do instead?`, measured 2026-12-08 at
@@ -919,7 +925,10 @@ const CLAUDE_LIST_INDENT: usize = 4;
 ///
 /// One more shape is clear though its colour changes: a notice naming a
 /// command, which Claude Code 2.1.353 draws in colours of its own
-/// ([`claude_command_notice`]).
+/// ([`claude_command_notice`]). It ends at the notice's column with no list
+/// above it, as the long notice does, and starts in the right half, or right
+/// of [`CLAUDE_LIST_INDENT`] with `· ` right before its command: the idle tip
+/// at 80 columns, which starts one cell left of the midpoint.
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -946,32 +955,54 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         .filter(|c| !c.blank())
         .all(|c| c.fg == style.fg);
     let right_half = first >= usize::from(grid.cols / 2);
+    let above = row.checked_sub(1).map(|above| &grid.cells[above as usize]);
     if one_colour && right_half {
-        return true;
+        return !above.is_some_and(|above| claude_list_entry(above));
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
-    let alone = row
-        .checked_sub(1)
-        .is_some_and(|above| grid.row_extent(above) == 0);
-    if !one_colour {
-        return right_half && inset && alone && claude_command_notice(&cells[first..=last]);
+    // Where the text of the row above starts: `Some(None)` when it is blank.
+    let above = above.map(|above| above.iter().position(|c| !c.blank()));
+    let alone = above == Some(None);
+    let no_list_above = alone || above == Some(Some(0));
+    let right_of_list = first > CLAUDE_LIST_INDENT;
+    if one_colour {
+        return (inset && right_of_list && no_list_above) || (first == 0 && alone);
     }
-    alone && ((inset && first > CLAUDE_LIST_INDENT) || first == 0)
+    let notice = &cells[first..=last];
+    inset
+        && no_list_above
+        && claude_command_notice(notice).is_some_and(|command| {
+            let set_off = command >= 2 && notice[command - 2].text == "·";
+            right_half || (right_of_list && set_off)
+        })
 }
 
-/// Whether `notice`, one run of text in more than one colour, changes its
-/// colour only as a notice naming a command does (recorded on Claude Code
-/// 2.1.353 at 145 columns, 2026-12-19): where a word starting with `/`
-/// begins (the idle tip, its words grey and the command after them lavender),
-/// or anywhere when such a word is the whole notice (the start-up `/buddy`,
-/// a colour for each letter). A change at any other place, the one back
-/// after the command's words included, was not recorded and is refused.
+/// Whether `cells`, a row of the screen, starts where and as an entry of
+/// Claude Code's suggestion lists does: `/name` or `+ path` at
+/// [`CLAUDE_LIST_INDENT`], or the selected entry's `❯` two columns before it.
+fn claude_list_entry(cells: &[GridCell]) -> bool {
+    let Some(first) = cells.iter().position(|c| !c.blank()) else {
+        return false;
+    };
+    match cells[first].text.as_str() {
+        "/" | "+" => first == CLAUDE_LIST_INDENT,
+        "❯" => first + 2 == CLAUDE_LIST_INDENT,
+        _ => false,
+    }
+}
+
+/// Where the command begins in `notice`, one run of text in more than one
+/// colour, when its colour changes only as a notice naming a command does
+/// (recorded on Claude Code 2.1.353 from 80 to 145 columns, 2026-12-19 and
+/// 2026-12-20): where a word starting with `/` begins (the idle tip, its
+/// words grey and the command after them lavender), or anywhere when such a
+/// word is the whole notice (the start-up `/buddy`, a colour for each
+/// letter). `None` for a change at any other place, the one back after the
+/// command's words included: none was recorded.
 ///
-/// Only [`claude_clear_above_frame`] asks this, of a run that starts in the
-/// right half, ends at the notice's column and stands alone. The left half,
-/// where the tip would start at 80 columns, was not recorded either, and a
-/// suggestion list draws its rows there.
-fn claude_command_notice(notice: &[GridCell]) -> bool {
+/// Only [`claude_clear_above_frame`] asks this, which judges where the
+/// notice stands.
+fn claude_command_notice(notice: &[GridCell]) -> Option<usize> {
     let command_at = |i: usize| {
         (i == 0 || notice[i - 1].blank())
             && notice[i].text == "/"
@@ -980,16 +1011,21 @@ fn claude_command_notice(notice: &[GridCell]) -> bool {
                 .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()))
     };
     if command_at(0) && notice.iter().all(|c| !c.blank()) {
-        return true;
+        return Some(0);
     }
     let mut colour = notice[0].fg;
-    notice.iter().enumerate().all(|(i, c)| {
+    let mut command = None;
+    for (i, c) in notice.iter().enumerate() {
         if c.blank() || c.fg == colour {
-            return true;
+            continue;
+        }
+        if !command_at(i) {
+            return None;
         }
         colour = c.fg;
-        command_at(i)
-    })
+        command = command.or(Some(i));
+    }
+    command
 }
 
 /// The ready screen: the composer framed by two full-width rules with a

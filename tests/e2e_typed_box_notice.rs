@@ -256,7 +256,15 @@ fn typed_028_a_held_press_is_typed_soon_after_its_box_can_be_read() {
             );
         }
     };
-    warn();
+    // On screen before the press, or the deck's first check comes before it.
+    assert!(
+        common::wait_until(WAIT, || {
+            warn();
+            f.screen().contains(EXIT_WARNING)
+        }),
+        "the warning shows: {}",
+        f.screen()
+    );
     let text = "Typed once the warning is gone";
     send(&f, text);
     while_held(|| {

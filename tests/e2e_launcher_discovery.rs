@@ -257,14 +257,51 @@ fn check(f: &Fixture) {
         !f.path("editor-started").exists(),
         "a checked empty box must skip the user's editor"
     );
-    assert!(
+    let settled = || {
         common::wait_until(WAIT, || {
             let (epoch, observed, _) = f.epoch();
             epoch > 0 && observed == epoch
-        }),
-        "the real installed helper's empty observation must settle"
-    );
-    f.stable(b"x\x7f\x07");
+        })
+    };
+    let mut sent = b"x\x7f\x07".to_vec();
+    if !settled() {
+        // The helper gives up on the daemon after two seconds
+        // (`helper::EXCHANGE_BOUND`), so on a starved machine a check can end
+        // with no answer. The deck then takes the box as not empty and checks
+        // it again once it is edited. Only that is checked again here: an
+        // answered check that did not settle is a failure.
+        assert!(
+            !helper_answered(f),
+            "the real installed helper's empty observation must settle"
+        );
+        eprintln!("the daemon never answered the first helper: checking again");
+        human.write("x\x7f");
+        sent.extend(b"x\x7f");
+        f.expect(&sent);
+        let reply = f.probe();
+        assert_eq!(reply["composer_probe"]["outcome"], "written", "{reply}");
+        f.wait("helper-exited-2");
+        sent.push(0x07);
+        f.expect(&sent);
+        assert!(
+            !f.path("editor-started").exists(),
+            "a checked empty box must skip the user's editor"
+        );
+        assert!(
+            settled(),
+            "the real installed helper's second empty observation must settle"
+        );
+    }
+    f.stable(&sent);
+}
+
+/// Whether the daemon answered an editor helper of this generation, whatever
+/// it answered: the daemon logs each answer.
+fn helper_answered(f: &Fixture) -> bool {
+    let agent = format!("agent_id={} ", f.generation);
+    f.log_text()
+        .lines()
+        .any(|line| line.contains("editor helper invocation answered") && line.contains(&agent))
 }
 
 fn bound(f: &Fixture, ready: &Value) {
