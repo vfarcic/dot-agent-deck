@@ -30816,6 +30816,9 @@ mod spawn_tests {
         recover_empty_input: Option<usize>,
         /// Draw a dialog once the composer holds this many characters.
         dialog_at: Option<usize>,
+        /// Put the pane back to line editing once the composer holds this
+        /// many characters, before they are drawn.
+        line_editing_at: Option<usize>,
         /// The width the agent draws for.
         cols: usize,
     }
@@ -30882,6 +30885,22 @@ mod spawn_tests {
             3 + cursor
         ));
         out.into_bytes()
+    }
+
+    /// Put agent `id`'s terminal back to line editing, as a shell does once
+    /// the agent in front of it ended: `ICANON` and `ECHO` on, and an Enter
+    /// ends a line. A pty has one termios, so the master sets the pane's.
+    fn edit_lines(registry: &AgentPtyRegistry, id: &str) {
+        let inner = registry.inner.lock();
+        let fd = inner.agents[id].master.as_raw_fd().expect("a pty's master");
+        // SAFETY: zeroed `termios` is a valid out-parameter, and the registry
+        // holds the descriptor open while `inner` is held.
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut termios) }, 0);
+        termios.c_lflag |= libc::ICANON | libc::ECHO;
+        termios.c_iflag |= libc::ICRNL;
+        // SAFETY: as above, with the attributes just read.
+        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
     }
 
     impl ModelEditor {
@@ -30973,6 +30992,7 @@ mod spawn_tests {
                 drawing: Drawing::Composer,
                 recover_empty_input: None,
                 dialog_at: None,
+                line_editing_at: None,
                 cols: EDITOR_COLS as usize,
             }));
             let stop = Arc::new(AtomicBool::new(false));
@@ -31094,6 +31114,16 @@ mod spawn_tests {
                                 }
                             }
                             seen = bytes.len();
+                            let held = composer.chars().count();
+                            if control
+                                .lock()
+                                .unwrap()
+                                .line_editing_at
+                                .take_if(|at| held >= *at)
+                                .is_some()
+                            {
+                                edit_lines(&registry, &id);
+                            }
                             if dialog_at.is_some_and(|at| composer.chars().count() >= at) {
                                 drawing = Drawing::Dialog;
                                 control.lock().unwrap().drawing = Drawing::Dialog;
@@ -33485,6 +33515,77 @@ mod spawn_tests {
             editor.cell(),
             Latch::Resolved(_, crate::doorbell_txn::Resolution::User)
         ));
+        registry.shutdown_all();
+    }
+
+    /// A press's text, typed into `editor` with `admitted` as its admission.
+    const PRESSED: &str = "Review the plan";
+
+    async fn press(
+        editor: &ModelEditor,
+        admitted: TypedAdmissionCheck,
+    ) -> doorbell_ring::TypeOutcome {
+        // A press goes only to an agent that turned bracketed paste on.
+        editor.bus.push(b"\x1b[?2004h".to_vec());
+        editor
+            .registry
+            .type_press(&editor.pane, &editor.id, "press", PRESSED, true, admitted)
+            .await
+    }
+
+    fn still_admitted() -> TypedAdmissionCheck {
+        Arc::new(|| TypedAdmission::Holds)
+    }
+
+    /// Scenario: Press a card's button that types text into a Claude Code pane. The text goes in as one paste with one Enter and is submitted. Press again in a pane that goes back to line editing once the text has arrived, as when the agent ended and the shell under it took over: the text stays in the box, no Enter is pressed, and the press ends left in the input.
+    #[spec("fleet-view/typed/026")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typed_026_a_press_reads_the_input_mode_again_before_its_enter() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let raw = ModelEditor::spawn(&registry, "pane-press-raw", OnEnter::Submit);
+        assert_eq!(
+            press(&raw, still_admitted()).await,
+            doorbell_ring::TypeOutcome::Submitted
+        );
+        assert_eq!(
+            raw.typed(),
+            format!("\x1b[200~{PRESSED}\x1b[201~\r").into_bytes(),
+            "one paste and one Enter"
+        );
+
+        let left = ModelEditor::spawn(&registry, "pane-press-left", OnEnter::Submit);
+        left.control.lock().unwrap().line_editing_at = Some(PRESSED.len());
+        let outcome = press(&left, still_admitted()).await;
+        let typed = String::from_utf8_lossy(&left.typed()).into_owned();
+        assert!(typed.contains(PRESSED), "the text was typed: {typed:?}");
+        assert!(
+            !typed.contains(['\r', '\n']),
+            "the deck pressed Enter in a pane that had gone back to line editing: \
+             {typed:?}, {outcome:?}"
+        );
+        assert_eq!(outcome, doorbell_ring::TypeOutcome::LeftInInput);
+        registry.shutdown_all();
+    }
+
+    /// Scenario: Press a card's button that types text into a Claude Code pane which goes back to line editing after the deck admitted the press and before it types. Nothing is typed, and the press goes back to waiting because the deck cannot type there.
+    #[spec("fleet-view/typed/026")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typed_026_a_press_reads_the_input_mode_again_before_its_paste() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-press-early", OnEnter::Submit);
+        // The admission is asked after the deck read the mode to admit the
+        // press, and before it types.
+        let once = std::sync::Once::new();
+        let (weak, id) = (Arc::downgrade(&registry), editor.id.clone());
+        let admitted: TypedAdmissionCheck = Arc::new(move || {
+            once.call_once(|| edit_lines(&weak.upgrade().expect("the registry"), &id));
+            TypedAdmission::Holds
+        });
+        assert_eq!(
+            press(&editor, admitted).await,
+            doorbell_ring::TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::CannotType),
+            "the deck typed into a pane that had gone back to line editing"
+        );
         registry.shutdown_all();
     }
 

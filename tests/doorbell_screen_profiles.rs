@@ -314,6 +314,70 @@ fn doorbell_036_release_headers_latch_from_real_launches() {
     }
 }
 
+/// The size of the panes the screens under `conpty/` were saved in.
+const CONPTY_SIZE: (u16, u16) = (30, 110);
+
+/// What ConPTY sent for a whole launch on Windows Server 2025
+/// (`tests/fixtures/claude-inbox/conpty/README.md`).
+fn conpty(stem: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{stem}.bin"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
+/// Scenario: Read the screens Claude Code 2.1.353 and Codex 0.179.0 drew in a Windows pane, as ConPTY passed them on. The release is read from each. Claude Code's empty box reads as ready and empty where it is drawn with `❯`, and Codex's does before its sign-in page covers it; the sign-in page, and Claude Code's box drawn with `>`, empty or holding a half-typed line, do not.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_screens_drawn_through_conpty() {
+    let (rows, cols) = CONPTY_SIZE;
+    let claude = (AgentType::ClaudeCode, "2.1.353");
+    for (stem, (agent, version), ready) in [
+        ("claude-inbox/conpty/claude-term", claude.clone(), true),
+        ("claude-inbox/conpty/claude-wt", claude.clone(), true),
+        ("claude-inbox/conpty/claude-idle", claude.clone(), false),
+        ("claude-inbox/conpty/claude-half", claude, false),
+        (
+            "codex-inbox/conpty/codex-signin",
+            (AgentType::Codex, "0.179.0"),
+            false,
+        ),
+    ] {
+        let bytes = conpty(stem);
+        let mut scanner = ReleaseScanner::new(rows, cols, HEADER_RECOGNISERS).unwrap();
+        scanner.feed(&bytes);
+        let ScanLatch::Latched {
+            agent: seen,
+            release,
+            ..
+        } = scanner.latch()
+        else {
+            panic!("{stem}: {:?}", scanner.latch());
+        };
+        assert_eq!(
+            (seen, release),
+            (&agent, &Version::parse(version).unwrap()),
+            "{stem}"
+        );
+        let profile = if agent == AgentType::Codex {
+            &CODEX_PROFILE
+        } else {
+            &CLAUDE_PROFILE
+        };
+        let grid = Grid::parse(&bytes, rows, cols);
+        assert_eq!((profile.ready)(&grid), ready, "{stem}: ready");
+        assert_eq!(
+            profile.empty_and_ready(&grid),
+            ready,
+            "{stem}: ready with an empty box"
+        );
+    }
+
+    let codex = conpty("codex-inbox/conpty/codex-signin");
+    let page = find_marker(&codex, b"\x1b[1;3HWelcome").expect("the sign-in page");
+    assert!(CODEX_PROFILE.empty_and_ready(&Grid::parse(&codex[..page], rows, cols)));
+}
+
 fn latch_of(bytes: &[u8]) -> ScanLatch {
     let mut scanner = ReleaseScanner::new(24, 80, HEADER_RECOGNISERS).unwrap();
     scanner.feed(bytes);

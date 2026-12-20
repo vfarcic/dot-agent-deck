@@ -801,6 +801,71 @@ fn doorbell_044_claude_2_1_310_edges_end_clean_however_cut() {
     );
 }
 
+/// What ConPTY sent for a whole launch on Windows Server 2025, in a pane of 30
+/// rows by 110 columns (`tests/fixtures/claude-inbox/conpty/README.md`).
+fn conpty(stem: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{stem}.bin"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
+const CONPTY_CLAUDE: [&str; 2] = [
+    "claude-inbox/conpty/claude-term",
+    "claude-inbox/conpty/claude-wt",
+];
+
+/// Scenario: Read what ConPTY passed on when Claude Code 2.1.353 started in a Windows pane of 110 columns, where no line break follows a row that fills the pane. The deck takes the screen as drawn for the pane's size, and it shows the ready, empty input box a message can be typed into.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_claude_drawn_through_conpty_is_clean() {
+    for stem in CONPTY_CLAUDE {
+        let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 30, 110);
+        state.push(&conpty(stem), |_| Vec::new());
+        let frame = state.clean_frame().unwrap_or_else(|| {
+            panic!(
+                "{stem}: the deck does not take the screen as drawn for this size: {:?}",
+                state.status()
+            )
+        });
+        assert!(CLAUDE_PROFILE.empty_and_ready(&frame), "{stem}");
+    }
+}
+
+/// Scenario: Feed the same Windows screens, drawn for 110 columns, to panes one and ten columns narrower, whole and one byte at a time. The deck never takes them as drawn for the narrower pane.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_claude_drawn_through_conpty_for_a_wider_pane_is_never_clean() {
+    for stem in CONPTY_CLAUDE {
+        let bytes = conpty(stem);
+        for cols in [109, 100] {
+            for size in [bytes.len(), 1] {
+                let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 30, cols);
+                for part in bytes.chunks(size) {
+                    state.push(part, |_| Vec::new());
+                    assert!(
+                        state.clean_frame().is_none(),
+                        "{stem} at {cols} columns, {size} bytes at a time"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Scenario: Read what ConPTY passed on when Codex 0.179.0 started in a Windows pane, up to its sign-in page. The deck takes the screen as drawn for the pane's size, and it shows the ready, empty input box.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_drawn_through_conpty_is_clean() {
+    let bytes = conpty("codex-inbox/conpty/codex-signin");
+    let page = b"\x1b[1;3HWelcome";
+    let end = bytes.windows(page.len()).position(|w| w == page).unwrap();
+    let mut state = EvidenceState::new(Some(&CODEX_PROFILE), 30, 110);
+    state.push(&bytes[..end], |_| Vec::new());
+    let frame = state.clean_frame().expect("a frame drawn for this size");
+    assert!(CODEX_PROFILE.empty_and_ready(&frame));
+}
+
 /// Scenario: Start a Codex generation's evidence state at 180 columns and resize its pane to 117, then 116, then 117 again, as an orchestration's split can (the revcxact review's MEDIUM-2). The widths the state reports for a diagnosis line are the current 117 and every width it has had, 116 and 117 among them, which is what makes Codex's logo the pair witness rather than a width witness.
 #[spec("inbox/doorbell/044")]
 #[test]

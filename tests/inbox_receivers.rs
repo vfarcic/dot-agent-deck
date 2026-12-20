@@ -36,6 +36,8 @@ use spec::spec;
 const WAIT: Duration = Duration::from_secs(60);
 
 const PANE: &str = "receiver-pane";
+/// The variable the deck gives a pane's agent its secret token in.
+const TOKEN: &str = "DOT_AGENT_DECK_PANE_CAPABILITY";
 const DECK: &str = env!("CARGO_BIN_EXE_dot-agent-deck");
 
 /// The agent: it writes its environment to `env.txt`, then runs each
@@ -170,8 +172,6 @@ impl Deck {
         let dir = test_temp::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).expect("create the home directory");
-        let (script, command, text) = AGENT;
-        std::fs::write(home.join(script), text).expect("write the agent");
         let daemon = daemon_command(dir.path(), &home)
             .spawn()
             .expect("start `daemon serve`");
@@ -200,33 +200,40 @@ impl Deck {
             }),
             "no daemon answered"
         );
-        deck.agent = deck
+        (deck.agent, deck.env) = deck.start_pane(PANE, &deck.home);
+        deck
+    }
+
+    /// Start a pane `name` whose agent is [`AGENT`], run in `home`, and answer
+    /// the agent's id and the environment it got.
+    fn start_pane(&self, name: &str, home: &Path) -> (String, Vec<(String, String)>) {
+        let (script, command, text) = AGENT;
+        std::fs::write(home.join(script), text).expect("write the agent");
+        let agent = self
             .runtime
-            .block_on(deck.client.start_agent(StartAgentOptions {
+            .block_on(self.client.start_agent(StartAgentOptions {
                 command: Some(command.into()),
-                cwd: Some(deck.home.to_str().expect("UTF-8").into()),
-                display_name: Some(PANE.into()),
-                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), PANE.into())],
+                cwd: Some(home.to_str().expect("UTF-8").into()),
+                display_name: Some(name.into()),
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), name.into())],
                 ..StartAgentOptions::default()
             }))
             .expect("start the agent");
-        let written = deck.home.join("env.txt");
+        let written = home.join("env.txt");
         assert!(
             wait_until(WAIT, || written.is_file()),
             "the pane's agent never started"
         );
-        deck.env = String::from_utf8_lossy(&std::fs::read(written).expect("read env.txt"))
+        let env: Vec<_> = String::from_utf8_lossy(&std::fs::read(written).expect("read env.txt"))
             .lines()
             .filter_map(|line| line.split_once('='))
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect();
         assert!(
-            deck.env
-                .iter()
-                .any(|(name, _)| name == "DOT_AGENT_DECK_PANE_CAPABILITY"),
+            env.iter().any(|(name, _)| name == TOKEN),
             "the agent was given no capability"
         );
-        deck
+        (agent, env)
     }
 
     /// Post `body` to the pane's agent and answer the message's id.
@@ -291,6 +298,13 @@ impl Deck {
             },
         )
         .ended(args)
+    }
+
+    /// [`Self::receiver`], its output read through pipes to their end.
+    fn piped_receiver(&self, args: &[&str]) -> Receiver {
+        let piped = format!("piped-{}.txt", self.requests.get());
+        std::fs::write(self.home.join(piped), "").expect("ask for pipes");
+        self.receiver(args)
     }
 
     /// Have the pane's agent start `dot-agent-deck <args>` through
@@ -400,7 +414,8 @@ impl Drop for Deck {
 
 /// A command the pane's agent started, known by the files it and the test
 /// share: `in` (what to write to its stdin), `close` (then close it), `kill`,
-/// `out`, `err` and, once it has ended, `code`.
+/// `pid`, `out`, `err` and, once it has ended, `code`. With `piped` there, its
+/// output goes through pipes, and `eof` appears once both have ended.
 struct Receiver {
     home: PathBuf,
     n: u32,
@@ -431,6 +446,30 @@ impl Receiver {
 
     fn exited(&self) -> bool {
         self.read("code").contains('.')
+    }
+
+    /// The process the command runs as, held so that its end can be waited
+    /// for whatever ends it.
+    #[cfg(windows)]
+    fn process(&self) -> std::os::windows::io::OwnedHandle {
+        use std::os::windows::io::FromRawHandle as _;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        assert!(
+            wait_until(WAIT, || self.read("pid").contains('.')),
+            "the relay never named the command's process"
+        );
+        let pid = self.read("pid");
+        let pid: u32 = pid.trim_end_matches('.').parse().expect("a process id");
+        // SAFETY: no pointer is passed; a null answer is checked below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(
+            !handle.is_null(),
+            "open process {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+        // SAFETY: the handle was just opened, is owned by nobody else and
+        // closes once.
+        unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) }
     }
 
     /// Wait for it to end.
@@ -523,18 +562,34 @@ fn relay(home: &Path, n: u32) -> Option<u32> {
         serde_json::from_str(&shared.read("args")).expect("a list of arguments");
     let create = |name: &str| std::fs::File::create(shared.file(name)).expect("create an output");
     let mut command = Command::new(DECK);
+    let (out, err) = (create("out"), create("err"));
+    let piped = shared.file("piped").exists();
     command
         .args(args)
         .env_remove(RELAY)
         .stdin(Stdio::piped())
-        .stdout(create("out"))
-        .stderr(create("err"));
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut sinks = Some((out, err));
+    if !piped {
+        let (out, err) = sinks.take().expect("just created");
+        command.stdout(out).stderr(err);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().expect("start the command");
+    let _ = std::fs::write(shared.file("pid"), format!("{}.", child.id()));
+    let readers = sinks.map(|(mut out, mut err)| {
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut stderr = child.stderr.take().expect("piped");
+        [
+            std::thread::spawn(move || std::io::copy(&mut stdout, &mut out).is_ok()),
+            std::thread::spawn(move || std::io::copy(&mut stderr, &mut err).is_ok()),
+        ]
+    });
     let mut stdin = child.stdin.take();
     let mut taken = 0;
     let deadline = Instant::now() + 3 * WAIT;
@@ -566,6 +621,12 @@ fn relay(home: &Path, n: u32) -> Option<u32> {
     };
     let code = status.code().map_or("killed".into(), |c| c.to_string());
     let _ = std::fs::write(shared.file("code"), format!("{code}."));
+    if let Some(readers) = readers {
+        for reader in readers {
+            let _ = reader.join();
+        }
+        let _ = std::fs::write(shared.file("eof"), "");
+    }
     shared.read("then").strip_suffix('.')?.parse().ok()
 }
 
@@ -792,25 +853,45 @@ fn receivers_003_fetch_with_nothing_waiting_says_so_and_succeeds() {
     assert_eq!(as_json.code, Some(0), "{as_json:?}");
 }
 
-/// Scenario: Post a message, then give the real Claude Code prompt hook the doorbell line as the submitted prompt, with a payload naming the session transcript. The hook prints the message as the prompt's additional context, and the message is settled once the transcript shows that Claude Code took it.
-#[spec("inbox/receivers/004")]
-#[test]
-fn receivers_004_claude_codes_prompt_hook_answers_a_doorbell_with_the_message() {
-    let deck = Deck::start();
-    let body = "CLAUDE-PROMPT-TASK-70ab";
+/// A Claude Code session transcript that shows nothing of a message yet.
+fn new_transcript(deck: &Deck) -> PathBuf {
     let transcript = deck.home.join("session.jsonl");
     std::fs::write(
         &transcript,
         "{\"type\":\"summary\",\"summary\":\"earlier\"}\n",
     )
     .expect("write the transcript");
+    transcript
+}
+
+/// Claude Code's prompt hook payload for the doorbell line of message `id`.
+fn doorbell_prompt(deck: &Deck, id: &str, transcript: &Path) -> Value {
+    json!({"session_id": "claude-session", "hook_event_name": "UserPromptSubmit",
+        "prompt": doorbell(id), "cwd": deck.home, "transcript_path": transcript})
+}
+
+/// Have the transcript show that Claude Code took `context` from the hook.
+fn show_taken(transcript: &Path, context: &str) {
+    let taken = json!({"type": "attachment", "attachment": {
+        "type": "hook_additional_context", "content": [context],
+        "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}});
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(transcript)
+        .expect("open the transcript");
+    writeln!(file, "{taken}").expect("append to the transcript");
+}
+
+/// Scenario: Post a message, then give the real Claude Code prompt hook the doorbell line as the submitted prompt, with a payload naming the session transcript. The hook prints the message as the prompt's additional context, and the message is settled once the transcript shows that Claude Code took it.
+#[spec("inbox/receivers/004")]
+#[test]
+fn receivers_004_claude_codes_prompt_hook_answers_a_doorbell_with_the_message() {
+    let deck = Deck::start();
+    let body = "CLAUDE-PROMPT-TASK-70ab";
+    let transcript = new_transcript(&deck);
     let id = deck.post(body);
 
-    let hook = deck.hook(
-        "claude-code",
-        &json!({"session_id": "claude-session", "hook_event_name": "UserPromptSubmit",
-            "prompt": doorbell(&id), "cwd": deck.home, "transcript_path": transcript}),
-    );
+    let hook = deck.hook("claude-code", &doorbell_prompt(&deck, &id, &transcript));
     let answer = printed_json(&hook);
     let output = &answer["hookSpecificOutput"];
     let context = output["additionalContext"].as_str().unwrap_or_default();
@@ -818,15 +899,7 @@ fn receivers_004_claude_codes_prompt_hook_answers_a_doorbell_with_the_message() 
     assert_eq!(output["hookEventName"], "UserPromptSubmit", "{hook:?}");
     assert_eq!(hook.code, Some(0), "{hook:?}");
 
-    let taken = json!({"type": "attachment", "attachment": {
-        "type": "hook_additional_context", "content": [context],
-        "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit"}});
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&transcript)
-        .expect("open the transcript");
-    writeln!(file, "{taken}").expect("append to the transcript");
-    drop(file);
+    show_taken(&transcript, context);
     deck.assert_settled(&id, 1);
 }
 
@@ -972,7 +1045,7 @@ fn receivers_009_antigravitys_turn_end_hook_goes_on_with_the_message() {
     deck.assert_settled(&id, 1);
 }
 
-/// Scenario: Open the message stream OpenCode and Pi use, with the real `inbox wait --stream`, and post two messages one after the other. The stream hands over each one and the deck settles it once the stream reports that the agent started on it; when the daemon is then killed, the command ends by itself with exit code 0.
+/// Scenario: Open the message stream OpenCode and Pi use, with the real `inbox wait --stream`, and post two messages one after the other. The stream hands over each one and the deck settles it once the stream reports that the agent started on it; when the daemon is then killed, the command ends by itself with exit code 0. On Windows the daemon's end ends every process of the pane, so there the command is gone soon after it.
 #[spec("inbox/receivers/010")]
 #[test]
 fn receivers_010_the_stream_delivers_two_messages_and_ends_with_the_daemon() {
@@ -986,10 +1059,28 @@ fn receivers_010_the_stream_delivers_two_messages_and_ends_with_the_daemon() {
         deck.assert_settled(&id, 1);
     }
 
+    #[cfg(windows)]
+    let process = stream.watcher.process();
     deck.daemon.kill().expect("kill the daemon");
     deck.daemon.wait().expect("wait for the daemon");
-    let ended = stream.watcher.ended("inbox wait --stream");
-    assert_eq!(ended.code, Some(0), "{ended:?}");
+    #[cfg(not(windows))]
+    {
+        let ended = stream.watcher.ended("inbox wait --stream");
+        assert_eq!(ended.code, Some(0), "{ended:?}");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let limit = u32::try_from(WAIT.as_millis()).expect("a short wait");
+        // SAFETY: `process` holds the handle open for the whole call.
+        let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), limit) };
+        assert_eq!(
+            waited, WAIT_OBJECT_0,
+            "`inbox wait --stream` is still running without its daemon"
+        );
+    }
 }
 
 /// Scenario: The real `inbox wait --stream` is handed a message and is killed before it reports anything about it. The message is not lost: the stream the same process starts in its place is handed the message again, marked as a possible repeat, and acknowledging that one settles it.
@@ -1045,4 +1136,89 @@ fn receivers_012_a_fetch_nobody_could_read_leaves_the_message_for_the_next_one()
         "{}",
         deck.listing()
     );
+}
+
+/// Scenario: With a message waiting, run the real `inbox fetch` outside the pane: with the pane's environment but no token, and with the token the deck gave another pane. Neither prints any of the message, which stays waiting; run with the pane's own environment, it prints the message.
+#[spec("inbox/receivers/013")]
+#[test]
+fn receivers_013_a_fetch_is_served_by_the_token_it_presents() {
+    let deck = Deck::start();
+    let other = deck.dir.path().join("other");
+    std::fs::create_dir_all(&other).expect("create the other pane's directory");
+    let (other_agent, other_env) = deck.start_pane("other-pane", &other);
+    let (_, other_token) = other_env
+        .into_iter()
+        .find(|(name, _)| name == TOKEN)
+        .expect("checked at the start");
+    let body = "FOR-ITS-OWN-AGENT-TASK-a94d";
+    let id = deck.post(body);
+    let fetch = || {
+        let mut command = deck.command(&["inbox", "fetch"]);
+        command.stdin(Stdio::null());
+        command
+    };
+
+    let mut no_token = fetch();
+    no_token.env_remove(TOKEN);
+    let mut others_token = fetch();
+    others_token.env(TOKEN, other_token);
+    for (what, mut command) in [
+        ("no token", no_token),
+        ("another pane's token", others_token),
+    ] {
+        let output = command.output().expect("run `inbox fetch`");
+        let printed =
+            String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(!printed.contains(body), "{what}: {output:?}");
+        let message = deck.message(&id);
+        assert!(deck.is(&id, "queued"), "{what}: {message}");
+        assert_eq!(message["deliveries"], 0, "{what}: {message}");
+    }
+
+    let output = fetch().output().expect("run `inbox fetch`");
+    let own = Outcome {
+        code: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    };
+    assert_hands_over(&own.stdout, &id, body, &own);
+    assert_eq!(own.code, Some(0), "{own:?}");
+    deck.assert_settled(&id, 1);
+
+    let _ = std::fs::write(other.join("stop"), "");
+    let _ = deck.runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            deck.client.stop_agent(&other_agent),
+        )
+        .await
+    });
+}
+
+/// Scenario: Give the real Claude Code prompt hook a doorbell prompt, reading its output through pipes to their end as Claude Code does, while the transcript does not show the message yet. Both outputs end soon after the hook exits, with the message still unsettled, so the agent does not wait for the process that watches the transcript; once the transcript shows the message, it is settled.
+#[spec("inbox/receivers/014")]
+#[test]
+fn receivers_014_the_prompt_hooks_output_ends_before_the_message_is_settled() {
+    let deck = Deck::start();
+    let body = "CLAUDE-NOT-KEPT-WAITING-TASK-3f6e";
+    let transcript = new_transcript(&deck);
+    let id = deck.post(body);
+
+    let hook = deck.piped_receiver(&["hook", "--agent", "claude-code"]);
+    hook.write(&doorbell_prompt(&deck, &id, &transcript).to_string());
+    hook.close_stdin();
+    hook.ended("hook");
+    // Well under the 20 seconds and more the transcript is watched for.
+    let ended = wait_until(Duration::from_secs(10), || hook.file("eof").exists());
+    let hook = hook.ended("hook");
+    let answer = printed_json(&hook);
+    let context = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    assert_hands_over(context, &id, body, &hook);
+    assert!(ended, "the hook exited and its output never ended");
+    assert!(!deck.is(&id, "acknowledged"), "{}", deck.message(&id));
+
+    show_taken(&transcript, context);
+    deck.assert_settled(&id, 1);
 }

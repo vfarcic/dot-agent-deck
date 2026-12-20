@@ -1,0 +1,26 @@
+[?9001h[?1004h[?25l[2J[m[H]0;claude[?25h[?2004h[?2031h[?1004h[<u[>5u[>4;2m]0;Claude Code[?1049h[2J[<u[>5u[>4;2m[?1000h[?1002h[?1003h[?1006h[?2026h[?2026l[?25l[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[90X[38;2;168;168;168m[90C◐ medium · /effort  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [2mTry "fix lint errors"[22m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on[K[28;3H[?25h[m]0;✳ Claude Code[?2026h[?2026l[>0q[?25l[38;2;168;168;168m[30;19H · ? for shortcuts · ← for agents[28;3H[?25h[?u[m]7501;?[?2026h[?2026l[?25l[38;2;215;119;87m[48;2;0;0;0m[2;3H█▟[2C█▟[28;3H[?25h[m[?2026h[?2026l[?25l[38;2;215;119;87m[48;2;0;0;0m[2;3H▟█[2C▟█[28;3H[?25h[m[?2026h[?2026l[?25l[38;2;215;119;87m[48;2;0;0;0m[2;3H▛[3C▛[28;3H[?25h[m
