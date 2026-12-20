@@ -1026,7 +1026,6 @@ mod tests {
     /// naming the launch is not that launch's marker. The reader does not
     /// follow it: it answers [`MarkedLaunch::Unnamed`] (owner unconfirmed),
     /// never `Names`. The presence gate is unchanged and still accepts it.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_marker_names_no_launch() {
         let (scratch, repo) = git_dir_fixture();
@@ -1045,7 +1044,7 @@ mod tests {
         );
         let saved = scratch.path().join("saved-marker");
         std::fs::rename(&marker, &saved).unwrap();
-        std::os::unix::fs::symlink(&saved, &marker).unwrap();
+        crate::project_resolve::folder_links::link_file(&saved, &marker);
 
         assert_eq!(marked_launch_in(&git_dir), MarkedLaunch::Unnamed);
         assert!(is_marked(&repo), "the presence gate is left as it was");
@@ -1116,7 +1115,6 @@ mod tests {
     /// PR #2431 round 3: what is at the marker path and is not a regular
     /// file is not marked (a directory, a FIFO, both answered without
     /// blocking), and a regular marker that is not UTF-8 names no launch.
-    #[cfg(unix)]
     #[test]
     fn a_marker_that_is_not_a_regular_utf8_file_names_no_launch() {
         let (_scratch, repo) = git_dir_fixture();
@@ -1127,12 +1125,15 @@ mod tests {
         assert_eq!(marked_launch_in(&git_dir), MarkedLaunch::NotMarked);
         std::fs::remove_dir(&marker).unwrap();
 
-        mkfifo_at(&marker);
-        let read = marked_launch_within(&git_dir, std::time::Duration::from_secs(5), || {
-            super::tests_support::release_fifo_reader(&marker);
-        });
-        assert_eq!(read, Some(MarkedLaunch::NotMarked), "a FIFO, unblocked");
-        std::fs::remove_file(&marker).unwrap();
+        #[cfg(unix)]
+        {
+            mkfifo_at(&marker);
+            let read = marked_launch_within(&git_dir, std::time::Duration::from_secs(5), || {
+                super::tests_support::release_fifo_reader(&marker);
+            });
+            assert_eq!(read, Some(MarkedLaunch::NotMarked), "a FIFO, unblocked");
+            std::fs::remove_file(&marker).unwrap();
+        }
 
         std::fs::write(&marker, b"{\"creator\":{\"launch\":\"\xff\xfe\"}}").unwrap();
         assert!(is_marked(&repo), "the gate accepts any non-empty file");
@@ -1181,21 +1182,10 @@ mod tests {
             &Creator::dispatch("x").for_launch(Some(&launch)),
         )
         .unwrap();
-        // Off Unix no open refuses a symlink, so even a freshly written
-        // marker naming the launch is read as naming none: a reclaim there
-        // refuses as owner unconfirmed and never removes the tree.
-        if cfg!(unix) {
-            assert_eq!(
-                marked_launch_in(&git_dir),
-                MarkedLaunch::Names(launch.clone())
-            );
-        } else {
-            assert_eq!(
-                marked_launch_in(&git_dir),
-                MarkedLaunch::Unnamed,
-                "a non-Unix read never names a launch, so never authorises a removal"
-            );
-        }
+        assert_eq!(
+            marked_launch_in(&git_dir),
+            MarkedLaunch::Names(launch.clone())
+        );
 
         write_marker(&repo, "agent/x", &Creator::dispatch("x")).unwrap();
         let legacy = std::fs::read_to_string(&marker).unwrap();

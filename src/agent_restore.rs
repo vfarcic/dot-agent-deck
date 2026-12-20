@@ -4819,7 +4819,6 @@ mod tests {
     /// PRD #1790 stage 3 (audit F2): an attempt, and a conversation, are
     /// claimed once across every claimer of one state directory, and a
     /// released claim leaves no file behind and can be taken again.
-    #[cfg(unix)]
     #[test]
     fn a_claim_holds_its_attempt_and_conversation_against_a_second_claimer() {
         const SESSION: &str = "fedcba98-7654-4321-8fab-0123456789ab";
@@ -4845,17 +4844,21 @@ mod tests {
             "a released claim leaves nothing behind"
         );
         assert!(claim::take(state.path(), &two, Some(SESSION)).is_ok());
-        use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        #[cfg(windows)]
+        crate::project_resolve::folder_links::windows_folders::assert_owner_only(&dir);
     }
 
     /// PRD #1790 stage 3 (audit F2): a claim file opened before its holder
     /// released it, and locked after, is not the claim any more: the name
     /// was removed, so locking the old file claims nothing.
-    #[cfg(unix)]
     #[test]
     fn a_claim_file_released_after_it_was_opened_claims_nothing() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -5682,19 +5685,94 @@ mod tests {
         );
     }
 
-    /// A fence marker of a survivor that cannot be proven gone: a leader
-    /// pid no process holds would be, so the test's own process stands in
-    /// for the survivor.
-    #[cfg(unix)]
-    fn survivor_marker(from: &AttemptId, sessions: &[&str], unknown: bool) -> claim::Marker {
-        let me = std::process::id();
+    /// What a fence marker or a launch record names an agent by: its first
+    /// process and, on Windows, the job that holds whatever it started.
+    #[derive(Clone)]
+    struct Named {
+        pid: u32,
+        start: Option<u64>,
+        job: Option<String>,
+    }
+
+    /// An agent of which nothing is left: no process holds this pid, and no
+    /// job has this name.
+    fn gone_agent() -> Named {
+        Named {
+            pid: i32::MAX as u32,
+            start: Some(1),
+            job: cfg!(windows).then(|| format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32))),
+        }
+    }
+
+    /// An agent that runs until this is dropped: the test's own process, and
+    /// on Windows, where the job has to hold it, one of its own.
+    struct RunningAgent {
+        named: Named,
+        #[cfg(windows)]
+        child: std::process::Child,
+        #[cfg(windows)]
+        _job: crate::platform::proc::AgentProcessGroup,
+    }
+
+    impl RunningAgent {
+        #[cfg(unix)]
+        fn start() -> Self {
+            let pid = std::process::id();
+            let start = crate::platform::proc::process_start_of(pid);
+            Self {
+                named: Named {
+                    pid,
+                    start,
+                    job: None,
+                },
+            }
+        }
+
+        #[cfg(windows)]
+        fn start() -> Self {
+            let child = std::process::Command::new("ping.exe")
+                .args(["-n", "61", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("start ping");
+            let pid = child.id();
+            let job = crate::platform::proc::AgentProcessGroup::adopt(Some(pid));
+            Self {
+                named: Named {
+                    pid,
+                    start: crate::platform::proc::process_start_of(pid),
+                    job: Some(job.held_by().expect("the job has a name").to_string()),
+                },
+                child,
+                _job: job,
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for RunningAgent {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// A fence marker that names `agent`, or no agent.
+    fn fence_marker(
+        from: &AttemptId,
+        sessions: &[&str],
+        unknown: bool,
+        agent: Option<&Named>,
+    ) -> claim::Marker {
         claim::Marker {
             from: from.clone(),
             to: None,
             pane: None,
             launch_nonce: None,
-            pid: Some(me),
-            pid_start: crate::platform::proc::process_start_of(me),
+            pid: agent.map(|agent| agent.pid),
+            pid_start: agent.and_then(|agent| agent.start),
+            #[cfg(windows)]
+            job: agent.and_then(|agent| agent.job.clone()),
             sessions: sessions.iter().map(|s| s.to_string()).collect(),
             unknown,
             kind: Some(AgentType::Pi),
@@ -5705,7 +5783,6 @@ mod tests {
     /// lock is held by one request at a time, from this daemon or another
     /// (a second descriptor stands in for the other daemon), and is free
     /// again once dropped; its file stays.
-    #[cfg(unix)]
     #[test]
     fn one_restore_acts_at_a_time_per_state_directory() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -5738,7 +5815,6 @@ mod tests {
     /// that conversation, and, for a survivor whose conversation is not
     /// known, every conversation of its kind; the claim being released does
     /// not lift it, nor does a claim on the conversation being free.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_is_written_while_another_request_holds_its_conversation() {
         const U: &str = "a7000000-89ab-4cde-8fab-0123456789ab";
@@ -5747,8 +5823,9 @@ mod tests {
         let dry_run = AttemptId::parse("r-fence/2").unwrap();
         // The other request's claim on U, held across the failure.
         let held = claim::take(state.path(), &dry_run, Some(U)).expect("free");
-        claim::place_marker(state.path(), &survivor_marker(&from, &[U], true))
-            .expect("placed beside the claim");
+        let survivor = RunningAgent::start();
+        let marker = fence_marker(&from, &[U], true, Some(&survivor.named));
+        claim::place_marker(state.path(), &marker).expect("placed beside the claim");
         let running = |_: &claim::Marker| false;
         let markers = claim::Markers::read(state.path());
         assert!(!markers.unreadable());
@@ -5767,7 +5844,7 @@ mod tests {
             markers.fenced(U, Some(&AgentType::Codex), &running),
             "the claim's release does not lift it"
         );
-        // A marker on the survivor this test is: not gone.
+        // The survivor still runs: not gone.
         let read = claim::Markers::read(state.path());
         assert!(read.fenced(U, None, &|m| marker_gone(m, &[])));
         assert_eq!(read.lift_gone(state.path(), &|m| marker_gone(m, &[])), 0);
@@ -5776,23 +5853,14 @@ mod tests {
     /// PRD #1790 stage 3 (round 5, R1): a marker outlives the daemon that
     /// wrote it, and is lifted only once the agent it names is proven gone;
     /// one that cannot be read fails closed.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_lifts_only_once_its_agent_is_gone_and_an_unreadable_one_fences() {
         const U: &str = "a8000000-89ab-4cde-8fab-0123456789ab";
         let state = crate::test_temp::tempdir().unwrap();
         let from = AttemptId::parse("r-lift/1").unwrap();
-        let mut gone = survivor_marker(&from, &[U], false);
-        // No process holds this pid.
-        gone.pid = Some(i32::MAX as u32);
-        gone.pid_start = Some(1);
+        let gone = fence_marker(&from, &[U], false, Some(&gone_agent()));
         claim::place_marker(state.path(), &gone).unwrap();
-        let unknown = claim::Marker {
-            pid: None,
-            pid_start: None,
-            to: None,
-            ..survivor_marker(&from, &[U], false)
-        };
+        let unknown = fence_marker(&from, &[U], false, None);
         claim::place_marker(state.path(), &unknown).unwrap();
         let read = claim::Markers::read(state.path());
         let check = |m: &claim::Marker| marker_gone(m, &[]);
@@ -5824,12 +5892,11 @@ mod tests {
     /// conversation a marker fences (`session-in-use`) and a restore or
     /// start over of the attempt whose failure the marker holds
     /// (`still-running`), as they do for the journal's own fence.
-    #[cfg(unix)]
     #[test]
     fn a_fence_marker_refuses_like_a_recorded_failure() {
         let from = AttemptId::parse("r-mark/1").unwrap();
         let state = crate::test_temp::tempdir().unwrap();
-        claim::place_marker(state.path(), &survivor_marker(&from, &["u"], false)).unwrap();
+        claim::place_marker(state.path(), &fence_marker(&from, &["u"], false, None)).unwrap();
         let markers = claim::Markers::read(state.path());
         let running = |_: &claim::Marker| false;
         let proven = |_: &claim::Marker| true;
@@ -5843,15 +5910,12 @@ mod tests {
     /// PRD #1790 stage 3 (round 6, B1): a start's fence is on disk before
     /// its spawn runs, and a fence that cannot be written starts nothing:
     /// the request is refused `spawn-failed` and the spawn is never called.
-    #[cfg(unix)]
     #[test]
     fn a_fence_that_cannot_be_written_before_the_spawn_starts_nothing() {
         let from = AttemptId::parse("r-pre/1").unwrap();
         let marker = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some("restored-pre-1".to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
         // A state directory that is a file: nothing can be written in it.
         let root = crate::test_temp::tempdir().unwrap();
@@ -5872,15 +5936,9 @@ mod tests {
         assert!(!claim::Markers::read(state.path()).fenced("u", None, &|_| false));
     }
 
-    /// A launch record for the marker tests: attempt `attempt`, process
-    /// `pid` started at `start`, carrying the launch nonce `nonce`.
-    #[cfg(unix)]
-    fn nonce_record(
-        attempt: &str,
-        nonce: Option<&str>,
-        pid: u32,
-        start: Option<u64>,
-    ) -> LaunchRecord {
+    /// A launch record for the marker tests: attempt `attempt` of `agent`,
+    /// carrying the launch nonce `nonce`.
+    fn nonce_record(attempt: &str, nonce: Option<&str>, agent: &Named) -> LaunchRecord {
         LaunchRecord {
             pane_kind: None,
             authoring_kind: None,
@@ -5898,9 +5956,9 @@ mod tests {
             orchestration: None,
             orchestration_id: None,
             ts_ms: 0,
-            pid: Some(pid),
-            pid_start: start,
-            job: None,
+            pid: Some(agent.pid),
+            pid_start: agent.start,
+            job: agent.job.clone(),
             launch_nonce: nonce.map(str::to_string),
             outside_launcher: false,
             seat: None,
@@ -5913,18 +5971,15 @@ mod tests {
     /// record: the one record carrying the nonce, proven gone. A record
     /// still running, no record, a record of another nonce, or two records
     /// of the nonce keep it.
-    #[cfg(unix)]
     #[test]
     fn a_pre_spawn_marker_narrows_in_place_and_lifts_by_its_launch_nonce() {
         const NONCE: &str = "00112233445566778899aabbccddeeff";
         let state = crate::test_temp::tempdir().unwrap();
         let from = AttemptId::parse("r-pane/1").unwrap();
         let wide = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some("restored-pane-1".to_string()),
             launch_nonce: Some(NONCE.to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
         let placed = claim::place_marker(state.path(), &wide).unwrap();
         let narrow = claim::Marker {
@@ -5946,11 +6001,10 @@ mod tests {
             .count();
         assert_eq!(files, 1, "narrowed in place");
 
-        let me = std::process::id();
-        let mine = crate::platform::proc::process_start_of(me);
-        let gone = nonce_record("r-later/7", Some(NONCE), i32::MAX as u32, Some(1));
-        let alive = nonce_record("r-later/7", Some(NONCE), me, mine);
-        let other = nonce_record("r-later/7", Some("ff"), i32::MAX as u32, Some(1));
+        let running_agent = RunningAgent::start();
+        let gone = nonce_record("r-later/7", Some(NONCE), &gone_agent());
+        let alive = nonce_record("r-later/7", Some(NONCE), &running_agent.named);
+        let other = nonce_record("r-later/7", Some("ff"), &gone_agent());
         assert!(marker_gone(&narrow, std::slice::from_ref(&gone)));
         assert!(!marker_gone(&narrow, std::slice::from_ref(&alive)));
         assert!(!marker_gone(&narrow, std::slice::from_ref(&other)));
@@ -5981,30 +6035,26 @@ mod tests {
     /// its attempt, the lookup is by that attempt alone, and a gone record
     /// sharing the pane or the nonce makes it neither ambiguous nor lifts
     /// it.
-    #[cfg(unix)]
     #[test]
     fn an_older_launch_in_the_same_pane_does_not_lift_a_new_marker() {
         const PANE: &str = "sched-restored-a-long-name-0";
         const NEW: &str = "0123456789abcdef0123456789abcdef";
         let from = AttemptId::parse("r-old/3").unwrap();
         let marker = claim::Marker {
-            pid: None,
-            pid_start: None,
             pane: Some(PANE.to_string()),
             launch_nonce: Some(NEW.to_string()),
-            ..survivor_marker(&from, &["u"], true)
+            ..fence_marker(&from, &["u"], true, None)
         };
-        let me = std::process::id();
-        let mine = crate::platform::proc::process_start_of(me);
+        let running_agent = RunningAgent::start();
         // The older launch in this pane: written before nonces, finished.
-        let older = nonce_record("r-old/3", None, i32::MAX as u32, Some(1));
+        let older = nonce_record("r-old/3", None, &gone_agent());
         assert!(
             !marker_gone(&marker, std::slice::from_ref(&older)),
             "an older launch in the same pane proves nothing"
         );
         // The new launch's record: running keeps it, gone lifts it.
-        let new_running = nonce_record("r-new/1", Some(NEW), me, mine);
-        let new_gone = nonce_record("r-new/1", Some(NEW), i32::MAX as u32, Some(1));
+        let new_running = nonce_record("r-new/1", Some(NEW), &running_agent.named);
+        let new_gone = nonce_record("r-new/1", Some(NEW), &gone_agent());
         assert!(!marker_gone(&marker, &[older.clone(), new_running.clone()]));
         assert!(marker_gone(&marker, &[older.clone(), new_gone.clone()]));
         // Narrowed to its attempt: that attempt's record alone decides.
@@ -6014,7 +6064,7 @@ mod tests {
         };
         assert!(!marker_gone(&to, &[older.clone(), new_running.clone()]));
         assert!(marker_gone(&to, &[older.clone(), new_gone.clone()]));
-        let unrelated = nonce_record("r-other/2", Some(NEW), i32::MAX as u32, Some(1));
+        let unrelated = nonce_record("r-other/2", Some(NEW), &gone_agent());
         assert!(
             !marker_gone(&to, &[unrelated.clone(), new_running]),
             "a gone record of another attempt does not lift it"
@@ -6044,28 +6094,35 @@ mod tests {
     /// an error, and the fork watch armed around it reports the child it
     /// started, by pid and start time. A spawn that fails before its fork
     /// reports nothing started.
-    #[cfg(unix)]
     #[test]
     fn a_spawn_refused_after_its_fork_reports_the_child_it_started() {
         use crate::agent_pty::{FAULT_SPAWN_BEFORE_PUBLISH, ForkWatch, Forked, TestFault};
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.inject_fault_for_test(FAULT_SPAWN_BEFORE_PUBLISH, TestFault::Fail);
         let watch = ForkWatch::arm();
+        let waits = if cfg!(windows) {
+            "ping -n 31 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
         let spawned = registry.spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(waits),
             ..SpawnOptions::default()
         });
         let forked = watch.forked();
         assert!(spawned.is_err(), "refused after its fork");
-        let Forked::Child(Some(leader)) = forked else {
-            panic!("the child it started is reported: {forked:?}");
+        let pid = match &forked {
+            Forked::Child(Some(leader)) if cfg!(unix) => leader.pid,
+            #[cfg(windows)]
+            Forked::Held { first, .. } => first.0,
+            _ => panic!("the child it started is reported: {forked:?}"),
         };
-        assert!(leader.pid > 0);
+        assert!(pid > 0);
         assert!(registry.agent_ids().is_empty(), "nothing published");
 
         let watch = ForkWatch::arm();
         let spawned = registry.spawn_agent(SpawnOptions {
-            command: Some("sleep 30"),
+            command: Some(waits),
             cwd: Some("/nonexistent/dot-agent-deck-round-7"),
             ..SpawnOptions::default()
         });
@@ -6109,6 +6166,37 @@ mod tests {
             !survivor.signalled(),
             "nothing signalled once the leader is gone"
         );
+    }
+
+    /// PRD #2828: on Windows a failed spawn's fence lifts once the job its
+    /// child was put in is empty, and what still runs in it is ended first. A
+    /// child that was put in none, or in one the deck did not name, keeps it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_failed_spawn_lifts_its_marker_only_once_its_job_is_empty() {
+        use crate::agent_pty::Forked;
+        use crate::platform::proc::SessionMember;
+        assert!(failed_spawn_left_nothing(Forked::Nothing).await);
+        assert!(!failed_spawn_left_nothing(Forked::Child(None)).await);
+
+        let mut agent = RunningAgent::start();
+        let pid = agent.named.pid;
+        let start = agent.named.start.expect("it runs");
+        let alone = Forked::Child(Some(SessionMember { pid, start }));
+        assert!(!failed_spawn_left_nothing(alone).await);
+        let held = |job: &str| Forked::Held {
+            job: job.to_string(),
+            first: (pid, start),
+        };
+        assert!(!failed_spawn_left_nothing(held("some-other-job")).await);
+        assert!(
+            agent.child.try_wait().unwrap().is_none(),
+            "ended without its job"
+        );
+
+        let job = agent.named.job.clone().expect("it has one");
+        assert!(failed_spawn_left_nothing(held(&job)).await);
+        assert!(agent.child.try_wait().unwrap().is_some(), "still running");
     }
 
     /// PRD #1790 stage 3 (round-4 F1): journal retention keeps a restore's
@@ -6834,13 +6922,11 @@ mod tests {
     /// PR #2646 audit N2: a journal holding a dispatched unit the daemon
     /// started over on its own (attempt `r-old/1` as `r-now/2`), its saved
     /// task not sent yet, and the unit's work.
-    #[cfg(unix)]
     fn saved_task_journal(state: &Path) -> (WorkJournal, WorkId) {
         saved_task_journal_with(state, crate::work_journal::JournalOptions::default())
     }
 
     /// [`saved_task_journal`], its journal opened with `options`.
-    #[cfg(unix)]
     fn saved_task_journal_with(
         state: &Path,
         options: crate::work_journal::JournalOptions,
@@ -6908,7 +6994,6 @@ mod tests {
     /// The works the interrupted work list shows from `journal` once no run
     /// is live: what a person sees after the daemon crashed, its successor
     /// agent with it.
-    #[cfg(unix)]
     fn listed_after_a_crash(journal: &WorkJournal) -> Vec<WorkId> {
         let read = journal.read().expect("read");
         crate::interrupted_work::derive(
@@ -6925,7 +7010,6 @@ mod tests {
 
     /// PR #2646 audit N2: a send whose record cannot be written posts
     /// nothing, and says why.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_whose_send_cannot_be_recorded_is_not_posted() {
         use crate::deck_identity::DeckId;
@@ -6951,7 +7035,6 @@ mod tests {
     /// a daemon that crashes after posting it, before anything else is
     /// written, does not list the unit again to be sent its task a second
     /// time. Nor does a send that completed.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_posted_before_a_crash_is_not_listed_again() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -6978,7 +7061,6 @@ mod tests {
 
     /// PR #2646 audit N2: a post that fails after the send was recorded
     /// reopens the unit, so it is listed again once no agent holds its task.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_saved_task_whose_post_fails_is_listed_again() {
         let state = crate::test_temp::tempdir().unwrap();
@@ -6992,7 +7074,6 @@ mod tests {
     /// either says so, and a later send whose post fails too reopens the
     /// unit, the first send's close included, so it is listed again although
     /// no post ever succeeded.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_reopen_is_said_and_repaired_by_a_later_one() {
         use std::sync::Arc;
