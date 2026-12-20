@@ -60,7 +60,16 @@ impl Plays {
                 for (i, message) in shown.iter().enumerate() {
                     rows[3 + i * 2] = format!("\x1b[2m›\x1b[22m {message}");
                 }
-                rows[29] = "  \x1b[1m?\x1b[22m for shortcuts".into();
+                // The warning Codex shows in a deck's pane, aligned right one
+                // blank short of the edge, as in the recordings under
+                // `tests/fixtures/codex-inbox/conpty/resize`: through ConPTY
+                // it is how the deck sees that Codex drew for a new size.
+                let (footer, notice) = ("  ? for shortcuts", "⚠ 1 warning · f2 to view ");
+                let gap = cols.saturating_sub(footer.chars().count() + notice.chars().count());
+                rows[29] = format!(
+                    "  \x1b[1m?\x1b[22m for shortcuts{}⚠ 1 warning · \x1b[1mf2\x1b[22m to view ",
+                    " ".repeat(gap)
+                );
                 let held = match composer {
                     "" => "\x1b[2mAsk Codex to do anything\x1b[22m",
                     text => text,

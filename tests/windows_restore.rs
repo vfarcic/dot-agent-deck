@@ -1452,7 +1452,7 @@ fn windows_restore_012_a_restarted_computer_is_told_from_a_restarted_deck() {
     agent.assert_back(&daemon, 2);
 }
 
-/// Scenario: A dispatched unit is left by a restart with the automatic restore off. Interrupted work lists it by its name with its branch and worktree, and the worktree's own mark names that item. Reclaiming it removes the worktree, keeps the branch, and takes it off the list; asking first what that would do changes nothing.
+/// Scenario: A dispatched unit is left by a restart with the automatic restore off. Interrupted work lists it by its pane's name with its branch and worktree, and the worktree's own mark names that item. Reclaiming it removes the worktree, keeps the branch, and takes it off the list; asking first what that would do changes nothing.
 #[spec("journal/windows-restore/013")]
 #[test]
 fn windows_restore_013_an_interrupted_unit_is_named_and_reclaimed() {
@@ -1464,7 +1464,7 @@ fn windows_restore_013_an_interrupted_unit_is_named_and_reclaimed() {
 
     let item = unit.agent.item(&daemon).expect("it is in Interrupted work");
     assert_eq!(item.kind, ItemKind::Unit, "{item:?}");
-    assert_eq!(item.name.as_deref(), Some("unit"), "{item:?}");
+    assert_eq!(item.name.as_deref(), Some("dispatch-unit"), "{item:?}");
     assert_eq!(item.branch.as_deref(), Some("agent/dispatch-unit"));
     assert_eq!(
         identity(Path::new(item.worktree.as_deref().expect("a worktree"))),

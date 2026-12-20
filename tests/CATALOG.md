@@ -3079,7 +3079,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/windows-restore/013 — An interrupted unit is named and reclaimed.
 - **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
 - **Agent:** none (a stand-in; no agent executable or credential).
-- **Asserts:** Interrupted work lists the unit with its name, branch and worktree and what git says of it, and the worktree's mark names that item; a dry run answers `would-remove` and changes nothing, and a reclaim removes the worktree, keeps the branch and takes the item off the list.
+- **Asserts:** Interrupted work lists the unit with its pane's name (`dispatch-<name>`), branch and worktree and what git says of it, and the worktree's mark names that item; a dry run answers `would-remove` and changes nothing, and a reclaim removes the worktree, keeps the branch and takes the item off the list.
 - **Does not assert:** a worktree with changes of its own, or one in which an agent runs.
 - **Platform coverage:** windows.
 

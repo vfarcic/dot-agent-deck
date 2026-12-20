@@ -3979,7 +3979,12 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.display().to_string()))
                 .collect::<HashMap<_, _>>()
         };
+        // The home as Codex finds it: `HOME` on Unix. On Windows no variable
+        // names it (Codex takes the profile folder), so `CODEX_HOME` stands in.
+        #[cfg(unix)]
         let by_home = env(&[("HOME", home.path())]);
+        #[cfg(windows)]
+        let by_home = env(&[("CODEX_HOME", &home.path().join(".codex"))]);
         assert_eq!(witness.locate(&by_home, ID), Some(rollout.clone()));
         let codex_home = home.path().join(".codex");
         let by_codex_home = env(&[
