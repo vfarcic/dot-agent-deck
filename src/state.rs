@@ -8864,6 +8864,43 @@ impl AppState {
             .map(|s| s.session_id.clone())
     }
 
+    /// PRD #2905: the startup questions of the agents `records` lists, read at
+    /// the instant the event stream opened, applied as the events that raised
+    /// them: those were sent before it, and are not sent again. A question
+    /// answered since is ended by an event that is on the stream.
+    pub fn take_startup_questions(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        for record in records {
+            let (Some(pane_id), Some(snap)) = (record.pane_id_env.as_deref(), &record.live) else {
+                continue;
+            };
+            let Some(agent_type) = snap.agent_type.as_ref().filter(|_| snap.startup_question)
+            else {
+                continue;
+            };
+            let mut event = crate::daemon::status_signal_event(
+                pane_id.to_string(),
+                agent_type,
+                EventType::PermissionRequest,
+                snap.status_reason
+                    .as_deref()
+                    .map(crate::status_osc::clean_message),
+                pane_id,
+                &record.id,
+                None,
+            );
+            event.cwd = record.cwd.clone();
+            if let Some(asked) = snap
+                .last_activity_ms
+                .and_then(DateTime::<Utc>::from_timestamp_millis)
+            {
+                event.timestamp = asked;
+            }
+            if event.is_startup_question() {
+                self.apply_event(event);
+            }
+        }
+    }
+
     /// PRD #20 R20-003 (finding #4): the DAEMON-AUTHORITATIVE hook session id
     /// (generation) currently bound to `pane_id`, or `None` when the pane has no
     /// live hook session (only a placeholder, or the agent ended).
@@ -11040,6 +11077,13 @@ impl AppState {
                     .then(|| id.clone())
             })
         {
+            // PRD #2905: a card an early startup question drew knows no
+            // directory yet.
+            if let Some(session) = self.sessions.get_mut(&existing)
+                && session.cwd.is_none()
+            {
+                session.cwd = cwd;
+            }
             return existing;
         }
         // Issue #1678: re-seeding the same spawn's placeholder keeps the
@@ -15805,7 +15849,16 @@ impl AppState {
                 return AppliedEvent::Rejected;
             } else if self.foreign_admits(pane_id) {
                 unproven = true;
-            } else if event.event_type == EventType::SessionStart {
+            } else if event.event_type == EventType::SessionStart
+                || (!marked_unproven
+                    && event.is_startup_question()
+                    && event.event_type == EventType::PermissionRequest)
+            {
+                // PRD #2905: an agent can ask its startup question before this
+                // client has registered the pane it started for it, and asks
+                // once, so the question is admitted as an early start is. Its
+                // mark is the daemon's own: the hook socket strips it.
+                //
                 // Defense in depth (auditor finding #1 follow-up):
                 // reject the synthetic dead-slot id format from the
                 // auto-register branch so a forged hook event can't
@@ -17356,6 +17409,17 @@ impl AppState {
         });
 
         let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
+        // PRD #2905: the daemon draws a card for the agent it spawned once
+        // the spawn returns, and the agent may have asked its startup question
+        // by then. That start says only that the agent began, so it does not
+        // take back a question the agent asked since.
+        let surfaced_at_question = event.is_card_surface_session_start()
+            && session.at_startup_question(
+                event
+                    .metadata
+                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
+                    .map(String::as_str),
+            );
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -17500,6 +17564,7 @@ impl AppState {
             {
                 false
             }
+            EventType::SessionStart if surfaced_at_question => false,
             EventType::SessionStart => {
                 session.status = SessionStatus::Idle;
                 session.active_tool = None;
@@ -27570,6 +27635,82 @@ mod tests {
         // An Error reported without a reason explains nothing.
         state.apply_event(quota_event(EventType::Error, 5));
         assert_eq!(state.sessions["gen-q"].status_reason(), None);
+    }
+
+    /// Scenario: an agent asks its startup question before the client that
+    /// started it has registered its pane. The question is on the pane's one
+    /// card once it has, with the directory the client knows, and stays there
+    /// when the daemon's start that draws the agent's card comes after it. One
+    /// whose sender the daemon could not vouch for draws nothing.
+    #[test]
+    fn a_startup_question_ahead_of_its_panes_registration_is_kept() {
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            let mut asks = quota_event(EventType::PermissionRequest, 0);
+            asks.session_id = "pane-early".to_string();
+            asks.pane_id = Some("pane-early".to_string());
+            asks.agent_id = Some("7".to_string());
+            asks.agent_type = agent.clone();
+            asks.metadata.clear();
+            asks.metadata.insert(
+                crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+            );
+            assert!(asks.is_startup_question());
+
+            let mut unproven = asks.clone();
+            unproven.metadata.insert(
+                crate::event::UNPROVEN_METADATA_KEY.to_string(),
+                crate::event::UNPROVEN_METADATA_VALUE.to_string(),
+            );
+            let mut client = AppState::default();
+            client.apply_event(unproven);
+            assert!(client.sessions.is_empty());
+
+            client.apply_event(asks);
+            client.register_pane("pane-early".to_string());
+            client.insert_placeholder_session(
+                "pane-early".to_string(),
+                Some("/work".to_string()),
+                Some(agent),
+                Some("7".to_string()),
+            );
+            let cards: Vec<_> = client.sessions.values().collect();
+            assert_eq!(cards.len(), 1, "{cards:#?}");
+            assert_eq!(cards[0].status, SessionStatus::WaitingForInput);
+            assert_eq!(cards[0].cwd.as_deref(), Some("/work"));
+
+            // The daemon's start that draws the spawned agent's card arrives
+            // after the question, and leaves it up; another agent's does not.
+            let surfacing = |agent: &str| {
+                let mut start = quota_event(EventType::SessionStart, 1);
+                start.session_id = placeholder_session_id("pane-early");
+                start.pane_id = Some("pane-early".to_string());
+                start.agent_id = None;
+                start.metadata.insert(
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN.to_string(),
+                );
+                start.metadata.insert(
+                    crate::event::SURFACED_AGENT_ID_METADATA_KEY.to_string(),
+                    agent.to_string(),
+                );
+                start
+            };
+            client.apply_event(surfacing("7"));
+            let cards: Vec<_> = client.sessions.values().collect();
+            assert_eq!(cards.len(), 1, "{cards:#?}");
+            assert_eq!(cards[0].status, SessionStatus::WaitingForInput);
+            assert_eq!(cards[0].startup_question.as_deref(), Some("7"));
+            client.apply_event(surfacing("8"));
+            assert!(
+                client
+                    .sessions
+                    .values()
+                    .all(|card| card.status != SessionStatus::WaitingForInput),
+                "{:#?}",
+                client.sessions
+            );
+        }
     }
 
     /// PRD #2905: the question Claude Code and Codex ask before their session

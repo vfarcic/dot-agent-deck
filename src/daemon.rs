@@ -4641,7 +4641,7 @@ fn antigravity_status_question(
 /// [`crate::event::STATUS_SIGNAL_METADATA_KEY`], carrying the agent's message
 /// as [`crate::event::STATUS_REASON_METADATA_KEY`] and `question` when there is
 /// one.
-fn status_signal_event(
+pub(crate) fn status_signal_event(
     session_id: String,
     agent_type: &crate::event::AgentType,
     event_type: crate::event::EventType,
@@ -26411,9 +26411,16 @@ mod status_signal_park_tests {
                 );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let sent = std::fs::read(dir.path().join("answers")).unwrap();
+            // The first answer may still be on its way on a loaded machine.
             let reply = crate::status_osc::QUERY_REPLY;
+            let sent = loop {
+                let sent = std::fs::read(dir.path().join("answers")).unwrap_or_default();
+                if sent.len() >= reply.len() && sent.len().is_multiple_of(reply.len()) {
+                    break sent;
+                }
+                assert!(Instant::now() < deadline, "no answer came: {sent:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
             let answers = sent.len() / reply.len();
             assert_eq!(sent, reply.repeat(answers), "only whole answers arrive");
             assert!((1..=8).contains(&answers), "{answers} answers");
