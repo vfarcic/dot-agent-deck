@@ -114,6 +114,62 @@ pub struct Fixture {
     /// pane's working directory ([`DEFAULT_CODEX_HOME`]).
     codex_home: &'static str,
     dispatcher: bool,
+    /// Another deck's telemetry shim in front of the native fixture
+    /// ([`Self::dispatcher_behind_outer_shim`]).
+    outer: Option<OuterShim>,
+}
+
+/// Another deck's telemetry shim directory, as a deck started from a pane of
+/// that deck has it on its own `PATH` (issue #2915).
+pub struct OuterShim {
+    root: tempfile::TempDir,
+    /// The pane's program word.
+    word: String,
+}
+
+/// How a pane's command names a Claude behind another deck's shim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShimWord {
+    /// By its bare name, which the daemon's `PATH` finds as the shim first.
+    Name,
+    /// By the shim's own path.
+    ShimPath,
+}
+
+impl OuterShim {
+    /// The outer deck's shims, and `agents/`, the directory behind them on
+    /// `PATH` that holds the real agent once the fixture has made it.
+    fn new(word: ShimWord) -> Self {
+        let root = common::harness_tempdir().expect("outer deck dir");
+        let shims = dot_agent_deck::telemetry::shim::install(
+            &root.path().join("telemetry"),
+            common::contained_deck_binary().to_str().unwrap(),
+        )
+        .expect("install the outer deck's shims as a deck does");
+        // The harness drops a directory holding only shims from the daemon's
+        // `PATH` (`common::contain_path`), which is the case under test here:
+        // another file in it keeps it.
+        fs::write(shims.join("kept-on-path"), "").unwrap();
+        fs::create_dir(root.path().join("agents")).unwrap();
+        let word = match word {
+            ShimWord::Name => "claude".to_owned(),
+            ShimWord::ShimPath => quote(&shims.join("claude")),
+        };
+        Self { root, word }
+    }
+
+    fn agents(&self) -> PathBuf {
+        self.root.path().join("agents")
+    }
+
+    /// `rest` with the shims, then the real agent, in front of it.
+    fn path(&self, rest: &str) -> String {
+        format!(
+            "{}:{}:{rest}",
+            self.root.path().join("telemetry/bin").display(),
+            self.agents().display()
+        )
+    }
 }
 
 /// The pane's Codex home: the working directory's own `.codex`, which Codex's
@@ -289,6 +345,25 @@ impl Fixture {
         )
     }
 
+    /// A declared Claude dispatcher started directly by a daemon that has
+    /// another deck's telemetry shim directory in front of the real `claude`
+    /// on its `PATH`, with production probe rollout (issue #2915). The shim
+    /// is a deck's own script running the deck under test.
+    pub fn dispatcher_behind_outer_shim(word: ShimWord, extra: &[(&str, &str)]) -> Self {
+        Self::built(
+            "claude",
+            extra,
+            false,
+            None,
+            None,
+            None,
+            DEFAULT_CODEX_HOME,
+            &[],
+            true,
+            Some(OuterShim::new(word)),
+        )
+    }
+
     /// [`Self::with_env`] with the pane's `CODEX_HOME` at `codex_home` under
     /// the daemon's HOME, the pane's working directory.
     pub fn with_codex_home(
@@ -419,6 +494,24 @@ impl Fixture {
         files: &[(&str, &str)],
         dispatcher: bool,
     ) -> Self {
+        Self::built(
+            kind, extra, assumed, launcher, hosted, through, codex_home, files, dispatcher, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn built(
+        kind: &'static str,
+        extra: &[(&str, &str)],
+        assumed: bool,
+        launcher: Option<Launcher>,
+        hosted: Option<Hosted>,
+        through: Option<&str>,
+        codex_home: &'static str,
+        files: &[(&str, &str)],
+        dispatcher: bool,
+        outer: Option<OuterShim>,
+    ) -> Self {
         let mut env = vec![("DOT_AGENT_DECK_DOORBELL_TICK_MS", "25")];
         // Claude Code's alone: Codex's classes are in the shipped rollout
         // since the Codex activation, and its generations are checked with
@@ -487,9 +580,27 @@ impl Fixture {
             },
             daemon_bin.path(),
         );
+        let daemon_path = match &outer {
+            Some(outer) => outer.path(&daemon_path),
+            None => daemon_path,
+        };
         env.push(("PATH", &daemon_path));
         env.extend_from_slice(extra);
         let daemon = common::spawn_daemon_serve_with_env(None, "0", &env);
+        if let Some(outer) = &outer {
+            let environ = fs::read(format!("/proc/{}/environ", daemon.pid())).unwrap();
+            let path = environ
+                .split(|b| *b == 0)
+                .find_map(|e| e.strip_prefix(b"PATH="))
+                .map(String::from_utf8_lossy)
+                .expect("the daemon has a PATH");
+            let mut dirs = std::env::split_paths(&*path);
+            assert!(
+                dirs.any(|d| d == outer.root.path().join("telemetry/bin"))
+                    && dirs.any(|d| d == outer.agents()),
+                "the daemon's PATH holds the outer deck's shims, then the real agent: {path}"
+            );
+        }
         let codex_pane_env = codex_bin.as_ref().map(|dir| {
             let pane = CodexPaneEnv {
                 path: common::contain_path(&format!(
@@ -514,6 +625,11 @@ impl Fixture {
         let exe = native.join(kind);
         fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        if let Some(outer) = &outer {
+            // As the native installer puts it on `PATH`: a symlink, so the
+            // agent still finds its own files beside its executable.
+            std::os::unix::fs::symlink(&exe, outer.agents().join(kind)).unwrap();
+        }
         if launcher.is_some() {
             executable(
                 &native.join("launcher"),
@@ -678,6 +794,7 @@ impl Fixture {
             through: through.map(str::to_owned),
             codex_home,
             dispatcher,
+            outer,
         };
         for (path, contents) in files {
             let path = f.daemon.home.join(path);
@@ -748,6 +865,8 @@ impl Fixture {
                 "{} --discovery-fixture",
                 quote(&self.exe.parent().unwrap().join("launcher"))
             )
+        } else if let Some(outer) = &self.outer {
+            format!("{} --live-segments-fixture", outer.word)
         } else if let Some(program) = &self.through {
             format!("{program} {} --live-segments-fixture", quote(&self.exe))
         } else {

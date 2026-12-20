@@ -919,16 +919,22 @@ fn wrapper_control(program: Option<&str>, launch: &str) {
     } else {
         Fixture::dispatcher("claude", &env)
     };
+    press_after_a_human_turn(&f, launch);
+}
+
+/// A human's own turn touches `f`'s box; a Fleet press must then arrive as
+/// one exact typed turn and read delivered.
+fn press_after_a_human_turn(f: &Fixture, launch: &str) {
     f.hook_event("session_start");
     let mut human = f.connect();
     human.write("Human seed turn\r");
-    assert_turns(&f, &["Human seed turn".to_owned()]);
+    assert_turns(f, &["Human seed turn".to_owned()]);
     f.hook_event("idle");
 
     let shown = "Handle the wrapper press";
-    let entry = publish_view(&f, shown);
+    let entry = publish_view(f, shown);
     let result = accepted(&request(
-        &f,
+        f,
         control(&entry, shown, json!({})),
         "typed-wrapper-control",
     ));
@@ -936,15 +942,39 @@ fn wrapper_control(program: Option<&str>, launch: &str) {
     let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert!(
         common::wait_until(Duration::from_secs(40), || {
-            turns(&f) == ["Human seed turn".to_owned(), text.clone()]
-                && delivery(&f, id)["typed_state"] == "delivered"
+            turns(f) == ["Human seed turn".to_owned(), text.clone()]
+                && delivery(f, id)["typed_state"] == "delivered"
         }),
-        "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (launch={launch}); turns {:?}; delivery {}; screen {}",
-        turns(&f),
-        delivery(&f, id),
-        f.screen()
+        "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (launch={launch}); turns {:?}; delivery {}; screen {}; admission decisions {:#?}",
+        turns(f),
+        delivery(f, id),
+        f.screen(),
+        decisions(f)
     );
-    assert_turns(&f, &["Human seed turn".to_owned(), text]);
+    assert_turns(f, &["Human seed turn".to_owned(), text]);
+}
+
+/// [`press_after_a_human_turn`] for a dispatcher a daemon starts directly
+/// with another deck's shim in front of the real Claude, with production
+/// probe rollout.
+fn press_behind_another_decks_shim(word: live::ShimWord) {
+    let env = [ENV[0], ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "")];
+    let f = Fixture::dispatcher_behind_outer_shim(word, &env);
+    press_after_a_human_turn(&f, &format!("another deck's shim by {word:?}"));
+}
+
+/// Scenario: Start a Claude dispatcher directly by its bare name from a daemon whose own `PATH` has another deck's telemetry shim directory in front of the real `claude`, as a deck started from a pane of another deck has. A human submits a seed turn, which touches the box, and the composer returns idle and empty; a Fleet button must then arrive as one exact typed turn and read delivered instead of waiting as cannot_check_input (issue #2915).
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_dispatcher_behind_another_decks_shim_receives_a_pressed_control() {
+    press_behind_another_decks_shim(live::ShimWord::Name);
+}
+
+/// Scenario: Start a Claude dispatcher directly with another deck's telemetry shim named by its own path as the pane's command. A human submits a seed turn, which touches the box, and the composer returns idle and empty; a Fleet button must then arrive as one exact typed turn and read delivered instead of waiting as cannot_check_input (issue #2915).
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_dispatcher_launched_by_a_shims_path_receives_a_pressed_control() {
+    press_behind_another_decks_shim(live::ShimWord::ShimPath);
 }
 
 /// Scenario: Launch an explicitly declared Claude dispatcher directly and then through a shell wrapper, using production probe rollout. After a human submits a seed turn and the composer is idle and empty, a Fleet button must arrive as one exact typed turn and read delivered in both cases.
