@@ -2510,7 +2510,7 @@ impl AgentPtyRegistry {
                 && frame.clean
                 && frame.dialog.is_none()
                 && frame.composer.as_ref().is_some_and(|c| {
-                    c.placeholder || (!c.hidden && c.text.is_empty() && c.cursor_at_end)
+                    !c.hidden && c.cursor_at_end && (c.placeholder || c.text.is_empty())
                 })
             {
                 return TypeOutcome::Submitted;

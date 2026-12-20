@@ -622,8 +622,15 @@ impl Frame {
         })
     }
 
+    /// The placeholder in a box whose cursor is where an empty one keeps
+    /// it: a box an ended agent left on the screen keeps the placeholder
+    /// with the cursor elsewhere (PR #2918).
     fn placeholder_empty(&self) -> bool {
-        self.dialog.is_none() && self.composer.as_ref().is_some_and(|c| c.placeholder)
+        self.dialog.is_none()
+            && self
+                .composer
+                .as_ref()
+                .is_some_and(|c| c.placeholder && c.cursor_at_end)
     }
 }
 
