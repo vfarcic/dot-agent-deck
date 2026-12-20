@@ -974,7 +974,7 @@ fn windows_restore_005_a_folder_in_use_through_a_junction_is_in_use() {
     let mut daemon = deck(&[(AUTO_RESTORE, "off")]);
     let project = daemon.dir.path().join("project");
     let agent = Agent::start(&daemon, 1, "first", &project);
-    daemon.stop();
+    daemon.stop_by_force();
     daemon.start_again();
     after_the_restart(&daemon);
 
@@ -1314,7 +1314,7 @@ fn windows_restore_009_a_saved_task_somebody_else_could_have_written_is_refused(
     let mut daemon = deck(&[(AUTO_RESTORE, "off")]);
     let unit = Unit::dispatch(&daemon);
     let saved = unit.saved_task();
-    daemon.stop();
+    daemon.stop_by_force();
     daemon.start_again();
     after_the_restart(&daemon);
     let refused = |how: &str| {
@@ -1396,7 +1396,7 @@ fn windows_restore_011_nothing_comes_back_by_itself_when_that_is_off() {
     for how in [(AUTO_RESTORE, "off"), file] {
         let mut daemon = deck(&[how]);
         let agent = Agent::start(&daemon, 1, "left", &daemon.dir.path().join("project"));
-        daemon.stop();
+        daemon.stop_by_force();
         daemon.start_again();
         let status = after_the_restart(&daemon);
         assert_eq!(status.phase, AutoRestorePhase::Off, "{how:?}: {status:?}");
@@ -1459,7 +1459,7 @@ fn windows_restore_013_an_interrupted_unit_is_named_and_reclaimed() {
     let mut daemon = deck(&[(AUTO_RESTORE, "off")]);
     let unit = Unit::dispatch(&daemon);
     let worktree = unit.worktree().to_path_buf();
-    daemon.stop();
+    daemon.stop_by_force();
     daemon.start_again();
 
     let item = unit.agent.item(&daemon).expect("it is in Interrupted work");

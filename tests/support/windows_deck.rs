@@ -189,6 +189,8 @@ fn launch(dir: &Path, program: &Path, how: Start, more: &[(String, String)]) -> 
         .expect("a log file");
     let mut command = deck_command(dir, program, more);
     command
+        // Why a pane's screen was read or not, for a failed test's output.
+        .env("RUST_LOG", "pane_layout=debug")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
@@ -313,6 +315,43 @@ impl Daemon {
             "`daemon stop` did not stop the deck: {stopped:?}"
         );
         self.await_end();
+    }
+
+    /// [`Self::stop`] with `--force`, which a person needs while an agent runs
+    /// that the next start would not bring back.
+    pub fn stop_by_force(&mut self) {
+        let stopped = self.cli(&["daemon", "stop", "--force"]);
+        assert!(
+            stopped.status.success(),
+            "`daemon stop --force` did not stop the deck: {stopped:?}"
+        );
+        self.await_end();
+    }
+
+    /// What the deck keeps of each pane's output: the bytes since the pane's
+    /// last size change, as the pseudo console wrote them.
+    fn panes(&self) -> String {
+        let client = self.client();
+        self.runtime.block_on(async {
+            let read = async {
+                let mut panes = String::new();
+                for agent in client.list_agents().await.unwrap_or_default() {
+                    let kept = match client.attach(&agent.id).await {
+                        Ok(mut pane) => {
+                            let kept = pane.next_output();
+                            let kept = tokio::time::timeout(Duration::from_secs(1), kept).await;
+                            format!("{:?}", kept.map(|kept| kept.map(text_of)))
+                        }
+                        Err(why) => format!("{why:?}"),
+                    };
+                    panes.push_str(&format!("{} {:?}: {kept}\n", agent.id, agent.display_name));
+                }
+                panes
+            };
+            tokio::time::timeout(Duration::from_secs(10), read)
+                .await
+                .unwrap_or_default()
+        })
     }
 
     /// [`Self::kill`], and wait until it is gone.
@@ -455,8 +494,15 @@ impl Daemon {
     }
 }
 
+fn text_of(bytes: Option<Vec<u8>>) -> String {
+    String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("panes:\n{}", self.panes());
+        }
         // The process this test started first: a supervisor would otherwise
         // answer the daemon's end with a new one.
         let _ = self.started.kill();
