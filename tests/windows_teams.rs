@@ -372,7 +372,7 @@ fn windows_team_004_a_folder_swapped_during_the_start_is_never_entered() {
     let team = Team::new(&daemon, "raced");
     let aside = team.project.with_extension("aside");
     let another = team.project.with_extension("another");
-    let prepared = team.prepare("a task");
+    team.prepare("a task");
     make_double(&team.project, &another);
 
     // A role that ended may hold its folder for a moment yet, and a swap that
@@ -388,6 +388,8 @@ fn windows_team_004_a_folder_swapped_during_the_start_is_never_entered() {
     // How long a start takes, answer included: the swaps spread over that.
     let mut usual = Duration::ZERO;
     for round in 0..3 {
+        // Anew each time: it ends with the last role that was started from it.
+        let prepared = team.prepare("a task");
         let began = Instant::now();
         let report = format!("undisturbed-{round}");
         let id = team
@@ -401,7 +403,6 @@ fn windows_team_004_a_folder_swapped_during_the_start_is_never_entered() {
 
     let (mut started, mut refused, mut held) = (0, 0, 0);
     for round in 0..ROUNDS {
-        // Anew each time: a preparation lasts two minutes.
         let prepared = team.prepare("a task");
         let delay = usual * round / ROUNDS;
         let report = format!("raced-{round}");

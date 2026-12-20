@@ -4458,7 +4458,8 @@ mod tests {
 
         let state = tempfile::tempdir().unwrap();
         let lost = running(state.path());
-        std::fs::remove_dir_all(state.path().join(STORE_DIR)).unwrap();
+        // A folder at the run file's name, which the file cannot replace.
+        std::fs::create_dir(state.path().join(STORE_DIR).join(file_name("r"))).unwrap();
         assert!(!lost.record_stopped(), "the write fails and says so");
         assert!(lost.lock().file.as_ref().unwrap().tripped());
         assert!(
@@ -4869,6 +4870,12 @@ mod tests {
             record.work = unit.clone();
             record.attempt = attempt;
             record.cwd = Some(folder.to_string_lossy().into_owned());
+            if cfg!(windows) {
+                // A job that ended, which is how a record proves there that
+                // nothing of the agent is left.
+                let name = format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32));
+                record.job = Some(name);
+            }
             crate::launch_records::write(state.path(), &record).unwrap();
         }
         old.flush();

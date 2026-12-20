@@ -201,6 +201,8 @@ impl Machine {
                 std::env::join_paths([&self.tools, &system32()]).unwrap(),
             )
             .env("DAD_TEST_RECORD", &typed)
+            // As in a pane, what lies in the project's folder is not found.
+            .env("NoDefaultCurrentDirectoryInExePath", "1")
             .env_remove(GUARD_ENV)
             .output()
             .expect("run cmd.exe");
