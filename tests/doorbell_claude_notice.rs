@@ -542,3 +542,83 @@ fn doorbell_036_a_tip_in_two_colours_leaves_the_composer_ready() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The hint Claude Code 2.1.353 draws right above its input box in place of
+/// another notice: `/buddy`, each character in its own colour, as a lane-2
+/// run of `doorbell_010_live_ctrl_c_during_a_check_leaves_claude_running`
+/// recorded it on 2026-12-20 in a 119-column pane.
+const BUDDY: [(&str, (u8, u8, u8)); 6] = [
+    ("/", (255, 107, 128)),
+    ("b", (215, 119, 87)),
+    ("u", (255, 193, 7)),
+    ("d", (78, 186, 101)),
+    ("d", (177, 185, 249)),
+    ("y", (175, 135, 255)),
+];
+
+/// Scenario: Take the recorded screens of Claude Code 2.1.353 at 81 and 119 columns and draw, on the row right above its empty input box, the `/buddy` hint it shows there, each letter in its own colour, ending two cells short of the right edge with a blank row above: the box reads as ready, so the doorbell can check it and wake the agent. The same hint one cell further left or right, with a space inside, with two letters in one colour, with a background, or under a row of a list is refused.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_hint_in_a_colour_per_letter_leaves_the_composer_ready() {
+    let mut wrong = Vec::new();
+    for cols in [81, 119] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "tests/fixtures/claude-inbox/tip/claude-2.1.353-47x{cols}.bin"
+        ));
+        let real = Grid::parse(&std::fs::read(path).expect("the recording"), 47, cols);
+        let row = usize::from(upper_rule(&real)) - 1;
+        assert_eq!(
+            real.row_extent(row as u16 - 1),
+            0,
+            "{cols}: a blank row above"
+        );
+        // The hint drawn from column `start`, each letter in its colour,
+        // with `gap` blank cells after its third letter.
+        let hint = |start: usize, gap: usize| {
+            let mut grid = real.clone();
+            let cells = &mut grid.cells[row];
+            *cells = vec![blank(); usize::from(cols)];
+            for (i, (text, (r, g, b))) in BUDDY.iter().enumerate() {
+                let at = start + i + if i >= 3 { gap } else { 0 };
+                cells[at] = GridCell {
+                    text: (*text).into(),
+                    fg: vt100::Color::Rgb(*r, *g, *b),
+                    ..blank()
+                };
+            }
+            grid
+        };
+        let at = usize::from(cols) - 2 - BUDDY.len();
+        let recorded = hint(at, 0);
+        let mut cases: Vec<(&str, bool, Grid)> = vec![
+            ("the hint", true, recorded.clone()),
+            ("one cell further left", false, hint(at - 1, 0)),
+            ("one cell further right", false, hint(at + 1, 0)),
+            ("a space inside", false, hint(at - 1, 1)),
+        ];
+        let mut same = recorded.clone();
+        same.cells[row][at + 4].fg = same.cells[row][at + 3].fg;
+        cases.push(("two letters in one colour", false, same));
+        let mut background = recorded.clone();
+        background.cells[row][at + 2].bg = vt100::Color::Idx(237);
+        cases.push(("a background", false, background));
+        let mut under_a_list = recorded.clone();
+        under_a_list.cells[row - 1][4] = GridCell {
+            text: "/".into(),
+            ..blank()
+        };
+        cases.push(("a row above it", false, under_a_list));
+
+        for (name, expected, grid) in cases {
+            let ready = (CLAUDE_PROFILE.ready)(&grid);
+            let empty_and_ready = CLAUDE_PROFILE.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "{cols} columns, {name}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}: {:?}",
+                    grid.text_from(row as u16, 0)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

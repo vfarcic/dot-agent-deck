@@ -1001,6 +1001,11 @@ const CLAUDE_LIST_INDENT: usize = 4;
 /// edge, starts right of [`CLAUDE_LIST_INDENT`] and stands alone. A tip cut
 /// short or placed otherwise is refused.
 ///
+/// So is one word whose colour changes at every character, placed the same
+/// way: the `/buddy` hint Claude Code 2.1.353 draws there in place of another
+/// notice (recorded 2026-12-20 at 119 columns). A space inside it, or two
+/// characters in one colour, is refused.
+///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
 /// And the notice's words are not read, so a transcript quoting them, or a
@@ -1025,7 +1030,12 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
     let mut changes = inked
         .windows(2)
         .filter(|pair| cells[pair[0]].fg != cells[pair[1]].fg);
-    let two_parts = match (changes.next(), changes.next()) {
+    let word = cells[first..=last].iter().all(|c| !c.blank());
+    let colour_per_character = word
+        && inked
+            .windows(2)
+            .all(|pair| cells[pair[0]].fg != cells[pair[1]].fg);
+    let several_colours = match (changes.next(), changes.next()) {
         (None, _) => false,
         (Some(&[dot, next]), None)
             if dot > first
@@ -1035,16 +1045,17 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         {
             true
         }
+        _ if colour_per_character => true,
         _ => return false,
     };
-    if !two_parts && first >= usize::from(grid.cols / 2) {
+    if !several_colours && first >= usize::from(grid.cols / 2) {
         return true;
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
     let alone = row
         .checked_sub(1)
         .is_some_and(|above| grid.row_extent(above) == 0);
-    alone && ((inset && first > CLAUDE_LIST_INDENT) || (first == 0 && !two_parts))
+    alone && ((inset && first > CLAUDE_LIST_INDENT) || (first == 0 && !several_colours))
 }
 
 /// The ready screen: the composer framed by two full-width rules with a

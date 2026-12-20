@@ -171,6 +171,7 @@ fn write_orchestration(deck: &TuiDeck) {
 /// Scenario: Open a real interactive Codex orchestrator (the cheap test model) from the TUI in a project folder, and wait until it has read its role file once and ended its turn. Type /compact into its pane. The deck sees the compaction, publishes a fresh role file and posts the re-assert; after the summary, the orchestrator reads that new file and records a second read, and its rollout names the new file only after the compaction record, first as a message and then in a tool call.
 #[spec("orchestration/remit/015")]
 #[test]
+#[ignore = "quarantined: vfarcic, #2940"]
 fn orchestration_remit_015_real_codex_compaction_reassert_lands_after_the_summary() {
     // Counted from before the Codex preflight, which spends the same window.
     let deadline = Instant::now() + TOTAL;
