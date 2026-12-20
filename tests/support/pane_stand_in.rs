@@ -404,12 +404,17 @@ mod windows {
 
         let mut composer = Composer::default();
         let mut transcript = Vec::new();
-        let draw = |composer: &Composer, transcript: &[String]| {
-            console.write(&plays.screen(&composer.text, transcript, usize::from(COLS)));
+        // `cleared` goes in the same write as the screen, as the real agents
+        // write a redraw: a write of its own lets ConPTY repaint the empty
+        // screen in between, which the deck takes for its repaint of the old
+        // one.
+        let draw = |composer: &Composer, transcript: &[String], cleared: &str| {
+            let screen = plays.screen(&composer.text, transcript, usize::from(COLS));
+            console.write(&format!("{cleared}{screen}"));
         };
         // Its own screen, and pastes marked as such, which a typed press needs.
         console.write("\x1b[?1049h\x1b[2J\x1b[?2004h");
-        draw(&composer, &transcript);
+        draw(&composer, &transcript, "");
         // Codex's first hook comes with its first prompt.
         if plays == Plays::Claude {
             let source = std::env::var(SOURCE).unwrap_or_else(|_| "startup".into());
@@ -437,12 +442,13 @@ mod windows {
             {
                 console.edit_lines(true);
             }
-            if resized {
-                console.write("\x1b[2J\x1b[H");
-            }
             transcript.extend(typed.submitted.iter().cloned());
             if typed.changed || resized || !typed.submitted.is_empty() {
-                draw(&composer, &transcript);
+                draw(
+                    &composer,
+                    &transcript,
+                    if resized { "\x1b[2J\x1b[H" } else { "" },
+                );
             }
             for text in &typed.submitted {
                 submit(&dir, plays, text);

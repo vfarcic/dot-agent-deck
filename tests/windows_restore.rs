@@ -10,7 +10,7 @@
 //!
 //! On Windows an agent's processes end with the daemon. A test that needs one
 //! left over holds the daemon's job object open past the daemon's end
-//! ([`Job::of`]).
+//! ([`Job::of`]), and the launch shim's ([`Job::held_by`]).
 //!
 //! Fast tier, because `build-windows` runs no other: no agent and no
 //! credential.
@@ -40,6 +40,7 @@ use dot_agent_deck::interrupted_work::{
     RestoreOutcome, RestoreReason, RestoreRefusal, RestoreVerdict, StartOverOutcome,
     auto_restore_notice, restore_refusal_sentence,
 };
+use dot_agent_deck::platform::proc::parent_pid_of;
 use dot_agent_deck::worktree_owner::{MarkedLaunch, git_dir_of, marked_launch_in};
 use folder_links::windows_folders::{icacls, identity, junction, open_to_everyone, own_sid};
 use folder_links::{link_file, unlink_folder};
@@ -800,6 +801,12 @@ struct Job(windows_sys::Win32::Foundation::HANDLE);
 impl Job {
     /// The job `daemon` holds that process `member` is in.
     fn of(daemon: u32, member: u32) -> Self {
+        Self::held_by(daemon, member).expect("the daemon holds a job its agent's process is in")
+    }
+
+    /// A job process `owner` holds that process `member` is in, if there is
+    /// one and `owner` can be opened.
+    fn held_by(owner: u32, member: u32) -> Option<Self> {
         use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle};
         use windows_sys::Win32::System::JobObjects::IsProcessInJob;
         use windows_sys::Win32::System::Threading::{
@@ -808,14 +815,21 @@ impl Job {
         // SAFETY: `OpenProcess` takes no pointer; null is checked below.
         let (owner, process) = unsafe {
             (
-                OpenProcess(PROCESS_DUP_HANDLE, 0, daemon),
+                OpenProcess(PROCESS_DUP_HANDLE, 0, owner),
                 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, member),
             )
         };
-        assert!(
-            !owner.is_null() && !process.is_null(),
-            "open the daemon and its agent's process"
-        );
+        if owner.is_null() || process.is_null() {
+            // SAFETY: what was opened is closed once.
+            unsafe {
+                for opened in [owner, process] {
+                    if !opened.is_null() {
+                        CloseHandle(opened);
+                    }
+                }
+            }
+            return None;
+        }
         let mut job = None;
         // A handle is a multiple of four; a small daemon's are low ones.
         for value in (4..0x1_0000usize).step_by(4) {
@@ -852,7 +866,7 @@ impl Job {
             CloseHandle(owner);
             CloseHandle(process);
         }
-        job.expect("the daemon holds a job its agent's process is in")
+        job
     }
 }
 
@@ -863,7 +877,7 @@ impl Drop for Job {
     }
 }
 
-/// Scenario: An agent started a process without a console, and something else on the computer holds the agent's job open when the daemon is killed, so that process runs on although the agent is gone. The next start does not bring the agent back and says that a process of it still runs, by itself and when a person asks. Once the process has ended, the person brings the agent back.
+/// Scenario: An agent started a process without a console, and something else on the computer holds the agent's jobs open, the pane's and the launch shim's, when the daemon is killed, so that process runs on although the agent is gone. The next start does not bring the agent back and says that a process of it still runs, by itself and when a person asks. Once the process has ended, the person brings the agent back.
 #[spec("journal/windows-restore/003")]
 #[test]
 fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
@@ -872,7 +886,24 @@ fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
     let agent = Agent::start_with(&daemon, 1, "busy", &project, &[(LEAVES, "1")]);
     let left: u32 = written(&agent.dir, "left").parse().expect("a pid");
     let _reaper = Reaper(vec![left]);
-    let job = Job::of(daemon.pid, left);
+    // The launch shim between the daemon and the agent holds a job of its own
+    // that `left` is in too, and ends it when the shim goes before it could
+    // let go; so that one is held as well.
+    let mut jobs = vec![Job::of(daemon.pid, left)];
+    let mut below = agent.pid(1);
+    for _ in 0..8 {
+        match parent_pid_of(below) {
+            Some(parent) if parent != 0 && parent != daemon.pid => {
+                jobs.extend(Job::held_by(parent, left));
+                below = parent;
+            }
+            _ => break,
+        }
+    }
+    assert!(
+        jobs.len() > 1,
+        "the premise: the launch shim's job is held too"
+    );
 
     daemon.crash();
     assert!(
@@ -889,7 +920,7 @@ fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
     assert!(notice.contains("busy"), "{notice}");
     agent.assert_kept_back(&daemon, RestoreRefusal::StillRunning);
 
-    drop(job);
+    drop(jobs);
     assert!(
         wait_until(WAIT, || !alive(left)),
         "the premise: nothing holds the job any more"
