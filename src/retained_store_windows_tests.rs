@@ -52,7 +52,9 @@ fn the_folders_of_ended_runs_are_removed_at_the_next_start() {
     let left_folder = files.join(&first);
     let second = leave();
     if !left_folder.exists() {
-        std::fs::create_dir(&left_folder).unwrap();
+        // As the deck creates it: it takes over no folder that is not its
+        // owner's alone.
+        assert!(crate::platform::fsperm::create_dir_owner_only(&left_folder).unwrap());
         std::fs::write(runs.join(lock_name(&first)), b"").unwrap();
     }
     let _ = std::fs::remove_file(runs.join(inventory_name(&first)));
