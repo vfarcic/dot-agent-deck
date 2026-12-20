@@ -15763,6 +15763,34 @@ mod hook_ingestion_tests {
         }
     }
 
+    /// The shells an agent runs its commands and hooks through, on Windows
+    /// too, where the file name ends in `.exe` and its case says nothing. An
+    /// agent's own program is none.
+    #[test]
+    fn the_shells_of_every_system_are_shells_and_an_agent_is_not() {
+        for shell in [
+            "cmd.exe",
+            "PowerShell.EXE",
+            "pwsh.exe",
+            "bash.exe",
+            "sh.exe",
+            "bash",
+            "zsh",
+            "bash (deleted)",
+        ] {
+            assert!(is_shell(std::path::Path::new(shell)), "{shell}");
+        }
+        for program in [
+            "claude.exe",
+            "codex.exe",
+            "node.exe",
+            "dot-agent-deck.exe",
+            "cmd.com",
+        ] {
+            assert!(!is_shell(std::path::Path::new(program)), "{program}");
+        }
+    }
+
     /// PRD #1666 part 3, round 2 (round 1's U3): a walk from the agent that
     /// runs out of steps before it meets the terminal says nothing about
     /// whether the terminal is above the agent. Under required evidence the

@@ -1252,6 +1252,44 @@ mod tests {
         owner_only_dacl(&file_sddl(&sid)).expect("extract the owner-only file DACL");
     }
 
+    /// An elevated deck's pipes refuse the same user's ordinary programs, and
+    /// an ordinary deck's do not name a level at all.
+    #[test]
+    fn only_an_elevated_decks_pipe_has_a_high_integrity_label() {
+        let sid = current_user_sid().expect("read the current user SID");
+        assert_eq!(pipe_sddl_for(&sid, false), pipe_sddl(&sid));
+        let elevated = pipe_sddl_for(&sid, true);
+        let label = elevated.strip_prefix(&pipe_sddl(&sid));
+        // Reading, writing and executing from below are all refused.
+        assert_eq!(label, Some("S:(ML;;NWNRNX;;;HI)"));
+        security_descriptor_from_sddl(&elevated).expect("Windows reads the description");
+    }
+
+    /// The pipe this process really makes, labelled or not as it runs elevated
+    /// or not, still serves this process.
+    #[tokio::test]
+    async fn a_pipe_made_for_this_processs_level_can_be_connected_to() {
+        use crate::platform::ipc::{IpcListener, IpcStream};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let elevated = runs_elevated().expect("read this process's level");
+        let pipe = std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-test-label-{}",
+            std::process::id()
+        ));
+        let listener = IpcListener::bind(&pipe).expect("bind");
+        let connecting = tokio::spawn(async move { IpcStream::connect(&pipe).await });
+        let mut server = listener.accept().await.expect("accept");
+        let mut client = connecting
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("elevated: {elevated}: {error}"));
+        client.write_all(b"ask").await.expect("write");
+        let mut asked = [0; 3];
+        server.read_exact(&mut asked).await.expect("read");
+        assert_eq!(&asked, b"ask");
+    }
+
     /// Run a program of Windows' own, requiring success.
     fn system_run(name: &str, args: &[&str]) {
         let program = crate::platform::exe_lookup::system_program(name).expect("System32");

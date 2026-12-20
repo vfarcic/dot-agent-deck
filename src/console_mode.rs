@@ -506,3 +506,7 @@ fn the_one_child(wrapper: u32, start: u64) -> Option<(u32, u64)> {
 fn the_one_child(_wrapper: u32, _start: u64) -> Option<(u32, u64)> {
     None
 }
+
+#[cfg(test)]
+#[path = "console_mode_tests.rs"]
+mod tests;

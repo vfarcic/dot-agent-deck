@@ -141,3 +141,7 @@ pub fn peer_pid(stream: &IpcStream) -> std::io::Result<u32> {
     }
     Ok(pid)
 }
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;

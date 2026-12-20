@@ -591,3 +591,6 @@ mod tests {
         .expect("a pipe name must never be unlinked");
     }
 }
+
+#[cfg(test)]
+mod duplex_tests;

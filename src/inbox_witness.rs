@@ -1168,3 +1168,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "inbox_witness_windows_tests.rs"]
+mod windows_tests;
