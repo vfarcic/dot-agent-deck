@@ -1303,7 +1303,7 @@ fn interactive_prompt(
     forecast: &[Option<ComesBack>],
     protocol: ProtocolCheck,
 ) -> InteractiveDecision {
-    use crossterm::event;
+    use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 
     struct RawModeGuard;
@@ -1312,10 +1312,23 @@ fn interactive_prompt(
             let _ = disable_raw_mode();
         }
     }
+    struct MarkedPasteGuard;
+    impl Drop for MarkedPasteGuard {
+        fn drop(&mut self) {
+            let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+        }
+    }
 
     let prompt = render_mismatch_prompt_with(daemon_build, local_build, agents, forecast, protocol);
+    // Dropped in reverse, so the reading has stopped before the terminal is
+    // put back.
+    let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
     let raw_ok = enable_raw_mode().is_ok();
     let _guard = raw_ok.then_some(RawModeGuard);
+    // Before the question is drawn, so that no paste into it comes unmarked.
+    let _marked = MarkedPasteGuard;
+    let _ = crossterm::execute!(std::io::stdout(), EnableBracketedPaste);
+    let _reading = crate::terminal_input::start();
 
     let render = |body: &str| {
         let mut out = std::io::stdout().lock();
@@ -1335,17 +1348,34 @@ fn interactive_prompt(
     };
     render(&prompt);
 
+    // A read error in raw mode (terminal yanked, TTY closed) is functionally
+    // equivalent to the user dismissing. Decline safely (keeping the existing
+    // daemon) rather than looping on a broken fd.
+    read_answer().unwrap_or(InteractiveDecision::Decline)
+}
+
+/// How soon after a key another one shows that nobody pressed them: shorter
+/// than a held key's repeat, and not felt as a delay of the answer.
+const NOT_TYPED: Duration = Duration::from_millis(20);
+
+/// Wait for the key that answers the version question.
+///
+/// A paste never does. Most terminals mark one, and it is then no key at all
+/// ([`prompt_answer`]). Where none is marked, as on a Windows console, its keys
+/// arrive together, so a key with another right behind it answers nothing. A
+/// single character pasted there is the one that cannot be told from a key.
+fn read_answer() -> io::Result<InteractiveDecision> {
+    use crate::terminal_input::{poll, read};
     loop {
-        let ev = match event::read() {
-            Ok(ev) => ev,
-            // A read error in raw mode (terminal yanked, TTY closed) is
-            // functionally equivalent to the user dismissing. Decline
-            // safely (keeping the existing daemon) rather than looping on
-            // a broken fd.
-            Err(_) => return InteractiveDecision::Decline,
+        let Some(decision) = prompt_answer(&read()?) else {
+            continue;
         };
-        if let Some(decision) = prompt_answer(&ev) {
-            return decision;
+        let mut alone = true;
+        while poll(NOT_TYPED)? {
+            alone &= prompt_answer(&read()?).is_none();
+        }
+        if alone {
+            return Ok(decision);
         }
     }
 }
@@ -1410,6 +1440,7 @@ mod tests {
             }
         }
         assert_eq!(prompt_answer(&Event::FocusGained), None);
+        assert_eq!(prompt_answer(&Event::Paste("s".into())), None);
         assert_eq!(prompt_answer(&Event::Resize(80, 24)), None);
 
         let press = KeyEventKind::Press;

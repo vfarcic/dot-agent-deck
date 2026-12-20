@@ -7228,6 +7228,13 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Does not assert:** the PTY-rendered tab bar (no L2 test drives a restart that reuses an orchestration's pane ids), an orchestration with more than one role, or compatibility with a previous-release binary.
 - **Platform coverage:** mac+linux.
 
+##### lifecycle/handshake/015 — A paste does not answer the restart prompt, and the terminal is left with paste marking off (PRD #2828).
+- **Layer:** L2 lane 1 (`tests/e2e_handshake.rs`), the real binary in a PTY against a real external `daemon serve`.
+- **Agent:** one synthetic `sleep`-style agent; the daemon advertises `PROTOCOL_VERSION + 1` as in `lifecycle/handshake/009`.
+- **Asserts:** at the restart prompt, `s` pasted as a terminal pastes it (marked only when the program asked for that) and then `start` with an Enter sent unmarked in one write each leave the prompt up, the TUI running and the daemon alive; `Esc` then exits non-zero, and bracketed paste is off in the terminal afterwards.
+- **Does not assert:** the prompt on a Windows console, where a single pasted character cannot be told from a key; a signal that ends the process at the prompt.
+- **Platform coverage:** mac+linux.
+
 #### lifecycle/login-path
 
 ##### lifecycle/login-path/001 — A dashboard new-pane whose command is a bare binary living only in the user's login-shell PATH spawns successfully when the daemon was launched without that dir on PATH (PRD #170 M1.3).
