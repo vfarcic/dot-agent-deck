@@ -675,7 +675,8 @@ pub struct HoldFacts {
     /// PRD #1666 part 3 (Q35-21): the pane's box is touched and the deck
     /// can't check it now, with the reason that says what still delivers
     /// the message (`cannot_type`, `needs_fetch`) or that no check can run
-    /// (`cannot_check`).
+    /// (`cannot_check`). Also `needs_fetch` for an agent that runs without
+    /// the deck's hooks, which a ring does not reach.
     pub unchecked: Option<crate::inbox_display::WakeHold>,
     /// The deck may not type into the generation: its activation, its
     /// input-mode evidence, its spent attempt numbers or a missing submit
@@ -1157,6 +1158,7 @@ async fn run_tick(
         Option<crate::state::DoorbellAdmission>,
         bool,
         Option<(crate::state::SessionStatus, crate::state::CardActivity)>,
+        bool,
     );
     let admissions: Vec<Admission> = {
         let state = state.read().await;
@@ -1172,13 +1174,14 @@ async fn run_tick(
                     state.doorbell_admission_past_busy(agent, pane),
                     hooked,
                     state.agent_status_and_activity(agent, pane),
+                    state.doorbell_hooks_off(agent, pane),
                 )
             })
             .collect()
     };
     #[cfg(not(feature = "e2e"))]
     let now = Instant::now();
-    for ((pane, agent), (admission, busy_admission, hooked, live)) in
+    for ((pane, agent), (admission, busy_admission, hooked, live, hooks_off)) in
         keys.into_iter().zip(admissions)
     {
         let (status, activity) = live.map_or((None, None), |(status, at)| (Some(status), Some(at)));
@@ -1288,6 +1291,7 @@ async fn run_tick(
             // check can run, the reason and the route that still delivers.
             // A generation the deck won't type into at all keeps its
             // `cannot_type` clause.
+            let unrecognised = slot.unrecognised || dirty;
             let failing = input.draft && registry.composer_probe_failing(&agent);
             let unchecked = if refused.is_some() {
                 None
@@ -1297,6 +1301,14 @@ async fn run_tick(
                 input
                     .unchecked
                     .map(|permission| registry.doorbell_unchecked_hold(&pane, &agent, permission))
+                    // An agent without the deck's hooks is rung in vain
+                    // ([`crate::state::AppState::doorbell_hooks_off`]), so the
+                    // card says what gets the message to it, unless something
+                    // on its screen is in the way first.
+                    .or_else(|| {
+                        (hooks_off && !unrecognised && slot.not_taken.is_none())
+                            .then_some(crate::inbox_display::WakeHold::NeedsFetch)
+                    })
             };
             let hold = HoldFacts {
                 queued,
@@ -1308,7 +1320,7 @@ async fn run_tick(
                 draft: input.draft && !failing,
                 unchecked,
                 cannot_type: refused,
-                unrecognised: slot.unrecognised || dirty,
+                unrecognised,
                 not_taken: slot.not_taken.is_some(),
                 turns: input.turns,
                 silent,

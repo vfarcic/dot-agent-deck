@@ -762,6 +762,26 @@ fn holds(deck: &Deck, codex: &Codex, hold: &str) {
     );
 }
 
+/// Scenario: Start the scripted Codex screen behind the real wrapper, which cannot get the deck's hooks trusted, and queue a task. The task waits, no Enter is ever pressed, and the card says to ask the agent to fetch it and to reinstall the integration.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_codex_without_trusted_hooks_says_how_to_get_its_message() {
+    let deck = Deck::with(&[("CODEX_HOOK_LIST_RESPONSE", "{}")]);
+    let codex = deck.codex("codex-028-untrusted", MEASURED, Some("codex"), &[]);
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    // Its settling time, the stall window and the line taken back come first.
+    assert!(
+        common::wait_until(3 * WAIT, || deck.record(&codex)["inbox"]["wake_hold"]
+            == "needs_fetch"),
+        "{}\n{}",
+        deck.record(&codex),
+        deck.log()
+    );
+    state(&deck.daemon, &codex.pane, &id, "queued");
+    assert!(!codex.typed().contains('\r'), "{:?}", codex.typed());
+}
+
 /// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper and queue a task, running no hook by hand: like a real Codex worker the deck has just started, it reports nothing until its first prompt. After its settle window the deck types the token head, the rest of the line and one Enter on the generation's own proof, assuming no hook route; the Enter brings the generation's first own hook, whose prompt hook hands the task over, and it is acknowledged.
 #[spec("inbox/codex/028")]
 #[test]
