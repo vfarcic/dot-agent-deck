@@ -37,15 +37,19 @@ fn open_log(dir: &Path, name: &Path) -> Option<File> {
         return None;
     }
     let path = dir.join(name);
+    if std::fs::metadata(&path).is_ok_and(|log| log.len() > MAX_LEN) {
+        // Through a handle of its own: Windows does not let one opened to
+        // append shorten the file. A log that stays long is still a log.
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path);
+    }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let log = options.open(path).ok()?;
-    if log.metadata().ok()?.len() > MAX_LEN {
-        log.set_len(0).ok()?;
-    }
-    Some(log)
+    options.open(path).ok()
 }
 
 #[cfg(unix)]
