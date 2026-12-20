@@ -6904,8 +6904,9 @@ mod windows_host_tests {
 
         let env = [("DAD_CMD_LINE_TEST", "set by the prefix")];
         // With no arguments the copy prints its banner and, with no input,
-        // exits.
-        let banner = "Microsoft Windows";
+        // exits. A copy cannot find the message file with the banner's first
+        // line, so this is its second.
+        let banner = "(c) Microsoft Corporation";
         for (env, args, expected) in [
             (
                 &env[..],
