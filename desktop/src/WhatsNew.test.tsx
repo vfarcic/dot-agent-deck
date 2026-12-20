@@ -5,7 +5,7 @@ import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECT
 import { announceNewAgentStart, NOTICE_KEYS_ARM_MS } from "./lib/antigravityNotice";
 import { type ProjectTrust, type ProjectTrustTarget } from "./lib/projectTrust";
 import { STAR_KEYS_ARM_MS } from "./lib/starPrompt";
-import { WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_INTRO, WHATS_NEW_ASK_TITLE, WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./lib/whatsNew";
+import { WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WHATS_NEW_TITLE, type WhatsNewAsk, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./lib/whatsNew";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions, NewAgentOrchestrations } from "./types";
 
@@ -65,26 +65,29 @@ function runtimeOf(extra: Partial<DeckRuntimeState> & Record<string, unknown>): 
 }
 
 /**
- * The home folder the runtime names for Ask your agent's form, as this
- * machine's daemon lists it: inside a git repository, where an ordinary New
- * agent form's Mode defaults to the dispatcher (issue #2895), so the tests
- * show the What's new form never does.
+ * The folder the crate names for Ask your agent's form, as this machine's
+ * daemon lists it: inside a git repository (a config folder kept in one),
+ * where an ordinary New agent form's Mode defaults to the dispatcher (issue
+ * #2895), so the tests show the What's new form never does.
  */
-const HOME_LISTING: Extract<DeckDirectoryListing, { kind: "listing" }> = { kind: "listing", path: "/home/dev", displayPath: "~", parent: "/home", entries: [], truncated: false, inGitRepo: true };
+const ASK_LISTING: Extract<DeckDirectoryListing, { kind: "listing" }> = { kind: "listing", path: "/home/dev/.config/dot-agent-deck/whats-new-agent", displayPath: "~/.config/dot-agent-deck/whats-new-agent", parent: "/home/dev/.config/dot-agent-deck", entries: [], truncated: false, inGitRepo: true };
+
+/** What the crate answers about that form; its intro names a command in backticks. */
+const ASK: WhatsNewAsk = { intro: "Starts an agent to explain the list. Let it run `dot-agent-deck docs`.", directory: ASK_LISTING.path, problem: null };
 
 /**
  * A runtime with a list due at startup and the New agent flow's queries:
  * this machine's daemon (the fixture's one deck) names `opencode` as its
- * default agent and offers the dispatcher and schedule, and the home folder
- * is {@link HOME_LISTING}'s.
+ * default agent, which is also the crate's choice for Ask your agent, and
+ * offers the dispatcher and schedule. The folder is {@link ASK_LISTING}'s.
  */
 function askRuntime(extra: Partial<DeckRuntimeState> & Record<string, unknown> = {}): DeckRuntimeState {
   return runtimeOf({
     whatsNewLaunch: vi.fn(async () => due()),
     whatsNewDismiss: vi.fn(async () => undefined),
-    whatsNewHome: vi.fn(async () => HOME_LISTING.path),
-    listDirectories: vi.fn(async () => structuredClone(HOME_LISTING)),
-    newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", defaultCommand: "opencode", agents: [], authoringKinds: ["dispatcher", "schedule"], lastCommand: "vim" })),
+    whatsNewAsk: vi.fn(async () => structuredClone(ASK)),
+    listDirectories: vi.fn(async () => structuredClone(ASK_LISTING)),
+    newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", defaultCommand: "opencode", askCommand: "opencode", agents: [], authoringKinds: ["dispatcher", "schedule"], lastCommand: "vim" })),
     newAgentOrchestrations: vi.fn(async (): Promise<NewAgentOrchestrations> => ({ kind: "not_project" })),
     ...extra,
   });
@@ -100,6 +103,13 @@ function itemOf(dialog: HTMLElement, text: string): HTMLElement {
 /** Wait until a reminder's keys choose (`ms` after it is drawn). */
 async function keysReady(dialog: HTMLElement, ms: number): Promise<void> {
   await waitFor(() => expect(dialog).toHaveAttribute("data-keys-ready", "true"), { timeout: ms * 5 });
+}
+
+/** A runtime call that answers only when the test says so. */
+function heldCall<T>(): { call: ReturnType<typeof vi.fn<() => Promise<T>>>; answer: (value: T) => void } {
+  let answer!: (value: T) => void;
+  const call = vi.fn(() => new Promise<T>((resolve) => { answer = resolve; }));
+  return { call, answer: (value: T) => answer(value) };
 }
 
 /** One click on the dialog's Dismiss button, as a mouse makes it. */
@@ -249,18 +259,19 @@ describe("What's new in the app", () => {
     expect(await screen.findByText(why)).toBeVisible();
   });
 
-  /** Scenario: the user clicks Ask your agent in the startup list. The list closes and is dismissed, as Dismiss does, and the New agent form opens titled "Ask your agent about what's new", with a line saying what it starts. It shows one field, Command, prefilled with this machine's daemon's default agent and editable: no daemon, directory, Name or Mode (no dispatcher, orchestration or schedule), and no orchestrations are asked for. */
+  /** Scenario: the user clicks Ask your agent in the startup list. The list closes and is dismissed, as Dismiss does, and the New agent form opens titled "Ask your agent about what's new", with the crate's line saying what it starts, the command in it shown as code rather than between backticks. It shows one field, Command, prefilled with the crate's choice for this machine's daemon and editable: no daemon, directory, Name or Mode (no dispatcher, orchestration or schedule), and no orchestrations are asked for. */
   it("dismisses the list and opens the New agent form showing only Command", async () => {
     const current = askRuntime();
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
     fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     expect(form).toHaveAttribute("data-variant", "whats-new");
-    expect(within(form).getByTestId("new-agent-intro")).toHaveTextContent(WHATS_NEW_ASK_INTRO);
+    expect(within(form).getByTestId("new-agent-intro")).toHaveTextContent("Starts an agent to explain the list. Let it run dot-agent-deck docs.");
+    expect(within(form).getByTestId("new-agent-intro").querySelector("code")).toHaveTextContent("dot-agent-deck docs");
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
     expect(current.whatsNewDismiss).toHaveBeenCalledOnce();
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
-    expect(current.listDirectories).toHaveBeenCalledWith(FIXTURE_DAEMON_ID, HOME_LISTING.path);
+    expect(current.listDirectories).toHaveBeenCalledWith(FIXTURE_DAEMON_ID, ASK_LISTING.path);
     expect(within(form).getByTestId("new-agent-command")).toHaveValue("opencode");
     expect(within(form).getByTestId("new-agent-command")).toHaveFocus();
     expect(within(form).getAllByRole("textbox")).toEqual([within(form).getByTestId("new-agent-command")]);
@@ -271,7 +282,7 @@ describe("What's new in the app", () => {
     expect(within(form).getByTestId("new-agent-command")).toHaveValue("claude --model haiku");
   });
 
-  /** Scenario: the user clicks Ask your agent, changes Command to another agent, then Create agent. The start is a plain agent on this machine's daemon, in the home folder, named `whats-new`, running the command chosen, and carries the whole list it was asked about, every release and every item, for the crate to turn into the seed. Once the daemon lists the agent, its view opens, as after any New agent start. */
+  /** Scenario: the user clicks Ask your agent, changes Command to another agent, then Create agent. The start is a plain agent on this machine's daemon, in the folder the crate names, named `whats-new`, running the command chosen, and carries the whole list it was asked about, every release and every item, for the crate to turn into the seed. Once the daemon lists the agent, its view opens, as after any New agent start. */
   it("starts one agent with the whole list and opens it", async () => {
     const current = askRuntime({ runAction: vi.fn(async () => ({ ok: true, agentId: "9" })) });
     const { rerender } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
@@ -283,13 +294,13 @@ describe("What's new in the app", () => {
     await waitFor(() => expect(current.runAction).toHaveBeenCalledWith({
       type: "start_agent",
       deckId: FIXTURE_DAEMON_ID,
-      cwd: HOME_LISTING.path,
+      cwd: ASK_LISTING.path,
       command: "claude",
       displayName: WHATS_NEW_AGENT_NAME,
       whatsNew: NOTES.releases,
     }));
     expect(vi.mocked(current.runAction).mock.calls.filter(([action]) => action.type === "start_agent")).toHaveLength(1);
-    const listed = { ...current.fleet[0], agents: [...current.fleet[0].agents, createFixtureStartedAgent({ id: "9", daemonId: FIXTURE_DAEMON_ID, cwd: HOME_LISTING.path, displayName: WHATS_NEW_AGENT_NAME, command: "claude" })] };
+    const listed = { ...current.fleet[0], agents: [...current.fleet[0].agents, createFixtureStartedAgent({ id: "9", daemonId: FIXTURE_DAEMON_ID, cwd: ASK_LISTING.path, displayName: WHATS_NEW_AGENT_NAME, command: "claude" })] };
     rerender(<DeckShell runtime={{ ...current, snapshot: listed, fleet: [listed] }} initialView={{ kind: "overview" }} />);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: WHATS_NEW_ASK_TITLE })).toBeNull());
     expect(await screen.findByTestId("terminal-9")).toBeInTheDocument();
@@ -310,16 +321,26 @@ describe("What's new in the app", () => {
     expect(current.whatsNewDismiss).toHaveBeenCalledOnce();
   });
 
-  /** Scenario: the daemon names no default agent. Command is Claude Code (`claude`); a Command the user clears still starts Claude Code rather than the daemon's default shell, which could not act on the list. */
-  it("prefills Claude Code when the daemon names no default agent", async () => {
-    const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", agents: [], authoringKinds: ["dispatcher", "schedule"], lastCommand: "vim" })) });
-    render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
-    const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
-    await waitFor(() => expect(within(form).getByTestId("new-agent-command")).toHaveValue("claude"));
-    fireEvent.change(within(form).getByTestId("new-agent-command"), { target: { value: "" } });
-    fireEvent.click(within(form).getByTestId("new-agent-start"));
-    await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", command: "claude" })));
+  /** Scenario: this machine's daemon has a default command, then only a last command that is an agent, then a last command that is a shell. Each time Command is prefilled with the crate's choice (`askCommand`), never the last command or a blank as an ordinary form has it; a Command the user clears names that same choice in its placeholder and starts it, rather than the daemon's default shell. */
+  it("offers and starts the crate's choice of agent", async () => {
+    for (const answer of [
+      { defaultCommand: "codex --full-auto", lastCommand: "vim", askCommand: "codex --full-auto" },
+      { lastCommand: "opencode", askCommand: "opencode" },
+      { lastCommand: "zsh", askCommand: "claude" },
+    ]) {
+      const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", agents: [], authoringKinds: ["dispatcher", "schedule"], ...answer })) });
+      const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
+      const command = within(form).getByTestId("new-agent-command");
+      await waitFor(() => expect(command).toHaveValue(answer.askCommand));
+      fireEvent.change(command, { target: { value: "" } });
+      expect(command).toHaveAttribute("placeholder", `Empty starts ${answer.askCommand}`);
+      await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
+      fireEvent.click(within(form).getByTestId("new-agent-start"));
+      await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", command: answer.askCommand })));
+      unmount();
+    }
   });
 
   /** Scenario: the app is connected to this machine's daemon and a remote one, both able to take an agent, with the remote one listed first and selected. The form picks this machine's without asking: no daemon field shows, the remote daemon is asked for nothing, and the start goes to this machine's. */
@@ -357,14 +378,15 @@ describe("What's new in the app", () => {
     }
   });
 
-  /** Scenario: the app cannot determine the home folder. The form opens and says so in the crate's words, its Create agent stays disabled, and nothing is listed or started. */
-  it("says the home folder is unknown and starts nothing", async () => {
-    const noHome = "Ask your agent did not start: your home folder, where it starts the agent, cannot be determined from this app's environment.";
-    const current = askRuntime({ whatsNewHome: vi.fn(async () => { throw new Error(noHome); }) });
+  /** Scenario: the crate has no folder to start the agent in. The form opens and says so in the crate's words under its intro, its Create agent stays disabled, and nothing is listed or started. */
+  it("says there is no folder to start in and starts nothing", async () => {
+    const noFolder = "Ask your agent did not start: DOT Deck could not create or use the folder it starts the agent in.";
+    const current = askRuntime({ whatsNewAsk: vi.fn(async (): Promise<WhatsNewAsk> => ({ ...ASK, directory: null, problem: noFolder })) });
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
     fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
-    expect(await within(form).findByTestId("new-agent-no-directory")).toHaveTextContent(noHome);
+    expect(await within(form).findByTestId("new-agent-no-directory")).toHaveTextContent(noFolder);
+    expect(within(form).getByTestId("new-agent-intro")).toBeVisible();
     await waitFor(() => expect(within(form).getByTestId("new-agent-command")).toHaveValue("opencode"));
     expect(within(form).getByTestId("new-agent-start")).toBeDisabled();
     fireEvent.submit(within(form).getByTestId("new-agent-form"));
@@ -414,7 +436,22 @@ describe("What's new among the startup dialogs", () => {
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
 
-  /** Scenario: the star reminder, then the Antigravity notice, then a review a daemon asks for, waits behind the What's new list on screen when the user clicks Ask your agent, and the home folder takes a moment to arrive. The waiting prompt comes up neither in that moment nor with the form; the form is the one dialog on screen. Once the user cancels the form, the prompt comes up. */
+  /** Scenario: a daemon is asking for an approval when the app starts, and its review and the due What's new list are answered at the same moment. Only the list opens; once the user dismisses it, the review follows. */
+  it("opens one dialog when the list and a trust review arrive together", async () => {
+    const launch = heldCall<WhatsNewLaunch>();
+    const review = heldCall<ProjectTrust>();
+    const asking = trustRequest();
+    render(<DeckShell runtime={askRuntime({ ...asking, projectTrustState: review.call, whatsNewLaunch: launch.call })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(review.call).toHaveBeenCalledOnce());
+    const answer = await asking.projectTrustState!({ deckId: FIXTURE_DAEMON_ID, path: "/srv/demo", orchestration: "team" });
+    await act(async () => { launch.answer(due()); review.answer(answer); });
+    expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
+    dismiss(screen.getByTestId("whats-new-dialog"));
+    expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+  });
+
+  /** Scenario: the star reminder, then the Antigravity notice, then a review a daemon asks for, waits behind the What's new list on screen when the user clicks Ask your agent, and the crate's answer about the form takes a moment to arrive. The waiting prompt comes up neither in that moment nor with the form; the form is the one dialog on screen. Once the user cancels the form, the prompt comes up. */
   it("keeps a waiting prompt back from the click on Ask until its form closes", async () => {
     const prompts: { name: string; extra: Partial<DeckRuntimeState> & Record<string, unknown>; arrives?: Partial<DeckRuntimeState>; raise?: () => void; find: () => HTMLElement | null }[] = [
       { name: "star", extra: { starPromptLaunch: vi.fn(async () => true), starPromptChoose: vi.fn(async () => undefined) }, find: () => screen.queryByTestId("star-prompt-dialog") },
@@ -422,9 +459,8 @@ describe("What's new among the startup dialogs", () => {
       { name: "trust", extra: {}, arrives: trustRequest(), find: () => screen.queryByTestId("project-trust-dialog") },
     ];
     for (const { name, extra, arrives, raise, find } of prompts) {
-      let home!: (path: string) => void;
-      const whatsNewHome = vi.fn(() => new Promise<string>((resolve) => { home = resolve; }));
-      const current = askRuntime({ ...extra, whatsNewHome });
+      const ask = heldCall<WhatsNewAsk>();
+      const current = askRuntime({ ...extra, whatsNewAsk: ask.call });
       const { rerender, unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
       const list = await screen.findByTestId("whats-new-dialog");
       if (arrives) rerender(<DeckShell runtime={{ ...current, ...arrives }} initialView={{ kind: "overview" }} />);
@@ -435,7 +471,7 @@ describe("What's new among the startup dialogs", () => {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
       expect(find(), `${name} before the form`).toBeNull();
-      await act(async () => { home(HOME_LISTING.path); });
+      await act(async () => { ask.answer(ASK); });
       const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(find(), `${name} with the form`).toBeNull();
@@ -494,7 +530,7 @@ describe("What's new among the startup dialogs", () => {
   /** Scenario: the daemon's default agent is Antigravity, and the user asks about What's new and creates the agent. The start counts as an Antigravity start for the experimental notice, as any New agent start does (and as the TUI's does), and the notice comes up once the agent is started. */
   it("counts an Antigravity Ask for the Antigravity notice", async () => {
     const antigravityNoticeStart = vi.fn(async (command: string | undefined) => ({ show: command === "agy" }));
-    const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", defaultCommand: "agy", agents: [], authoringKinds: [] })), antigravityNoticeStart, antigravityNoticeChoose: vi.fn(async () => undefined) });
+    const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", defaultCommand: "agy", askCommand: "agy", agents: [], authoringKinds: [] })), antigravityNoticeStart, antigravityNoticeChoose: vi.fn(async () => undefined) });
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
     fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
@@ -561,13 +597,6 @@ describe("What's new in Settings", () => {
 
   /** The list Settings reads in the test that races it with the startup check: only v0.53.0, so it can be told apart from the startup list, which also lists v0.52.0's removal. */
   const REOPENED: WhatsNewNotes = { running: "0.53.0", since: "0.52.0", range: "since", empty: "Nothing new since v0.52.0.", releases: [{ version: "0.53.0", entries: [SCHEDULES, CLASSIC, GROUPS] }] };
-
-  /** A runtime call that answers only when the test says so. */
-  function heldCall<T>(): { call: ReturnType<typeof vi.fn<() => Promise<T>>>; answer: (value: T) => void } {
-    let answer!: (value: T) => void;
-    const call = vi.fn(() => new Promise<T>((resolve) => { answer = resolve; }));
-    return { call, answer: (value: T) => answer(value) };
-  }
 
   /** Scenario: the user presses Show what's new before the startup check has answered, and the startup check answers a due list after the reopened list is on screen (and, in a second run, while the reopened list is still loading). One What's new dialog is on screen throughout, showing the list Settings asked for; dismissing it leaves none, and the startup list does not come up after it. */
   it("shows one dialog when the startup list arrives after a reopen", async () => {

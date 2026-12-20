@@ -638,6 +638,8 @@ export type NewAgentOptions =
     agents: NewAgentOption[];
     authoringKinds: string[];
     lastCommand?: string;
+    /** PRD #2905: what What's new's Ask your agent offers on this deck, and starts when Command is blank: the crate's `ask_command`, which passes over a last command that starts no agent. */
+    askCommand?: string;
     /**
      * Issue #2663: the `agents` ids installed on the deck's host, which the
      * Dashboard's Add a deck picks its agent from. Empty or absent when the
@@ -645,7 +647,7 @@ export type NewAgentOptions =
      */
     installedAgents?: string[];
   }
-  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string };
+  | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; askCommand?: string };
 
 /**
  * Which of the app's experimental surfaces to show (issue #1198) — the Tauri
@@ -2289,13 +2291,13 @@ export interface DeckRuntimeState {
   /**
    * PRD #2905 — What's new: the startup launch (the list due now, and why the
    * record could not be read or saved), the list Settings reopens, the
-   * dismissal, and the home folder Ask your agent's New agent form opens on.
+   * dismissal, and what the form Ask your agent opens says and starts in.
    * Optional for the same reason; a runtime without them never shows the list.
    */
   whatsNewLaunch?: () => Promise<import("./lib/whatsNew").WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<import("./lib/whatsNew").WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  whatsNewHome?: () => Promise<string>;
+  whatsNewAsk?: () => Promise<import("./lib/whatsNew").WhatsNewAsk>;
   /**
    * Issue #2663 — open the installation docs in the user's browser, for Add a
    * deck's "no supported agent" note. Resolves the sentence to show when the

@@ -37,8 +37,6 @@ export function nothingNew(notes: Pick<WhatsNewNotes, "running" | "since" | "emp
 export const WHATS_NEW_ASK_LABEL = "Ask your agent";
 /** The title of the New agent form Ask your agent opens. */
 export const WHATS_NEW_ASK_TITLE = "Ask your agent about what's new";
-/** The one line under that title. */
-export const WHATS_NEW_ASK_INTRO = "Starts an agent in your home folder to explain everything in this What's new list.";
 /** The Name of the agent it starts, as the TUI's names it. */
 export const WHATS_NEW_AGENT_NAME = "whats-new";
 
@@ -58,13 +56,20 @@ export type WhatsNewNotes = { running: string; since: string | null; range?: Wha
 /** What the launch found: the list due now, and why the record could not be read or saved. */
 export type WhatsNewLaunch = { due: WhatsNewNotes | null; problem: string | null };
 
+/**
+ * What the crate says about Ask your agent's form: `intro`, the line above its
+ * Command, and the folder it starts the agent in, or `problem`, why there is
+ * none, in which case the form starts nothing.
+ */
+export type WhatsNewAsk = { intro: string } & ({ directory: string; problem: null } | { directory: null; problem: string });
+
 /** The runtime calls What's new needs; a runtime without them never shows it. */
 export type WhatsNewRuntime = {
   whatsNewLaunch?: () => Promise<WhatsNewLaunch>;
   whatsNewNotes?: () => Promise<WhatsNewNotes | null>;
   whatsNewDismiss?: () => Promise<void>;
-  /** The folder Ask your agent starts its agent in: the home folder; rejects with why it cannot be determined. */
-  whatsNewHome?: () => Promise<string>;
+  /** What the crate says about Ask your agent's form, asked at each Ask: it creates the folder when it is missing. */
+  whatsNewAsk?: () => Promise<WhatsNewAsk>;
 };
 
 /** Whether a list has anything to ask about: Ask your agent is not offered on an empty one. */
@@ -111,6 +116,14 @@ export function launchFrom(value: unknown): WhatsNewLaunch {
   const { due, problem } = value as Record<string, unknown>;
   const notes = notesFrom(due);
   return { due: notes && notes.releases.length > 0 ? notes : null, problem: typeof problem === "string" ? problem : null };
+}
+
+/** The crate's answer about the form, read as {@link notesFrom} reads a list: an answer naming neither a folder nor a problem has no folder. */
+export function askFrom(value: unknown): WhatsNewAsk {
+  const { intro, directory, problem } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const said = typeof intro === "string" ? intro : "";
+  if (typeof directory === "string" && directory !== "") return { intro: said, directory, problem: null };
+  return { intro: said, directory: null, problem: typeof problem === "string" && problem !== "" ? problem : "Ask your agent did not start: the app did not name a folder to start the agent in." };
 }
 
 /** The message of a rejection, for the toast. */

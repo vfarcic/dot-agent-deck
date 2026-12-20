@@ -59,7 +59,7 @@ import { type TrustRequestNotice } from "./lib/trustRequests";
 import { useStarPrompt } from "./lib/starPrompt";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
-import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_INTRO, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewRelease } from "./lib/whatsNew";
+import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewAsk, type WhatsNewRelease } from "./lib/whatsNew";
 import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView, PanelTab } from "./types";
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
@@ -188,29 +188,29 @@ function mergeAutoNotices(kept: readonly AutoNotice[], live: readonly AutoNotice
 const supersededBy = (notice: Pick<AutoNotice, "deckId" | "process" | "covers">) => (stopped: RestartOf) =>
   stopped.deckId === notice.deckId && stopped.from !== undefined && stopped.from !== notice.process && (notice.covers?.includes(stopped.from) ?? false);
 
-/** What the What's new form says when the runtime cannot name a home folder at all. */
-const WHATS_NEW_NO_HOME_HERE = "Ask your agent cannot find your home folder here, so it cannot start an agent.";
+/** What the What's new form says when the runtime cannot be asked for the folder at all. */
+const WHATS_NEW_NO_FOLDER_HERE = "Ask your agent has no folder to start its agent in here, so it cannot start one.";
 
 /**
  * PRD #2905 — the New agent form What's new's Ask your agent opens: only
- * Command is shown, prefilled with this machine's deck's default agent
- * (Claude Code when it names none). The rest is fixed and hidden: this
- * machine's deck, the home folder (or, when it cannot be determined, the
- * crate's words for that, and the form starts nothing), the Name
+ * Command is shown, prefilled with the crate's choice for this machine's deck
+ * (`askCommand`), under the crate's intro. The rest is fixed and hidden: this
+ * machine's deck, the folder `ask` names (or, when there is none, the crate's
+ * words for that, and the form starts nothing), the Name
  * `whats-new` and a plain agent, never a dispatcher, orchestration or
  * schedule. The start carries `releases`, which the crate checks against the
  * build's own entries and turns into the agent's seed.
  */
-function whatsNewAskVariant(releases: readonly WhatsNewRelease[], home: { path: string } | { unknown: string }): NewAgentVariant {
+function whatsNewAskVariant(releases: readonly WhatsNewRelease[], ask: WhatsNewAsk): NewAgentVariant {
   return {
     id: "whats-new",
     title: WHATS_NEW_ASK_TITLE,
-    intro: WHATS_NEW_ASK_INTRO,
+    ...(ask.intro ? { intro: ask.intro } : {}),
     hidden: new Set(["deck", "directory", "name", "mode"]),
     deck: "local",
     noDeck: "Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.",
-    directory: "path" in home ? home.path : null,
-    ...("unknown" in home ? { noDirectory: home.unknown } : {}),
+    directory: ask.directory,
+    ...(ask.problem === null ? {} : { noDirectory: ask.problem }),
     name: WHATS_NEW_AGENT_NAME,
     agentCommand: true,
     start: { whatsNew: releases },
@@ -691,26 +691,26 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       : undefined
   ), [runtime.clearError, runtime.fleet, runtime.listDirectories, runtime.newAgentOptions, runtime.runAction]);
   const askWhatsNewList = whatsNew.ask;
-  const whatsNewHome = runtime.whatsNewHome;
-  /* The home folder is asked for once per Ask; a later Ask's answer wins. */
+  const readWhatsNewAsk = runtime.whatsNewAsk;
+  /* The form's words and folder are asked for once per Ask; a later Ask's answer wins. */
   const whatsNewAskSeq = useRef(0);
   const askAboutWhatsNew = useCallback(() => {
     const asked = askWhatsNewList();
     if (!asked) return;
     const seq = ++whatsNewAskSeq.current;
     const releases = asked.releases.filter((release) => release.entries.length > 0);
-    const open = (home: { path: string } | { unknown: string }) => {
+    const open = (ask: WhatsNewAsk) => {
       if (seq !== whatsNewAskSeq.current) return;
-      setWhatsNewForm(whatsNewAskVariant(releases, home));
+      setWhatsNewForm(whatsNewAskVariant(releases, ask));
       setWhatsNewAsking(false);
     };
-    if (!whatsNewHome) {
-      open({ unknown: WHATS_NEW_NO_HOME_HERE });
+    if (!readWhatsNewAsk) {
+      open({ intro: "", directory: null, problem: WHATS_NEW_NO_FOLDER_HERE });
       return;
     }
     setWhatsNewAsking(true);
-    void whatsNewHome().then((path) => open({ path }), (cause: unknown) => open({ unknown: cause instanceof Error ? cause.message : String(cause) }));
-  }, [askWhatsNewList, whatsNewHome]);
+    void readWhatsNewAsk().then(open, (cause: unknown) => open({ intro: "", directory: null, problem: cause instanceof Error ? cause.message : String(cause) }));
+  }, [askWhatsNewList, readWhatsNewAsk]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
   const dismissStarNotice = useCallback(() => setStarNotice(undefined), []);
@@ -1169,8 +1169,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         )}
         <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && !whatsNew.pending} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady && !whatsNew.reopened} onChoose={antigravityNotice.choose} />
-        {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
-        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady && !whatsNew.reopened} onNotice={setTrustNotice} />
+        {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. PRD #2905: and while a What's new list is due, so a review and a list answered at the same moment do not both open. */}
+        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady && !whatsNew.pending} onNotice={setTrustNotice} />
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
         {/* PRD #1401 — LAST, so opening it moves no sibling's position (see above). */}

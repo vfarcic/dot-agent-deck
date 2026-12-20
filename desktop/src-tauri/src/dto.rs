@@ -2124,6 +2124,11 @@ pub enum DesktopNewAgentOptions {
         /// TUI's form, and otherwise the one this app last started there.
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// PRD #2905: what What's new's Ask your agent offers on this deck,
+        /// and starts when its Command is blank: the crate's
+        /// `whats_new::ask_command` over the two above, so never blank and
+        /// never the last command when that is a shell.
+        ask_command: String,
         /// Issue #2663: the `agents` ids installed on the deck's host, which
         /// the Dashboard's **Add a deck** picks from. Empty from a deck that
         /// detected none or predates the field.
@@ -2137,6 +2142,8 @@ pub enum DesktopNewAgentOptions {
         desktop_agents: Vec<DesktopAgentOption>,
         #[serde(skip_serializing_if = "Option::is_none")]
         last_command: Option<String>,
+        /// As [`Self::Deck`]'s, from the last command alone.
+        ask_command: String,
     },
 }
 

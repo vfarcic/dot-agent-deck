@@ -21,7 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { launchFrom, notesFrom, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
+import { askFrom, launchFrom, notesFrom, type WhatsNewAsk, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
 import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
@@ -111,6 +111,9 @@ const FIXTURE_WHATS_NEW: WhatsNewNotes = {
     ],
   }],
 };
+
+/** The crate's `ASK_INTRO`, which the packaged app reads from it; `words_tests` in `desktop/src-tauri/src/whats_new.rs` fails when this preview copy differs. */
+const FIXTURE_WHATS_NEW_INTRO = "Starts an agent to explain everything in this What's new list. If it asks, trust its folder and let it run `dot-agent-deck docs`.";
 
 /**
  * The preview's What's new list: {@link FIXTURE_WHATS_NEW}, unless a browser
@@ -1371,11 +1374,11 @@ export interface DeckBridge {
   /** PRD #2905 — the user dismissed the list. Rejects with why it could not be saved. */
   whatsNewDismiss?(): Promise<void>;
   /**
-   * PRD #2905 — the folder Ask your agent starts its agent in: the user's
-   * home folder. Rejects with the crate's words (`ASK_NO_HOME`) when it
-   * cannot be determined.
+   * PRD #2905 — what the crate says about Ask your agent's form: its intro
+   * (`ASK_INTRO`), and the folder it starts the agent in or why there is none
+   * (`ASK_NO_FOLDER`).
    */
-  whatsNewHome?(): Promise<string>;
+  whatsNewAsk?(): Promise<WhatsNewAsk>;
   /**
    * Issue #2663 — open the installation docs in the user's browser. Resolves
    * the sentence to show when the browser did not open.
@@ -3424,11 +3427,12 @@ class FixtureDeckBridge implements DeckBridge {
     this.connectedDeck(deckId);
     const lastCommand = this.lastCommands.get(deckId);
     const remembered = lastCommand === undefined ? {} : { lastCommand };
-    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), ...remembered };
+    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), askCommand: "claude", ...remembered };
     const defaultCommand = FIXTURE_DEFAULT_COMMANDS[deckId];
     return {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
+      askCommand: defaultCommand ?? "claude",
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
@@ -3555,10 +3559,10 @@ class FixtureDeckBridge implements DeckBridge {
     this.whatsNewDismissed = true;
   }
 
-  /** The preview's home folder: this machine's deck's home in the fixture (`FIXTURE_HOMES`). */
-  async whatsNewHome(): Promise<string> {
+  /** The folder is one the preview's deck can list; the form does not show it. */
+  async whatsNewAsk(): Promise<WhatsNewAsk> {
     await Promise.resolve();
-    return "/home/dev";
+    return { intro: FIXTURE_WHATS_NEW_INTRO, directory: "/home/dev", problem: null };
   }
 
   async newAgentOrchestrations(deckId: string, path: string): Promise<NewAgentOrchestrations> {
@@ -5748,11 +5752,9 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("desktop_whats_new_dismiss");
   }
 
-  async whatsNewHome(): Promise<string> {
+  async whatsNewAsk(): Promise<WhatsNewAsk> {
     const invoke = await this.getInvoke();
-    const home = await invoke<unknown>("desktop_whats_new_home");
-    if (typeof home !== "string" || home === "") throw new Error("Could not read the home folder Ask your agent starts its agent in.");
-    return home;
+    return askFrom(await invoke<unknown>("desktop_whats_new_ask"));
   }
 
 

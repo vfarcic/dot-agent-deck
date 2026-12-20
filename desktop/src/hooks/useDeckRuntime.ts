@@ -433,7 +433,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const whatsNewLaunch = useMemo(() => (typeof bridge.whatsNewLaunch === "function" ? () => bridge.whatsNewLaunch!() : undefined), [bridge]);
   const whatsNewNotes = useMemo(() => (typeof bridge.whatsNewNotes === "function" ? () => bridge.whatsNewNotes!() : undefined), [bridge]);
   const whatsNewDismiss = useMemo(() => (typeof bridge.whatsNewDismiss === "function" ? () => bridge.whatsNewDismiss!() : undefined), [bridge]);
-  const whatsNewHome = useMemo(() => (typeof bridge.whatsNewHome === "function" ? () => bridge.whatsNewHome!() : undefined), [bridge]);
+  const whatsNewAsk = useMemo(() => (typeof bridge.whatsNewAsk === "function" ? () => bridge.whatsNewAsk!() : undefined), [bridge]);
   // PRD #1487 M5: Upgrade and Replace daemon. Their outcome — kept running,
   // failed while installing — is the dialog's to show, not the global error
   // toast's, so these bypass `runAction` too. A bridge without the verbs (some
@@ -859,7 +859,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(whatsNewLaunch ? { whatsNewLaunch } : {}),
     ...(whatsNewNotes ? { whatsNewNotes } : {}),
     ...(whatsNewDismiss ? { whatsNewDismiss } : {}),
-    ...(whatsNewHome ? { whatsNewHome } : {}),
+    ...(whatsNewAsk ? { whatsNewAsk } : {}),
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),

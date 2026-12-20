@@ -3,6 +3,7 @@ import { ArrowUp, Check, Folder, FolderGit2, Loader2, Plus, Server, Trash2, X } 
 import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
+import { Prose } from "./Prose";
 import { isNotApproved, useProjectTrustReview, type ProjectTrustView } from "../lib/projectTrust";
 import { DISPLAY_LIMITS, displayText, displayTitle } from "../lib/displayText";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -97,9 +98,9 @@ export type NewAgentField = "deck" | "directory" | "name" | "mode";
  * - `mode`: a plain agent, with no Mode at all (no dispatcher,
  *   orchestration or schedule, and no orchestrations query).
  *
- * `agentCommand` prefills Command with the deck's default agent (Claude Code
- * when it names none), and resolves a blank one to it, as an authoring
- * agent's does. `start` is added to the start action. A variant keeps no
+ * `intro` shows its backticked spans as code. `agentCommand` prefills Command
+ * with the deck's `askCommand`, the crate's choice of an agent, and a blank
+ * one starts it. `start` is added to the start action. A variant keeps no
  * draft: every close is a Cancel.
  */
 export interface NewAgentVariant {
@@ -161,6 +162,9 @@ function focusIndex(entries: readonly DeckDirectoryEntry[], focus: Focus | undef
   const real = entries.findIndex((entry) => entry.path === focus.path && !entry.isSymlink);
   return real >= 0 ? real : entries.findIndex((entry) => entry.path === focus.path);
 }
+
+/** PRD #2905 — what a variant's agent command is while the deck's options, which carry the crate's `askCommand`, could not be read: Claude Code, the crate's last resort too. */
+const NO_ASK_COMMAND = "claude";
 
 /** Issue #1240 — the truncation hints, in the dialog's own words. */
 export const TRUNCATED_NO_SEARCH = "Not every subdirectory is listed: the daemon stopped at its limit, and the ones past it cannot be chosen here.";
@@ -756,10 +760,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         setOptions(answer);
         if (answer.kind === "deck") startAt = answer.defaultDir;
         if (!commandTouched.current) {
-          // PRD #2905: What's new's agent is the deck's default agent, or
-          // Claude Code when it names none — never the last command or a
-          // blank (the default shell, which cannot act on the seed).
-          if (variant?.agentCommand) setCommand(resolveAuthoringCommand("", answer.kind === "deck" ? answer.defaultCommand : undefined, answer.kind === "deck" ? answer.agents : answer.desktopAgents));
+          // PRD #2905: What's new's agent is the crate's choice, which
+          // passes over a last command that could not act on the seed.
+          if (variant?.agentCommand) setCommand(answer.askCommand ?? NO_ASK_COMMAND);
           else setCommand(answer.kind === "deck" ? seedCommand(answer.defaultCommand, answer.lastCommand) : seedCommand(undefined, answer.lastCommand));
         }
       } catch (cause) {
@@ -1112,6 +1115,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const authoringKind: AuthoringKind | undefined = AUTHORING_MODES.find((candidate) => candidate.kind === mode)?.kind;
   const commandCopy = commandField(authoringKind);
   const defaultCommand = options?.kind === "deck" ? options.defaultCommand : undefined;
+  /** The agent a blank Command starts where the agent has a seed to act on; absent where it starts the deck's default shell. */
+  const blankStarts = authoringKind ? resolveAuthoringCommand("", defaultCommand, agents) : variant?.agentCommand ? (options?.askCommand ?? NO_ASK_COMMAND) : undefined;
 
   // PRD #1223 M6 — the TUI's Name rules, against the CHOSEN deck's own fleet
   // entry: never another deck's orchestrations, and never the selected deck's.
@@ -1273,9 +1278,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     // before it becomes `StartAgent.display_name`; a blank one is not sent.
     const agentName = name.trim();
     // An authoring agent's blank Command resolves here, where the TUI resolves
-    // it, and the field keeps what the user typed.
-    // A variant's agent command too (PRD #2905): its agent has a seed to act on.
-    const startCommand = authoringKind || variant?.agentCommand ? resolveAuthoringCommand(command, defaultCommand, agents) : command;
+    // it, and the field keeps what the user typed. A variant's agent command
+    // too (PRD #2905): its agent has a seed to act on.
+    const startCommand = command.trim() ? command : (blankStarts ?? command);
     try {
       const result = await runtime.runAction({
         type: "start_agent",
@@ -1766,7 +1771,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           aria-describedby={commandCopy.hint ? commandHintId : undefined}
           value={command}
           disabled={formDisabled}
-          placeholder={authoringKind || variant?.agentCommand ? `Empty starts ${resolveAuthoringCommand("", defaultCommand, agents)}` : "Empty starts the daemon's default shell"}
+          placeholder={blankStarts === undefined ? "Empty starts the daemon's default shell" : `Empty starts ${blankStarts}`}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
@@ -1841,7 +1846,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
               {restoreNotes.map((note) => <p key={note} className="new-agent-hint">{note}</p>)}
             </div>
           )}
-          {variant?.intro && <p className="new-agent-hint" data-testid="new-agent-intro">{variant.intro}</p>}
+          {variant?.intro && <p className="new-agent-hint" data-testid="new-agent-intro"><span><Prose text={variant.intro} /></span></p>}
           {/* A variant's hidden deck is named in the header once chosen: the field shows only while it cannot be. */}
           {(!hides("deck") || !deck) && deckField}
           {hides("directory") ? fixedDirectory : directoryPanel}

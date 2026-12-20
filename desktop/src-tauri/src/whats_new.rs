@@ -6,8 +6,8 @@
 //! stays dismissed in both until the next upgrade. The webview never reads
 //! the file; it asks at startup ([`desktop_whats_new_launch`]), reports the
 //! dismissal ([`desktop_whats_new_dismiss`]), reopens the list from Settings
-//! ([`desktop_whats_new_notes`], which records nothing) and asks for the
-//! folder the What's new New agent form opens on ([`desktop_whats_new_home`]).
+//! ([`desktop_whats_new_notes`], which records nothing) and asks what the
+//! What's new New agent form says and starts in ([`desktop_whats_new_ask`]).
 //! Ask your agent starts that form's agent through the New agent start
 //! (`DesktopAction::StartAgent`), handing back the list it showed, which
 //! [`ask_start_now`] checks against the build's own entries before it becomes
@@ -348,7 +348,7 @@ pub(crate) async fn ask_start_now(shown: Vec<WhatsNewReleaseDto>) -> Result<AskS
 
 /// The folder Ask your agent starts its agent in, as the crate's
 /// [`crate_whats_new::ask_dir`] decides it (the TUI's form reads the same).
-/// The error is the crate's [`crate_whats_new::ASK_NO_HOME`] when there is
+/// The error is the crate's [`crate_whats_new::ASK_NO_FOLDER`] when there is
 /// none, or when its path is not text the wire can carry unchanged: sent
 /// altered, it would name another folder.
 fn ask_folder() -> Result<String, String> {
@@ -356,20 +356,44 @@ fn ask_folder() -> Result<String, String> {
         .and_then(|dir| {
             dir.into_os_string()
                 .into_string()
-                .map_err(|_| crate_whats_new::ASK_NO_HOME)
+                .map_err(|_| crate_whats_new::ASK_NO_FOLDER)
         })
         .map_err(str::to_string)
 }
 
-/// The folder Ask your agent's form lists and fixes ([`ask_folder`]); the
-/// start sets it again itself ([`ask_start_now`]). The form shows the error
-/// and starts nothing.
+/// What Ask your agent's form says and fixes, as the TUI's does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WhatsNewAskDto {
+    /// The line above Command: the crate's [`crate_whats_new::ASK_INTRO`],
+    /// its backticked span included, which the form shows as code.
+    pub intro: &'static str,
+    /// The folder the form lists and fixes; the start sets it again itself
+    /// ([`ask_start_now`]). `None` when there is none.
+    pub directory: Option<String>,
+    /// Why there is no folder, which the form shows, starting nothing.
+    pub problem: Option<String>,
+}
+
+fn ask_answer(folder: Result<String, String>) -> WhatsNewAskDto {
+    let (directory, problem) = match folder {
+        Ok(directory) => (Some(directory), None),
+        Err(problem) => (None, Some(problem)),
+    };
+    WhatsNewAskDto {
+        intro: crate_whats_new::ASK_INTRO,
+        directory,
+        problem,
+    }
+}
+
+/// What the form Ask your agent opens says above its Command, and the folder
+/// it starts the agent in ([`ask_folder`], which creates it when missing).
 #[tauri::command]
-pub async fn desktop_whats_new_home(webview: Webview) -> Result<String, String> {
+pub async fn desktop_whats_new_ask(webview: Webview) -> Result<WhatsNewAskDto, String> {
     crate::ensure_main_webview(&webview)?;
-    tokio::task::spawn_blocking(ask_folder)
+    tokio::task::spawn_blocking(|| ask_answer(ask_folder()))
         .await
-        .map_err(|error| format!("Could not read the What's new folder: {error}"))?
+        .map_err(|error| format!("Could not read the What's new folder: {error}"))
 }
 
 /// [`shown_notes`]: only the build's own releases and items are asked about.
@@ -593,7 +617,7 @@ page = "desktop/settings"
         let file = entries();
         let running = v("0.54.0");
         let shown = shown_range();
-        let ask = ask_start(&file, &running, &shown, Ok("/home/dev".into())).unwrap();
+        let ask = ask_start(&file, &running, &shown, Ok("/deck/whats-new-agent".into())).unwrap();
         let sent = |cwd: Option<&str>, name: Option<&str>| crate::StartAgentRequest {
             command: Some("codex".into()),
             cwd: cwd.map(Into::into),
@@ -605,7 +629,7 @@ page = "desktop/settings"
         };
         for request in [sent(Some("/etc"), Some("other")), sent(None, None)] {
             let request = request.for_whats_new(ask.clone());
-            assert_eq!(request.cwd.as_deref(), Some("/home/dev"));
+            assert_eq!(request.cwd.as_deref(), Some("/deck/whats-new-agent"));
             assert_eq!(
                 request.display_name.as_deref(),
                 Some(crate_whats_new::ASK_AGENT_NAME)
@@ -621,9 +645,9 @@ page = "desktop/settings"
                 &file,
                 &running,
                 &shown,
-                Err(crate_whats_new::ASK_NO_HOME.into())
+                Err(crate_whats_new::ASK_NO_FOLDER.into())
             ),
-            Err(crate_whats_new::ASK_NO_HOME.to_string())
+            Err(crate_whats_new::ASK_NO_FOLDER.to_string())
         );
     }
 
@@ -699,6 +723,30 @@ page = "scheduling"
         let json = serde_json::to_value(&due).unwrap();
         assert_eq!(json["range"], "since");
         assert_eq!(json["empty"], "Nothing new since v0.52.0.");
+    }
+
+    /// The form is told the crate's intro whether or not there is a folder,
+    /// and either the folder or why there is none.
+    #[test]
+    fn the_ask_form_is_told_the_crates_intro_and_folder() {
+        let json = |folder| serde_json::to_value(ask_answer(folder)).unwrap();
+        let folder = "/home/dev/.config/dot-agent-deck/whats-new-agent";
+        assert_eq!(
+            json(Ok(folder.into())),
+            serde_json::json!({"intro": crate_whats_new::ASK_INTRO, "directory": folder, "problem": null})
+        );
+        assert_eq!(
+            json(Err(crate_whats_new::ASK_NO_FOLDER.into())),
+            serde_json::json!({"intro": crate_whats_new::ASK_INTRO, "directory": null, "problem": crate_whats_new::ASK_NO_FOLDER})
+        );
+    }
+
+    /// The browser preview, which has no crate to ask, shows the same intro.
+    #[test]
+    fn the_previews_intro_is_the_crates() {
+        let bridge = include_str!("../../src/lib/bridge.ts");
+        let intro = format!("{:?}", crate_whats_new::ASK_INTRO);
+        assert!(bridge.contains(&intro), "bridge.ts has no {intro}");
     }
 
     /// The dialog's close button is the TUI's word, `DISMISS_LABEL`.

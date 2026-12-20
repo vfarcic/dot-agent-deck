@@ -7460,9 +7460,14 @@ mod tests {
                 agents,
                 authoring_kinds,
                 last_command,
+                ask_command,
                 ..
             } => {
                 assert_eq!(default_command.as_deref(), Some("remote-default --flag"));
+                assert_eq!(
+                    ask_command, "remote-default --flag",
+                    "Ask your agent offers the targeted deck's own default"
+                );
                 assert_eq!(
                     agents
                         .iter()
@@ -7560,6 +7565,7 @@ mod tests {
             crate::dto::DesktopNewAgentOptions::Unsupported {
                 desktop_agents,
                 last_command,
+                ..
             } => {
                 assert_eq!(
                     desktop_agents
@@ -7863,6 +7869,92 @@ mod tests {
             crate::dto::DesktopNewAgentOptions::Deck { last_command, .. }
             | crate::dto::DesktopNewAgentOptions::Unsupported { last_command, .. } => last_command,
         }
+    }
+
+    /// Scenario: PRD #2905 — what What's new's Ask your agent offers on each
+    /// deck, by the crate's rule. A real deck with nothing configured and
+    /// nothing started offers Claude Code; after a shell is started there from
+    /// the dialog it still does, though the shell is its last command; once
+    /// the deck has a `default_command`, it offers that. An older deck, where
+    /// the dialog started `codex`, offers that command.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ask_your_agent_is_offered_the_crates_command_not_the_last_shell() {
+        async fn offered(
+            state: &crate::terminal::DesktopState,
+            deck_wire: &str,
+        ) -> (Option<String>, String) {
+            match crate::new_agent_options_on(state, deck_wire)
+                .await
+                .expect("the deck answers its options")
+            {
+                crate::dto::DesktopNewAgentOptions::Deck {
+                    last_command,
+                    ask_command,
+                    ..
+                }
+                | crate::dto::DesktopNewAgentOptions::Unsupported {
+                    last_command,
+                    ask_command,
+                    ..
+                } => (last_command, ask_command),
+            }
+        }
+
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("2905-ask-local");
+        let older = PreLastCommandDeck::start("2905-ask-old");
+        configure_default_command(&local.dir, "");
+        let (settings, remote_endpoint) = all_decks_with_one_remote_row("old-box.example.com");
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        state
+            .tunnels
+            .insert_route(&remote_endpoint, &older.socket)
+            .await;
+        let older_wire = deck_wire_id(&remote_endpoint);
+        let local_wire = deck_wire_id(&local.endpoint);
+
+        let nothing_started = offered(&state, &local_wire).await;
+        let shell = crate::start_agent_action(
+            &state,
+            &local_wire,
+            crate::StartAgentRequest {
+                command: Some("sh".into()),
+                ..plain_start("2905-shell")
+            },
+        )
+        .await;
+        let after_a_shell = offered(&state, &local_wire).await;
+        let agent = crate::start_agent_action(
+            &state,
+            &older_wire,
+            crate::StartAgentRequest {
+                command: Some("codex --model gpt-5.6-sol".into()),
+                ..plain_start("2905-agent")
+            },
+        )
+        .await;
+        let after_an_agent = offered(&state, &older_wire).await;
+        configure_default_command(&local.dir, "opencode --model x");
+        let configured = offered(&state, &local_wire).await;
+
+        local.shutdown();
+        older.shutdown();
+
+        shell.expect("fixture: the local deck accepts the start");
+        agent.expect("fixture: the older deck accepts the start");
+        let offer = |last: Option<&str>, ask: &str| (last.map(String::from), ask.to_string());
+        assert_eq!(nothing_started, offer(None, "claude"));
+        assert_eq!(after_a_shell, offer(Some("sh"), "claude"));
+        assert_eq!(
+            after_an_agent,
+            offer(
+                Some("codex --model gpt-5.6-sol"),
+                "codex --model gpt-5.6-sol"
+            )
+        );
+        assert_eq!(configured, offer(Some("sh"), "opencode --model x"));
     }
 
     /// Scenario: two real, current daemons under **All Decks** — the local

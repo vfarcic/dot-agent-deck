@@ -101,9 +101,6 @@ pub const ASK_INTRO: &str = "Starts an agent to explain everything in this What'
 pub const ASK_NO_FOLDER: &str = "Ask your agent did not start: DOT Deck could not create or use \
      the folder it starts the agent in.";
 
-/// [`ASK_NO_FOLDER`] under the name the desktop app reads it by.
-pub const ASK_NO_HOME: &str = ASK_NO_FOLDER;
-
 /// The name of the folder [`ask_dir`] answers, beside the seen-state file.
 const ASK_DIR_NAME: &str = "whats-new-agent";
 

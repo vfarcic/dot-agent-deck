@@ -3450,8 +3450,17 @@ async fn new_agent_options_on(
         (GatedQuery::Answered(options), LastCommandKeeper::Daemon) => options.last_command.clone(),
         _ => state.last_command(&scope.identity()),
     };
+    // PRD #2905: what Ask your agent offers here, by the crate's rule, as the
+    // TUI's form has it.
+    let default_command = match &answer {
+        GatedQuery::Answered(options) => options.default_command.as_deref(),
+        GatedQuery::Unsupported => None,
+    };
+    let ask_command =
+        dot_agent_deck::whats_new::ask_command(default_command, last_command.as_deref());
     Ok(match answer {
         GatedQuery::Answered(options) => DesktopNewAgentOptions::Deck {
+            ask_command,
             default_command: options.default_command,
             default_dir: options.default_dir,
             agents: options
@@ -3468,6 +3477,7 @@ async fn new_agent_options_on(
         GatedQuery::Unsupported => DesktopNewAgentOptions::Unsupported {
             desktop_agents: desktop_agent_registry(),
             last_command,
+            ask_command,
         },
     })
 }
@@ -6299,7 +6309,7 @@ pub fn run() {
             whats_new::desktop_whats_new_launch,
             whats_new::desktop_whats_new_notes,
             whats_new::desktop_whats_new_dismiss,
-            whats_new::desktop_whats_new_home,
+            whats_new::desktop_whats_new_ask,
             antigravity_notice::desktop_antigravity_notice_start,
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,
