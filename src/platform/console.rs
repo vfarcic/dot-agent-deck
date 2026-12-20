@@ -113,6 +113,15 @@ impl SavedModes {
     }
 }
 
+/// [`super::tty_state::make_stdout_read_escape_sequences`] on Windows.
+pub fn make_stdout_read_escape_sequences() -> bool {
+    let stdout = handle_of(&io::stdout());
+    mode_of(stdout).is_some_and(|mode| {
+        mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING != 0
+            || set_mode(stdout, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+    })
+}
+
 /// Keystrokes read from the wrapper's own console input, as UTF-8 bytes.
 ///
 /// `std::io::stdin` reads a console the same way, but ends the input at a
@@ -182,6 +191,22 @@ unsafe extern "system" fn survive_ctrl_c(event: u32) -> windows_sys::core::BOOL 
 pub fn survive_ctrl_c_and_break() -> io::Result<()> {
     // SAFETY: the handler is a `'static` function that touches no state.
     if unsafe { SetConsoleCtrlHandler(Some(survive_ctrl_c), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Answers Ctrl-Break by doing nothing, and leaves every other console event,
+/// Ctrl-C included, to whoever handles it next.
+unsafe extern "system" fn survive_ctrl_break(event: u32) -> windows_sys::core::BOOL {
+    i32::from(event == CTRL_BREAK_EVENT)
+}
+
+/// [`super::tty_state::ignore_ctrl_break`] on Windows: start (`true`) or stop
+/// ignoring the key. Windows counts the starts, so each needs its stop.
+pub fn ignore_ctrl_break(ignore: bool) -> io::Result<()> {
+    // SAFETY: the handler is a `'static` function that touches no state.
+    if unsafe { SetConsoleCtrlHandler(Some(survive_ctrl_break), i32::from(ignore)) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())

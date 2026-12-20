@@ -1,0 +1,495 @@
+//! What counts as a paste when the terminal does not say ([`super::gather`]),
+//! and on Windows what a real console makes of one (PRD #2828).
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use super::gather::{Gatherer, LOCAL_PASTE_KEYS, REMOTE_PASTE_KEYS, pasted_text};
+
+const PRESS: KeyEventKind = KeyEventKind::Press;
+const RELEASE: KeyEventKind = KeyEventKind::Release;
+
+/// The key a console reports for `c`.
+fn code(c: char) -> KeyCode {
+    match c {
+        '\r' => KeyCode::Enter,
+        '\t' => KeyCode::Tab,
+        c => KeyCode::Char(c),
+    }
+}
+
+fn key(code: KeyCode, kind: KeyEventKind) -> Event {
+    Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind))
+}
+
+/// What a console delivers for pasted `text`: each key released before the
+/// next is pressed.
+fn console_paste(text: &str) -> Vec<Event> {
+    text.chars()
+        .flat_map(|c| [key(code(c), PRESS), key(code(c), RELEASE)])
+        .collect()
+}
+
+/// A person at a keyboard, and the events the deck's loop gets from it.
+struct Keyboard {
+    gatherer: Gatherer,
+    now: Instant,
+}
+
+impl Keyboard {
+    fn new(min_keys: usize) -> Self {
+        Self {
+            gatherer: Gatherer::new(min_keys),
+            now: Instant::now(),
+        }
+    }
+
+    fn local() -> Self {
+        Self::new(LOCAL_PASTE_KEYS)
+    }
+
+    fn wait(&mut self, millis: u64) -> &mut Self {
+        self.now += Duration::from_millis(millis);
+        self
+    }
+
+    fn event(&mut self, event: Event) -> &mut Self {
+        self.gatherer.push(event, self.now);
+        self
+    }
+
+    /// Everything in one write of the console.
+    fn batch(&mut self, events: impl IntoIterator<Item = Event>) -> &mut Self {
+        for event in events {
+            self.now += Duration::from_micros(20);
+            self.event(event);
+        }
+        self
+    }
+
+    /// The events handed on by now, without key releases, which the loop
+    /// ignores.
+    fn handed_on(&mut self) -> Vec<Event> {
+        self.gatherer.settle(self.now);
+        std::iter::from_fn(|| self.gatherer.next())
+            .filter(|event| !matches!(event, Event::Key(key) if key.kind == RELEASE))
+            .collect()
+    }
+
+    /// The same once nothing more arrives.
+    fn at_rest(&mut self) -> Vec<Event> {
+        self.wait(200).handed_on()
+    }
+}
+
+fn pressed(text: &str) -> Vec<Event> {
+    text.chars().map(|c| key(code(c), PRESS)).collect()
+}
+
+fn paste(text: &str) -> Vec<Event> {
+    vec![Event::Paste(text.to_string())]
+}
+
+#[test]
+fn several_lines_arrive_as_one_paste_that_ends_without_an_enter() {
+    for text in [
+        "first\rsecond\rthird",
+        "first\rsecond\r",
+        "one line\r",
+        "\r\rafter blank lines",
+        "Grüße, ça va? €\r\t日本語 😀👍🏽\rend",
+        "a\rb",
+    ] {
+        let got = Keyboard::local().batch(console_paste(text)).at_rest();
+        assert_eq!(got, paste(text), "{text:?}");
+    }
+}
+
+#[test]
+fn a_large_paste_in_several_batches_stays_one_paste_in_its_order() {
+    let text: String = (0..5_000).map(|n| format!("line {n}\r")).collect();
+    let events = console_paste(&text);
+    let mut keyboard = Keyboard::local();
+    for batch in events.chunks(4_096) {
+        keyboard.batch(batch.to_vec()).wait(30);
+        keyboard.gatherer.settle(keyboard.now);
+        assert!(!keyboard.gatherer.is_ready(), "handed on before its end");
+    }
+    assert_eq!(keyboard.at_rest(), paste(&text));
+}
+
+#[test]
+fn typing_is_never_a_paste_however_fast() {
+    // 25 keys a second, each held past the next one's press, and Enter right
+    // after the last letter.
+    let mut keyboard = Keyboard::local();
+    let text = "git status\r";
+    let mut previous = None;
+    for c in text.chars() {
+        keyboard.wait(34).event(key(code(c), PRESS));
+        if let Some(previous) = previous.replace(c) {
+            keyboard.wait(6).event(key(code(previous), RELEASE));
+        }
+    }
+    assert_eq!(keyboard.at_rest(), pressed(text));
+
+    // Two keys hit together, then Enter.
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(pressed("ls")).wait(20).batch(pressed("\r"));
+    assert_eq!(keyboard.at_rest(), pressed("ls\r"));
+}
+
+#[test]
+fn a_held_key_is_never_a_paste() {
+    for c in ['\r', 'x'] {
+        let held = c.to_string().repeat(40);
+        let mut keyboard = Keyboard::local();
+        for press in pressed(&held) {
+            keyboard.wait(30).event(press);
+        }
+        assert_eq!(keyboard.at_rest(), pressed(&held), "{c:?}");
+    }
+    // Not even when the machine stood still and they all come at once.
+    let enters = pressed("\r\r\r\r\r\r");
+    assert_eq!(Keyboard::local().batch(enters.clone()).at_rest(), enters);
+}
+
+/// A machine that stood still delivers what was typed meanwhile at once. Keys
+/// that overlap were typed, whatever the time between them says.
+#[test]
+fn overlapping_keys_are_typing_even_when_they_arrive_together() {
+    let typed = [
+        key(code('l'), PRESS),
+        key(code('s'), PRESS),
+        key(code('l'), RELEASE),
+        key(code('\r'), PRESS),
+        key(code('s'), RELEASE),
+        key(code('\r'), RELEASE),
+    ];
+    assert_eq!(Keyboard::local().batch(typed).at_rest(), pressed("ls\r"));
+}
+
+/// Over ssh one late packet can carry several typed keys.
+#[test]
+fn over_ssh_it_takes_more_keys_to_make_a_paste() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    let typed = "ls\rcd src\r";
+    assert_eq!(
+        keyboard.batch(console_paste(typed)).at_rest(),
+        pressed(typed)
+    );
+    let text = "a first line\rand a second one";
+    assert_eq!(keyboard.batch(console_paste(text)).at_rest(), paste(text));
+}
+
+#[test]
+fn a_typed_key_waits_only_a_few_milliseconds() {
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(pressed("a"));
+    assert!(keyboard.gatherer.settles_in(keyboard.now).unwrap() <= Duration::from_millis(6));
+    assert_eq!(keyboard.wait(6).handed_on(), pressed("a"));
+    assert_eq!(keyboard.gatherer.settles_in(keyboard.now), None);
+}
+
+/// The key that asked for the paste is let go while the paste arrives.
+#[test]
+fn the_release_of_the_paste_shortcut_does_not_spoil_the_paste() {
+    let mut events = console_paste("one\rtwo");
+    events.insert(6, key(code('v'), RELEASE));
+    assert_eq!(Keyboard::local().batch(events).at_rest(), paste("one\rtwo"));
+}
+
+#[test]
+fn a_shortcut_passes_at_once_and_after_what_was_typed_before_it() {
+    let ctrl_w = Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    let shift_enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    for shortcut in [ctrl_w, shift_enter, key(KeyCode::Up, PRESS)] {
+        let mut keyboard = Keyboard::local();
+        keyboard.batch(pressed("a")).event(shortcut.clone());
+        let mut expected = pressed("a");
+        expected.push(shortcut);
+        assert_eq!(keyboard.handed_on(), expected);
+    }
+}
+
+/// Focus and size reports say nothing about the keys around them.
+#[test]
+fn a_focus_or_resize_report_does_not_split_a_paste() {
+    let mut events = console_paste("one\rtwo");
+    events.insert(5, Event::FocusGained);
+    events.insert(9, Event::Resize(80, 24));
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(events);
+    assert_eq!(
+        keyboard.handed_on(),
+        [Event::FocusGained, Event::Resize(80, 24)]
+    );
+    assert_eq!(keyboard.at_rest(), paste("one\rtwo"));
+}
+
+#[test]
+fn keys_held_back_can_be_thrown_away() {
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(pressed("\r"));
+    keyboard.gatherer.discard_held();
+    assert_eq!(keyboard.at_rest(), []);
+}
+
+/// A console reports a line feed as Ctrl+J; alone it stays that shortcut.
+#[test]
+fn a_line_feed_inside_a_paste_is_part_of_it() {
+    let line_feed = |kind| {
+        let code = KeyCode::Char('j');
+        Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::CONTROL, kind))
+    };
+    let mut events = console_paste("one");
+    events.extend([line_feed(PRESS), line_feed(RELEASE)]);
+    events.extend(console_paste("two"));
+    assert_eq!(
+        pasted_text(&events, LOCAL_PASTE_KEYS).as_deref(),
+        Some("one\ntwo")
+    );
+
+    let mut keyboard = Keyboard::local();
+    keyboard.event(line_feed(PRESS));
+    assert_eq!(keyboard.at_rest(), [line_feed(PRESS)]);
+}
+
+#[cfg(windows)]
+mod console {
+    use std::io::{Read as _, Write as _};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+    use super::*;
+
+    /// Set to the file the child writes its events to.
+    const CHILD: &str = "DAD_TERMINAL_INPUT_EVENTS";
+    /// Set when the child is to ignore Ctrl-Break, as the TUI does.
+    const IGNORES_BREAK: &str = "DAD_TERMINAL_INPUT_IGNORES_BREAK";
+    const LIMIT: Duration = Duration::from_secs(60);
+    /// Longer than any pause inside a paste, with room for a loaded machine.
+    const APART: Duration = Duration::from_millis(300);
+
+    /// The child on the console: write down each event the deck's loop would
+    /// get, until Ctrl+D.
+    fn write_events_to(file: &Path) {
+        let mut out = std::fs::File::create(file).unwrap();
+        let mut note = |line: String| {
+            out.write_all(format!("{line}\n").as_bytes()).unwrap();
+        };
+        let _ctrl_break = std::env::var_os(IGNORES_BREAK)
+            .map(|_| crate::platform::tty_state::ignore_ctrl_break());
+        crossterm::terminal::enable_raw_mode().unwrap();
+        let _reading = crate::terminal_input::start();
+        note("ready".into());
+        let end = Instant::now() + LIMIT;
+        while Instant::now() < end {
+            if !crate::terminal_input::poll(Duration::from_millis(200)).unwrap() {
+                continue;
+            }
+            match crate::terminal_input::read().unwrap() {
+                Event::Paste(text) => note(format!("paste {text:?}")),
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    note(format!("key {:?} {:?}", key.code, key.modifiers));
+                    if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('d') {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// This test program running `test` again as the child on a console of
+    /// its own, whose keyboard this is.
+    struct Console {
+        child: Box<dyn Child + Send + Sync>,
+        writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
+        events: PathBuf,
+        _master: Box<dyn MasterPty + Send>,
+        _scratch: tempfile::TempDir,
+    }
+
+    impl Console {
+        fn running(test: &str, ignores_break: bool) -> Self {
+            let scratch = tempfile::tempdir().unwrap();
+            let events = scratch.path().join("events");
+            let size = PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            };
+            let pty = native_pty_system().openpty(size).unwrap();
+            let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
+            let test = format!("terminal_input::tests::console::{test}");
+            command.args([test.as_str(), "--exact", "--nocapture"]);
+            command.env(CHILD, &events);
+            command.env_remove("SSH_CONNECTION");
+            command.env_remove(IGNORES_BREAK);
+            if ignores_break {
+                command.env(IGNORES_BREAK, "1");
+            }
+            let child = pty.slave.spawn_command(command).unwrap();
+            drop(pty.slave);
+            let mut output = pty.master.try_clone_reader().unwrap();
+            let writer = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
+            let answers = Arc::clone(&writer);
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n @ 1..) = output.read(&mut chunk) {
+                    // A pseudoconsole asks where the cursor is, then goes on.
+                    seen.extend_from_slice(&chunk[..n]);
+                    if let Some(at) = seen.windows(4).position(|bytes| bytes == b"\x1b[6n") {
+                        seen.drain(..at + 4);
+                        let _ = answers.lock().unwrap().write_all(b"\x1b[1;1R");
+                    }
+                }
+            });
+            let console = Self {
+                child,
+                writer,
+                events,
+                _master: pty.master,
+                _scratch: scratch,
+            };
+            console.events_when("start", |lines| !lines.is_empty());
+            console
+        }
+
+        fn send(&self, text: &str) {
+            let mut writer = self.writer.lock().unwrap();
+            writer.write_all(text.as_bytes()).unwrap();
+            writer.flush().unwrap();
+        }
+
+        /// The child's lines once `done` holds for them.
+        fn events_when(&self, what: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+            let end = Instant::now() + LIMIT;
+            loop {
+                let text = std::fs::read_to_string(&self.events).unwrap_or_default();
+                let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                if done(&lines) {
+                    return lines;
+                }
+                assert!(Instant::now() < end, "no {what}: {lines:#?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    impl Drop for Console {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+        }
+    }
+
+    /// The pastes among `lines`, joined: a loaded machine may split one.
+    fn pasted(lines: &[String]) -> String {
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("paste "))
+            .map(|text| serde_json::from_str::<String>(text).unwrap())
+            .collect()
+    }
+
+    /// The keys among `lines`, without the function key the answer about the
+    /// cursor can look like.
+    fn keys(lines: &[String]) -> Vec<&str> {
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("key "))
+            .filter(|key| !key.starts_with("F("))
+            .collect()
+    }
+
+    /// PRD #2828: pasted text reaches the event loop whole through a real
+    /// pseudoconsole, accents, emoji and tabs included, without an Enter for
+    /// its line breaks; typed keys stay keys, and AltGr types its character.
+    /// The vendored crossterm's Windows patch is what keeps the emoji, the
+    /// characters no keyboard layout has, and AltGr.
+    #[test]
+    fn a_real_console_delivers_a_paste_whole_and_typing_as_keys() {
+        if let Some(file) = std::env::var_os(CHILD) {
+            return write_events_to(&PathBuf::from(file));
+        }
+        let console = Console::running(
+            "a_real_console_delivers_a_paste_whole_and_typing_as_keys",
+            false,
+        );
+        let mixed = "Gr\u{fc}\u{df}e \u{20ac}\r\t\u{65e5}\u{672c} \u{1f600} end\r";
+        let large: String = (0..300)
+            .map(|n| format!("line {n} of a large one\r"))
+            .collect();
+        console.send(mixed);
+        std::thread::sleep(APART);
+        let (first, second) = large.split_at(large.len() / 2);
+        console.send(first);
+        std::thread::sleep(Duration::from_millis(10));
+        console.send(second);
+        let expected = format!("{mixed}{large}");
+        let lines = console.events_when("whole paste", |lines| {
+            pasted(lines).chars().count() >= expected.chars().count() || !keys(lines).is_empty()
+        });
+        assert_eq!(pasted(&lines), expected, "{lines:#?}");
+        assert!(keys(&lines).is_empty(), "{lines:#?}");
+
+        for typed in ["h", "i", "\r"] {
+            console.send(typed);
+            std::thread::sleep(APART);
+        }
+        // AltGr+Q on a German keyboard, as a terminal that knows keys sends
+        // it: key, scan code, character, down, Right Alt and Left Ctrl.
+        console.send("\x1b[81;16;64;1;9;1_\x1b[81;16;64;0;9;1_");
+        std::thread::sleep(APART);
+        console.send("\x04");
+        let lines = console.events_when("end", |lines| {
+            lines.last().is_some_and(|line| line.contains("CONTROL"))
+        });
+        assert_eq!(
+            keys(&lines),
+            [
+                "Char('h') KeyModifiers(0x0)",
+                "Char('i') KeyModifiers(0x0)",
+                "Enter KeyModifiers(0x0)",
+                "Char('@') KeyModifiers(0x0)",
+                "Char('d') KeyModifiers(CONTROL)",
+            ],
+            "{lines:#?}"
+        );
+    }
+
+    /// PRD #2828: Ctrl-Break ends a program that does not ask to keep running,
+    /// and the TUI asks.
+    #[test]
+    fn ctrl_break_ends_only_a_program_that_does_not_ignore_it() {
+        if let Some(file) = std::env::var_os(CHILD) {
+            return write_events_to(&PathBuf::from(file));
+        }
+        let test = "ctrl_break_ends_only_a_program_that_does_not_ignore_it";
+        // The Cancel key with Left Ctrl down, which a console makes Ctrl-Break.
+        let ctrl_break = "\x1b[3;70;3;1;8;1_\x1b[3;70;3;0;8;1_";
+
+        let mut console = Console::running(test, false);
+        console.send(ctrl_break);
+        let end = Instant::now() + LIMIT;
+        while console.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "Ctrl-Break did not reach the program");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut console = Console::running(test, true);
+        console.send(ctrl_break);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(console.child.try_wait().unwrap().is_none(), "it ended");
+        console.send("a");
+        console.events_when("key after Ctrl-Break", |lines| {
+            keys(lines).contains(&"Char('a') KeyModifiers(0x0)")
+        });
+    }
+}

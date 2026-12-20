@@ -213,6 +213,7 @@ pub mod pane;
 pub mod pane_input;
 pub mod pane_screen_text;
 pub mod platform;
+pub mod plugin_errors;
 // PRD #819 M4: the short-lived preparation token that bridges the gap between
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
@@ -280,6 +281,8 @@ pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;
 pub mod terminal_hangup;
+// PRD #2828: the TUI's events, with a Windows paste put back together.
+pub mod terminal_input;
 // Issue #1537: the DEC private-mode parser shared by the TUI's mouse-mode scan
 // and the daemon's output ring, which restores those modes on replay.
 pub(crate) mod terminal_modes;

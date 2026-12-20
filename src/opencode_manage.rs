@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 14;
+const PLUGIN_TEMPLATE_REVISION: u32 = 15;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -10713,8 +10713,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            14,
-            "b5b0367f91fa46e513a22fbb0438102407989e37f840ce607902ceca6d28e0a0",
+            15,
+            "f3a80635a3bc2eb457c2540e40781a5f1c6fda2b4942bd644f61af433eef5e60",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

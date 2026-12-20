@@ -591,7 +591,6 @@ fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
     let mut terminal = remote.tty(&["connect", DECK]);
     terminal.wait("Upgrade and connect? [y/N]");
     terminal.send("\n");
-    let mut status = None;
     assert!(
         common::wait_until(WAIT, || {
             fs::read_to_string(&cooked).is_ok_and(|log| log.lines().count() == 2)
@@ -599,14 +598,7 @@ fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
         "connect never opened its second session:\n{}",
         terminal.output()
     );
-    for _ in 0..200 {
-        status = terminal.child.try_wait().unwrap();
-        if status.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let status = status.expect("connect must exit once ssh is killed");
+    let status = terminal.exited();
     let text = terminal.output();
     assert_eq!(status.exit_code(), 137, "{text}");
     assert_eq!(

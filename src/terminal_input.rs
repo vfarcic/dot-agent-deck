@@ -1,0 +1,383 @@
+//! Terminal events for the TUI's event loop, with a Windows paste put back
+//! together (PRD #2828).
+//!
+//! On Linux and macOS this is crossterm's `poll` and `read`, unchanged: the
+//! terminal marks a paste and crossterm reports it as [`Event::Paste`].
+//!
+//! A Windows console marks nothing. It turns a paste into one key press and
+//! release per character, so every pasted line break arrives as Enter and
+//! submits the line before it. There a thread reads the events as they arrive
+//! and notes when, and [`pasted_text`] decides whether a burst of them is a
+//! paste. The thread is what makes the times mean something: while the event
+//! loop draws or waits for the daemon, typed keys queue up, and read
+//! afterwards they would all look simultaneous.
+//!
+//! Asking the console for its virtual-terminal input instead, where a newer
+//! terminal does send paste markers, was rejected: crossterm's Windows reader
+//! understands key records only, so the deck would need its own decoder for
+//! every key and mouse report, Shift+Enter would be lost where the terminal
+//! does not use win32 input mode, and the old console host sends no markers.
+
+#[cfg(not(windows))]
+pub use crossterm::event::{poll, read};
+#[cfg(windows)]
+pub use reader::{poll, read};
+
+/// Throw away what was typed but not yet handled, including keys held back to
+/// see whether they are a paste.
+pub fn discard_pending() -> std::io::Result<()> {
+    #[cfg(windows)]
+    reader::discard_held();
+    while poll(std::time::Duration::ZERO)? {
+        read()?;
+    }
+    Ok(())
+}
+
+/// Read events for [`poll`] and [`read`] until the answer is dropped. Does
+/// nothing where crossterm reports a paste itself.
+#[must_use = "dropping it stops the reading"]
+pub fn start() -> Reading {
+    #[cfg(windows)]
+    reader::start();
+    Reading
+}
+
+/// See [`start`].
+pub struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        reader::stop();
+    }
+}
+
+#[cfg(any(windows, test))]
+mod gather {
+    use std::collections::VecDeque;
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+
+    /// The longest pause inside a burst that is not known to be a paste yet.
+    /// Also how long a typed key waits before it is handled.
+    const KEY_GAP: Duration = Duration::from_millis(5);
+
+    /// The longest pause inside a paste, which can arrive in several batches.
+    const PASTE_GAP: Duration = Duration::from_millis(50);
+
+    /// The fewest keys that make a paste when the keyboard is local: more than
+    /// two keys within [`KEY_GAP`] of each other is faster than hands are.
+    pub const LOCAL_PASTE_KEYS: usize = 3;
+
+    /// The same over ssh, where one delayed packet can bring several typed
+    /// keys at once: more than a second of fast typing.
+    pub const REMOTE_PASTE_KEYS: usize = 20;
+
+    /// The text a key press stands for in a paste, or `None` for a key that
+    /// types nothing (an arrow, a shortcut, Shift+Enter).
+    fn pasted_char(key: &KeyEvent) -> Option<char> {
+        let chord = key.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char(c) if chord.is_empty() => Some(c),
+            // How a console spells a line feed.
+            KeyCode::Char('j') if chord == KeyModifiers::CONTROL => Some('\n'),
+            // A terminal that marks its pastes sends `\r` for a line break too.
+            KeyCode::Enter if key.modifiers.is_empty() => Some('\r'),
+            KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
+            _ => None,
+        }
+    }
+
+    /// The decision: the text of `burst` when it is a paste, `None` when a
+    /// person typed it.
+    ///
+    /// `burst` is a run of keys that followed each other without a pause a
+    /// hand would make. It is a paste when it has at least `min_keys` of them,
+    /// is more than line breaks (a held Enter), and does not overlap its keys
+    /// the way fast typing does: a console releases each pasted character
+    /// before it presses the next. One stray release is allowed, that of the
+    /// key that asked for the paste.
+    pub fn pasted_text(burst: &[Event], min_keys: usize) -> Option<String> {
+        let mut text = String::new();
+        let mut keys = 0;
+        let mut stray_releases = 0;
+        let mut pressed = None;
+        for event in burst {
+            let Event::Key(key) = event else { continue };
+            if key.kind == KeyEventKind::Release {
+                stray_releases += usize::from(pressed != Some(key.code));
+                pressed = None;
+            } else {
+                text.push(pasted_char(key)?);
+                keys += 1;
+                pressed = Some(key.code);
+            }
+        }
+        let says_something = text.chars().any(|c| !matches!(c, '\r' | '\n'));
+        (keys >= min_keys && says_something && stray_releases <= 1).then_some(text)
+    }
+
+    /// Groups arriving events into bursts and hands them on in order, a paste
+    /// as one [`Event::Paste`].
+    pub struct Gatherer {
+        min_keys: usize,
+        held: Vec<Event>,
+        /// When the last key in `held` was pressed.
+        last: Option<Instant>,
+        /// [`pasted_text`]'s answer for `held`, once asked.
+        paste: Option<bool>,
+        ready: VecDeque<Event>,
+    }
+
+    impl Gatherer {
+        pub fn new(min_keys: usize) -> Self {
+            Self {
+                min_keys,
+                held: Vec::new(),
+                last: None,
+                paste: None,
+                ready: VecDeque::new(),
+            }
+        }
+
+        /// `event` arrived at `at`.
+        pub fn push(&mut self, event: Event, at: Instant) {
+            self.settle(at);
+            match &event {
+                Event::Key(key) if key.kind == KeyEventKind::Release => {
+                    if self.held.is_empty() {
+                        self.ready.push_back(event);
+                    } else {
+                        self.held.push(event);
+                        self.paste = None;
+                    }
+                }
+                Event::Key(key) if pasted_char(key).is_some() => {
+                    self.held.push(event);
+                    self.last = Some(at);
+                    self.paste = None;
+                }
+                // These can arrive in the middle of a paste and act on nothing
+                // that was typed, so they neither end a burst nor wait for it.
+                Event::FocusGained | Event::FocusLost | Event::Resize(..) => {
+                    self.ready.push_back(event);
+                }
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
+                    self.ready.push_back(event);
+                }
+                _ => {
+                    self.release_held();
+                    self.ready.push_back(event);
+                }
+            }
+        }
+
+        /// End the burst being held when nothing has joined it for long enough.
+        pub fn settle(&mut self, now: Instant) {
+            let Some(last) = self.last else { return };
+            let quiet = now.saturating_duration_since(last);
+            if quiet <= KEY_GAP {
+                return;
+            }
+            let paste = *self
+                .paste
+                .get_or_insert_with(|| pasted_text(&self.held, self.min_keys).is_some());
+            if !paste || quiet > PASTE_GAP {
+                self.release_held();
+            }
+        }
+
+        fn release_held(&mut self) {
+            let held = std::mem::take(&mut self.held);
+            self.last = None;
+            self.paste = None;
+            match pasted_text(&held, self.min_keys) {
+                Some(text) => self.ready.push_back(Event::Paste(text)),
+                None => self.ready.extend(held),
+            }
+        }
+
+        /// How long after `now` [`Self::settle`] has something to decide.
+        pub fn settles_in(&self, now: Instant) -> Option<Duration> {
+            let gap = match self.paste {
+                Some(true) => PASTE_GAP,
+                _ => KEY_GAP,
+            };
+            let due = self.last? + gap + Duration::from_millis(1);
+            Some(due.saturating_duration_since(now))
+        }
+
+        pub fn is_ready(&self) -> bool {
+            !self.ready.is_empty()
+        }
+
+        pub fn next(&mut self) -> Option<Event> {
+            self.ready.pop_front()
+        }
+
+        /// Forget the keys being held back.
+        pub fn discard_held(&mut self) {
+            self.held.clear();
+            self.last = None;
+            self.paste = None;
+        }
+    }
+}
+
+#[cfg(windows)]
+mod reader {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{self, Event};
+
+    use super::gather::{Gatherer, LOCAL_PASTE_KEYS, REMOTE_PASTE_KEYS};
+
+    /// How soon the reading thread notices that it is to stop.
+    const STOP_CHECK: Duration = Duration::from_millis(50);
+
+    struct Arrivals {
+        gatherer: Gatherer,
+        failed: Option<io::Error>,
+    }
+
+    struct Shared {
+        arrivals: Mutex<Arrivals>,
+        arrived: Condvar,
+        stop: AtomicBool,
+    }
+
+    impl Shared {
+        fn lock(&self) -> MutexGuard<'_, Arrivals> {
+            self.arrivals.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+    }
+
+    static READER: Mutex<Option<(Arc<Shared>, JoinHandle<()>)>> = Mutex::new(None);
+
+    fn reader() -> MutexGuard<'static, Option<(Arc<Shared>, JoinHandle<()>)>> {
+        READER.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shared() -> Option<Arc<Shared>> {
+        reader().as_ref().map(|(shared, _)| Arc::clone(shared))
+    }
+
+    pub fn start() {
+        let mut reader = reader();
+        if reader.is_some() {
+            return;
+        }
+        let min_keys = match std::env::var_os("SSH_CONNECTION") {
+            Some(_) => REMOTE_PASTE_KEYS,
+            None => LOCAL_PASTE_KEYS,
+        };
+        let shared = Arc::new(Shared {
+            arrivals: Mutex::new(Arrivals {
+                gatherer: Gatherer::new(min_keys),
+                failed: None,
+            }),
+            arrived: Condvar::new(),
+            stop: AtomicBool::new(false),
+        });
+        let reading = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("terminal-input".into())
+            .spawn(move || read_until_stopped(&reading));
+        match thread {
+            Ok(thread) => *reader = Some((shared, thread)),
+            // `poll` and `read` then ask crossterm themselves: a paste is
+            // keys again, but the deck works.
+            Err(e) => tracing::warn!("no thread for terminal input: {e}"),
+        }
+    }
+
+    pub fn stop() {
+        let running = reader().take();
+        if let Some((shared, thread)) = running {
+            shared.stop.store(true, Ordering::SeqCst);
+            let _ = thread.join();
+        }
+    }
+
+    fn read_until_stopped(shared: &Shared) {
+        while !shared.stop.load(Ordering::SeqCst) {
+            let event = match event::poll(STOP_CHECK) {
+                Ok(false) => continue,
+                Ok(true) => event::read(),
+                Err(e) => Err(e),
+            };
+            let at = Instant::now();
+            let mut arrivals = shared.lock();
+            match event {
+                Ok(event) => arrivals.gatherer.push(event, at),
+                Err(e) => {
+                    arrivals.failed = Some(e);
+                    shared.arrived.notify_all();
+                    return;
+                }
+            }
+            shared.arrived.notify_all();
+        }
+    }
+
+    /// As [`crossterm::event::poll`], for the events [`read`] hands out.
+    pub fn poll(timeout: Duration) -> io::Result<bool> {
+        let Some(shared) = shared() else {
+            return event::poll(timeout);
+        };
+        let end = Instant::now() + timeout;
+        let mut arrivals = shared.lock();
+        loop {
+            let now = Instant::now();
+            arrivals.gatherer.settle(now);
+            if arrivals.gatherer.is_ready() {
+                return Ok(true);
+            }
+            if let Some(failed) = &arrivals.failed {
+                // Kept, so that every later call fails too.
+                return Err(io::Error::new(failed.kind(), failed.to_string()));
+            }
+            if now >= end {
+                return Ok(false);
+            }
+            let wait = arrivals
+                .gatherer
+                .settles_in(now)
+                .map_or(end - now, |due| due.min(end - now));
+            arrivals = shared
+                .arrived
+                .wait_timeout(arrivals, wait)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// The next event, waiting for one when there is none.
+    pub fn read() -> io::Result<Event> {
+        loop {
+            let Some(shared) = shared() else {
+                return event::read();
+            };
+            if let Some(event) = shared.lock().gatherer.next() {
+                return Ok(event);
+            }
+            poll(Duration::from_secs(1))?;
+        }
+    }
+
+    pub fn discard_held() {
+        if let Some(shared) = shared() {
+            shared.lock().gatherer.discard_held();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "terminal_input_tests.rs"]
+mod tests;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -1755,7 +1755,7 @@ fn snapshot_coalesce_interval() -> std::time::Duration {
     SNAPSHOT_COALESCE_INTERVAL
 }
 
-/// The render loop's wait for terminal input: [`crossterm::event::poll`], or
+/// The render loop's wait for terminal input: [`crate::terminal_input::poll`], or
 /// in an e2e build an I/O error while the file
 /// `DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR` names exists, so lane 1 can take
 /// the loop's terminal-error exit (`session/save/006`).
@@ -1768,7 +1768,7 @@ fn poll_terminal_input(timeout: std::time::Duration) -> std::io::Result<bool> {
             "terminal input failed (injected by DOT_AGENT_DECK_TEST_TERMINAL_IO_ERROR)",
         ));
     }
-    crossterm::event::poll(timeout)
+    crate::terminal_input::poll(timeout)
 }
 
 /// Pure policy: does this `SessionStatus` observation for an orchestrator
@@ -8177,7 +8177,8 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// Handle a paste from the terminal: in pane input it goes to the focused
 /// pane, wrapped in bracketed-paste markers when the pane's program turned
 /// them on; in any other mode (command mode, copy mode, a dialog) it goes
-/// nowhere.
+/// nowhere, except on Windows into a text field of the deck's own
+/// ([`paste_into_own_field`]).
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
@@ -8205,6 +8206,57 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
         // arrives at the agent as a standalone submit, not fused
         // with the paste tail.
         ui.last_pane_keystroke_at = Some(std::time::Instant::now());
+    } else if cfg!(windows) {
+        paste_into_own_field(ui, text);
+    }
+}
+
+/// Put pasted `text` into the deck's own text field that has the keyboard, if
+/// one has. Called on Windows only, where a paste reached these fields before
+/// the deck could tell one from typing (PRD #2828), a line at a time with an
+/// Enter after each.
+///
+/// The fields hold one line, so line breaks and tabs become spaces and a
+/// final line break is dropped: a paste never submits the field.
+fn paste_into_own_field(ui: &mut UiState, text: &str) {
+    let text: String = text
+        .trim_end_matches(['\r', '\n'])
+        .replace("\r\n", " ")
+        .chars()
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !c.is_control())
+        .collect();
+    match ui.mode {
+        UiMode::Filter => ui.filter_text.push_str(&text),
+        UiMode::Rename => ui.rename_text.push_str(&text),
+        UiMode::DirPicker => {
+            if let Some(picker) = ui.dir_picker.as_mut()
+                && picker.filtering
+            {
+                picker.filter_text.push_str(&text);
+                picker.refilter();
+            }
+        }
+        UiMode::NewPaneForm => {
+            if let Some(form) = ui.new_pane_form.as_mut() {
+                match form.focused {
+                    FormField::Name => {
+                        // A human edit — the suggestion must never overwrite it.
+                        form.name_touched = true;
+                        form.name.push_str(&text);
+                    }
+                    FormField::Command => form.command.push_str(&text),
+                    FormField::Mode => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -20395,6 +20447,11 @@ pub fn run_tui(
     keybindings: KeybindingConfig,
     startup_hooks: Option<crate::hooks_refresh::StartupNote>,
 ) -> std::io::Result<()> {
+    // PRD #2828: before the terminal's modes are set, so that Ctrl-Break on
+    // Windows cannot end the deck with them on. Declared first, so it also
+    // outlives the guards that turn them off.
+    let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
+
     let (mut terminal_modes, mut terminal) = enter_tui_terminal()?;
 
     // PRD #227 M2: raw mode and the alternate screen are up, so negotiate the
@@ -20410,6 +20467,10 @@ pub fn run_tui(
     // Bound to a NAMED binding — `let _ = …` would drop it immediately and pop
     // the flag before the event loop ever runs.
     let _keyboard_enhancement = KeyboardEnhancementGuard::push();
+
+    // PRD #2828: on Windows a thread reads the terminal, so a paste can be
+    // told from typing. Elsewhere this does nothing.
+    let _terminal_input = crate::terminal_input::start();
 
     // Issue #1138: notice the terminal hanging up. The event loop cannot do
     // this for itself — crossterm's Unix event source has no `Ok(0)` break, so
@@ -21975,9 +22036,7 @@ pub fn run_tui(
                 let _ = std::io::stdout().flush();
             }
             if confirmation_awaits_frame(&ui) {
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    let _ = event::read()?;
-                }
+                crate::terminal_input::discard_pending()?;
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             draw_frame(
@@ -22153,13 +22212,11 @@ pub fn run_tui(
                 // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
                 // counts none of its choices as drawn.)
                 if confirmation_awaits_frame(&ui) {
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    crate::terminal_input::discard_pending()?;
                     break;
                 }
 
-                let ev = event::read()?;
+                let ev = crate::terminal_input::read()?;
 
                 // PRD #1105 M11: every event that reaches the loop is offered to the
                 // focus reporter FIRST, before any branch below can `break` or
@@ -22239,9 +22296,7 @@ pub fn run_tui(
                 {
                     ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
                     ui.mode = UiMode::Normal;
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    crate::terminal_input::discard_pending()?;
                     break;
                 }
 
@@ -22250,7 +22305,7 @@ pub fn run_tui(
                 // text other than what is shown; the mouse is ignored until it
                 // closes.
                 if matches!(ev, Event::Mouse(_)) && ui.mode == UiMode::CopyMode {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
@@ -22280,7 +22335,7 @@ pub fn run_tui(
                             ),
                             None => ui.pane_drag = false,
                         }
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22335,7 +22390,7 @@ pub fn run_tui(
                                 forward,
                             );
                         }
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22349,7 +22404,7 @@ pub fn run_tui(
                                 matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                             dialog.scroll_by(if up { -1 } else { 1 });
                         }
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22360,7 +22415,7 @@ pub fn run_tui(
                     if is_scroll && ui.mode == UiMode::TrustPrompt {
                         let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                         scroll_trust_prompt(&mut ui, up, mouse.column, mouse.row);
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22372,7 +22427,7 @@ pub fn run_tui(
                     // behind the overlay. Scroll in Normal / PaneInput is left
                     // untouched below (pane scroll + child-app forwarding).
                     if is_scroll && overlay_blocks_mouse(&ui.mode) {
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22455,7 +22510,7 @@ pub fn run_tui(
                         }
                         // Consume every Down/Up while the picker is open — don't
                         // fall through to the dashboard pane/selection logic.
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22506,7 +22561,7 @@ pub fn run_tui(
                             }
                         }
                         // Consume every Down/Up while the form is open.
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22561,7 +22616,7 @@ pub fn run_tui(
                             // picker's row hit-test.
                             ui.scheduled_selected = i;
                         }
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22640,7 +22695,7 @@ pub fn run_tui(
                         }
                         // Consume the event (both Down and Up) — do not fall through
                         // to pane focus / selection / scroll logic.
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22717,7 +22772,7 @@ pub fn run_tui(
                         }
                         // Consume both Down and Up — don't fall through to the
                         // pane-focus / selection / scroll logic below.
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22729,7 +22784,7 @@ pub fn run_tui(
                     // keyboard) rather than falling through to pane/selection logic
                     // that could exit the edit.
                     if text_input_mode && (is_down || is_up) {
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -22827,7 +22882,7 @@ pub fn run_tui(
                             &mut clipboard,
                         );
                     }
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
@@ -22836,14 +22891,14 @@ pub fn run_tui(
                 // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
                 if let Event::Paste(text) = ev {
                     forward_paste(&mut ui, &*pane, &text);
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
                 }
 
                 let Event::Key(key) = ev else {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
@@ -22851,7 +22906,7 @@ pub fn run_tui(
 
                 // Only handle key-press events (ignore release/repeat on platforms that send them).
                 if key.kind != crossterm::event::KeyEventKind::Press {
-                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
                     continue;
@@ -22898,7 +22953,7 @@ pub fn run_tui(
                 // transitions (mode changes, focus, dialogs) take effect before the
                 // next event is processed.
                 if ui.mode != UiMode::PaneInput
-                    || !crossterm::event::poll(std::time::Duration::from_millis(0))?
+                    || !crate::terminal_input::poll(std::time::Duration::from_millis(0))?
                 {
                     break;
                 }
@@ -37059,6 +37114,64 @@ mod tests {
 
     fn default_ui() -> UiState {
         UiState::default()
+    }
+
+    /// PRD #2828: text of several lines pasted into a field of the deck's own
+    /// on Windows lands in it whole, as one line, and submits nothing.
+    #[test]
+    fn a_paste_into_the_decks_own_field_stays_in_the_field() {
+        let pasted = "Grüße\r\n\tan q 😀\rall\r\r";
+        let expected = "Grüße  an q 😀 all";
+
+        let mut ui = default_ui();
+        ui.mode = UiMode::Filter;
+        paste_into_own_field(&mut ui, pasted);
+        assert_eq!(
+            (ui.mode, ui.filter_text.as_str()),
+            (UiMode::Filter, expected)
+        );
+
+        let mut ui = default_ui();
+        ui.mode = UiMode::Rename;
+        paste_into_own_field(&mut ui, pasted);
+        assert_eq!(
+            (ui.mode, ui.rename_text.as_str()),
+            (UiMode::Rename, expected)
+        );
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let mut ui = default_ui();
+        ui.mode = UiMode::DirPicker;
+        ui.dir_picker = Some(DirPickerState::new(dir.path().to_path_buf()));
+        paste_into_own_field(&mut ui, pasted);
+        assert_eq!(ui.dir_picker.as_ref().unwrap().filter_text, "", "no field");
+        ui.dir_picker.as_mut().unwrap().filtering = true;
+        paste_into_own_field(&mut ui, pasted);
+        assert_eq!(ui.dir_picker.as_ref().unwrap().filter_text, expected);
+
+        let mut ui = default_ui();
+        ui.mode = UiMode::NewPaneForm;
+        ui.new_pane_form = Some(NewPaneFormState::new(
+            dir.path().to_path_buf(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+        ));
+        for field in [FormField::Name, FormField::Command] {
+            ui.new_pane_form.as_mut().unwrap().focused = field;
+            paste_into_own_field(&mut ui, pasted);
+        }
+        let form = ui.new_pane_form.as_ref().expect("the form is still open");
+        assert_eq!(
+            (form.name.as_str(), form.command.as_str()),
+            (expected, expected)
+        );
+        assert!(form.name_touched);
+
+        // Command mode types nothing, so a paste is nothing there.
+        let mut ui = default_ui();
+        paste_into_own_field(&mut ui, "q\rx");
+        assert_eq!((ui.mode, ui.filter_text.as_str()), (UiMode::Normal, ""));
     }
 
     /// PRD #1401: the `o` key's browser is watched off the UI thread, and its

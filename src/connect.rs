@@ -976,16 +976,18 @@ impl ConnectSpawner for SystemConnectSpawner {
     ) -> Result<i32, std::io::Error> {
         let mut cmd = build_connect_command_in(target, install_path, shell, keep_daemon);
         let terminal = crate::platform::tty_state::TtyState::capture();
+        // PRD #2828: Ctrl-Break ends ssh on Windows, and the terminal has to
+        // be put back after that too.
+        let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
         let status = cmd.status()?;
         // A dropped connection and a killed ssh alike end the session without
         // the remote TUI's own teardown. After a failure that did run it,
         // this changes nothing.
         if !status.success() {
-            terminal.restore();
             let mut stdout = std::io::stdout();
-            if stdout.is_terminal() {
-                restore_local_terminal(&mut stdout);
-            }
+            let draws = stdout.is_terminal()
+                && crate::platform::tty_state::make_stdout_read_escape_sequences();
+            take_back_terminal(draws.then_some(&mut stdout), || terminal.restore());
         }
         Ok(exit_code_from_status(&status))
     }
@@ -1224,6 +1226,17 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     }
     output.flush()?;
     Ok(Some(outcome))
+}
+
+/// Put the local terminal back after a session that ended without the remote
+/// TUI's own teardown: first the sequences, to `out` when it is a terminal,
+/// then the settings. The old Windows console prints sequences as text once
+/// its settings are back (PRD #2828).
+fn take_back_terminal(out: Option<&mut impl Write>, restore_settings: impl FnOnce()) {
+    if let Some(out) = out {
+        restore_local_terminal(out);
+    }
+    restore_settings();
 }
 
 /// Undo the modes the remote TUI set on the local terminal, for a session that
@@ -2282,6 +2295,36 @@ mod tests {
         terminal.process(b"$ ");
         let contents = terminal.screen().contents();
         assert!(contents.contains("error: no daemon\n$"), "{contents:?}");
+    }
+
+    /// PRD #2828: the old Windows console draws escape sequences only while
+    /// the settings ssh left are in force.
+    #[test]
+    fn the_terminal_is_cleaned_up_before_its_settings_are_put_back() {
+        let out = std::cell::RefCell::new(Vec::new());
+        struct Screen<'a>(&'a std::cell::RefCell<Vec<u8>>);
+        impl Write for Screen<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut written_before = None;
+        take_back_terminal(Some(&mut Screen(&out)), || {
+            written_before = Some(out.borrow().len());
+        });
+        assert!(written_before.unwrap() > 0);
+        assert_eq!(written_before, Some(out.borrow().len()));
+
+        let mut restored = false;
+        take_back_terminal(None::<&mut Vec<u8>>, || restored = true);
+        assert!(
+            restored,
+            "the settings come back without a terminal to draw on"
+        );
     }
 
     /// A deck command the host's shell could not run, or that failed there, is

@@ -2638,6 +2638,9 @@ fn main() -> ExitCode {
     if let Some(code) = dot_agent_deck::telemetry::shim::run_if_invoked() {
         return code;
     }
+    // PRD #2828: an agent's plugin asks for its watcher's errors in a file;
+    // before clap, whose own complaints are among them.
+    dot_agent_deck::plugin_errors::redirect_if_asked();
     // PRD #89 M3.4: the `--continue` flag was removed — auto-restore is now the
     // default. Intercept a stale invocation before clap parsing so the user
     // gets a guiding message ("auto-restore is the default; just run

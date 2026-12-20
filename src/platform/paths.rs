@@ -2012,6 +2012,29 @@ pub(crate) fn untrusted_program_writer(
     }
 }
 
+/// The program behind the Scoop shim at `path`, when it lies in the app's
+/// `current` folder, whose path stays the same across updates; `path` itself
+/// otherwise.
+///
+/// For a program that runs as long as the daemon does (PRD #2828): a shim
+/// waits for what it starts, holding a console window open the whole time, and
+/// closing that window ends what the shim started. A shim that names a
+/// version's folder (Scoop's `no_junction` setting) is kept, because that path
+/// is gone after an update.
+pub(crate) fn behind_scoop_shim(path: &Path) -> PathBuf {
+    std::fs::read_to_string(path.with_extension("shim"))
+        .ok()
+        .and_then(|shim| shim_target(&shim))
+        .filter(|target| {
+            // Split by hand: a Windows path is one component on Unix, where
+            // the tests run too.
+            let target = target.to_string_lossy();
+            let folder = target.rsplit(['\\', '/']).nth(1);
+            folder.is_some_and(|folder| folder.eq_ignore_ascii_case("current"))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// The program a Scoop shim starts: `path = "…"` in the `.shim` file beside it.
 pub(crate) fn shim_target(shim: &str) -> Option<PathBuf> {
     shim.trim_start_matches('\u{feff}')

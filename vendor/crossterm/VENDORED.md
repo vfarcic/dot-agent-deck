@@ -1,6 +1,6 @@
 # crossterm 0.29.0, patched
 
-This directory is crossterm 0.29.0 as published on crates.io (upstream commit `36d95b26a26e64b0f8c12edfe11f410a6d56a812`), with one code change, in `src/event/source/unix/mio.rs`, and one warning fix ("Checking it" lists the rest). The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`, so both the deck and `ratatui-crossterm` build against it. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it.
+This directory is crossterm 0.29.0 as published on crates.io (upstream commit `36d95b26a26e64b0f8c12edfe11f410a6d56a812`), with a code change in `src/event/source/unix/mio.rs`, one in `src/event/sys/windows/parse.rs`, and one warning fix ("Checking it" lists the rest). The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`, so both the deck and `ratatui-crossterm` build against it. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it.
 
 ## What the patch fixes
 
@@ -14,6 +14,16 @@ The terminal descriptor is blocking, so the read loop must not go on to `WouldBl
 
 Unchanged on purpose: the read loop still has no break on `Ok(0)` while the parser is empty. A hung-up terminal spins there as it did upstream, and the deck's hangup watchdog (`src/terminal_hangup.rs`) ends the TUI from another thread.
 
+## What the Windows patch fixes
+
+Characters that never reached a Windows program as typed text (PRD #2828), all in `src/event/sys/windows/parse.rs`:
+
+- **A character the keyboard layout does not have**, pasted into a console or typed as an Alt code, arrives as one record: the release of Alt, carrying the character. Upstream reports it as a key release, which programs ignore. Patched: a press.
+- **A character outside the Basic Multilingual Plane**, such as most emoji, can arrive as its two UTF-16 halves, each pressed and released. Upstream takes the first half's release for the second half and drops both. Patched: releases of a half are ignored.
+- **A character typed with AltGr**, such as `@` on a German keyboard, carries Ctrl and Alt. Upstream passes them on, which turns it into a shortcut. Patched: the two are removed when the record carries a printable character, which a Ctrl+Alt shortcut's record does not.
+
+`terminal_input`'s Windows test (`src/terminal_input_tests.rs`) covers the three through a real pseudoconsole. This part stays when the Unix patch is dropped, unless the release that fixes one fixes the other.
+
 ## Why a patched copy
 
 - No crossterm release fixes it. 0.29.0 is the newest on crates.io, and crossterm's `master` still returns from inside the batch loop (checked 2026-10-25).
@@ -22,7 +32,7 @@ Unchanged on purpose: the read loop still has no break on `Ok(0)` while the pars
 
 ## Checking it
 
-`git diff --no-index --ignore-cr-at-eol` against the registry copy (`~/.cargo/registry/src/*/crossterm-0.29.0`) shows the whole change: in `src/event/source/unix/mio.rs`, the `try_read` loop, a `terminal_size` function the SIGWINCH arm measures through (the tests give it a size or a failure) and a test module at the end; in `src/terminal/sys/unix.rs`, the parentheses around a closure body in `window_size` removed, which current rustc's `unused_parens` lint reports — the registry crate's warnings are capped by cargo, and this path copy's are not, so it printed in every build of the deck; in `Cargo.toml`, the `[[example]]` entries removed (the examples, README, CHANGELOG and docs are not copied) and an empty `[workspace]` table added so cargo can run the crate on its own; a `Cargo.lock` for the crate's own tests, and a `.gitignore` for the target directory they write; and this file. The copy is stored with LF line endings, which the repository's `.gitattributes` requires; upstream's sources are CRLF.
+`git diff --no-index --ignore-cr-at-eol` against the registry copy (`~/.cargo/registry/src/*/crossterm-0.29.0`) shows the whole change: in `src/event/source/unix/mio.rs`, the `try_read` loop, a `terminal_size` function the SIGWINCH arm measures through (the tests give it a size or a failure) and a test module at the end; in `src/event/sys/windows/parse.rs`, the three places marked "Patched"; in `src/terminal/sys/unix.rs`, the parentheses around a closure body in `window_size` removed, which current rustc's `unused_parens` lint reports — the registry crate's warnings are capped by cargo, and this path copy's are not, so it printed in every build of the deck; in `Cargo.toml`, the `[[example]]` entries removed (the examples, README, CHANGELOG and docs are not copied) and an empty `[workspace]` table added so cargo can run the crate on its own; a `Cargo.lock` for the crate's own tests, and a `.gitignore` for the target directory they write; and this file. The copy is stored with LF line endings, which the repository's `.gitattributes` requires; upstream's sources are CRLF.
 
 The test module reproduces the batch cases on Linux, over a blocking socket as the stand-in terminal, and checks the exact events delivered, in order and once each: a key behind a SIGWINCH (upstream stranded it), a SIGWINCH behind a key (upstream lost it), a paste longer than two reads behind a SIGWINCH (an earlier version of this patch stranded its tail), and a failed measurement with a key in the same batch (the key still arrives, after the error). CI runs it in the `test` job, `--locked` to this directory's `Cargo.lock`, which pins the dev-dependencies the deck's lock does not carry. Run it by hand after changing this copy:
 
