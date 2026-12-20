@@ -330,6 +330,22 @@ mod windows {
         serde_json::from_slice(&output.stdout).unwrap_or_default()
     }
 
+    /// Run the deck with the arguments `run` in its folder lists, as an agent
+    /// runs a command, and leave how it went in `ran`.
+    fn run_an_order(dir: &Path) {
+        let Ok(order) = std::fs::read(dir.join("run")) else {
+            return;
+        };
+        let args: Vec<String> = serde_json::from_slice(&order).expect("a list of arguments");
+        let output = Command::new(std::env::var_os(DECK).expect("the deck's program"))
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the deck");
+        std::fs::remove_file(dir.join("run")).expect("take the order");
+        append(dir, "ran", &format!("{args:?}: {output:?}\n"));
+    }
+
     /// Submit `text` as the agent does: its prompt hook, what that adds shown
     /// in the session's transcript, and its turn-end hook.
     fn submit(dir: &Path, plays: Plays, text: &str) {
@@ -351,7 +367,8 @@ mod windows {
     /// prompt hook handed it), `hooks` (how each hook went), and `ready` once
     /// it has drawn its first screen and, as Claude Code, reported its start.
     /// A file `raw` or `edits-lines` put there sets the input mode, and is
-    /// gone once it is set.
+    /// gone once it is set; a file `run`, a JSON list, has it run the deck with
+    /// those arguments, and how that went is in `ran`.
     pub fn be_an_agent() {
         let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
             return;
@@ -392,6 +409,7 @@ mod windows {
                     std::fs::remove_file(dir.join(name)).expect("take the order");
                 }
             }
+            run_an_order(&dir);
             let (keys, resized) = console.keys();
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);

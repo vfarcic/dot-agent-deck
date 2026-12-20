@@ -6098,7 +6098,6 @@ mod ended_context_removal_tests {
 
     /// A directory or symlink under a valid name is refused, never removed or
     /// followed.
-    #[cfg(unix)]
     #[test]
     fn removal_refuses_an_entry_that_is_not_a_regular_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6107,7 +6106,7 @@ mod ended_context_removal_tests {
         let target = tmp.path().join("precious.txt");
         std::fs::write(&target, "keep").unwrap();
         let link = dir.join(UNIQUE);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        crate::project_resolve::folder_links::link_file(&target, &link);
         assert!(matches!(
             remove_ended_orchestration_context(&link),
             Err(ContextRemovalError::NotARegularFile)
@@ -6423,7 +6422,6 @@ mod hygiene_tests {
     /// the owner-only re-assert — chmodded to `0600`, with the delegation
     /// reporting success. Refusing is safe here because both callers inline the
     /// task body when the write fails.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_coordination_file_or_directory_is_refused_and_never_written_through() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6431,8 +6429,10 @@ mod hygiene_tests {
         std::fs::create_dir_all(context_dir_of(&cwd)).unwrap();
         let victim = cwd.join("Cargo.toml");
         std::fs::write(&victim, "[package]\n").unwrap();
-        std::os::unix::fs::symlink(&victim, context_dir_of(&cwd).join("worker-task-coder.md"))
-            .unwrap();
+        crate::project_resolve::folder_links::link_file(
+            &victim,
+            &context_dir_of(&cwd).join("worker-task-coder.md"),
+        );
 
         write_coordination_file(&cwd, "worker-task-coder.md", "do the thing")
             .expect_err("a symlinked coordination file must be refused");
@@ -6447,7 +6447,7 @@ mod hygiene_tests {
         std::fs::create_dir(&linked).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, context_dir_of(&linked)).unwrap();
+        crate::project_resolve::folder_links::link_folder(&elsewhere, &context_dir_of(&linked));
 
         write_coordination_file(&linked, "work-done-coder.md", "report")
             .expect_err("a symlinked context directory must be refused");
@@ -7198,6 +7198,18 @@ mod hygiene_tests {
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "second delegation");
         }
+        #[cfg(windows)]
+        {
+            use crate::project_resolve::folder_links::windows_folders;
+            windows_folders::assert_owner_only(&path);
+            windows_folders::assert_owner_only(&context_dir_of(tmp.path()));
+
+            windows_folders::open_to_everyone(&path);
+            write_coordination_file(tmp.path(), "worker-task-coder.md", "second delegation")
+                .expect("rewrite the task file");
+            windows_folders::assert_owner_only(&path);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "second delegation");
+        }
     }
 
     /// The project's `.dot-agent-deck`, created if missing and held the way a
@@ -7406,7 +7418,6 @@ mod hygiene_tests {
 
     /// The anchored open still refuses a symlinked `.dot-agent-deck` in the
     /// held project, and creates nothing at the link's target.
-    #[cfg(unix)]
     #[test]
     fn the_anchored_context_dir_open_refuses_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
@@ -7414,7 +7425,7 @@ mod hygiene_tests {
         std::fs::create_dir(&project).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, context_dir_of(&project)).unwrap();
+        crate::project_resolve::folder_links::link_folder(&elsewhere, &context_dir_of(&project));
 
         let guard = open_project_dir(&project).unwrap();
         assert!(matches!(

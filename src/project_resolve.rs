@@ -2423,8 +2423,14 @@ pub fn publish_refusal(
     )
 }
 
+/// Links for the unit tests here and in [`crate::orchestrator_context`].
+#[cfg(test)]
+#[path = "../tests/support/folder_links.rs"]
+pub(crate) mod folder_links;
+
 #[cfg(test)]
 mod tests {
+    use super::folder_links::{link_file, link_folder};
     use super::*;
     use std::time::Duration;
 
@@ -2634,7 +2640,6 @@ command = "cat"
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_config_is_refused_even_when_its_target_is_a_valid_config() {
         let (_guard, root) = scratch();
@@ -2642,7 +2647,7 @@ command = "cat"
         std::fs::write(&elsewhere, SMALL_PROJECT).expect("write link target");
         let project = root.join("project");
         std::fs::create_dir(&project).expect("mkdir");
-        std::os::unix::fs::symlink(&elsewhere, project.join(CONFIG_FILE_NAME)).expect("symlink");
+        link_file(&elsewhere, &project.join(CONFIG_FILE_NAME));
 
         let err = read_project_config(&project)
             .expect_err("a symlinked project config must be refused by default");
@@ -2870,7 +2875,6 @@ command = "cat"
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn two_spellings_of_one_project_collapse_to_one_entry_after_canonicalisation() {
         let (_guard, root) = scratch();
@@ -2878,7 +2882,7 @@ command = "cat"
         std::fs::create_dir(&project).expect("mkdir");
         write_project(&project, SMALL_PROJECT);
         let alias = root.join("current");
-        std::os::unix::fs::symlink(&project, &alias).expect("symlink");
+        link_folder(&project, &alias);
 
         let listing = resolve_candidates(&[
             ProjectCandidate {
@@ -3099,7 +3103,6 @@ command = "cat"
         assert_eq!(roles, vec![("planner", true), ("builder", false)]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_unnamed_orchestration_is_named_after_the_canonical_basename() {
         let (_guard, root) = scratch();
@@ -3111,7 +3114,7 @@ command = "cat"
              command = \"cat\"\nstart = true\n",
         );
         let alias = root.join("current");
-        std::os::unix::fs::symlink(&project, &alias).expect("symlink");
+        link_folder(&project, &alias);
 
         let resolved = resolve_for_wire(alias.to_str().unwrap(), &[]).expect("resolve via symlink");
         assert_eq!(
@@ -3610,7 +3613,6 @@ command = "cat"
     /// named after the directory basename, canonicalising a symlinked path
     /// CHANGES that basename, and a launch prepared through the alias must still
     /// land under the canonical directory and answer to the canonical name.
-    #[cfg(unix)]
     #[test]
     fn a_launch_through_a_symlink_publishes_under_the_canonical_directory() {
         let (_guard, root) = scratch();
@@ -3623,7 +3625,7 @@ command = "cat"
              command = \"cat\"\nstart = true\n",
         );
         let alias = root.join("current");
-        std::os::unix::fs::symlink(&project, &alias).expect("symlink");
+        link_folder(&project, &alias);
 
         let prepared = prepare_orchestration_for_wire(
             alias.to_str().expect("utf-8 scratch path"),

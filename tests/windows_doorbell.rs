@@ -78,18 +78,9 @@ impl<'a> Agent<'a> {
     /// Start one, and wait until it has drawn its ready screen, the deck's own
     /// reading of what ConPTY made of it agrees, and its start is reported.
     fn start(daemon: &'a Daemon, pane: &'static str, plays: Plays, input: Input) -> Self {
-        let dir = daemon.dir.path().join(pane);
-        std::fs::create_dir_all(&dir).expect("create the agent's folder");
+        let (dir, mut env) = Self::folder(daemon, pane, plays);
         let folder = dir.to_str().expect("UTF-8").to_string();
-        let mut env = vec![
-            ("DOT_AGENT_DECK_PANE_ID".to_string(), pane.to_string()),
-            (pane_stand_in::DIR.into(), folder.clone()),
-            (pane_stand_in::AGENT.into(), plays.name().into()),
-            (
-                pane_stand_in::DECK.into(),
-                env!("CARGO_BIN_EXE_dot-agent-deck").into(),
-            ),
-        ];
+        env.push(("DOT_AGENT_DECK_PANE_ID".to_string(), pane.to_string()));
         match input {
             Input::Raw => {}
             Input::EditsLines => env.push((pane_stand_in::EDITS_LINES.into(), "1".into())),
@@ -97,9 +88,9 @@ impl<'a> Agent<'a> {
                 env.push((pane_stand_in::EDITS_LINES_AT.into(), " inbox fetch".into()));
             }
         }
-        let (agent_type, profile) = match plays {
-            Plays::Claude => (AgentType::ClaudeCode, &CLAUDE_PROFILE),
-            Plays::Codex => (AgentType::Codex, &CODEX_PROFILE),
+        let agent_type = match plays {
+            Plays::Claude => AgentType::ClaudeCode,
+            Plays::Codex => AgentType::Codex,
         };
         let id = daemon.start_agent_with(StartAgentOptions {
             command: Some(stand_in("stand_in_agent")),
@@ -111,6 +102,39 @@ impl<'a> Agent<'a> {
             agent_type: Some(agent_type),
             ..StartAgentOptions::default()
         });
+        Self::started(daemon, pane, plays, id, dir)
+    }
+
+    /// The folder a stand-in shares with its test, and what tells it so.
+    fn folder(daemon: &Daemon, pane: &str, plays: Plays) -> (PathBuf, Vec<(String, String)>) {
+        let dir = daemon.dir.path().join(pane);
+        std::fs::create_dir_all(&dir).expect("create the agent's folder");
+        let env = vec![
+            (
+                pane_stand_in::DIR.into(),
+                dir.to_str().expect("UTF-8").to_string(),
+            ),
+            (pane_stand_in::AGENT.into(), plays.name().into()),
+            (
+                pane_stand_in::DECK.into(),
+                env!("CARGO_BIN_EXE_dot-agent-deck").into(),
+            ),
+        ];
+        (dir, env)
+    }
+
+    /// The stand-in started as `id`, once it is ready as [`Self::start`] says.
+    fn started(
+        daemon: &'a Daemon,
+        pane: &'static str,
+        plays: Plays,
+        id: String,
+        dir: PathBuf,
+    ) -> Self {
+        let profile = match plays {
+            Plays::Claude => &CLAUDE_PROFILE,
+            Plays::Codex => &CODEX_PROFILE,
+        };
         let agent = Self {
             daemon,
             pane,
@@ -182,6 +206,22 @@ impl<'a> Agent<'a> {
             wait_until(WAIT, || !self.dir.join("raw").exists()),
             "{}: the stand-in never took the order",
             self.pane
+        );
+    }
+
+    /// Have the stand-in run the deck with `args`, as an agent does.
+    fn run(&self, args: &[&str]) {
+        publish(&self.dir, "run", &serde_json::to_string(args).unwrap());
+        assert!(
+            wait_until(WAIT, || self.file("ran").contains(args[0])),
+            "{}: the stand-in never ran {args:?}",
+            self.pane
+        );
+        assert!(
+            self.file("ran").contains("ExitStatus(ExitStatus(0))"),
+            "{}: {}",
+            self.pane,
+            self.file("ran")
         );
     }
 
@@ -656,4 +696,91 @@ fn windows_doorbell_010_ctrl_c_in_another_pane_stops_only_the_program_there() {
         Some(daemon.pid),
         "the daemon did not survive the Ctrl-C"
     );
+}
+
+/// Scenario: A team of two is prepared and started over the protocol. Its orchestrator delegates a task to the worker, which is told of it, reads it and reports back; the orchestrator is told of the report and reads it.
+#[spec("inbox/windows-doorbell/011")]
+#[test]
+fn windows_doorbell_011_a_prepared_team_delegates_and_reports_back() {
+    const TEAM: &str = "loop";
+    const TASK: &str = "WINDOWS-DELEGATED-TASK-5e83";
+    const REPORT: &str = "WINDOWS-WORKER-REPORT-b91f";
+    let role = |index, name, pane| Role {
+        team: TEAM,
+        index,
+        name,
+        pane,
+    };
+    let daemon = Daemon::start_with(Start::Detached, DOORBELL);
+    let project = daemon.dir.path().join("Team Übung");
+    std::fs::create_dir(&project).expect("create the project");
+    let command = stand_in("stand_in_agent");
+    std::fs::write(
+        project.join(".dot-agent-deck.toml"),
+        format!(
+            r#"
+[[orchestrations]]
+name = "{TEAM}"
+
+[[orchestrations.roles]]
+name = "planner"
+command = '''{command}'''
+agent = "claude"
+start = true
+prompt_template = "Delegate the work."
+
+[[orchestrations.roles]]
+name = "builder"
+command = '''{command}'''
+agent = "claude"
+description = "Does the work."
+clear = false
+"#
+        ),
+    )
+    .expect("write the config");
+    daemon.approve(&project, TEAM);
+    let prepared = daemon
+        .prepare(&project, TEAM, "Have the builder do it.")
+        .unwrap_or_else(|why| panic!("the deck does not prepare a team on Windows: {why}"));
+    let start = |role: Role| {
+        let (dir, env) = Agent::folder(&daemon, role.pane, Plays::Claude);
+        let options = StartAgentOptions {
+            rows: ROWS,
+            cols: COLS,
+            env,
+            ..StartAgentOptions::default()
+        };
+        let id = daemon
+            .start_role(&prepared, role, options)
+            .unwrap_or_else(|why| panic!("{role:?} was not started: {why}"));
+        Agent::started(&daemon, role.pane, Plays::Claude, id, dir)
+    };
+    let planner = start(role(0, "planner", "planner-pane"));
+    let builder = start(role(1, "builder", "builder-pane"));
+
+    planner.run(&["delegate", "--to", "builder", "--task", TASK]);
+    assert!(
+        wait_until(WAIT, || builder.file("taken").contains(TASK)),
+        "the task never reached the worker. {}",
+        builder.state()
+    );
+    let taken = builder.file("taken");
+    let id: String = taken
+        .split_once("--task-id ")
+        .unwrap_or_else(|| panic!("the task names no id to report with: {taken}"))
+        .1
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    builder.assert_delivered(&id, TASK);
+
+    builder.run(&["work-done", "--task-id", &id, "--task", REPORT]);
+    assert!(
+        wait_until(WAIT, || planner.file("taken").contains(REPORT)),
+        "the report never reached the orchestrator. {}",
+        planner.state()
+    );
+    assert_eq!(planner.file("taken").matches(REPORT).count(), 1);
+    assert_eq!(planner.enters(), 1, "{}", planner.state());
 }

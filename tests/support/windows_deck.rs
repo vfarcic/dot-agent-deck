@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use dot_agent_deck::daemon_client::{AttachConnection, DaemonClient, StartAgentOptions};
+use dot_agent_deck::agent_pty::TabMembership;
+use dot_agent_deck::daemon_client::{
+    AttachConnection, DaemonClient, GatedQuery, StartAgentOptions,
+};
+use dot_agent_deck::event::PreparedOrchestration;
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
 /// How long a daemon or a pane may take to do what is waited for. Generous for
@@ -124,6 +128,16 @@ pub fn isolated(dir: &Path, name: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// A role of a test's team; the first is the one that leads it.
+#[derive(Debug, Clone, Copy)]
+pub struct Role {
+    pub team: &'static str,
+    pub index: usize,
+    pub name: &'static str,
+    /// The id of the pane it is started in.
+    pub pane: &'static str,
+}
+
 /// How a test's daemon is started.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Start {
@@ -230,6 +244,72 @@ impl Daemon {
             runtime: &self.runtime,
             connection,
             shown: String::new(),
+        }
+    }
+
+    /// Approve team `name` of `project`, as a person does once they have read
+    /// its commands.
+    pub fn approve(&self, project: &Path, name: &str) {
+        let path = project.to_str().expect("UTF-8 path");
+        let client = self.client();
+        self.runtime.block_on(async {
+            let shown = client.project_trust_state(path, name).await;
+            let Ok(GatedQuery::Answered(shown)) = shown else {
+                panic!("the deck does not show team {name} of {path}: {shown:?}");
+            };
+            let approved = client
+                .approve_project_trust(path, name, &shown.digest)
+                .await;
+            assert!(
+                matches!(approved, Ok(GatedQuery::Answered(_))),
+                "approve team {name} of {path}: {approved:?}"
+            );
+        });
+    }
+
+    /// Prepare team `name` of `project` for `task`, or why the daemon refuses.
+    pub fn prepare(
+        &self,
+        project: &Path,
+        name: &str,
+        task: &str,
+    ) -> Result<PreparedOrchestration, String> {
+        let path = project.to_str().expect("UTF-8 path");
+        self.runtime
+            .block_on(self.client().prepare_orchestration(path, name, task, None))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Start `role` of a prepared team with the command its config gives it, in
+    /// its pane, or why the daemon refuses.
+    pub fn start_role(
+        &self,
+        prepared: &PreparedOrchestration,
+        role: Role,
+        mut options: StartAgentOptions,
+    ) -> Result<String, String> {
+        options.cwd = Some(prepared.path.clone());
+        options
+            .env
+            .push(("DOT_AGENT_DECK_PANE_ID".into(), role.pane.into()));
+        options.tab_membership = Some(TabMembership::Orchestration {
+            name: role.team.into(),
+            role_index: role.index,
+            role_name: role.name.into(),
+            is_start_role: role.index == 0,
+            orchestration_cwd: Some(prepared.path.clone()),
+            display_title: None,
+            orchestration_id: Some("windows-team-run".into()),
+        });
+        let started = self
+            .runtime
+            .block_on(self.client().start_prepared_role(options, &prepared.token));
+        match started {
+            Ok(GatedQuery::Answered(id)) => Ok(id),
+            Ok(GatedQuery::Unsupported) => {
+                Err("the daemon does not start a prepared role with its command".into())
+            }
+            Err(e) => Err(e.to_string()),
         }
     }
 

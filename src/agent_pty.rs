@@ -32933,8 +32933,17 @@ mod spawn_tests {
             assert!(Instant::now() < deadline, "{:?}", shown_hold(&editor));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        while !registry.repaint_nudges.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "the nudge never finished");
+        // The hold shows before the tick starts the nudge, so wait for the
+        // nudge's own two edges; a second nudge fails the checks below.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while editor.bus.evidence().1 < edges_before + 2
+            || !registry.repaint_nudges.lock().unwrap().is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the nudge never finished: {} edges",
+                editor.bus.evidence().1 - edges_before
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let after_nudge = editor.bus.evidence().1;

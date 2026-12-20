@@ -12648,15 +12648,10 @@ mod tests {
     /// publish can deliver its owner-only guarantee, and the capability list
     /// says the same thing the dispatch does.
     ///
-    /// **Both halves are asserted against `cfg!(unix)` rather than against a
-    /// hardcoded expectation**, which is what makes this one test rather than
-    /// two that cannot both run. It pins the property that matters — the gate
-    /// and the advertisement agree — so a later change that refuses the verb
-    /// while still advertising it, or advertises it while still refusing it,
-    /// fails here on whichever platform it is built for. What it deliberately
-    /// does **not** do is prove the Windows refusal *text*; only a Windows build
-    /// can execute that arm, and `cargo clippy --all-targets` for a Windows
-    /// target type-checks it.
+    /// Unix and Windows both can (PRD #2828). It pins the property that
+    /// matters — the gate and the advertisement agree — so a later change that
+    /// refuses the verb while still advertising it, or advertises it while
+    /// still refusing it, fails here on whichever platform it is built for.
     #[test]
     fn prepare_orchestration_is_offered_exactly_where_it_is_supported() {
         let gate = refuse_prepare_where_unsupported();
@@ -12677,9 +12672,8 @@ mod tests {
         );
         assert_eq!(
             advertised,
-            cfg!(unix),
-            "the verb is Unix-only because the publish's mode bits and its \
-             `O_NOFOLLOW | O_DIRECTORY` open are"
+            cfg!(any(unix, windows)),
+            "the verb is offered where a context can be published for its owner alone"
         );
         // The read-only verbs are unaffected — the refusal is about the write.
         assert!(DAEMON_CAPABILITIES.contains(&CAP_LIST_PROJECTS));
