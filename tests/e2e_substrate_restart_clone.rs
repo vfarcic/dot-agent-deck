@@ -33,10 +33,12 @@ impl HeldClone {
     fn started() -> Self {
         let mut deck = DeckProcess::new();
         deck.fixture_repository();
+        // Each line it reads goes to `got` before the pane shows it, so a
+        // line the pane shows is already in the file.
         std::fs::write(
             deck.root.join("agent.sh"),
             "stty -echo\necho launched >> \"$HOME/launches\"\nprintf 'AGENT-READY '; stty size\n\
-             while IFS= read -r line; do printf 'GOT:%s\\n' \"$line\" | tee -a \"$HOME/got\"; done\n",
+             while IFS= read -r line; do printf 'GOT:%s\\n' \"$line\" >> \"$HOME/got\"; printf 'GOT:%s\\n' \"$line\"; done\n",
         )
         .unwrap();
         let bin = deck.root.join("bin");
