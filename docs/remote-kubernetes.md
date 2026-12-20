@@ -5,8 +5,37 @@ A DOT Deck (`dot-agent-deck`) installed in a Kubernetes cluster runs its AI codi
 ## What you need
 
 - **`kubectl` on your computer**, on your `PATH`. To use one elsewhere, set `DOT_AGENT_DECK_KUBECTL` to its path. DOT Deck has no Kubernetes client of its own: everything it asks the cluster goes through your `kubectl`, with your kubeconfig.
-- **The deck, installed in the cluster.** `dot-agent-deck cluster-deck prepare --context <context> --namespace <namespace> --name <name> …` prepares its namespace and writes the chart's values, then prints the `helm` command that installs it ([Run Agents in Agent Substrate](substrate.md)). The `--name` given there is the name `remote add` looks for.
+- **The deck, installed in the cluster.** `dot-agent-deck cluster-deck check` says whether the cluster can take one ([Check a cluster before you install](#check-a-cluster-before-you-install)), and `dot-agent-deck cluster-deck prepare --context <context> --namespace <namespace> --name <name> …` prepares its namespace and writes the chart's values, then prints the `helm` command that installs it ([Run Agents in Agent Substrate](substrate.md)). The `--name` given there is the name `remote add` looks for.
 - **A kubeconfig context that reaches the deck's namespace** and may list its pods, read its Secrets and port-forward to its pod. Whoever installed the deck can tell you the context, the namespace and the name it was installed with.
+
+## Check a cluster before you install
+
+```bash
+dot-agent-deck cluster-deck check --context prod --namespace agent-decks --name team-deck
+```
+
+The command writes nothing to the cluster. It prints one line for each of these, with what to do about a problem:
+
+| Line | What it checks |
+| --- | --- |
+| **Cluster** | `kubectl` reaches the cluster of that context and is signed in. |
+| **Substrate** | Agent Substrate is installed, in a version this DOT Deck works with. |
+| **Permission to install** | You may create what the deck needs in the namespace. |
+| **Storage** | The deck's own volume has a StorageClass: the cluster's default, or the one you pass with `--storage-class`. |
+| **Name** | No deck of that name is in the namespace. Other decks there are listed with their ids. |
+| **Agent size** | A CPU and memory size that lets two agents share one of the cluster's workers, as the `--cpu` and `--memory` to give `prepare`. It is a suggestion and never fails. |
+
+The exit code is 0 when no line failed, 1 when one did, and 3 when a line is a warning for you to accept or fix.
+
+**When Substrate's version cannot be read**, for example because it was built from source, the **Substrate** line is a warning and `prepare` stops before it creates anything. If you know the cluster runs a supported version, pass `--allow-unknown-substrate-version` to both commands. The option does not accept a version that was read and is not supported.
+
+## Find decks in a cluster
+
+```bash
+dot-agent-deck remote list --discover --context prod
+```
+
+This lists the decks installed in the cluster, whoever installed them, with each one's name, namespace, id and whether it is running. Under each is the `remote add` command that adds it to this computer, or the name it already has here. It looks in the namespaces you may list StatefulSets in, and names one it could not search. Add `--kubeconfig <path>` to use another kubeconfig.
 
 ## Register the deck
 
@@ -25,6 +54,8 @@ DOT Deck finds the deck installed under that name in the namespace, opens a conn
 
 `dot-agent-deck remote list` shows the registered decks in clusters after the ssh remotes, and `dot-agent-deck remote remove <name>` forgets one. Removing it changes nothing in the cluster: the deck and its agents keep running. An open desktop app picks up a deck registered or removed this way within a few seconds.
 
+**Test a registered deck** with `dot-agent-deck remote test <name>`, as for an ssh remote. It opens the connection once, says whether the deck answered and is compatible with this DOT Deck, and exits with 0 when it is and 1 when it is not.
+
 ## Open the deck from the TUI
 
 ```bash
@@ -40,6 +71,34 @@ The TUI opens on the deck in the cluster, with its agents, as it does on a deck 
 The **Daemon** selector lists every registered deck in a cluster after the ssh remotes, by its name, with `kubectl:` and its context and namespace under it. Choose it to open it, or choose **All daemons** to see it beside your other decks. The app opens the connection when it needs it and keeps it open while the deck is shown.
 
 The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster keeps it running. Decks in clusters are added from a terminal with `dot-agent-deck remote add --kubernetes`; the app's **Add a deck** adds decks reached over ssh.
+
+## Check an installed deck
+
+```bash
+dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name team-deck
+```
+
+Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works the same for a deck installed with `helm` and for one a GitOps tool such as Argo CD or Flux applies. It prints a line for each of these and exits with 1 when one fails:
+
+- **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
+- **Containers**, **Security context** and **Mounts**: the pod is what DOT Deck's chart makes, with nothing added or loosened by a changed chart or by something else in the cluster.
+- **Network**: no Service or Ingress leads to the deck, which is reached through `kubectl port-forward` only.
+- **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
+
+## Change a deck's Substrate settings from your computer
+
+Add `--deck <name>` to `dot-agent-deck substrate show`, `set`, `test` or `allow`, with the name `dot-agent-deck remote list` shows for the deck:
+
+```bash
+dot-agent-deck substrate show --deck team-deck
+dot-agent-deck substrate set size.memory 8Gi --deck team-deck
+dot-agent-deck substrate allow pypi.org --deck team-deck                   # for every agent on it
+dot-agent-deck substrate allow pypi.org --deck team-deck --pane <pane id>  # for one agent
+```
+
+It works for decks in clusters. For a deck on a server you reach over ssh, run the command on that server.
+
+**Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. An agent running on the deck itself is refused the sizes too.
 
 ## When the connection fails
 
