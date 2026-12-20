@@ -335,6 +335,30 @@ mod tests {
         parent.wait().unwrap();
     }
 
+    /// Without a job, or in one that does not end with the daemon, an agent can
+    /// outlive it. Such a group gives no name, so the launch record has none.
+    #[test]
+    fn a_group_that_may_outlive_the_daemon_gives_no_name() {
+        let no_job = AgentProcessGroup::adopt(None);
+        assert!(no_job.job.is_none());
+        assert_eq!(no_job.held_by(), None);
+
+        let mut child = waits();
+        let refused = AgentProcessGroup::adopt_into(
+            Some(child.id()),
+            Some(|_| Err(io::Error::other("no limit for this job"))),
+        );
+        assert!(refused.job.is_some(), "a pane's close still ends its tree");
+        assert_eq!(refused.held_by(), None);
+        drop(refused);
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "it outlived the handle"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
     #[test]
     fn a_name_the_deck_did_not_give_says_nothing() {
         for name in ["", "Global\\other", &format!("{PREFIX}zz")] {

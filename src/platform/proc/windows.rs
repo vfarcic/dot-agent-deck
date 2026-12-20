@@ -250,13 +250,16 @@ impl AgentProcessGroup {
     /// same way the PRD's other Windows teardown gaps do: best-effort, logged, with
     /// `TerminateJobObject` still reaping everything that *did* join the job.
     pub fn adopt(pid: Option<u32>) -> Self {
-        Self::adopt_into(pid, true)
+        Self::adopt_into(pid, Some(|job| end_with_last_handle(job, 0)))
     }
 
-    /// [`Self::adopt`], into a job whose processes end with its last handle
-    /// only if `ends_with_handle`. A job that cannot be given that limit is
-    /// used without it, and says so.
-    fn adopt_into(pid: Option<u32>, ends_with_handle: bool) -> Self {
+    /// [`Self::adopt`], with what gives the job its limit, `None` for a job whose
+    /// processes may outlive its last handle. A job that cannot be given the
+    /// limit is used without it, says so and has no name ([`Self::held_by`]).
+    fn adopt_into(
+        pid: Option<u32>,
+        limit: Option<fn(&OwnedHandle) -> std::io::Result<()>>,
+    ) -> Self {
         let unassigned = Self::default();
 
         let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
@@ -268,8 +271,8 @@ impl AgentProcessGroup {
             return unassigned;
         };
 
-        let named = ends_with_handle
-            .then(agent_job::create)
+        let named = limit
+            .map(|_| agent_job::create())
             .and_then(|made| match made {
                 Ok(made) => Some(made),
                 Err(error) => {
@@ -302,7 +305,9 @@ impl AgentProcessGroup {
             }
         };
         // Before the child joins, so that it is never in the job without it.
-        if ends_with_handle && let Err(error) = end_with_last_handle(&job, 0) {
+        if let Some(limit) = limit
+            && let Err(error) = limit(&job)
+        {
             tracing::warn!(
                 pid,
                 %error,
@@ -408,7 +413,7 @@ impl ProbeJob {
     /// has the window this leaves and what a failed adoption means.
     pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
         Self {
-            group: AgentProcessGroup::adopt_into(Some(child.id()), false),
+            group: AgentProcessGroup::adopt_into(Some(child.id()), None),
             phase,
             released: false,
         }
@@ -453,6 +458,27 @@ fn reap_tree_or_fallback(
     false
 }
 
+/// Whether process `pid` is attached to the console of this one. `false` for one
+/// that has ended, and when this process has no console.
+///
+/// Asked before a `CTRL_BREAK`: for a child that had ended, the key went to
+/// every process on the console, the sender's own and its parents included
+/// (a whole CI run was ended by it, 2026-12-20).
+fn is_on_this_console(pid: u32) -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut attached = vec![0u32; 64];
+    loop {
+        // SAFETY: the buffer is passed with its length. An answer larger than it
+        // says how much room is needed, and then nothing was written.
+        let count =
+            unsafe { GetConsoleProcessList(attached.as_mut_ptr(), attached.len() as u32) } as usize;
+        if count <= attached.len() {
+            return attached[..count].contains(&pid);
+        }
+        attached.resize(count + 16, 0);
+    }
+}
+
 /// Best-effort `CTRL_BREAK_EVENT` to the child's process group — the closest
 /// Windows has to `killpg(SIGTERM)`, and, per the module docs, expected to fail
 /// in the detached-daemon deployment. Never fatal: the caller always follows up
@@ -469,8 +495,16 @@ fn best_effort_ctrl_break(child_pid: Option<u32>, phase: &'static str) {
         );
         return;
     };
-    // SAFETY: no pointers involved; `pid` is guarded non-zero so this can only
-    // ever address the child's own process group, never the caller's console.
+    if !is_on_this_console(pid) {
+        tracing::debug!(
+            pid,
+            phase = %phase,
+            "skipping the CTRL_BREAK grace signal: the child is not on this process's console"
+        );
+        return;
+    }
+    // SAFETY: no pointers involved; `pid` is guarded non-zero and names a
+    // process on this console.
     if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) } == 0 {
         // Debug, not warn: with a detached daemon and a ConPTY child that is not
         // a process-group leader, failing here is the documented normal case.
@@ -1516,6 +1550,74 @@ mod tests {
             "TerminateJobObject must still run when the direct child exits during the grace \
              window, otherwise every descendant it spawned leaks"
         );
+    }
+
+    /// What [`is_on_this_console`] is for. A `CTRL_BREAK` to a child that has
+    /// ended, or to an agent, whose console is its pane's, must not reach the
+    /// sender, as a daemon that runs in somebody's terminal. Each case runs in a
+    /// process with a console of its own, which the key ends if it arrives.
+    #[test]
+    fn a_grace_signal_never_comes_back_to_the_sender() {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        const CASE: &str = "DOT_AGENT_DECK_TEST_CTRL_BREAK_CASE";
+        const THIS: &str =
+            "platform::proc::windows::tests::a_grace_signal_never_comes_back_to_the_sender";
+        if let Ok(case) = std::env::var(CASE) {
+            return send_ctrl_break(&case);
+        }
+        let sender_lives = |case: &str| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS])
+                .env(CASE, case)
+                .envs(crate::test_isolation::unreachable_endpoints())
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        let seen: Vec<_> = ["ended", "pane", "ended unguarded", "pane unguarded"]
+            .map(|case| (case, sender_lives(case)))
+            .into();
+        assert_eq!(
+            seen,
+            [
+                ("ended", true),
+                ("pane", true),
+                ("ended unguarded", false),
+                ("pane unguarded", false),
+            ]
+        );
+    }
+
+    /// One case of the test above: signal a child, and be there still.
+    fn send_ctrl_break(case: &str) {
+        let signal = |pid: u32| {
+            if case.ends_with("unguarded") {
+                // SAFETY: no pointers involved.
+                unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
+            } else {
+                best_effort_ctrl_break(Some(pid), "test");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        if case.starts_with("ended") {
+            let mut child = spawn_helper_tree();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            signal(child.id());
+        } else {
+            let pane = portable_pty::native_pty_system()
+                .openpty(portable_pty::PtySize::default())
+                .unwrap();
+            let mut command = portable_pty::CommandBuilder::new("ping.exe");
+            command.args(["-n", "31", "127.0.0.1"]);
+            let mut child = pane.slave.spawn_command(command).unwrap();
+            signal(child.process_id().unwrap());
+            let _ = child.kill();
+        }
     }
 
     /// The grace signal never throws: with no console to signal into (the daemon
