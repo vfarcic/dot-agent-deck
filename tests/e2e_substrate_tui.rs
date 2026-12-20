@@ -55,9 +55,13 @@ fn select_setting(deck: &TuiDeck, from: &str, to: &str) {
     }
 }
 
+/// Whether a row says the deck's own settings set it, and not the
+/// installation.
 fn says_set(line: &str) -> bool {
-    line.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word == "set")
+    !line.contains("set at install")
+        && line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "set")
 }
 
 fn settings(deck: &TuiDeck) -> serde_json::Value {
@@ -113,9 +117,9 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     wait_for_form(
         &deck,
         &[
-            ("control_api", &["127.0.0.1:9", "installed"]),
-            ("router", &["127.0.0.1:9", "installed"]),
-            ("atespace", &["deck-1", "installed"]),
+            ("control_api", &["127.0.0.1:9", "set at install"]),
+            ("router", &["127.0.0.1:9", "set at install"]),
+            ("atespace", &["deck-1", "set at install"]),
             ("image", &["unset"]),
             ("size.cpu", &[]),
             ("size.memory", &["4Gi", "set"]),
@@ -134,7 +138,7 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
 
     select_setting(&deck, "control_api", "router");
     deck.send_keys(b"\r");
-    deck.wait_for_string("router is fixed when the deck is installed in its cluster.");
+    deck.wait_for_string("router is set at install and cannot be changed here.");
 
     select_setting(&deck, "router", "image");
     let pinned_image = concat!(
