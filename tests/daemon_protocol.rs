@@ -2735,10 +2735,10 @@ fn no_build_advertises_the_removed_answer_or_reply_capabilities() {
         .collect();
     assert_eq!(
         lists.len(),
-        2,
-        "expected the Unix and the non-Unix capability lists"
+        1,
+        "expected one capability list, for every platform"
     );
-    for (list, platform) in lists.iter().zip(["first", "second"]) {
+    for list in lists {
         for name in [
             "CAP_TURN_REPLIES",
             "CAP_ANSWER_QUESTION",
@@ -2751,7 +2751,7 @@ fn no_build_advertises_the_removed_answer_or_reply_capabilities() {
                 !list
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
                     .any(|word| word == *name),
-                "the {platform} DAEMON_CAPABILITIES list still names `{name}`"
+                "the DAEMON_CAPABILITIES list still names `{name}`"
             );
         }
     }
