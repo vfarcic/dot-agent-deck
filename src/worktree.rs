@@ -1543,9 +1543,11 @@ async fn warm_project_environment_with(
     let program = program.to_string();
     let dir = worktree_dir.to_path_buf();
     let run = tokio::spawn(async move {
+        use crate::platform::helper::HelperCommand as _;
         tokio::process::Command::new(&program)
             .args(["run", "--", "true"])
             .current_dir(&dir)
+            .as_helper()
             .output()
             .await
     });
@@ -1611,7 +1613,9 @@ async fn warm_project_environment_with(
 /// `git` program literal in this module's production half, so that is enforced
 /// rather than asked for.
 pub async fn run_status(program: &str, args: &[&str]) -> Result<(), String> {
-    status_of(tokio::process::Command::new(program), program, args).await
+    let mut command = tokio::process::Command::new(program);
+    crate::platform::helper::HelperCommand::as_helper(&mut command);
+    status_of(command, program, args).await
 }
 
 /// [`run_status`] for `git`, built by [`crate::git_env::git_async`] so an

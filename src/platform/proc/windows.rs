@@ -127,11 +127,26 @@ impl Drop for OwnedHandle {
 /// Carried on [`crate::agent_pty::AgentPty`] / [`crate::agent_pty::RunningAgent`]
 /// for the agent's lifetime and handed to the teardown helpers.
 ///
-/// Deliberately **no** `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: dropping this guard
-/// closes the handle without killing anything, matching Unix, where dropping a
-/// `Child` leaves the agent running and only an explicit `killpg` tears it down.
-/// (It also means a daemon that is itself hard-killed leaves its agents alive —
-/// the same outcome as on Unix, where agents are in their own sessions.)
+/// **The agent's processes end with the last handle to the job**
+/// (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, PRD #2828), and this struct holds the
+/// only one: it is never duplicated or handed out, and it is not inheritable.
+/// So they end when this is dropped, and with the daemon however it ends, a
+/// crash or `taskkill /F` included. That is deliberate. A new daemon restores
+/// its agents by starting each one again with its conversation, and must be
+/// able to rely on nothing of the old one still running: two agents would
+/// otherwise write to one conversation and one checkout, and the old one,
+/// whose pane is gone, could be reached by nobody. On Unix the loss of the
+/// pane's terminal hangs the agent up; a Windows process with no console is
+/// told nothing.
+///
+/// So drop this only where the agent is to end. **The job permits no
+/// breakaway**: it sets neither limit for it, so a process started in it with
+/// `CREATE_BREAKAWAY_FROM_JOB` is refused. Git for Windows' runtime asks for
+/// breakaway for each program it starts wherever the job permits it, and Claude
+/// Code runs its commands through Git Bash, so permitting it would let what an
+/// agent starts outlive the daemon, the pane and `daemon stop --force`. A
+/// daemon started in a pane therefore ends with that pane. A short probe whose
+/// helpers may stay uses [`ProbeJob`], whose job has no such limit.
 ///
 /// [`Default`] is the *unassigned* group — no job, so teardown degrades to a
 /// single-process kill. It exists for one purpose: to leave behind as a
@@ -226,6 +241,13 @@ impl AgentProcessGroup {
     /// same way the PRD's other Windows teardown gaps do: best-effort, logged, with
     /// `TerminateJobObject` still reaping everything that *did* join the job.
     pub fn adopt(pid: Option<u32>) -> Self {
+        Self::adopt_into(pid, true)
+    }
+
+    /// [`Self::adopt`], into a job whose processes end with its last handle
+    /// only if `ends_with_handle`. A job that cannot be given that limit is
+    /// used without it, and says so.
+    fn adopt_into(pid: Option<u32>, ends_with_handle: bool) -> Self {
         let unassigned = Self { job: None };
 
         let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
@@ -250,6 +272,14 @@ impl AgentProcessGroup {
             return unassigned;
         }
         let job = OwnedHandle(job);
+        // Before the child joins, so that it is never in the job without it.
+        if ends_with_handle && let Err(error) = end_with_last_handle(&job, 0) {
+            tracing::warn!(
+                pid,
+                %error,
+                "cannot have the agent's processes end with the daemon; they may outlive it"
+            );
+        }
 
         // PROCESS_SET_QUOTA + PROCESS_TERMINATE are exactly the rights
         // `AssignProcessToJobObject` documents as required.
@@ -330,7 +360,7 @@ impl ProbeJob {
     /// has the window this leaves and what a failed adoption means.
     pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
         Self {
-            group: AgentProcessGroup::adopt(Some(child.id())),
+            group: AgentProcessGroup::adopt_into(Some(child.id()), false),
             phase,
             released: false,
         }
@@ -853,7 +883,9 @@ fn creation_time(pid: u32) -> Option<u64> {
 ///
 /// It sets `JOB_OBJECT_LIMIT_BREAKAWAY_OK` beside the kill-on-close limit, so a
 /// daemon the agent starts can leave it the way it leaves a Unix wrapper's
-/// process group ([`crate::platform::detach`] asks for the breakaway).
+/// process group ([`crate::platform::detach`] asks for the breakaway). That
+/// takes it out of this job alone: in a deck pane the pane's own job is around
+/// it and lets nothing out ([`AgentProcessGroup`]).
 pub struct WrapJob(#[allow(dead_code)] OwnedHandle);
 
 // SAFETY: as for `AgentProcessGroup`: a job handle has no thread affinity, and
@@ -861,30 +893,20 @@ pub struct WrapJob(#[allow(dead_code)] OwnedHandle);
 unsafe impl Send for WrapJob {}
 unsafe impl Sync for WrapJob {}
 
-/// Create the [`WrapJob`] and put the calling process in it.
-pub fn join_wrap_job() -> std::io::Result<WrapJob> {
+/// Have the processes in `job` end when its last handle closes, with `more`
+/// limits (`JOB_OBJECT_LIMIT_*`) beside that one.
+fn end_with_last_handle(job: &OwnedHandle, more: u32) -> std::io::Result<()> {
     use windows_sys::Win32::System::JobObjects::{
-        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    // SAFETY: NULL attributes and name: an anonymous job with the default
-    // security descriptor, reachable only through this handle. A null return is
-    // failure, checked below.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    let job = OwnedHandle(job);
     // SAFETY: a plain-old-data struct of integers and nested structs of
     // integers, for which all zeroes is a valid value.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-    // SAFETY: `job.0` is the live handle created above; the struct and its true
-    // size are passed together, and the call copies it.
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | more;
+    // SAFETY: `job.0` is a live job handle; the struct and its true size are
+    // passed together, and the call copies it.
     let set = unsafe {
         SetInformationJobObject(
             job.0,
@@ -896,6 +918,23 @@ pub fn join_wrap_job() -> std::io::Result<WrapJob> {
     if set == 0 {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Create the [`WrapJob`] and put the calling process in it.
+pub fn join_wrap_job() -> std::io::Result<WrapJob> {
+    use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: NULL attributes and name: an anonymous job with the default
+    // security descriptor, reachable only through this handle. A null return is
+    // failure, checked below.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let job = OwnedHandle(job);
+    end_with_last_handle(&job, JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
     // SAFETY: `GetCurrentProcess` returns a pseudo-handle that needs no
     // closing; `job.0` is live. The call records membership in the kernel and
     // keeps neither handle.

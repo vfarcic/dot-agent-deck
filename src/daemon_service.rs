@@ -751,9 +751,11 @@ pub fn systemd_loads(fragment_path: &str, written: &Path) -> bool {
 
 /// Run a service-manager tool, naming it when it cannot be started at all.
 fn run_tool(program: &str, args: &[&str]) -> Result<std::process::Output, String> {
+    use crate::platform::helper::HelperCommand as _;
     std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
+        .as_helper()
         .output()
         .map_err(|e| format!("could not run `{program}`: {e}"))
 }

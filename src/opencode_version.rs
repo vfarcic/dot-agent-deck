@@ -298,6 +298,7 @@ fn run_version_within(
     if let Some(path_env) = path_env {
         command.env("PATH", path_env);
     }
+    crate::platform::helper::HelperCommand::as_helper(&mut command);
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }

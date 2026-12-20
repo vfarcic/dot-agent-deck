@@ -83,7 +83,8 @@ fn pipe_sddl(sid: &str) -> String {
     format!("O:{sid}D:P(A;;GA;;;{sid})")
 }
 
-/// Security-descriptor string for a **file or directory** DACL. Only the `D:`
+/// Security-descriptor string for a **file** DACL; [`dir_sddl`] is a
+/// directory's. Only the `D:`
 /// clause is used — [`SetSecurityInfo`] / [`SetNamedSecurityInfoW`] are called
 /// with `DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION`, so the
 /// owner stays whatever the creating token made it and only the DACL is replaced.
@@ -93,6 +94,21 @@ fn pipe_sddl(sid: &str) -> String {
 /// what an inherited-ACE diff is readable against.
 fn file_sddl(sid: &str) -> String {
     format!("D:P(A;;FA;;;{sid})")
+}
+
+/// Security-descriptor string for a **directory** DACL: [`file_sddl`]'s one
+/// entry, which the files and folders in it inherit (`OICI`).
+///
+/// Without the inheritance, putting this DACL on a folder took the entries its
+/// files had inherited away and gave them nothing instead, so nobody could
+/// open them, the owner included: a second `daemon install` failed with
+/// "Access is denied" on the logon task's copy (PRD #2828). Windows passes an
+/// inherited entry on to what is already in the folder too, so locking a
+/// folder again repairs the files an earlier version shut. The entry names the
+/// owner alone, and a file with a protected DACL of its own takes none of it,
+/// so this lets nobody else in.
+fn dir_sddl(sid: &str) -> String {
+    format!("D:P(A;OICI;FA;;;{sid})")
 }
 
 /// Create `dir` (recursively) **and unconditionally re-apply** a protected
@@ -412,7 +428,7 @@ fn object_owner_sid_of(handle: HANDLE, object_type: SE_OBJECT_TYPE) -> io::Resul
 /// exists: an existing directory is left as it is, to be verified, never
 /// repaired.
 pub(crate) fn create_dir_owner_only(path: &Path) -> io::Result<bool> {
-    let sd = security_descriptor_from_sddl(&file_sddl(&current_user_sid()?))?;
+    let sd = security_descriptor_from_sddl(&dir_sddl(&current_user_sid()?))?;
     let attrs = sd.security_attributes();
     let wide: Vec<u16> = path
         .as_os_str()
@@ -1027,7 +1043,7 @@ fn owner_only_dacl(sddl: &str) -> io::Result<OwnedDacl> {
 /// Path-based because directories are created through `std::fs` and we never hold
 /// a handle to them. `SE_FILE_OBJECT` covers both files and directories.
 fn apply_owner_only_dacl_to_path(path: &Path) -> io::Result<()> {
-    apply_dacl_to_path(path, &owner_only_dacl(&file_sddl(&current_user_sid()?))?)
+    apply_dacl_to_path(path, &owner_only_dacl(&dir_sddl(&current_user_sid()?))?)
 }
 
 /// Store `dacl`, protected, on the file or directory at `path`.

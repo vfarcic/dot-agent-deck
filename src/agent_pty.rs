@@ -2538,6 +2538,14 @@ fn spawn_with_dir(
     if opts.command.is_some() {
         cmd.env(crate::platform::shell::NO_WORKING_DIRECTORY_SEARCH, "1");
     }
+    // PRD #2828: Windows sets no `TERM`, and programs written for a terminal
+    // then take it to be a poor one; Claude Code draws its input box with `>`
+    // in place of the `❯` the deck knows it by. A pane is as capable as a Unix
+    // one, so it says so, unless the user's environment or the caller did.
+    #[cfg(windows)]
+    if cmd.get_env("TERM").is_none() {
+        cmd.env("TERM", "xterm-256color");
+    }
 
     // Issue #861: mint this pane's lifetime tag and export it, so a descendant
     // that later `setsid`s out of the pane's process group can still be found
@@ -2756,9 +2764,14 @@ fn spawn_with_dir(
         .map_err(|e| AgentPtyError::Reader(e.to_string()))?;
 
     let (child, process_group) = child_guard.take();
+    // PRD #2828: a Windows pane's output does not end with its program.
+    #[cfg(windows)]
+    let master = crate::platform::pane_console::end_with_child(pair.master, child.as_ref());
+    #[cfg(not(windows))]
+    let master = pair.master;
     Ok(AgentPty {
         child,
-        master: pair.master,
+        master,
         writer,
         reader,
         process_group,

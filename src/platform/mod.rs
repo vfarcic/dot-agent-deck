@@ -26,8 +26,11 @@ pub mod console;
 pub mod detach;
 pub mod exe_lookup;
 pub mod fsperm;
+pub(crate) mod helper;
 pub mod ipc;
 pub mod lock;
+#[cfg(windows)]
+pub(crate) mod pane_console;
 pub mod paths;
 pub mod peercred;
 pub mod proc;

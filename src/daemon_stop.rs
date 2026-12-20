@@ -441,6 +441,12 @@ async fn connect_daemon(path: &std::path::Path) -> Result<Option<IpcStream>, Sto
     }
 }
 
+/// The pid of the daemon serving `endpoint`, or `None` when none answers.
+pub(crate) async fn serving_pid(endpoint: &LocalEndpoint) -> Option<u32> {
+    let stream = connect_daemon(endpoint.path()).await.ok()??;
+    peer_pid(&stream).ok()
+}
+
 /// What an unforced stop learned from the daemon before it decides how to stop
 /// it ([`run_daemon_stop`]).
 enum StopGuard {
@@ -1766,6 +1772,25 @@ async fn probe_daemon(address: &std::path::Path) -> Probe {
         Ok(Err(_)) => Probe::Unreachable,
         Err(_) => Probe::Stalled,
     }
+}
+
+/// Why this process must not stop the daemon `pid` in order to start the next
+/// one itself, or `None` where it may (PRD #2828).
+///
+/// On Windows every process in a pane ends with the daemon
+/// ([`crate::platform::proc::AgentProcessGroup`]), so a TUI or a desktop app
+/// started in one would be gone before it started a daemon, and the deck left
+/// without one. A restart the daemon carries out itself is not affected: there
+/// the old daemon starts the new one. `None` on Unix, and where the process
+/// tree cannot be read.
+pub(crate) fn would_end_with_daemon(pid: u32) -> Option<&'static str> {
+    let inside = cfg!(windows)
+        && crate::platform::proc::descends_from(std::process::id(), pid) == Some(true);
+    inside.then_some(
+        "Nothing was stopped: this program runs in a pane of the deck it would restart, and \
+         would end with it before it could start the new daemon. Run it from a terminal outside \
+         the deck instead.",
+    )
 }
 
 /// `daemon restart`: PRD #103 M3.3 — same logic as `daemon stop`. The

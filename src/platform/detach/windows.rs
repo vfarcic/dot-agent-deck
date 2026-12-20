@@ -11,7 +11,9 @@
 //!   backend escapes.
 //! - `CREATE_NEW_PROCESS_GROUP` — the daemon heads its own process group instead
 //!   of joining the parent's Ctrl-C / Ctrl-Break group, so an interactive Ctrl-C
-//!   in the launching shell cannot reach it. (Note this does *not* make the
+//!   in the launching shell cannot reach it. Windows also makes the head of a
+//!   new group ignore Ctrl-C, which its children inherit; [`accept_ctrl_c`] has
+//!   the daemon undo that before it starts any. (Note this does *not* make the
 //!   daemon a `GenerateConsoleCtrlEvent` target: that requires sharing a console,
 //!   and `DETACHED_PROCESS` means it has none. #163 M3's `CTRL_BREAK_EVENT` grace
 //!   window is for the *agents* the daemon spawns into ConPTYs; the daemon itself
@@ -40,6 +42,26 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
 };
+
+/// Have this process, and what it starts from here on, act on Ctrl-C again
+/// (PRD #2828).
+///
+/// A process started with `CREATE_NEW_PROCESS_GROUP` ignores Ctrl-C, and every
+/// child inherits that: a Ctrl-C typed into a pane reached no program there.
+/// `daemon serve` calls this first, so it covers each way a daemon is started.
+/// The daemon itself stays out of reach of the Ctrl-C of the terminal that
+/// started it, because it has no console; one run in a terminal by hand stops
+/// on it, as before.
+pub fn accept_ctrl_c() {
+    // SAFETY: a null handler with `FALSE` names no function; it only restores
+    // the default handling of Ctrl-C in this process.
+    if unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 0) } == 0 {
+        tracing::warn!(
+            error = %std::io::Error::last_os_error(),
+            "cannot restore Ctrl-C; it may not stop programs in panes"
+        );
+    }
+}
 
 /// Windows counterpart to the Unix detached spawn. Returns the spawned daemon's
 /// pid. See the module docs for the Unix→Windows mapping.
@@ -139,6 +161,9 @@ fn spawn_with_flags(
 ///
 /// Any failure to determine the state answers `false`: the fallback is the plain
 /// detached spawn, which is what every non-job launch wants.
+///
+/// An agent's pane is a job that permits no breakaway (PRD #2828): a daemon
+/// started from a program there starts inside the job and ends with the pane.
 ///
 /// Note on nested jobs (Windows 8+): a NULL job handle queries the *immediate*
 /// job of the calling process, so an outer job's limits are not visible here.

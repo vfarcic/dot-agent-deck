@@ -163,6 +163,7 @@ fn hardened() -> Command {
 /// `git` with only the ambient location environment cleared.
 fn scrubbed() -> Command {
     let mut cmd = Command::new(GIT);
+    crate::platform::helper::HelperCommand::as_helper(&mut cmd);
     for var in AMBIENT_LOCATION_VARS {
         cmd.env_remove(var);
     }

@@ -153,6 +153,9 @@ pub enum HandshakeError {
     /// `TerminateProcess` on Windows (PRD #163 M3), with the same two shapes
     /// (`ERROR_ACCESS_DENIED` / `ERROR_INVALID_PARAMETER`).
     TerminateFailed(io::Error),
+    /// PRD #2828: this process runs in a pane of the daemon it would replace
+    /// and would end with it; nothing was stopped. Carries what to say.
+    InsideTheDeck(&'static str),
 }
 
 impl std::fmt::Display for HandshakeError {
@@ -175,6 +178,7 @@ impl std::fmt::Display for HandshakeError {
                 f,
                 "daemon predates the attach-protocol version field; this binary speaks v{local}"
             ),
+            Self::InsideTheDeck(why) => f.write_str(why),
             Self::TerminateTimedOut => write!(
                 f,
                 "daemon did not exit within {}s after SIGTERM; try `dot-agent-deck daemon stop --force`",
@@ -504,6 +508,9 @@ async fn terminate_and_recover(
     endpoint: &LocalEndpoint,
     consented: bool,
 ) -> Result<HandshakeOutcome, HandshakeError> {
+    if let Some(why) = crate::daemon_stop::would_end_with_daemon(probe.peer_pid) {
+        return Err(HandshakeError::InsideTheDeck(why));
+    }
     if probe.response.supervised {
         match hand_back_to_service(endpoint, &probe.response, consented).await {
             HandBack::Recovered => return Ok(HandshakeOutcome::Recovered),

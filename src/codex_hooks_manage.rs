@@ -1071,6 +1071,7 @@ fn probe_command(
     let mut command = Command::new(crate::platform::exe_lookup::program_to_start(
         codex.as_os_str(),
     ));
+    crate::platform::helper::HelperCommand::as_helper(&mut command);
     for key in inherited {
         if key.to_string_lossy().starts_with("OTEL_") {
             command.env_remove(key);

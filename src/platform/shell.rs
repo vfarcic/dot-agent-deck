@@ -252,6 +252,7 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
     } else {
         started.arg(shell_command_flag()).arg(command);
     }
+    super::helper::HelperCommand::as_helper(&mut started);
     skip_working_directory(&mut started);
     Ok(started)
 }

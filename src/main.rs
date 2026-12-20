@@ -3605,6 +3605,9 @@ fn main() -> ExitCode {
         },
         Some(Commands::Daemon { cmd }) => match cmd {
             DaemonCmd::Serve => {
+                // PRD #2828: before anything is started, which would inherit
+                // the Ctrl-C a detached start switched off.
+                dot_agent_deck::platform::detach::accept_ctrl_c();
                 // PRD #170 M1.2: capture the login-shell PATH and apply it to
                 // the daemon's OWN environment HERE — in the synchronous `main`
                 // dispatch, BEFORE `run_daemon_serve_cli` builds its tokio
