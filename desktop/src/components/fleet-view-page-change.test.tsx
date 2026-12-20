@@ -79,8 +79,29 @@ async function change(fleet: ReturnType<typeof draw>, live: Live, how: (typeof C
   return next!;
 }
 
+/** Lays the page's document out as a browser would, which jsdom does not: each paragraph and button drawn is a line of its own, 20 pixels tall or `data-height`; what is in a hidden section or a closed <details> is not drawn, and a badge the deck filled makes its line 20 pixels taller. A page with more than `room` pixels of lines has a scrollbar, unless its <html> hides it, and everything is 15 pixels narrower. */
+function laidOut(live: Live, room = Infinity): Live {
+  const drawn = (el: Element) => el.closest("[hidden], details:not([open])") === null;
+  const proto = live.win.Element.prototype as Element & { checkVisibility?: () => boolean };
+  const was = { rect: proto.getBoundingClientRect, visible: proto.checkVisibility };
+  proto.getBoundingClientRect = function (this: Element) {
+    const lines = Array.from(live.doc.querySelectorAll("p, button")).filter(drawn);
+    const height = (line: Element) => Number(line.getAttribute("data-height") ?? 20) + (line.querySelector("[data-deck-badge]") ? 20 : 0);
+    const total = (some: Element[]) => some.reduce((sum, line) => sum + height(line), 0);
+    if (lines.includes(this)) {
+      const top = total(lines.slice(0, lines.indexOf(this)));
+      const right = total(lines) > room && live.doc.documentElement.style.overflow !== "hidden" ? 85 : 100;
+      return { left: 0, right, width: right, top, bottom: top + height(this), height: height(this) } as DOMRect;
+    }
+    return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
+  };
+  proto.checkVisibility = function (this: Element) { return drawn(this); };
+  onTestFinished(() => { proto.getBoundingClientRect = was.rect; proto.checkVisibility = was.visible!; });
+  return live;
+}
+
 const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
-const closed = (text: string) => `Nothing was sent: the page changed while you were checking “${text}”. Read the page, then choose again.`;
+const closed = (text: string) => `Nothing was sent: the dispatcher updated its view while you were checking “${text}”. Read the page, then choose again.`;
 
 describe("desktop/fleet-view — a press of a button the user had no time to read (PRD #2737)", () => {
   /// Scenario: the user aims at Hold as the dispatcher's next page comes in, with Merge in its place. A press of Merge before that page is on the screen, or up to half a second after, sends nothing, holds nothing, and the dock says that the page just changed. Half a second after it was on the screen, Merge sends.
@@ -104,15 +125,160 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(refusals()).toEqual([]);
   });
 
-  /// Scenario: the same change, with a button that stays exactly as it was. It sends at once, before the new page is even on the screen.
-  it.each(CHANGES)("desktop/fleet-view/056: a button that did not change (page %s) sends at once", async (how) => {
+  /// Scenario: the same change, with a button that stays exactly as it was. Merged in, it sends at once, before the new page is even on the screen. In a document loaded anew nothing says where it was before, so it waits like the others.
+  it.each([["merged in", ["Wait"]], ["loaded anew", []]] as const)("desktop/fleet-view/056: a button that did not change (page %s)", async (how, sent) => {
     const fleet = draw(listing(page(one("a", "Hold") + one("same", "Wait"))));
     const first = held();
     first.paint(); first.wait(500);
     const live = await change(fleet, first, how, `<p>News</p>${one("a", "Merge")}${one("same", "Wait")}`);
     await press(live, "#same");
+    expect(fleet.sent()).toEqual(sent);
+    live.paint(); live.wait(500);
+    if (sent.length === 0) await press(live, "#same");
     expect(fleet.sent()).toEqual(["Wait"]);
     expect(refusals()).toEqual([]);
+  });
+
+  /// Scenario: as our own guidance asks, the dispatcher adds a line to the section above, so Merge 42 slides to where Hold 42 was. Neither button changed, but both moved: a press of either sends nothing until half a second after the page was drawn. The button above the new line sends at once.
+  it("desktop/fleet-view/056: a button that a page change moved sends only once the user could read it", async () => {
+    const below = one("merge", "Merge 42") + one("hold", "Hold 42");
+    const fleet = draw(listing(page(one("top", "Rerun 41") + below)));
+    const live = laidOut(held());
+    await change(fleet, live, "merged in", `${one("top", "Rerun 41")}<p>Working on it: merging #41</p>${below}`);
+    await press(live, "#merge");
+    expect(refusals(), "not on the screen yet").toEqual([early("Merge 42")]);
+    live.paint(); live.wait(499);
+    await press(live, "#merge");
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual([]);
+    expect(refusals()).toEqual([early("Hold 42")]);
+    await press(live, "#top");
+    expect(fleet.sent()).toEqual(["Rerun 41"]);
+    live.wait(1);
+    await press(live, "#merge");
+    expect(fleet.sent()).toEqual(["Rerun 41", "Merge 42"]);
+  });
+
+  /// Scenario: the line above a button grows by 4 pixels, then by 5. Four leave the button where the user aimed; five count as a move. Two pages in a row that move it by 3 each count as one move of 6.
+  it.each([["4 pixels", [4], ["Hold"]], ["5 pixels", [5], []], ["3 and 3 pixels", [3, 6], []]] as const)("desktop/fleet-view/056: a button moved by %s", async (_name, steps, sent) => {
+    const at = (more: number) => `<p data-height="${20 + more}">News</p>${one("hold", "Hold")}`;
+    const fleet = draw(listing(page(at(0))));
+    const live = laidOut(held());
+    for (const [nth, more] of steps.entries()) { await change(fleet, live, "merged in", at(more), 8 + nth); live.paint(); live.wait(100); }
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual(sent);
+  });
+
+  /// Scenario: the dispatcher sends a section every fifth of a second. The first moves Hold; the others change only what is below it. Hold sends half a second after it moved, however many pages follow, and one that never moved sends all along.
+  it("desktop/fleet-view/056: pages that keep coming without moving a button do not hold it", async () => {
+    const at = (news: string, step: number) => `${one("top", "Rerun")}${news}${one("hold", "Hold")}<p>Step ${step}</p>`;
+    const fleet = draw(listing(page(at("", 0))));
+    const live = laidOut(held());
+    for (let step = 1; step <= 3; step += 1) {
+      await change(fleet, live, "merged in", at("<p>News</p>", step), 7 + step);
+      live.paint(); live.wait(200);
+      await press(live, "#hold");
+      expect(fleet.sent()).toEqual(step < 3 ? [] : ["Hold"]);
+    }
+    await change(fleet, live, "merged in", at("<p>News</p>", 4), 11);
+    await press(live, "#top");
+    expect(fleet.sent()).toEqual(["Hold", "Rerun"]);
+  });
+
+  /// Scenario: the page's layout settles a little after the change: the app makes the frame taller. A button that moves with it starts then. The same resize once the user had time to read the page is the user's own (the window), and so is one after a click: neither holds anything.
+  it("desktop/fleet-view/056: a button that moves as the frame takes the page's height waits; one the user moves does not", async () => {
+    const fleet = draw(listing(page(`<p id="tall">A</p>${one("hold", "Hold")}${one("merge", "Merge")}`)));
+    const live = laidOut(held());
+    await change(fleet, live, "merged in", `<p id="tall">A</p>${one("hold", "Hold")}${one("merge", "Merge")}<p>Foot</p>`);
+    live.paint(); live.wait(300);
+    const resized = (height: number) => { live.element("#tall").setAttribute("data-height", String(height)); live.win.dispatchEvent(new live.win.Event("resize")); };
+    resized(60);
+    live.paint(); live.wait(499);
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual([]);
+    live.wait(1);
+    resized(200);
+    await press(live, "#hold");
+    expect(fleet.sent(), "the user's own window").toEqual(["Hold"]);
+    await change(fleet, live, "merged in", `<p id="tall">A</p>${one("hold", "Hold")}${one("merge", "Merge")}<p>Foot 2</p>`, 9);
+    await act(async () => { live.click("#tall"); });
+    resized(300);
+    await press(live, "#merge");
+    expect(fleet.sent(), "after the user's own click").toEqual(["Hold", "Merge"]);
+  });
+
+  /// Scenario: what the new page draws above a button takes its size just after the page, as an image does, before the page is on the screen. The button waits from then. Half a second after that, what moves it is no page change, and it sends at once.
+  it("desktop/fleet-view/056: a button moved while the new page settles waits; one moved after it was read does not", async () => {
+    const at = (foot: string) => `<p id="tall">A</p>${one("hold", "Hold")}${foot}`;
+    const fleet = draw(listing(page(at(""))));
+    const live = laidOut(held());
+    await change(fleet, live, "merged in", at("<p>Foot</p>"));
+    live.element("#tall").setAttribute("data-height", "60");
+    live.paint(); live.paint(); live.wait(499);
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual([]);
+    await change(fleet, live, "merged in", at("<p>Foot 2</p>"), 9);
+    live.paint(); live.wait(500);
+    live.element("#tall").setAttribute("data-height", "90");
+    live.win.dispatchEvent(new live.win.Event("resize"));
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual(["Hold"]);
+  });
+
+  /// Scenario: the new page names a pull request above a button it did not change, and the deck's badge, which comes just after the page, makes that line taller. The button moved with the page's change, so it waits.
+  it("desktop/fleet-view/056: a button that the new page's badge moved waits", async () => {
+    const fleet = draw(listing(page(`<p id="pr">A</p>${one("hold", "Hold")}`)));
+    const live = laidOut(held());
+    const next = listing(page(`<p id="pr"><span data-fleet-ref="pr:41"></span></p>${one("hold", "Hold")}`), 8);
+    next.dispatchers[0].checkedRefs = { "pr:41": { type: "reference", field: "reference", kind: "pull_request", claim: "o/r#41", repo: "o/r", number: 41, url: "https://github.com/o/r/pull/41", result: { status: "checked", title: "Release 7 train", state: "open", verdict: "needs_review", checked_at: "2026-11-28T10:00:00Z", stale: false } } };
+    await fleet.update(next);
+    expect(live.element("#pr").querySelector("[data-deck-badge]"), "the deck filled it").not.toBeNull();
+    live.paint();
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual([]);
+    expect(refusals()).toEqual([early("Hold")]);
+  });
+
+  /// Scenario: a new line at the foot makes the page taller than its frame, so it has a scrollbar until the app makes the frame taller. The button above did not move, and sends at once.
+  it("desktop/fleet-view/056: the scrollbar of a page that has just grown moves no button", async () => {
+    const fleet = draw(listing(page(one("hold", "Hold"))));
+    const live = laidOut(held(), 30);
+    const look = live.doc.documentElement.getAttribute("style");
+    await change(fleet, live, "merged in", `${one("hold", "Hold")}<p>Foot</p>`);
+    expect(live.doc.documentElement.getAttribute("style")).toBe(look);
+    await press(live, "#hold");
+    expect(fleet.sent()).toEqual(["Hold"]);
+  });
+
+  /// Scenario: the next page shows a button that was in the page before but not drawn: in a hidden section, or in a closed <details>. It is new to the user, and waits.
+  it.each([
+    ["a hidden section", (shown: boolean) => `<section${shown ? "" : " hidden"}>${one("a", "Merge")}</section>`],
+    ["a closed <details>", (shown: boolean) => `<details${shown ? " open" : ""}><summary>More</summary>${one("a", "Merge")}</details>`],
+  ] as const)("desktop/fleet-view/056: a button that was in %s waits once a page shows it", async (_name, html) => {
+    const fleet = draw(listing(page(html(false))));
+    const live = laidOut(held());
+    await change(fleet, live, "merged in", html(true));
+    live.paint(); live.wait(499);
+    await press(live, "#a");
+    expect(fleet.sent()).toEqual([]);
+    live.wait(1);
+    await press(live, "#a");
+    expect(fleet.sent()).toEqual(["Merge"]);
+  });
+
+  /// Scenario: a page has just changed when the user opens a <details> in it. That is no page change: the button in it, and the one it pushed down, send at once.
+  it("desktop/fleet-view/056: a <details> the user opens holds nothing", async () => {
+    const html = `<details><summary>More</summary>${one("a", "Merge")}</details>${one("b", "Hold")}`;
+    const fleet = draw(listing(page(html)));
+    const live = laidOut(held());
+    await change(fleet, live, "merged in", `${html}<p>News</p>`);
+    live.paint();
+    await act(async () => { live.click("summary"); });
+    live.element("details").setAttribute("open", "");
+    live.win.dispatchEvent(new live.win.Event("resize"));
+    await press(live, "#a");
+    await press(live, "#b");
+    expect(fleet.sent()).toEqual(["Merge", "Hold"]);
   });
 
   /// Scenario: the next page's button keeps its id and its text, but not its label, its decision, or its review mark; or it has a new id, or no id. A press at once sends nothing and opens no confirm step.
@@ -132,8 +298,8 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(refusals()).toEqual([early("Yes")]);
   });
 
-  /// Scenario: the user presses the new button with Enter, or holds the mouse button down on it from before it could be read. The time counts from the key or the mouse button going down, whatever the click itself says.
-  it.each([["Enter", "keydown"], ["the mouse button", "pointerdown"]] as const)("desktop/fleet-view/056: a press that begins too early with %s sends nothing", async (_name, by) => {
+  /// Scenario: the user presses the new button with Enter, or holds Space (whose click comes as the key goes up) or the mouse button down on it from before it could be read. The time counts from the key or the mouse button going down, whatever the click itself says.
+  it.each([["Enter", "keydown"], ["Space", "Space"], ["the mouse button", "pointerdown"]] as const)("desktop/fleet-view/056: a press that begins too early with %s sends nothing", async (_name, by) => {
     const fleet = draw(listing(page(one("a", "Hold"))));
     const live = await change(fleet, held(), "merged in", one("a", "Merge"));
     live.paint(); live.wait(600);
@@ -141,6 +307,18 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(fleet.sent()).toEqual([]);
     expect(refusals()).toEqual([early("Merge")]);
     await press(live, "#a", { by, before: 50 });
+    expect(fleet.sent()).toEqual(["Merge"]);
+  });
+
+  /// Scenario: before the page changes the user presses Shift or Tab, or Enter in another place, or puts the mouse button down and lets it go elsewhere. Once the new button could be read, an assistive tool clicks it, with no key or pointer of its own. The older press says nothing about this click, so it sends.
+  it.each([["Shift", "keydown", "Shift", "#a"], ["Tab", "keydown", "Tab", "#a"], ["Enter elsewhere", "keydown", "Enter", "#other"], ["a mouse press that was no click", "pointerdown", "", "#a"]] as const)("desktop/fleet-view/056: a click of its own is not timed by %s", async (_name, type, key, on) => {
+    const fleet = draw(listing(page(one("a", "Hold") + one("other", "Wait"))));
+    const live = await change(fleet, held(), "merged in", one("a", "Merge") + one("other", "Wait"));
+    const before = type === "keydown" ? new live.win.KeyboardEvent(type, { key, bubbles: true }) : new live.win.MouseEvent(type, { bubbles: true });
+    Object.defineProperty(before, "timeStamp", { value: live.now() });
+    live.element(on).dispatchEvent(before);
+    live.paint(); live.wait(500);
+    await press(live, "#a", { by: "none" });
     expect(fleet.sent()).toEqual(["Merge"]);
   });
 
@@ -194,43 +372,17 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     await press(live, "#a");
     expect(fleet.sent()).toEqual(["Merge"]);
   });
-  it.each([["no time to read it", 100, []], ["had time to read it", 500, ["Merge"]]] as const)("desktop/fleet-view/056: a page loaded anew, whose button the user had %s", async (_name, ms, sent) => {
-    const fleet = draw(listing(page(one("a", "Hold"))));
-    const first = await change(fleet, held(), "merged in", one("a", "Merge"));
-    first.paint();
-    await act(async () => { first.wait(ms); });
-    const live = await change(fleet, first, "loaded anew", `<p>News</p>${one("a", "Merge")}`, 9);
-    await press(live, "#a");
-    expect(fleet.sent()).toEqual(sent);
-    live.paint(); live.wait(500);
-    if (sent.length === 0) await press(live, "#a");
-    expect(fleet.sent()).toEqual(["Merge"]);
-  });
 
-  /// Scenario: Hold becomes Merge and the user had no time to read it when the frame loads that page anew; the old document's word that an earlier page was read arrives only then. So with a page that was shown before one too large to draw, and is back for a moment when the frame loads it anew. Neither counts Merge as read.
-  it("desktop/fleet-view/056: a late word from the document before does not count a page as read", async () => {
-    const fleet = draw(listing(page(one("a", "Hold"))));
-    const first = await change(fleet, held(), "merged in", one("a", "Merge"));
-    const again = await change(fleet, first, "loaded anew", one("a", "Merge") + one("b", "Tag it"), 9);
-    for (const name of ["", "0.1", "1.1"]) await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: again.win, origin: "null", data: { type: "dot-agent-deck:fleet-read", componentId: "page", page: name } })); });
-    delete document.documentElement.dataset.theme;
-    await fleet.update(listing(page(one("a", "Merge") + one("b", "Tag it")), 9));
-    let live!: Live;
-    await act(async () => { live = held(); });
-    await press(live, "#a");
-    expect(fleet.sent()).toEqual([]);
-  });
-  it("desktop/fleet-view/056: a page that is back after one too large to draw has not been read", async () => {
+  /// Scenario: the app's theme changes with no new page, after the user had time to read the one shown. The frame draws it in a new document, where what the user had opened is closed again, so every button waits.
+  it("desktop/fleet-view/056: a page drawn again in a new document waits", async () => {
     const fleet = draw(listing(page(one("a", "Merge"))));
-    await fleet.update(listing(page(TOO_LARGE), 8));
-    await fleet.update(listing(page(one("a", "Merge")), 9));
-    darken();
-    await fleet.update(listing(page(one("a", "Merge")), 9));
-    let live!: Live;
-    await act(async () => { live = held(); });
+    const live = await change(fleet, held(), "loaded anew", one("a", "Merge"), 7);
+    live.paint(); live.wait(499);
     await press(live, "#a");
     expect(fleet.sent()).toEqual([]);
-    expect(refusals()).toEqual([early("Merge")]);
+    live.wait(1);
+    await press(live, "#a");
+    expect(fleet.sent()).toEqual(["Merge"]);
   });
 
   /// Scenario: open Fleet on a page. Its buttons send at once: the user came to this page.
@@ -258,13 +410,13 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
 
 describe("desktop/fleet-view — what the dock says when a new page undoes a press (PRD #2737)", () => {
   const REVIEWED = one("m", "Merge", " data-fleet-review");
-  /// Scenario: the confirm step is open when the dispatcher's next view arrives: the same page, one without that button, one in a new document, one too large to draw, or no page at all. The step closes, nothing is sent, and the dock says that the page changed.
+  /// Scenario: the confirm step is open when the dispatcher's next view arrives: the same page, one without that button, one in a new document, one too large to draw, or no page at all. The step closes, nothing is sent, and the dock says that the dispatcher updated its view, which is true of the same page sent again too.
   it.each([
     ["the same button", "merged in", page(REVIEWED), closed("Merge")],
     ["no such button", "merged in", page("<p>Merged</p>"), closed("Merge")],
     ["the same button in a new document", "loaded anew", page(REVIEWED), closed("Merge")],
-    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the page changed while you were checking “Merge”, and the new one is too large to draw."],
-    ["no page", "merged in", STRUCTURED, "Nothing was sent: the page changed while you were checking “Merge”, and the new view has no page."],
+    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new page is too large to draw."],
+    ["no page", "merged in", STRUCTURED, "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new view has no page."],
   ] as const)("desktop/fleet-view/052: a new view with %s closes an open confirm step and says so", async (_name, how, next, words) => {
     const fleet = draw(listing(page(REVIEWED)));
     await press(held(), "#m");
@@ -292,7 +444,7 @@ describe("desktop/fleet-view — what the dock says when a new page undoes a pre
   /// Scenario: the user clicks a button as the view that replaces its page comes in, and that view has no page, or one too large to draw. The old frame's click arrives once the frame is gone, with the frame as its source (Chromium) or none (WebKit). Nothing is sent, and the dock says why. A click of some other frame that is gone says nothing.
   it.each((["its frame", "none"] as const).flatMap((source) => ([
     ["no page", STRUCTURED, "Nothing was sent: the page changed before your press of “Ship A” went out, and the new view has no page."],
-    ["a page too large to draw", page(TOO_LARGE), "Nothing was sent: the page changed before your press of “Ship A” went out, and the new one is too large to draw."],
+    ["a page too large to draw", page(TOO_LARGE), "Nothing was sent: the page changed before your press of “Ship A” went out, and the new page is too large to draw."],
   ] as const).map(([what, next, words]) => [what, source, next, words] as const)))("desktop/fleet-view/049: a click on a page replaced by %s says so (source %s)", async (_what, source, next, words) => {
     const fleet = draw(listing(page(one("a", "Ship A"))));
     const { win } = held();

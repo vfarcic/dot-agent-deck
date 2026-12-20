@@ -210,11 +210,12 @@ export function livePage(iframe: HTMLIFrameElement, { clock = "reads" }: { clock
     paint, wait, now: () => now,
     stall: (ms: number) => { now += ms; },
     /** A click by pointer or key on the page's element, made `ago` before it is handled, with the press that begins it, if any (an assistive tool's click has none). */
-    press: (selector: string, { ago = 0, by = "pointerdown", before = 0 }: { ago?: number; by?: "pointerdown" | "keydown" | "none"; before?: number } = {}) => {
+    press: (selector: string, { ago = 0, by = "pointerdown", before = 0 }: { ago?: number; by?: "pointerdown" | "keydown" | "Space" | "none"; before?: number } = {}) => {
       const target = element(selector);
       const at = (event: Event, time: number) => { Object.defineProperty(event, "timeStamp", { value: time }); return event; };
-      if (by !== "none") target.dispatchEvent(at(by === "keydown" ? new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) : new win.MouseEvent("pointerdown", { bubbles: true }), now - ago - before));
-      target.dispatchEvent(at(new win.MouseEvent("click", { bubbles: true, cancelable: true }), now - ago));
+      if (by !== "none") target.dispatchEvent(at(by !== "pointerdown" ? new win.KeyboardEvent("keydown", { key: by === "Space" ? " " : "Enter", bubbles: true }) : new win.MouseEvent("pointerdown", { bubbles: true }), now - ago - before));
+      /* A browser counts a pointer's clicks in `detail`; a key's click, and an assistive tool's, has none. */
+      target.dispatchEvent(at(new win.MouseEvent("click", { bubbles: true, cancelable: true, detail: by === "pointerdown" ? 1 : 0 }), now - ago));
     },
     stop: () => watcher.disconnect(),
   };

@@ -694,7 +694,8 @@ test("desktop/fleet-view/049 — a pressed button shows its stage icon and colou
 test("desktop/fleet-view/056 — a button that has just taken another's place sends only once it could be read", async ({ page }) => {
   await dashboard(page, true);
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
-  const button = (id: string, text: string) => `<button id="${id}" data-fleet-prompt="${text}">${text}</button>`;
+  // Each on a line of its own, so a longer label moves no other.
+  const button = (id: string, text: string) => `<p><button id="${id}" data-fleet-prompt="${text}">${text}</button></p>`;
   await publishPage(page, button("a", "Hold 41") + button("same", "Rerun 42"));
   await pageRead(page);
   const frame = page.frameLocator("iframe.fleet-page-frame");
@@ -739,6 +740,116 @@ test("desktop/fleet-view/056 — a button that has just taken another's place se
   await pageRead(page);
   await frame.locator("#a").press("Enter");
   await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42", "Merge 41", "Tag 43"]);
+});
+
+type Pressing = Window & { __pressed?: Promise<void>; __down?: boolean };
+
+/// Scenario: the pointer is on Hold 42, below section 41, when the dispatcher adds a "Working on it" line to section 41. Merge 42, which did not change, slides under the pointer. In Chromium and WebKit a click there at once sends nothing and the dock says that the page just changed, while a button above the line sends at once; once the user had time to read the page, Merge 42 sends. So with a button that was in a hidden section, a closed <details> or under `display: none` until the new page shows it.
+test("desktop/fleet-view/056 — a button that moved, or was not drawn before, sends only once it could be read", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = (id: string, text: string) => `<p style="margin:0"><button id="${id}" data-fleet-prompt="${text}">${text}</button></p>`;
+  const body = (news: string, rest: string) => `<section id="s41">${button("top", "Rerun 41")}${news}</section>${button("merge", "Merge 42")}${button("hold", "Hold 42")}${rest}`;
+  const hidden = (shown: boolean) => `<section id="one"${shown ? "" : " hidden"}>${button("a", "Merge 1")}</section><details id="two"${shown ? " open" : ""}><summary>More</summary>${button("b", "Merge 2")}</details><section id="three" class="${shown ? "" : "off"}">${button("c", "Merge 3")}</section><style>.off { display: none }</style>`;
+  await publishPage(page, body("", hidden(false)));
+  await pageRead(page);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+  const refused = page.getByTestId("fleet-view-page-refused-page");
+  // Clicked from inside the frame, as the page changes, at the place Hold 42 had, then on the ids given.
+  const clickAsItChanges = (ids: string[]) => child.evaluate((pressed) => {
+    const hold = document.getElementById("hold")!.getBoundingClientRect();
+    (window as Pressing).__pressed = new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        watch.disconnect();
+        if (pressed.length === 0) (document.elementFromPoint(hold.left + 5, hold.top + hold.height / 2) as HTMLElement).click();
+        for (const id of pressed) document.getElementById(id)!.click();
+        done();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
+  }, ids);
+  const done = () => child.evaluate(() => (window as Pressing).__pressed);
+  const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
+  const line = `<p id="news" style="margin:0;height:${await child.evaluate(() => document.getElementById("hold")!.getBoundingClientRect().top - document.getElementById("merge")!.getBoundingClientRect().top)}px">Working on it: merging #41</p>`;
+
+  await clickAsItChanges([]);
+  await publishPage(page, body(line, hidden(false)));
+  await done();
+  await expect(refused, "Merge 42 is where Hold 42 was").toHaveText(early("Merge 42"));
+  await pageRead(page);
+  await clickAsItChanges(["top", "merge"]);
+  await publishPage(page, body(line, `${hidden(false)}<p>Foot</p>`));
+  await done();
+  await expect.poll(sent, { message: "neither moved this time" }).toEqual(["Rerun 41", "Merge 42"]);
+
+  for (const [id, text] of [["a", "Merge 1"], ["b", "Merge 2"], ["c", "Merge 3"]]) {
+    await publishPage(page, body(line, hidden(false)));
+    await pageRead(page);
+    await clickAsItChanges([id]);
+    await publishPage(page, body(line, hidden(true)));
+    await done();
+    await expect(refused, id).toHaveText(early(text));
+    await pageRead(page);
+    await expect(frame.locator(`#${id}`)).toBeVisible();
+  }
+  expect(await sent()).toEqual(["Rerun 41", "Merge 42"]);
+  await frame.locator("#a").click();
+  await expect.poll(sent).toEqual(["Rerun 41", "Merge 42", "Merge 1"]);
+});
+
+/// Scenario: the user puts the mouse button, or Space, down on a button that has just come, and lets it go once the page could be read. In Chromium and WebKit the press counts from when it went down, so it sends nothing.
+for (const by of ["the mouse button", "Space"] as const) test(`desktop/fleet-view/056 — a press that began too early with ${by} sends nothing, however late it ends`, async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = (nth: number) => `<button id="a" data-fleet-prompt="Merge ${nth}">Merge ${nth}</button>`;
+  await publishPage(page, button(0));
+  await pageRead(page);
+  const locator = page.frameLocator("iframe.fleet-page-frame").locator("#a");
+  const box = (await locator.boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + box.height / 2);
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  await child.evaluate(() => {
+    for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { (window as Pressing).__down = document.documentElement.hasAttribute("data-deck-fresh"); });
+  });
+  // A slow machine can put the button down after the half second: then that press is a good one, and the next page is tried.
+  let nth = 0;
+  for (let inTime = false; !inTime;) {
+    nth += 1;
+    expect(nth, "no press landed within half a second of a page change").toBeLessThan(20);
+    await publishPage(page, button(nth));
+    await expect(locator).toHaveText(`Merge ${nth}`);
+    if (by === "Space") { await locator.focus(); await page.keyboard.down(" "); }
+    else await page.mouse.down();
+    inTime = await child.evaluate(() => (window as Pressing).__down === true);
+    await pageRead(page);
+    if (by === "Space") await page.keyboard.up(" ");
+    else await page.mouse.up();
+  }
+  await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText(`Nothing was sent: the page changed just before your press of “Merge ${nth}”. Read the page, then choose again.`);
+  expect((await calls(page)).controls.map(({ text }) => text)).not.toContain(`Merge ${nth}`);
+});
+
+/// Scenario: a page has a form that is itself a button, with inputs and an image named after the methods and properties the deck reads pages by, and forms and images named after the document's. In Chromium and WebKit the app stays up, the page is drawn, its ordinary button sends, and so it does after another such page is merged in.
+test("desktop/fleet-view/048 — a page's controls cannot stand in for the methods the deck reads it by", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const names = ["getAttribute", "setAttribute", "hasAttribute", "removeAttribute", "id", "attributes", "querySelectorAll", "parentNode", "children", "style", "outerHTML", "getBoundingClientRect", "isEqualNode", "nodeType", "firstChild", "localName"];
+  const ofDocument = ["querySelectorAll", "documentElement", "body", "head", "createElement", "getElementById", "addEventListener", "activeElement"];
+  const hostile = (news: string) => `<form data-fleet-prompt="One" data-fleet-decision="d">${names.map((name) => `<input name="${name}"><input id="${name}"><img name="${name}" alt="">`).join("")}<img id="closest" alt="">one ${news}</form>
+    ${ofDocument.map((name) => `<form name="${name}"></form><img name="${name}" id="${name}" alt=""><object id="${name}"></object>`).join("")}
+    <section id="news"><p>${news}</p><button id="two" data-fleet-prompt="Two ${news}">Two</button></section>`;
+  for (const news of ["first", "second"]) {
+    await publishPage(page, hostile(news));
+    await expect(page.getByRole("radio", { name: "Fleet", exact: true }), "the window is not blank").toBeVisible();
+    await expect(page.frameLocator("iframe.fleet-page-frame").locator("#news p")).toHaveText(news);
+    await pageRead(page);
+    await page.frameLocator("iframe.fleet-page-frame").locator("#two").click();
+  }
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second"]);
+  await page.frameLocator("iframe.fleet-page-frame").locator("form[data-fleet-prompt]").evaluate((form) => { HTMLElement.prototype.click.call(form); });
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second", "One"]);
 });
 
 /// Scenario: the user presses a page button and the deck queues it behind the busy dispatcher, so the button shows the hourglass. In Chromium and WebKit the hourglass moves; once the system asks for reduced motion, it is still or at most pulses its opacity slowly.

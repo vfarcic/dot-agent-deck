@@ -6,7 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageNewButtons, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
+import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, FLEET_PAGE_SANDBOX, fleetPageButtons, fleetPageDark, fleetPageHeight, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageSrcdoc, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTheme, fleetPageTooLarge, fleetPageUpdate, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
@@ -1562,13 +1562,13 @@ function fleetPagePressEarly(text: string): string {
 type FleetPageAfter = "page" | "too-large" | "none";
 /** How a sentence about a page that is gone ends, by what there is now. */
 const FLEET_PAGE_NONE_AFTER: Readonly<Record<Exclude<FleetPageAfter, "page">, string>> = {
-  "too-large": ", and the new one is too large to draw.",
+  "too-large": ", and the new page is too large to draw.",
   none: ", and the new view has no page.",
 };
 
-/** What the dock says when a new view closes a page's open confirm step. */
+/** What the dock says when a new view closes a page's open confirm step. Of the view, not the page: any new view closes the step, one with the same page too. */
 function fleetPageReviewClosed(text: string, now: FleetPageAfter): string {
-  return `Nothing was sent: the page changed while you were checking ${quotedText(text)}${now === "page" ? ". Read the page, then choose again." : FLEET_PAGE_NONE_AFTER[now]}`;
+  return `Nothing was sent: the dispatcher updated its view while you were checking ${quotedText(text)}${now === "page" ? ". Read the page, then choose again." : FLEET_PAGE_NONE_AFTER[now]}`;
 }
 
 /** What a click on a page says that arrives once its frame is gone, with no page to draw in its place. */
@@ -1694,14 +1694,10 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const theme = useFleetPageTheme();
   const html = typeof node.html === "string" ? node.html : "";
   const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
-  /* The page whose buttons the user had time to read, as the bridge last said, and the page on the screen: none (`""`) when this page came into a view the user already had open, or after one too large to draw. The page the user opens Fleet on counts as read. */
-  const readPage = useRef(ctx.arrived === true ? "" : html);
-  const screenPage = useRef(readPage.current);
-  /* The page the frame's document was loaded with: it is loaded again only for a new theme, or once a page over the size limit is followed by one within it. Every other page is merged into it. `load` counts the documents; `keys` are the buttons the user has not read yet, which the bridge holds back for a moment as it does those a merge brings. */
-  const loadedWith = (load: number) => ({ html, theme, tooLarge, load, keys: fleetPageNewButtons(html, [readPage.current, screenPage.current]) });
-  const [base, setBase] = useState(() => loadedWith(0));
-  if (base.theme !== theme || base.tooLarge !== tooLarge) setBase(loadedWith(base.load + 1));
-  const srcdoc = useMemo(() => (base.tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme, base.load === 0 && base.keys.length === 0 ? undefined : { page: String(base.load), keys: base.keys })), [base, node.id]);
+  /* The page the frame's document was loaded with: it is loaded again only for a new theme, or once a page over the size limit is followed by one within it. Every other page is merged into it. `brought`: the document came into a view the user already had open, so nothing says what its buttons took the place of, and the bridge holds them all back for a moment, as it does those a merge brings or moves. Those of the page the user opens Fleet on work at once. */
+  const [base, setBase] = useState({ html, theme, tooLarge, brought: ctx.arrived === true });
+  if (base.theme !== theme || base.tooLarge !== tooLarge) setBase({ html, theme, tooLarge, brought: true });
+  const srcdoc = useMemo(() => (base.tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme, base.brought)), [base, node.id]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const latest = useRef(ctx);
@@ -1803,20 +1799,14 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const pageBefore = useRef<string | undefined>(undefined);
   const htmlNow = useRef(html);
   htmlNow.current = html;
-  /* The page in the frame as the bridge names it when it says the user had time to read it (`read`): the document's number, then the merge's in it. */
-  const named = useRef({ name: "", html, merges: 0 });
   const themeNow = useRef(theme);
   themeNow.current = theme;
-  const loadNow = useRef(base.load);
-  loadNow.current = base.load;
   const postPage = () => {
     const target = frame.current?.contentWindow;
     if (!target || pageHolds.current === undefined || pageHolds.current === htmlNow.current || fleetPageTooLarge(htmlNow.current)) return;
     pageBefore.current = pageHolds.current;
     pageHolds.current = htmlNow.current;
-    const merges = named.current.merges + 1;
-    named.current = { name: `${loadNow.current}.${merges}`, html: htmlNow.current, merges };
-    target.postMessage(fleetPageUpdate(htmlNow.current, node.id, themeNow.current, named.current.name), "*");
+    target.postMessage(fleetPageUpdate(htmlNow.current, node.id, themeNow.current), "*");
   };
   const postMarks = () => {
     const target = frame.current?.contentWindow;
@@ -1827,13 +1817,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   useLayoutEffect(() => {
     if (pageHolds.current !== undefined) pageBefore.current = pageHolds.current;
     pageHolds.current = undefined;
-    named.current = { name: base.load === 0 && base.keys.length === 0 ? "" : String(base.load), html: base.html, merges: 0 };
   }, [srcdoc]);
-  /* What is on the screen from this commit on. A page too large to draw leaves nothing the user could have read. */
-  useLayoutEffect(() => {
-    screenPage.current = tooLarge ? "" : html;
-    if (tooLarge) readPage.current = "";
-  }, [html, tooLarge]);
   useEffect(() => {
     postPage();
     postMarks();
@@ -2029,10 +2013,6 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
         postMarks();
         return;
       }
-      if (message.kind === "read") {
-        if (message.page === named.current.name) readPage.current = named.current.html;
-        return;
-      }
       if (message.kind === "height") {
         setHeight(fleetPageHeight(message.height));
         return;
@@ -2069,7 +2049,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
           void pressNow.current(message.key, message.text, message.decision, false);
           return;
         }
-        /* A button a page change brought or changed a moment ago: the user pressed what was there before, or could not have read this one. */
+        /* A button a page change brought, changed or moved a moment ago: the user pressed what was there before, or could not have read this one. */
         if (message.early === true) {
           now.setPageRefused?.(node.id, fleetPagePressEarly(message.text));
           return;

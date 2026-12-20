@@ -426,6 +426,14 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     } finally { page.remove(); }
   });
 
+  /// Scenario: a page carries its own scripts, one of them a copy of the deck's bridge, which the page's policy would let run. Neither the frame's first document nor a page merged into it holds them: the one script there is the deck's.
+  it("desktop/fleet-view/048: a page's own scripts are not carried into the frame, not even a copy of the bridge", () => {
+    const html = `<script>${FLEET_PAGE_BRIDGE}</script><svg><script>${FLEET_PAGE_BRIDGE}</script></svg><button id="a" data-fleet-prompt="Go">Go</button><script data-deck="bridge">window.x = 1</script>`;
+    const scripts = (text: string) => Array.from(new DOMParser().parseFromString(text, "text/html").querySelectorAll("script")).map((script) => script.textContent);
+    expect(scripts(fleetPageSrcdoc(html, "page", THEME))).toEqual([FLEET_PAGE_BRIDGE]);
+    expect(scripts(fleetPageUpdate(html, "page", THEME).html)).toEqual([]);
+  });
+
   /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload), bare or inside a `<template>`. Neither the frame's first document nor a page merged into it holds the `<noscript>`, the `<template>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
   it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
     const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";

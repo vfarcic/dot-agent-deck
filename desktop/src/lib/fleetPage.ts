@@ -56,8 +56,6 @@ export const FLEET_PAGE_UPDATE = "dot-agent-deck:fleet-page";
 export const FLEET_PAGE_MARKS = "dot-agent-deck:fleet-marks";
 /** The message type a page posts once its bridge runs: it is ready for its marks, and for a newer page. */
 export const FLEET_PAGE_READY = "dot-agent-deck:fleet-ready";
-/** The message type a page's bridge posts once the page it draws has been on the screen long enough for its buttons to be read. */
-export const FLEET_PAGE_READ = "dot-agent-deck:fleet-read";
 /** The message type a page's height is posted as. */
 export const FLEET_PAGE_HEIGHT = "dot-agent-deck:fleet-height";
 /** The message type a page posts when a link to a part of it was followed: where that part now is, below the top of what the frame shows. */
@@ -138,18 +136,16 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     return el && el.isConnected && declared(el) ? el : null;
   }
   /*
-   * The prompt buttons a page change brought or changed, by key, each with when it was first on the screen (at, by this
-   * frame's clock; null until then), so a click the user aimed at what was there before does not send what took its place:
-   * for FRESH milliseconds from then a press of one is posted as too early, and the frame sends nothing. A button the
-   * change left exactly as it was is not among them, and works at once. FRESH is about the time it takes to see that
+   * The prompt buttons a page change brought, changed or moved, by key, each with when it was first on the screen (at, by
+   * this frame's clock; null until then), so a click the user aimed at what was there before does not send what took its
+   * place: for FRESH milliseconds from then a press of one is posted as too early, and the frame sends nothing. A button
+   * the change left as and where it was is not among them, and works at once. FRESH is about the time it takes to see that
    * something else is there and to stop a click already under way, and is over before a button just read is pressed.
    */
   var FRESH = 500;
   /* A press time that still says too early this long after the button was first on the screen is not believed, so an input clock that is wrong cannot hold a button for good. */
   var FRESH_AT_MOST = 10000;
   var fresh = new Map();
-  /* The name the frame gave the page drawn now, told back once the user had time to read it. */
-  var pageName = "";
   var looks = 0;
   function prompts(from) {
     var found = new Map();
@@ -173,10 +169,53 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     });
     fresh = next;
   }
+  /* How far, in CSS pixels, an edge of a button may move and the button still be where it was: less than the gap between two buttons or a line of text, so a pointer on the one before is not on the next. */
+  var STAYED = 4;
+  /* Where each prompt button was when the page began to change, by key, until the user had time to read the page or clicked in it: from then on what moves a button is the user's doing, such as a <details> opened, or the window's. */
+  var were = null;
+  function drawn(el, rect) {
+    if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, opacityProperty: true, checkOpacity: true });
+    return rect.width > 0 || rect.height > 0;
+  }
+  /* Where each prompt button is in what the frame shows, by key; null for one that is not drawn. Measured with no scrollbar: a page that has just grown has one until the frame is as tall. */
+  function places() {
+    var style = root.getAttribute("style");
+    root.style.setProperty("overflow", "hidden", "important");
+    var found = new Map();
+    prompts().forEach(function (els, key) {
+      found.set(key, els.map(function (el) {
+        var rect = el.getBoundingClientRect();
+        return drawn(el, rect) ? [rect.left, rect.top, rect.right, rect.bottom] : null;
+      }));
+    });
+    if (style === null) root.removeAttribute("style");
+    else root.setAttribute("style", style);
+    return found;
+  }
+  function stayed(place, old) {
+    if (!place || !old) return !place === !old;
+    return place.every(function (edge, at) { return Math.abs(edge - old[at]) <= STAYED; });
+  }
+  /* Hold back each button the page change moved, or drew where it was not drawn before, as one it changed. Answers whether there are any. */
+  function moved() {
+    if (were === null) return false;
+    var any = false;
+    places().forEach(function (now, key) {
+      var old = were.get(key);
+      if (old && now.length === old.length && now.every(function (place, at) { return stayed(place, old[at]); })) return;
+      were.set(key, now);
+      /* One that was not in the page before is new already (compare). */
+      if (!old) return;
+      fresh.set(key, { at: null, cut: false });
+      any = true;
+    });
+    return any;
+  }
   /*
    * Note when the buttons not yet seen are on the screen: an animation callback runs before its frame is drawn, so by the
    * second one the first is. The time is read then, so a frame that draws late starts late. A button below what the frame
-   * shows is noted too (cut): the frame grows to its page a little later, and that button starts again (resize).
+   * shows is noted too (cut): the frame grows to its page a little later, and that button starts again (resize). What the
+   * page's layout, or the deck's badges and marks on it, still move until the user could read it starts again as well.
    */
   function look() {
     var turn = ++looks;
@@ -193,24 +232,30 @@ export const FLEET_PAGE_BRIDGE = `(function () {
           one.entry.at = now;
           one.entry.cut = el !== null && el.getBoundingClientRect().top >= window.innerHeight;
         });
+        if (turn !== looks) return;
+        if (moved()) { look(); return; }
         setTimeout(function () {
           if (turn !== looks) return;
+          were = null;
           root.removeAttribute("data-deck-fresh");
-          post({ type: "dot-agent-deck:fleet-read", componentId: component, page: pageName });
         }, FRESH);
       });
     });
   }
   window.addEventListener("resize", function () {
-    var again = false;
+    var again = moved();
     fresh.forEach(function (entry) { if (entry.cut) { entry.at = null; entry.cut = false; again = true; } });
     if (again) look();
   });
-  /* When the press under way began, the key or the pointer going down: a click comes later, and not every browser dates one made with a key by the key. */
+  /* The press under way, from the key or the pointer going down: a click comes later, and not every browser dates one made with a key by the key. */
   var began = null;
-  function begin(event) { began = event.timeStamp; }
-  document.addEventListener("pointerdown", begin, true);
-  document.addEventListener("keydown", begin, true);
+  document.addEventListener("pointerdown", function (event) { began = { at: event.timeStamp, key: false, on: event.target }; }, true);
+  document.addEventListener("keydown", function (event) { if (event.key === "Enter" || event.key === " ") began = { at: event.timeStamp, key: true, on: event.target }; }, true);
+  /* When the press that made click began, or null for a click with no key or pointer press of its own, as some assistive tools make: an older press says nothing about it. A pointer's click counts its clicks (detail), and a key's does not and is on the element the key went to. */
+  function begun(click) {
+    if (began === null || (began.key ? click.detail !== 0 || click.target !== began.on : click.detail === 0)) return null;
+    return began.at;
+  }
   /* Whether a press that began at down, and whose click is event, came before the user could read el. By when the press was made, not when a busy frame gets to it. */
   function tooEarly(el, event, down) {
     var entry = fresh.get(keyOf(el));
@@ -237,8 +282,10 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     post({ type: "dot-agent-deck:fleet-scroll", componentId: component, top: target ? target.getBoundingClientRect().top : 0 });
   }
   document.addEventListener("click", function (event) {
-    var down = began;
+    var down = begun(event);
     began = null;
+    /* What moves from here on may be this click's doing. */
+    were = null;
     var el = find(event.target);
     if (!el) return;
     event.preventDefault();
@@ -290,10 +337,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       return;
     }
     if (data.componentId !== component) return;
-    if (data.type === "dot-agent-deck:fleet-page" && typeof data.html === "string") merge(data.html, typeof data.page === "string" ? data.page : "");
+    if (data.type === "dot-agent-deck:fleet-page" && typeof data.html === "string") merge(data.html);
     else if (data.type === "dot-agent-deck:fleet-marks") {
       marks = { stages: Array.isArray(data.stages) ? data.stages : [], holds: Array.isArray(data.holds) ? data.holds : [], refs: data.refs && typeof data.refs === "object" ? data.refs : {} };
       mark();
+      if (moved()) look();
     }
   });
   /* The keys follow the focused button, not the pointer: when the pointer has since cleared its preview or moved to another button's, the key brings the focused button's preview back first, and the next one scrolls it. */
@@ -613,11 +661,12 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }
   var shown = [];
   /* The dispatcher's next page, merged into this document rather than loaded: what the user opened, typed, selected or focused in a part the page did not change stays as it is. */
-  function merge(html, name) {
+  function merge(html) {
     var page = new DOMParser().parseFromString(html, "text/html");
     var before = new DOMParser().parseFromString("<!doctype html><html><head></head><body>" + sent + "</body></html>", "text/html");
+    /* A page that follows before the last one was read is compared with where the buttons were before that one, so many small moves are not missed. */
+    if (were === null) were = places();
     compare(before, page);
-    pageName = name;
     var changed = [];
     reconcile(document.body, before.body, page.body, changed);
     /* A part marked inside a part that is marked is outlined once, by the outer one. */
@@ -649,6 +698,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     changed.forEach(function (el) { el.setAttribute("data-fleet-changed", ""); });
     shown = changed;
     setTimeout(function () { changed.forEach(function (el) { el.removeAttribute("data-fleet-changed"); }); }, 1600);
+    moved();
     size();
     look();
   }
@@ -670,12 +720,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }
   window.addEventListener("load", size);
   size();
-  /* What the frame says of the page this document was loaded with: its name, and the buttons its user had no time to read. */
-  try {
-    var told = JSON.parse(root.getAttribute("data-fleet-brought") || "{}");
-    pageName = String(told.page || "");
-    (told.keys || []).forEach(function (key) { fresh.set(key, { at: null, cut: false }); });
-  } catch (error) { /* The frame writes it whole, or not at all. */ }
+  /* The frame says when the user had Fleet open before this document: what any of its buttons took the place of is not known here, so they all wait. */
+  if (root.hasAttribute("data-fleet-brought")) prompts().forEach(function (els, key) { fresh.set(key, { at: null, cut: false }); });
   root.removeAttribute("data-fleet-brought");
   look();
   /* The frame hears that the page is ready for its marks and for a newer page. */
@@ -687,7 +733,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-M6VdLsKGb6Acm1RcfnAhfkB1FrAAqNyUBdP/T3ChxnA='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-2ptT9b+J5WNXoNTGAlnaT1PxyOopw3U1pVE6k8kbPeY='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -777,6 +823,25 @@ export function fleetPageTooLarge(html: string): boolean {
 }
 
 /**
+ * A page's HTML, parsed so that its elements keep the methods and properties every element has. A `<form>` answers for
+ * its own with any of its controls or images of that name or id (`<input name="getAttribute">`), and a document with any
+ * form, image or frame of that name, so reading such a page threw, which took the whole window with it. Every method and
+ * property of those two is safe here, in the app and in the bridge, because no element is left that a form or the
+ * document would answer with: each control says it belongs to no form, which a page that can submit none does not miss,
+ * and the rest lose their name, or an id that is also a method's or property's name.
+ */
+function parsePage(html: string): Document {
+  const page = new DOMParser().parseFromString(html, "text/html");
+  const all = (selector: string) => Array.from(Document.prototype.querySelectorAll.call(page, selector)) as Element[];
+  for (const control of all("button, fieldset, input, object, output, select, textarea")) control.setAttribute("form", "");
+  for (const named of all("embed, form, iframe, img, object")) Element.prototype.removeAttribute.call(named, "name");
+  for (const pictured of all("img, object")) {
+    if (pictured.id in HTMLFormElement.prototype || pictured.id in Document.prototype) pictured.removeAttribute("id");
+  }
+  return page;
+}
+
+/**
  * The dispatcher's HTML with what the deck adds, as a parsed document: the
  * page's content security policy, a reset that holds `html` and `body` at
  * their content's height (`style[data-deck="base"]`), the deck's theme and
@@ -784,7 +849,7 @@ export function fleetPageTooLarge(html: string): boolean {
  * as its hover title. Everything but the bridge.
  */
 function fleetPageDocument(html: string, componentId: string, theme: FleetPageTheme): Document {
-  const page = new DOMParser().parseFromString(html, "text/html");
+  const page = parsePage(html);
   const root = page.documentElement;
   /* The deck's own words to its bridge (`fleetPageSrcdoc`), never the page's. */
   root.removeAttribute("data-fleet-brought");
@@ -816,6 +881,8 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
    * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
    */
   for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
+  /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. */
+  for (const script of Array.from(page.querySelectorAll("script"))) script.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
@@ -886,20 +953,15 @@ const FLEET_PAGE_MARKS_CSS = [
   "[data-fleet-changed] { outline: 2px solid var(--deck-accent); outline-offset: 2px; border-radius: var(--deck-radius, 4px); }",
 ].join("\n");
 
-/** What a page's bridge is told of the page its document is loaded with: the name it tells back once the user had time to read the page (`read` in {@link FleetPageMessage}), and the keys of the buttons that are new to the user ({@link fleetPageNewButtons}), which send nothing until then. */
-export interface FleetPageBrought {
-  page: string;
-  keys: readonly string[];
-}
-
 /**
  * The document a page's frame shows: the dispatcher's HTML with what the
- * deck adds ({@link fleetPageDocument}) and the bridge. `brought` is left out
- * for a page whose buttons all work at once.
+ * deck adds ({@link fleetPageDocument}) and the bridge. `brought` when the
+ * user already had Fleet open, so its buttons send nothing until they could
+ * be read.
  */
-export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetPageTheme, brought?: FleetPageBrought): string {
+export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetPageTheme, brought = false): string {
   const page = fleetPageDocument(html, componentId, theme);
-  if (brought !== undefined) page.documentElement.setAttribute("data-fleet-brought", JSON.stringify(brought));
+  if (brought) page.documentElement.setAttribute("data-fleet-brought", "");
   const script = page.createElement("script");
   script.setAttribute("data-deck", "bridge");
   script.textContent = FLEET_PAGE_BRIDGE;
@@ -912,10 +974,9 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
  * page: that page with everything the deck adds but the bridge, which merges
  * it into the document by section id rather than loading it, so what the user
  * opened, typed, selected or focused in a part that did not change stays.
- * `name` is told back once the user had time to read it.
  */
-export function fleetPageUpdate(html: string, componentId: string, theme: FleetPageTheme, name = ""): { type: typeof FLEET_PAGE_UPDATE; componentId: string; page: string; html: string } {
-  return { type: FLEET_PAGE_UPDATE, componentId, page: name, html: `<!doctype html>\n${fleetPageDocument(html, componentId, theme).documentElement.outerHTML}` };
+export function fleetPageUpdate(html: string, componentId: string, theme: FleetPageTheme): { type: typeof FLEET_PAGE_UPDATE; componentId: string; html: string } {
+  return { type: FLEET_PAGE_UPDATE, componentId, html: `<!doctype html>\n${fleetPageDocument(html, componentId, theme).documentElement.outerHTML}` };
 }
 
 /** A deck target a page's `data-fleet-open` or `data-fleet-ref` names: `agent:<agent id>`, `pr:<number>` or `issue:<number>`. */
@@ -956,13 +1017,7 @@ export interface FleetPageButton {
 /** How many pages' buttons {@link fleetPageButtons} keeps, most recently read first out last. */
 const FLEET_PAGE_BUTTONS_KEPT = 16;
 /* The buttons of the pages read most recently, by their HTML, so a page is parsed once while it is shown rather than on every render of every warning that asks (PR #2759 review). */
-const PAGE_BUTTONS = new Map<string, PageButtons>();
-/** A page's buttons, and each one's markup in the same order. */
-interface PageButtons {
-  buttons: readonly FleetPageButton[];
-  markup: readonly string[];
-}
-const NO_BUTTONS: PageButtons = { buttons: [], markup: [] };
+const PAGE_BUTTONS = new Map<string, readonly FleetPageButton[]>();
 
 /**
  * The buttons of a page that send a prompt (`data-fleet-prompt`), in document
@@ -975,22 +1030,7 @@ const NO_BUTTONS: PageButtons = { buttons: [], markup: [] };
  * {@link FLEET_PAGE_BUTTONS_KEPT} pages asked about.
  */
 export function fleetPageButtons(html: string): readonly FleetPageButton[] {
-  return pageButtons(html).buttons;
-}
-
-/**
- * PRD #2737 — the keys of the buttons of `html` that any of the pages `before` does not have just so, its label and
- * look included: the user, who saw those pages, has not read them yet. All of them when one of `before` is no page (`""`).
- * The bridge compares a page merged into its document the same way (`compare` in {@link FLEET_PAGE_BRIDGE}).
- */
-export function fleetPageNewButtons(html: string, before: readonly string[]): string[] {
-  const now = pageButtons(html);
-  const was = before.map((one) => { const { buttons, markup } = pageButtons(one); return new Set(buttons.map(({ key }, at) => `${key}\u0000${markup[at]}`)); });
-  return [...new Set(now.buttons.filter(({ key }, at) => was.some((had) => !had.has(`${key}\u0000${now.markup[at]}`))).map(({ key }) => key))];
-}
-
-function pageButtons(html: string): PageButtons {
-  if (fleetPageTooLarge(html) || typeof DOMParser !== "function") return NO_BUTTONS;
+  if (fleetPageTooLarge(html) || typeof DOMParser !== "function") return [];
   const cached = PAGE_BUTTONS.get(html);
   if (cached !== undefined) {
     PAGE_BUTTONS.delete(html);
@@ -998,10 +1038,9 @@ function pageButtons(html: string): PageButtons {
     return cached;
   }
   /* Read as the frame reads it: the document the deck builds, written out and parsed again, which changes a carriage return and some misnested markup. So a button has the key and the text here that the frame posts for it. */
-  const page = new DOMParser().parseFromString(`<!doctype html>\n${fleetPageDocument(html, "", { dark: false, vars: [] }).documentElement.outerHTML}`, "text/html");
+  const page = parsePage(`<!doctype html>\n${fleetPageDocument(html, "", { dark: false, vars: [] }).documentElement.outerHTML}`);
   const counts = new Map<string, number>();
   const buttons: FleetPageButton[] = [];
-  const markup: string[] = [];
   for (const el of Array.from(page.querySelectorAll("[data-fleet-prompt], [data-fleet-open]"))) {
     const text = el.getAttribute("data-fleet-prompt");
     let key: string;
@@ -1015,9 +1054,8 @@ function pageButtons(html: string): PageButtons {
     if (text === null) continue;
     const decision = el.getAttribute("data-fleet-decision") ?? "";
     buttons.push({ key, text, ...(decision !== "" ? { decision } : {}), ...(el.hasAttribute("data-fleet-review") ? { review: true as const } : {}) });
-    markup.push(el.outerHTML);
   }
-  const read = { buttons: Object.freeze(buttons), markup };
+  const read = Object.freeze(buttons);
   PAGE_BUTTONS.set(html, read);
   if (PAGE_BUTTONS.size > FLEET_PAGE_BUTTONS_KEPT) PAGE_BUTTONS.delete(PAGE_BUTTONS.keys().next().value as string);
   return read;
@@ -1065,7 +1103,7 @@ export function fleetPageSends(html: string, text: string): boolean {
 
 /** What a page's frame posted, once checked: a prompt to send, an address to open, its height, or where a link to a part of it scrolled. */
 export type FleetPageMessage =
-  /* `early`: pressed before the user could read the button, which a page change had just brought or changed. */
+  /* `early`: pressed before the user could read the button, which a page change had just brought, changed or moved. */
   | ({ kind: "prompt"; actionId: string; text: string; early?: true } & FleetPagePress)
   | ({ kind: "open"; actionId: string; url: string } & Pick<FleetPagePress, "key">)
   /* A press whose prompt or address is longer than a message may carry: nothing of it is kept, and the frame says why nothing went out. */
@@ -1076,9 +1114,7 @@ export type FleetPageMessage =
   | { kind: "hover"; hovered: ({ kind: "prompt"; text: string } | { kind: "open"; url: string }) & { at?: FleetPageButtonAt; preview?: number; key?: string } | undefined }
   | { kind: "preview-scroll"; by: 1 | -1 }
   /* PRD #2737 — the page's bridge runs: it is ready for the deck's marks, and for a newer page. */
-  | { kind: "ready" }
-  /* PRD #2737 — the page the frame named `page` has been on the screen long enough for its buttons to be read. */
-  | { kind: "read"; page: string };
+  | { kind: "ready" };
 
 /**
  * PRD #2737 — what a page's bridge says about the button pressed: its key, by
@@ -1151,7 +1187,6 @@ export function fleetPageMessage(data: unknown): FleetPageMessage | undefined {
     return record.by === 1 || record.by === -1 ? { kind: "preview-scroll", by: record.by } : undefined;
   }
   if (record.type === FLEET_PAGE_READY) return { kind: "ready" };
-  if (record.type === FLEET_PAGE_READ) return typeof record.page === "string" ? { kind: "read", page: record.page } : undefined;
   if (record.type !== FLEET_PAGE_ACTION) return undefined;
   if (record.kind === "prompt") {
     if (typeof record.text !== "string" || record.text.trim() === "") return undefined;

@@ -20297,9 +20297,6 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a file over the 128 KiB section limit or one that cannot be read, which the CLI refuses before it asks the deck, or the refusals for a dispatcher that has a page (`fleet-view/send/008`, `010`).
 - **Platform coverage:** mac+linux.
 
-#### fleet-view/refs
-
-##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
 ##### fleet-view/send/012 — A button's decision name or id over 256 characters is refused with its reason.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_012_a_button_name_over_the_limit_is_refused_with_its_reason`).
 - **Agent:** recording stand-in dispatcher.
@@ -20307,6 +20304,9 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** names written with character references (`src/fleet_page_html.rs`), or a client's handling of a page an older daemon let through (`desktop/fleet-view/051`).
 - **Platform coverage:** mac+linux.
 
+#### fleet-view/refs
+
+##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
 - **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
@@ -20869,7 +20869,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/048 — A new page merges into the frame in place, by section id.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame; `desktop/src/lib/fleetPage.test.ts`, the real exported bridge and `fleetPageUpdate`); desktop Playwright (`desktop/e2e/fleet-view.spec.ts`).
 - **Agent:** none; catalog-three HTML pages with `<section id>` parts, pushed as a new view for the same dispatcher.
-- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; under a `<main>` wrapper, a changed heading leaves the sections, their open details, focus and draft alone and marks no section, and a changed section there is the one marked; the page's own `<html>` and `<body>` attributes follow a merge while the deck's theme class, component and policy stay; a `<noscript>` (the security audit's payload hiding a `<meta http-equiv=refresh>`), bare or inside a `<template>`, is carried into neither the first document nor a merged page, and no `<template>` is; a merge changing three thousand sections, one inside another, marks each once and the nested one only by its outer section; in Chromium and WebKit an open `<details>` survives a page that changes another section, and one under a `<main>` wrapper survives a changed heading, with the same document.
+- **Asserts:** a new page keeps the same iframe and srcdoc, with no reload; an unchanged section is the same element, with its open details, focus, input draft and selection; changed, dropped and added sections and the heading follow the new page; `data-fleet-changed` is set briefly on a changed section only; a later press acts on the new view; the bridge ignores an update that does not come from its parent; under a `<main>` wrapper, a changed heading leaves the sections, their open details, focus and draft alone and marks no section, and a changed section there is the one marked; the page's own `<html>` and `<body>` attributes follow a merge while the deck's theme class, component and policy stay; a `<noscript>` (the security audit's payload hiding a `<meta http-equiv=refresh>`), bare or inside a `<template>`, is carried into neither the first document nor a merged page, and no `<template>` or `<script>` of the page's own is, not even a copy of the bridge; a merge changing three thousand sections, one inside another, marks each once and the nested one only by its outer section; in Chromium and WebKit an open `<details>` survives a page that changes another section, and one under a `<main>` wrapper survives a changed heading, with the same document, and a page whose form controls, forms and images are named after the methods it is read by is drawn and merged, its buttons send, and the window stays up.
 - **Does not assert:** a merge of a page that has no section ids beyond the whole body being replaced, a real dispatcher's pages, or the daemon's section updates (`fleet-view/send/008`).
 - **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
 
@@ -20895,14 +20895,14 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent React and bridge behavior.
 
 ##### desktop/fleet-view/052 — A `data-fleet-review` button is confirmed in the deck before anything is sent.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx` and `fleet-view-page-change.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; a page with a review button and an unmarked one.
 - **Asserts:** pressing a review button sends nothing and opens the deck's own confirm step outside the page, which shows the exact text; Send this text sends it once; Cancel sends nothing; an unmarked button sends at once; a new view closes an open confirm step, sends nothing and says so in the dock, whether it has the same button, no such button, a page loaded anew, one too large to draw or no page; a theme change alone leaves the step open; Send refuses a text the page shown no longer declares (or declares for another decision, under `049`).
 - **Does not assert:** the step's layout (the `fleet-view-page-review` docs screenshot shows it) or its keyboard handling.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/053 — A page's deck targets open in the app.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx` and `fleet-view-page-change.test.tsx`, real overview with the live bridge in a jsdom frame).
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, real overview with the live bridge in a jsdom frame).
 - **Agent:** none; facts keyed by target in the dispatcher's `checkedRefs`.
 - **Asserts:** `data-fleet-open="agent:<id>"` opens that agent's pane; `pr:<n>` and `issue:<n>` open the checked page in the in-app browser; unknown or malformed targets (`agent:nobody`, `pr:abc`, `pr:`, `deck:whatever`) open nothing and say "Nothing was opened"; an `agent:` target whose listed fact is for another agent opens nothing and draws no badge; `agent:<id>`, `agent:<pane id>` and `agent:<name>` in another case (with no space) open the agent whose fact names it by its display name; `pr&#58;41` and `  pr:41 ` open the pull request checked as `pr:41`, and a badge named ` pr:41 ` gets that fact; an agent target of exactly 64 characters, `agent:` included, opens its agent, while `agent:Build Worker` and a 65-character agent target open nothing, each with a fact under that very key naming the agent; target keys, and the whole-key id rule for every kind, follow the deck's rules (`desktop/src/lib/fleetPage.test.ts`). an https target still opens in the browser.
 - **Does not assert:** the daemon's checking of the targets a page names, or a real GitHub page.
@@ -20922,6 +20922,13 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Does not assert:** how the daemon records replies (`fleet-view/send`), or more replies than the dock shows, or the age ticking on.
 - **Platform coverage:** browser-independent React behavior.
 
+##### desktop/fleet-view/056 — A button a page change brought, changed or moved sends nothing until it could be read.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-change.test.tsx`, real overview with the live bridge in a jsdom frame whose clock, animation frames and layout the test runs), and Playwright (`desktop/e2e/fleet-view.spec.ts`).
+- **Agent:** none; catalog-three pages pushed as new views, merged into the frame or, with a theme change, loaded anew.
+- **Asserts:** a press of a button that is new, or has another label, decision, review mark or id, or moved by more than 4 pixels, or was in a hidden section or a closed `<details>`, sends nothing, opens no confirm step and leaves no mark until 500 ms after the page was drawn, and the dock says the page changed just before it; one that stayed sends at once, however often pages come and while a grown page has a scrollbar; small moves in quick succession add up; a move by the deck's badge or the frame's new height counts until the page was read or clicked, and a `<details>` the user opens or a later resize holds nothing; the time counts from the press's own key or pointer going down, and an older one (Shift, Tab, Enter elsewhere, a mouse press that was no click) does not time a click of its own; a late frame, a late handler and a frame that grows later do not shorten it; a later merge neither restarts nor forgives it; every button of a document loaded anew waits; the page Fleet opens on sends at once, and one that arrives over no view, a view with no page or a page too large waits; in Chromium and WebKit a click where Hold was, as a "Working on it" line slides Merge there, is refused, so is one of a button the page just showed, and one whose mouse button or Space key went down too early however late it comes up, and each sends by pointer or Enter once it could be read.
+- **Does not assert:** a button moved by the page's own animation, or the buttons of a structured view.
+- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.
@@ -20931,13 +20938,6 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Asserts:** for Claude Code 2.1.78 the install writes one deck `PostToolUseFailure` rule with no matcher beside the user's own rule under that key and leaves unrelated settings alone; for 2.1.77 and for an unknown version the deck's rule is removed and the user's kept; uninstall removes the deck's rule.
 - **Does not assert:** that Claude Code fires the hook (measured on 2.1.78 and 2.1.314 by hand, and covered live by `telemetry/otlp/046`), or the note `hooks install` prints when the gate is closed.
 - **Platform coverage:** mac+linux.
-
-##### desktop/fleet-view/056 — A button a page change just brought sends nothing until it could be read.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-change.test.tsx`, real overview with the live bridge in a jsdom frame whose clock and animation frames the test runs), and Playwright (`desktop/e2e/fleet-view.spec.ts`).
-- **Agent:** none; catalog-three pages pushed as new views, merged into the frame or, with a theme change, loaded anew.
-- **Asserts:** a press of a button that is new, or has another label, decision, review mark or id, sends nothing, opens no confirm step and leaves no mark until 500 ms after the page was drawn, and the dock says the page changed just before it; an unchanged button sends at once; the time counts from the key or pointer going down; a late frame, a late handler and a frame that grows later do not shorten it; a later merge neither restarts nor forgives it, and a document loaded anew holds back only what had not been read; the page Fleet opens on sends at once, and one that arrives over no view, a view with no page or a page too large waits; in Chromium and WebKit a press as the button appears and one 100 ms after are refused, an unchanged button sends, and the new one sends by pointer and by Enter once it could be read.
-- **Does not assert:** a button that moved without changing, which sends at once, or the buttons of a structured view.
-- **Platform coverage:** browser-independent React and bridge behavior; Chromium and WebKit for the live frame.
 
 ##### status/tool-end/001 — A failed Claude Code tool call ends on the card without turning it to Error.
 
