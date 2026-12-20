@@ -2551,6 +2551,13 @@ fn spawn_with_dir(
         cmd.env_remove(key);
     }
 
+    // PRD #2828: `portable-pty` gives a child the `PATH` in the registry, not
+    // this process's. The launch shim puts itself in front of the daemon's, and a
+    // pane without the shim has to find the same agents, so it gets that too.
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH") {
+        cmd.env("PATH", path);
+    }
     for (k, v) in &opts.env {
         // PRD #127 C2: `SHELL` in `opts.env` is a wrapper-choice override only
         // (consumed as `shell_override` above) — do NOT export it into the
@@ -23244,8 +23251,8 @@ impl AgentPtyRegistry {
         // Phase 3: SIGKILL any survivor and reap. The kill is no-op-safe on an
         // already-exited child (ESRCH is logged-but-ignored), so it runs
         // unconditionally. On Windows this is where the `TerminateJobObject`
-        // backstop for each agent's descendant tree runs (PRD #163 M3) —
-        // phase 1's `CTRL_BREAK_EVENT` is best-effort only.
+        // backstop for each agent's descendant tree runs (PRD #163 M3);
+        // phase 1 sends nothing there.
         //
         // Issue #581: the kill pass and the reap pass are SEPARATE, and
         // [`Self::force_kill_and_reap_all`] documents why.
@@ -23851,6 +23858,48 @@ mod tests {
         // A Windows path is NOT posix-absolute — that is the whole reason the
         // second classifier exists.
         assert!(!is_posix_absolute_path(r"C:\proj"));
+    }
+
+    /// PRD #2828: without the launch shim, which hands on the daemon's `PATH`, a
+    /// pane finds what is on that `PATH` too, although the registry's does not
+    /// have it. Run again as a process of its own, whose `PATH` holds the agent.
+    #[cfg(windows)]
+    #[test]
+    fn a_pane_without_the_shim_finds_an_agent_on_the_daemons_path() {
+        const ON_PATH: &str = "DOT_AGENT_DECK_TEST_AGENT_ON_PATH";
+        const THIS: &str =
+            "agent_pty::tests::a_pane_without_the_shim_finds_an_agent_on_the_daemons_path";
+        if std::env::var_os(ON_PATH).is_none() {
+            let dir = crate::test_temp::tempdir().unwrap();
+            std::fs::write(dir.path().join("dad-path-probe.cmd"), "@exit /b 7\r\n").unwrap();
+            let path = std::env::var_os("PATH").unwrap();
+            let path =
+                std::iter::once(dir.path().to_path_buf()).chain(std::env::split_paths(&path));
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS, "--nocapture"])
+                .env("PATH", std::env::join_paths(path).unwrap())
+                .env(ON_PATH, "1")
+                .envs(crate::test_isolation::unreachable_endpoints())
+                .output()
+                .unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+            return;
+        }
+        assert_eq!(crate::telemetry::shim::installed_dir(), None);
+        let mut pty = spawn(SpawnOptions {
+            command: Some("dad-path-probe"),
+            ..SpawnOptions::default()
+        })
+        .expect("the agent is found");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let ended = loop {
+            if let Some(status) = pty.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the agent does not end");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(ended.exit_code(), 7);
     }
 
     #[test]

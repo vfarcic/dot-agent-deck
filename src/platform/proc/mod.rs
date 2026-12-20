@@ -10,9 +10,8 @@
 //! - **Agent teardown** — each agent is adopted into a **Job Object** at spawn
 //!   ([`AgentProcessGroup`]) and the whole descendant tree is reaped with
 //!   `TerminateJobObject`, the unconditional backstop that stands in for
-//!   `killpg(SIGKILL)`. The SIGTERM grace window maps to a best-effort
-//!   `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, …)` — **explicitly best-effort**
-//!   per the PRD, see the windows backend for why.
+//!   `killpg(SIGKILL)`. In the SIGTERM grace window nothing is sent: the agent has
+//!   that long to end by itself, see the windows backend for why.
 //! - **Daemon stop** — the graceful half is not a signal at all but the existing,
 //!   cross-platform `KIND_SHUTDOWN`/ACK protocol frame; only the force escalation
 //!   is platform code (`TerminateProcess`). Which of the two a platform uses is

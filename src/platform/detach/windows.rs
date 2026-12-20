@@ -15,9 +15,8 @@
 //!   new group ignore Ctrl-C, which its children inherit; [`accept_ctrl_c`] has
 //!   the daemon undo that before it starts any. (Note this does *not* make the
 //!   daemon a `GenerateConsoleCtrlEvent` target: that requires sharing a console,
-//!   and `DETACHED_PROCESS` means it has none. #163 M3's `CTRL_BREAK_EVENT` grace
-//!   window is for the *agents* the daemon spawns into ConPTYs; the daemon itself
-//!   is stopped through the `KIND_SHUTDOWN` protocol, escalating to
+//!   and `DETACHED_PROCESS` means it has none. It is
+//!   stopped through the `KIND_SHUTDOWN` protocol, escalating to
 //!   `TerminateProcess`.)
 //! - `CREATE_BREAKAWAY_FROM_JOB`, **conditionally** — see
 //!   [`job_breakaway_needed`]. Without it, a daemon launched from inside a

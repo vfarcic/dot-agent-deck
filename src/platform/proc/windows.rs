@@ -31,46 +31,34 @@
 //!   short-circuits on "the direct child is gone" leaks exactly the tree the job
 //!   exists to reap — see phase 3 of [`terminate_child_with_grace_and_wait`].
 //!
-//! ## The graceful window is explicitly best-effort (v1 documented difference)
+//! ## An agent gets time to end, and no signal to do so
 //!
-//! PRD #163 (and #42 before it) locks this in: *"Graceful agent shutdown is
-//! best-effort on Windows (`CTRL_BREAK_EVENT` then hard `TerminateJobObject`) —
-//! a faithful SIGTERM-trap grace window is not reproducible for console apps.
-//! Documented difference."* Concretely, `GenerateConsoleCtrlEvent` is weaker than
-//! `killpg(SIGTERM)` in three independent ways, and all three are expected to
-//! bite in the daemon deployment:
+//! Unix starts a teardown with `killpg(SIGTERM)`. Windows has nothing to put in
+//! its place (PRD #163 records the difference). `CTRL_BREAK_EVENT`, which this
+//! backend used to send, cannot reach an agent: `GenerateConsoleCtrlEvent`
+//! signals processes on the *caller's* console, and an agent's is its pane's, so no
+//! agent loses time to finish by its absence.
+//! It takes a process-group id as well, which an agent's pid is not, because
+//! `portable-pty` does not pass `CREATE_NEW_PROCESS_GROUP`. What such a call can
+//! do is end the caller: sent for a child that was just ending, the key went to
+//! every process on the console and ended whole CI runs (PRD #2828). A
+//! daemon that runs in somebody's terminal has a console to lose too.
 //!
-//! 1. **Console apps honour `CTRL_BREAK_EVENT` inconsistently** — many treat it
-//!    as an immediate abort, some ignore it, and there is no equivalent of a
-//!    SIGTERM handler contract that lets an agent flush state.
-//! 2. **The caller must share a console with the target.** The daemon is spawned
-//!    `DETACHED_PROCESS` (PRD #163 M2 — it must not die with the launching
-//!    console), so it has *no* console, and its agents live in ConPTY consoles of
-//!    their own. `GenerateConsoleCtrlEvent` from the daemon therefore usually
-//!    fails outright rather than reaching the agent.
-//! 3. **The target must be a process-group leader.** `portable-pty`'s ConPTY
-//!    backend spawns with `EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT`
-//!    and does *not* pass `CREATE_NEW_PROCESS_GROUP`, so the agent's pid is not a
-//!    process-group id and the call is rejected as such.
+//! So [`terminate_child_with_grace_and_wait`] polls `try_wait` for the same grace
+//! budget as on Unix, so that an agent that ends by itself is not cut off, and
+//! then `TerminateJobObject` guarantees the teardown. Where the caller has closed
+//! the pane's console first (a restart of the agent, the daemon's own end), that
+//! asks the agent to end; a closed pane keeps its console until after the wait.
 //!
-//! So the grace window in [`terminate_child_with_grace_and_wait`] is honest about
-//! what it is: we *ask* (cheap, occasionally effective — e.g. a console-hosted
-//! registry whose child did get its own group), then we poll `try_wait` for the
-//! same grace budget the Unix path uses so a self-exiting agent is never
-//! penalised, and then `TerminateJobObject` guarantees the teardown. A failed ask
-//! is logged at debug, not warn: in the detached-daemon deployment it is the
-//! *expected* outcome, and warning on every pane close would be pure noise.
-//!
-//! The stronger graceful path — writing `ETX` (Ctrl-C) into the ConPTY *input*
-//! stream, which the pseudoconsole turns into a real console control event for
-//! its attached processes — is deliberately out of scope here: it needs the
-//! agent's PTY writer, which this teardown seam does not own, and PRD #163 lists
-//! "faithful SIGTERM-trap graceful-shutdown parity" as out of scope for v1.
+//! Writing `ETX` (Ctrl-C) into the ConPTY *input* stream would be a real request,
+//! but it needs the agent's PTY writer, which this teardown seam does not own,
+//! and PRD #163 lists "faithful SIGTERM-trap graceful-shutdown parity" as out of
+//! scope for v1.
 //!
 //! ## Daemon stop — protocol first, `TerminateProcess` second
 //!
 //! There is no `SIGTERM` to send a detached daemon, and `CTRL_BREAK` cannot reach
-//! it (point 2 above). So the graceful half is the existing, cross-platform
+//! it, because it has no console. So the graceful half is the existing, cross-platform
 //! `KIND_SHUTDOWN`/ACK frame — declared via
 //! [`super::GRACEFUL_STOP_DELIVERY`] and sent by the shared caller — while
 //! [`terminate_pid`] only classifies liveness and [`force_kill_pid`] escalates
@@ -85,7 +73,6 @@ pub use detached::{Detached, spawn_detached};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE};
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -458,66 +445,6 @@ fn reap_tree_or_fallback(
     false
 }
 
-/// Whether process `pid` is attached to the console of this one. `false` for one
-/// that has ended, and when this process has no console.
-///
-/// Asked before a `CTRL_BREAK`: for a child that had ended, the key went to
-/// every process on the console, the sender's own and its parents included
-/// (a whole CI run was ended by it, 2026-12-20).
-fn is_on_this_console(pid: u32) -> bool {
-    use windows_sys::Win32::System::Console::GetConsoleProcessList;
-    let mut attached = vec![0u32; 64];
-    loop {
-        // SAFETY: the buffer is passed with its length. An answer larger than it
-        // says how much room is needed, and then nothing was written.
-        let count =
-            unsafe { GetConsoleProcessList(attached.as_mut_ptr(), attached.len() as u32) } as usize;
-        if count <= attached.len() {
-            return attached[..count].contains(&pid);
-        }
-        attached.resize(count + 16, 0);
-    }
-}
-
-/// Best-effort `CTRL_BREAK_EVENT` to the child's process group — the closest
-/// Windows has to `killpg(SIGTERM)`, and, per the module docs, expected to fail
-/// in the detached-daemon deployment. Never fatal: the caller always follows up
-/// with the `TerminateJobObject` backstop.
-fn best_effort_ctrl_break(child_pid: Option<u32>, phase: &'static str) {
-    let Some(pid) = child_pid.and_then(|pid| checked_target_pid(pid).ok()) else {
-        // A missing/zero pid means we cannot name a process group at all;
-        // `GenerateConsoleCtrlEvent(_, 0)` would broadcast to the caller's whole
-        // console, so it must never be attempted (see `checked_target_pid`).
-        tracing::debug!(
-            ?child_pid,
-            phase = %phase,
-            "skipping the CTRL_BREAK grace signal: no usable process-group id"
-        );
-        return;
-    };
-    if !is_on_this_console(pid) {
-        tracing::debug!(
-            pid,
-            phase = %phase,
-            "skipping the CTRL_BREAK grace signal: the child is not on this process's console"
-        );
-        return;
-    }
-    // SAFETY: no pointers involved; `pid` is guarded non-zero and names a
-    // process on this console.
-    if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) } == 0 {
-        // Debug, not warn: with a detached daemon and a ConPTY child that is not
-        // a process-group leader, failing here is the documented normal case.
-        tracing::debug!(
-            pid,
-            phase = %phase,
-            error = %std::io::Error::last_os_error(),
-            "CTRL_BREAK grace signal was not delivered (expected when the daemon shares no \
-             console with the agent); relying on the TerminateJobObject backstop"
-        );
-    }
-}
-
 /// Forcefully terminate the child *and every descendant in its Job Object* and
 /// reap it — the `killpg(SIGKILL)` equivalent. Callers should drop the
 /// master/writer/reader handles before invoking this so any I/O blocked on the
@@ -560,15 +487,14 @@ pub fn force_kill_child_group(
     reap_tree_or_fallback(child, group, "force-kill")
 }
 
-/// Best-effort-graceful-then-force teardown used by the single-pane Ctrl+W path:
-/// ask with `CTRL_BREAK_EVENT`, poll `try_wait` until the child exits or `grace`
-/// elapses, then `TerminateJobObject` as the unconditional backstop. The final
-/// reap is bounded by `reap_deadline` and never enters blocking `Child::wait`.
+/// Wait-then-force teardown used by the single-pane Ctrl+W path: poll `try_wait`
+/// until the child exits or `grace` elapses, then `TerminateJobObject` as the
+/// unconditional backstop. The final reap is bounded by `reap_deadline` and never
+/// enters blocking `Child::wait`.
 ///
 /// Structurally identical to the Unix `SIGTERM` → poll → `SIGKILL` sequence
 /// (same 50 ms poll cadence, same "an early exiter is not penalised by the
-/// deadline" property) — only the two signals differ, and the first one is
-/// best-effort. See the module docs for exactly how it is weaker.
+/// deadline" property), without its first signal; see the module docs.
 ///
 /// One deliberate structural difference from Unix, and the reason phase 3 is not
 /// simply skipped when the child exits inside the grace window (PRD #163 review):
@@ -586,8 +512,7 @@ pub fn terminate_child_with_grace_and_wait(
     group: &AgentProcessGroup,
     reap_deadline: Duration,
 ) -> super::ChildTermination {
-    // Phase 1: ask the agent's process group to stop.
-    best_effort_ctrl_break(child.process_id(), "graceful-close-ctrl-break");
+    // Phase 1, which signals on Unix, sends nothing (see the module docs).
 
     // Phase 2: poll `try_wait` until the child exits or the grace elapses.
     let deadline = std::time::Instant::now() + grace;
@@ -605,7 +530,7 @@ pub fn terminate_child_with_grace_and_wait(
     }
 
     // Phase 3: guaranteed backstop — reaches survivors *and* descendants
-    // regardless of whether anything honoured the CTRL_BREAK.
+    // whether or not the child ended by itself.
     if child_exited {
         // `try_wait` already reaped the direct child, so there is no process for
         // the single-process fallback to kill and no status left to collect —
@@ -623,8 +548,8 @@ pub fn terminate_child_with_grace_and_wait(
     }
 }
 
-/// The daemon-wide `shutdown_all_graceful` "SIGTERM phase" for one agent: ask
-/// with `CTRL_BREAK_EVENT` and return without waiting (the caller polls every
+/// The daemon-wide `shutdown_all_graceful` "SIGTERM phase" for one agent: sends
+/// nothing and returns without waiting (the caller polls every
 /// agent together, then force-kills survivors via
 /// [`force_kill_child_and_wait`], which is where the Job-Object backstop runs).
 /// `phase` tags the tracing payload, as on Unix.
@@ -632,7 +557,7 @@ pub fn send_sigterm_to_child_group(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     phase: &'static str,
 ) {
-    best_effort_ctrl_break(child.process_id(), phase);
+    tracing::debug!(pid = child.process_id(), phase = %phase, "no signal to send on Windows");
 }
 
 // ---------------------------------------------------------------------------
@@ -1471,7 +1396,7 @@ mod tests {
     }
 
     /// PRD #163 review — the descendant leak this fix closes: when the agent's
-    /// **direct child exits inside the CTRL_BREAK grace window** but processes it
+    /// **direct child exits inside the grace window** but processes it
     /// spawned are still running, teardown must still `TerminateJobObject`. The job
     /// handle, not the direct child's exit, decides when the tree is gone.
     ///
@@ -1552,19 +1477,17 @@ mod tests {
         );
     }
 
-    /// What [`is_on_this_console`] is for. A `CTRL_BREAK` to a child that has
-    /// ended, or to an agent, whose console is its pane's, must not reach the
-    /// sender, as a daemon that runs in somebody's terminal. Each case runs in a
-    /// process with a console of its own, which the key ends if it arrives.
+    /// Ending an agent must not end the one who ends it, as a daemon that runs in
+    /// somebody's terminal. Each case runs in a process with a console of its own,
+    /// and the last ones do what the deck did before: send it Ctrl-Break.
     #[test]
-    fn a_grace_signal_never_comes_back_to_the_sender() {
+    fn ending_an_agent_never_ends_the_sender() {
         use std::os::windows::process::CommandExt as _;
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        const CASE: &str = "DOT_AGENT_DECK_TEST_CTRL_BREAK_CASE";
-        const THIS: &str =
-            "platform::proc::windows::tests::a_grace_signal_never_comes_back_to_the_sender";
+        const CASE: &str = "DOT_AGENT_DECK_TEST_END_AN_AGENT";
+        const THIS: &str = "platform::proc::windows::tests::ending_an_agent_never_ends_the_sender";
         if let Ok(case) = std::env::var(CASE) {
-            return send_ctrl_break(&case);
+            return end_an_agent(&case);
         }
         let sender_lives = |case: &str| {
             std::process::Command::new(std::env::current_exe().unwrap())
@@ -1578,61 +1501,59 @@ mod tests {
                 .unwrap()
                 .success()
         };
-        let seen: Vec<_> = ["ended", "pane", "ended unguarded", "pane unguarded"]
-            .map(|case| (case, sender_lives(case)))
-            .into();
-        assert_eq!(
-            seen,
-            [
-                ("ended", true),
-                ("pane", true),
-                ("ended unguarded", false),
-                ("pane unguarded", false),
-            ]
-        );
+        let cases = [
+            "pane",
+            "child",
+            "ending",
+            "ended",
+            "key pane",
+            "key child",
+            "key ending",
+            "key ended",
+        ];
+        let seen = cases.map(|case| (case, sender_lives(case)));
+        assert_eq!(seen, cases.map(|case| (case, !case.starts_with("key"))));
     }
 
-    /// One case of the test above: signal a child, and be there still.
-    fn send_ctrl_break(case: &str) {
-        let signal = |pid: u32| {
-            if case.ends_with("unguarded") {
-                // SAFETY: no pointers involved.
-                unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
-            } else {
-                best_effort_ctrl_break(Some(pid), "test");
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        };
-        if case.starts_with("ended") {
-            let mut child = spawn_helper_tree();
-            child.kill().unwrap();
-            child.wait().unwrap();
-            signal(child.id());
-        } else {
-            let pane = portable_pty::native_pty_system()
-                .openpty(portable_pty::PtySize::default())
-                .unwrap();
+    /// One case of the test above.
+    fn end_an_agent(case: &str) {
+        use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+        let pane = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize::default())
+            .unwrap();
+        let mut child: Box<dyn portable_pty::Child + Send + Sync> = if case.ends_with("pane") {
             let mut command = portable_pty::CommandBuilder::new("ping.exe");
             command.args(["-n", "31", "127.0.0.1"]);
-            let mut child = pane.slave.spawn_command(command).unwrap();
-            signal(child.process_id().unwrap());
-            let _ = child.kill();
+            pane.slave.spawn_command(command).unwrap()
+        } else {
+            let mut child = if case.ends_with("child") {
+                spawn_helper_tree()
+            } else {
+                std::process::Command::new("cmd")
+                    .args(["/C", "exit", "0"])
+                    .spawn()
+                    .unwrap()
+            };
+            if case.ends_with("ended") {
+                child.wait().unwrap();
+            }
+            Box::new(crate::platform::proc::test_child::StdChild(child))
+        };
+        let group = AgentProcessGroup::adopt(child.process_id());
+        if case.starts_with("key") {
+            // SAFETY: no pointers involved.
+            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.process_id().unwrap()) };
+        } else {
+            send_sigterm_to_child_group(&mut child, "test");
         }
-    }
-
-    /// The grace signal never throws: with no console to signal into (the daemon
-    /// is `DETACHED_PROCESS`) the call simply fails and is logged, and a
-    /// missing/zero pid is skipped rather than broadcast to the caller's console.
-    /// Callers rely on that — the `TerminateJobObject` backstop runs afterwards
-    /// either way.
-    #[test]
-    fn ctrl_break_grace_is_never_fatal() {
-        let mut child = spawn_helper_tree();
-        best_effort_ctrl_break(Some(child.id()), "test");
-        best_effort_ctrl_break(None, "test");
-        best_effort_ctrl_break(Some(0), "test");
-        force_kill_pid(child.id()).expect("clean up the helper");
-        child.wait().expect("wait for the terminated helper");
+        terminate_child_with_grace_and_wait(
+            &mut child,
+            Duration::from_millis(500),
+            &group,
+            Duration::from_secs(5),
+        );
+        // The key arrives on a thread of its own.
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
