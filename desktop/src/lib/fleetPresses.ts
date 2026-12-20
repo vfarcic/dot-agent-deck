@@ -1,9 +1,10 @@
 import type { FleetDelivery, FleetViews } from "../types";
 import { FLEET_MESSAGE_SOURCE_ID, type FleetPageButtonPress } from "../components/FleetView";
 import { FLEET_LIMITS } from "./fleetLimits";
-import { createFleetMessageStore, type FleetMessageStore } from "./fleetMessages";
+import { createFleetMessageStore, fleetMessageOwner, fleetMessagesOpen, type FleetMessageStore } from "./fleetMessages";
+import { fleetListedMayArrive } from "./fleetPageAnswer";
 import { fleetPageListing, fleetPressMayArrive } from "./fleetPageListing";
-import { fleetPressButton, type FleetKeptPress } from "./fleetPressHold";
+import { fleetPressButton, fleetStructuredKey, type FleetKeptPress } from "./fleetPressHold";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 type Values = Record<string, string | string[]>;
@@ -59,8 +60,8 @@ interface FleetPress extends FleetControlIdentity {
 export type FleetForgotten = "unknown" | "restarted" | "unsupported";
 
 /**
- * Issue #2620, PRD #2737 (issue #2876) — a press that was not settled, or a
- * message last listed as waiting or being typed, when its dispatcher stopped:
+ * Issue #2620, PRD #2737 (issue #2876) — a press or message that was not
+ * settled (neither delivered nor known not sent) when its dispatcher stopped:
  * the deck restarted, another agent took the pane, or the dispatcher was
  * closed. It stays unconfirmed (review D6): it may have reached the
  * dispatcher before that, and nothing can say now. It warns; it holds no
@@ -165,7 +166,7 @@ export interface FleetPressStore {
   dismissLost: (deckId: string, requestId: string) => void;
   /**
    * PRD #2737 (PR #2759 review) — whether the user dismissed the kept outcome
-   * (not sent, or not confirmed) of a press of a dispatcher's page, by deck
+   * (not sent) of a press of a dispatcher's page, by deck
    * and request id. Held here, beside the presses, so it outlives the
    * overview; {@link reconcile} forgets it once its deck goes, or once a
    * listing of its deck no longer shows that request id.
@@ -180,8 +181,10 @@ export interface FleetPressStore {
    * dispatcher on its button, and that button from sending it twice (issue
    * #2876). A structured view's button keeps its presses here too, under its
    * component id ({@link keepPress}). {@link reconcile} records on them what
-   * each listing shows (`fleetPageListing`), and turns the unsettled ones of
-   * a dispatcher that stopped into warnings ({@link lost}). Past
+   * each listing shows (`fleetPageListing`), keeps a press a listing shows on
+   * its way or not confirmed that none is kept of (made before the app
+   * started, or in another window), and turns the unsettled ones of a
+   * dispatcher that stopped into warnings ({@link lost}). Past
    * {@link PAGE_BUTTONS_KEPT} components, the oldest with nothing left that
    * may still arrive go first; one with such a press is never dropped.
    */
@@ -191,8 +194,16 @@ export interface FleetPressStore {
   keepPress: (page: string, press: FleetPageButtonPress) => void;
   /** Change the kept press of a request id, or (`undefined`) let go of it; nothing when none is kept. */
   changeKept: (requestId: string, change: (press: FleetPageButtonPress) => FleetPageButtonPress | undefined) => void;
-  /** The user checked a kept press and clears it: it holds no button, and no warning comes of it. Sends nothing. */
+  /**
+   * The user checked a press or message, or sent its text again, and lets go
+   * of it: it holds no button, and no warning comes of it, also when the deck
+   * still lists it or lists it only later ({@link cleared}). Sends nothing.
+   */
   clearKept: (requestId: string) => void;
+  /** Whether the user let go of a press ({@link clearKept}, {@link dismiss}): whatever a listing shows of it holds nothing. */
+  cleared: (requestId: string) => boolean;
+  /** The deck says nothing of a press or message was sent (cancelled, or a message refused): no warning comes of it, and one already shown goes. */
+  neverSent: (deckId: string, requestId: string) => void;
   /** Every kept press of one dispatcher, with the component it was made in. */
   keptOf: (deckId: string, pane: string, agentId: string, incarnation: string | undefined) => FleetKeptPress<FleetPageButtonPress>[];
   /** When the deck's last listing arrived, in milliseconds since the epoch; `undefined` until one has. */
@@ -211,8 +222,17 @@ const PAGE_BUTTONS_KEPT = 32;
 /** Issue #2620 — past this many presses not confirmed when their dispatcher stopped, the oldest go first. */
 const LOST_KEPT = 32;
 
-/** PRD #2737 — how many of them the store remembers having warned about, so a late answer brings none back. */
-const WARNED_KEPT = 512;
+/** PRD #2737 — how many request ids the store remembers having warned about, so a late answer brings none back, and as many the user let go of, far more than the deck lists of one dispatcher. */
+const IDS_KEPT = 512;
+
+/** Adds `id` to `ids`, the oldest going first past {@link IDS_KEPT}. */
+function rememberId(ids: Set<string>, id: string): void {
+  ids.add(id);
+  for (const oldest of ids) {
+    if (ids.size <= IDS_KEPT) break;
+    ids.delete(oldest);
+  }
+}
 
 /** PRD #2737 — the key of one component of a dispatcher's view: its deck, pane, agent, daemon process (`""` when not known) and component id. */
 export function fleetPageKey(deckId: string, pane: string, agentId: string, incarnation: string | undefined, componentId: string): string {
@@ -252,17 +272,24 @@ export function createFleetPressStore(): FleetPressStore {
     taken.set(key, { control: entry.control, requestIds: ids, failures: new Map([...entry.failures].filter(([id]) => ids.includes(id))) });
   };
   const messages = createFleetMessageStore();
-  /* Issue #2620 — per deck, the daemon process its last listing came from and what was last listed as waiting or being typed, with its agent; and what was not confirmed when its dispatcher stopped. */
-  const waiting = new Map<string, { incarnation: string | undefined; open: Map<string, FleetLostPress & { agentId: string }> }>();
+  /* Issue #2620 — per deck, the daemon process its last listing came from and the messages it last listed on their way or not confirmed, whoever sent them, with their agent; and what was not confirmed when its dispatcher stopped. */
+  const listedMessages = new Map<string, { incarnation: string | undefined; open: Map<string, FleetLostPress & { agentId: string }> }>();
   let lostPresses: readonly FleetLostPress[] = [];
   /* PRD #2737 — the request ids already warned about, or which the user checked: an answer lost later, or their dispatcher stopping, says nothing new. */
   const warned = new Set<string>();
-  const warnNoMore = (requestId: string) => {
-    warned.add(requestId);
-    for (const id of warned) {
-      if (warned.size <= WARNED_KEPT) break;
-      warned.delete(id);
-    }
+  const warnNoMore = (requestId: string) => rememberId(warned, requestId);
+  /* PRD #2737 (issue #2876) — the request ids of the presses the user let go of: the deck may go on listing one, or list it only afterwards. */
+  const clearedIds = new Set<string>();
+  const letGo = (requestId: string) => {
+    rememberId(clearedIds, requestId);
+    warnNoMore(requestId);
+  };
+  /* The standing warning about a request goes; answers whether there was one. */
+  const dropLost = (deckId: string, requestId: string): boolean => {
+    const left = lostPresses.filter((entry) => entry.deckId !== deckId || entry.requestId !== requestId);
+    if (left.length === lostPresses.length) return false;
+    lostPresses = left;
+    return true;
   };
   /* Warn about `entries`, each request once. */
   const warn = (entries: readonly FleetLostPress[]): boolean => {
@@ -274,7 +301,7 @@ export function createFleetPressStore(): FleetPressStore {
   };
   /* Each deck's last listing and when it arrived. */
   const listings = new Map<string, { views: FleetViews; at: number }>();
-  /* PRD #2737 (PR #2759 review) — the page receipts the user dismissed, by deck. */
+  /* PRD #2737 (PR #2759 review) — the Not sent page receipts the user dismissed, by deck. */
   const dismissedReceipts = new Map<string, Set<string>>();
   /* PRD #2737 — each page's buttons and their latest presses. */
   const pageButtons = new Map<string, ReadonlyMap<string, FleetPageButtonPress>>();
@@ -288,8 +315,8 @@ export function createFleetPressStore(): FleetPressStore {
     changes += 1;
     for (const listener of [...listeners]) listener();
   };
-  const keepPageButtons = (page: string, value: ReadonlyMap<string, FleetPageButtonPress>) => {
-    if (pageButtons.get(page) === value) return;
+  /* `value` becomes what is kept of `page`, the one kept most recently. */
+  const placePage = (page: string, value: ReadonlyMap<string, FleetPageButtonPress>) => {
     pageButtons.delete(page);
     pageButtons.set(page, value);
     for (const [oldest, kept] of [...pageButtons]) {
@@ -298,25 +325,36 @@ export function createFleetPressStore(): FleetPressStore {
       pageButtons.delete(oldest);
       pageViews.delete(oldest);
     }
+  };
+  const keepPageButtons = (page: string, value: ReadonlyMap<string, FleetPageButtonPress>) => {
+    if (pageButtons.get(page) === value) return;
+    placePage(page, value);
     /* A frame drawn now reads its buttons from here: an answer kept after its frame went shows at once. */
     changed();
   };
   /* The kept press of `requestId` changed, or let go of; answers whether one was kept. */
   const changeKept = (requestId: string, change: (press: FleetPageButtonPress) => FleetPageButtonPress | undefined): boolean => {
+    let found = false;
     for (const [page, kept] of pageButtons) {
-      for (const [key, press] of kept) {
-        if (press.requestId !== requestId) continue;
-        const now = change(press);
-        if (now === press) return true;
-        const next = new Map(kept);
-        if (now === undefined) next.delete(key);
-        else next.set(key, now);
-        pageButtons.set(page, next);
-        return true;
-      }
+      const entry = [...kept].find(([, press]) => press.requestId === requestId);
+      if (entry === undefined) continue;
+      found = true;
+      const [key, press] = entry;
+      const now = change(press);
+      if (now === press) continue;
+      const next = new Map(kept);
+      if (now === undefined) next.delete(key);
+      else next.set(key, now);
+      pageButtons.set(page, next);
     }
-    return false;
+    return found;
   };
+  const keptOf = (deckId: string, pane: string, agentId: string, incarnation: string | undefined): FleetKeptPress<FleetPageButtonPress>[] => [...pageButtons].flatMap(([page, kept]) => {
+    const owner = kept.size === 0 ? undefined : pageOwner(page);
+    return owner?.deckId === deckId && owner.pane === pane && owner.agentId === agentId && owner.incarnation === (incarnation ?? "")
+      ? [...kept.values()].map((press) => ({ componentId: owner.componentId, press }))
+      : [];
+  });
   /* The press still held under its request id, as `press` started it: an answer never touches a press settled first. */
   const held = (press: FleetPress) => {
     const now = presses.get(press.requestId);
@@ -368,9 +406,7 @@ export function createFleetPressStore(): FleetPressStore {
     },
     refused: (press) => {
       const removed = held(press) !== undefined && presses.delete(press.requestId);
-      const kept = lostPresses.filter((entry) => entry.deckId !== press.deckId || entry.requestId !== press.requestId);
-      const warning = kept.length !== lostPresses.length;
-      lostPresses = warning ? kept : lostPresses;
+      const warning = dropLost(press.deckId, press.requestId);
       if (removed || warning) changed();
     },
     unanswered: (press, typed = false, forgotten) => {
@@ -398,7 +434,7 @@ export function createFleetPressStore(): FleetPressStore {
         /* The user checked it: it holds no button of a later view either. */
         for (const id of [press.requestId, ...(press.earlierRequestIds ?? [])]) {
           changeKept(id, () => undefined);
-          warnNoMore(id);
+          letGo(id);
         }
       }
       /* The user checked: the control's line about an earlier send goes with its last warning (round 16). */
@@ -465,7 +501,7 @@ export function createFleetPressStore(): FleetPressStore {
         }
       }
       if (decks !== undefined) {
-        for (const deckId of [...waiting.keys()]) if (!decks.has(deckId)) waiting.delete(deckId);
+        for (const deckId of [...listedMessages.keys()]) if (!decks.has(deckId)) listedMessages.delete(deckId);
         for (const deckId of [...listings.keys()]) if (!decks.has(deckId)) listings.delete(deckId);
         for (const page of [...pageButtons.keys()]) {
           const owner = pageOwner(page);
@@ -486,9 +522,9 @@ export function createFleetPressStore(): FleetPressStore {
        * Issue #2620, PRD #2737 (issue #2876) — what may have reached a dispatcher that has since stopped. It stopped when
        * its deck's listing comes from another daemon process, or no longer has its agent in its pane (another took it, or
        * it was closed). A listing the deck did not answer (`stale`, the one before it) or none at all says neither. Each
-       * press kept here that was not settled, and each press or message last listed as waiting or being typed, then
-       * becomes a warning, once: it may have arrived before that (review D6). One the new listing carries does not: its
-       * own line says where it is.
+       * press kept here that was not settled, each message this app sent that no listing settled, and each message last
+       * listed on its way or not confirmed, then becomes a warning, once: it may have arrived before that (review D6).
+       * One the new listing carries does not: its own line says where it is.
        */
       const listedIn = (views: FleetViews) => new Set(views.dispatchers.flatMap((row) => row.deliveries.map((delivery) => delivery.requestId)));
       for (const [page, kept] of [...pageButtons]) {
@@ -498,29 +534,37 @@ export function createFleetPressStore(): FleetPressStore {
         const row = views.dispatchers.find((entry) => entry.dispatcherPaneId === owner.pane && entry.agentId === owner.agentId);
         if (row !== undefined && !otherProcess(owner.incarnation, row.incarnation ?? views.incarnation)) continue;
         const listed = listedIn(views);
-        const open = [...kept].filter(([, press]) => fleetPressMayArrive(press));
-        const unlisted = open.filter(([, press]) => !listed.has(press.requestId));
-        if (warn(unlisted.map(([, press]) => {
+        const open = [...kept.values()].filter((press) => fleetPressMayArrive(press) && !listed.has(press.requestId));
+        if (warn(open.map((press) => {
           const button = fleetPressButton(press);
           return { deckId: owner.deckId, dispatcherPaneId: owner.pane, requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text, message: false };
         }))) dirty = true;
-        const left = new Map(open.filter(([, press]) => listed.has(press.requestId)));
-        if (left.size > 0) {
-          if (left.size !== kept.size) pageButtons.set(page, left);
-          continue;
-        }
         pageButtons.delete(page);
         pageViews.delete(page);
+      }
+      /* Before the message store below drops the field of a daemon process that is gone. */
+      for (const [key, entry] of messages.snapshot()) {
+        const owner = fleetMessageOwner(key);
+        const views = fleetViews?.[owner.deckId];
+        if (views === undefined || views.stale !== undefined) continue;
+        const row = views.dispatchers.find((one) => one.dispatcherPaneId === owner.pane && one.agentId === owner.agentId);
+        if (row !== undefined && !otherProcess(owner.incarnation, row.incarnation ?? views.incarnation)) continue;
+        const open = new Map(fleetMessagesOpen(entry).map((message) => [message.requestId, message]));
+        if (open.size === 0) continue;
+        const listed = listedIn(views);
+        if (warn([...open.values()].filter(({ requestId }) => !listed.has(requestId)).map(({ requestId, text }) => ({ deckId: owner.deckId, dispatcherPaneId: owner.pane, requestId, sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text, message: true })))) dirty = true;
+        /* The warning carries them now; the field keeps its draft and what it can still restore. */
+        messages.update(key, ({ inFlight: _inFlight, ...field }) => ({ ...field, sent: field.sent?.filter(({ requestId }) => !open.has(requestId)) }));
       }
       for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
         if (views.stale !== undefined) continue;
         const listed = listedIn(views);
-        const before = waiting.get(deckId);
+        const before = listedMessages.get(deckId);
         const restarted = otherProcess(before?.incarnation, views.incarnation);
         const open = new Map<string, FleetLostPress & { agentId: string }>();
         for (const entry of before?.open.values() ?? []) {
           if (listed.has(entry.requestId)) continue;
-          /* Dropped from the listing of the same dispatcher while it waited: nothing settled it, so it is still remembered. */
+          /* Dropped from the listing of the same dispatcher before anything settled it: it is still remembered. */
           if (!restarted && views.dispatchers.some((row) => row.dispatcherPaneId === entry.dispatcherPaneId && row.agentId === entry.agentId)) {
             open.set(entry.requestId, entry);
             continue;
@@ -530,15 +574,16 @@ export function createFleetPressStore(): FleetPressStore {
         }
         for (const row of views.dispatchers) {
           for (const delivery of row.deliveries) {
-            if (delivery.typedState !== "waiting" && delivery.typedState !== "typing") continue;
-            open.set(delivery.requestId, { deckId, dispatcherPaneId: row.dispatcherPaneId, agentId: row.agentId, requestId: delivery.requestId, sourceComponentId: delivery.sourceComponentId, text: delivery.text, message: delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID });
+            /* A press is kept below, with the dispatcher's other presses. */
+            if (delivery.sourceComponentId !== FLEET_MESSAGE_SOURCE_ID || !fleetListedMayArrive(delivery)) continue;
+            open.set(delivery.requestId, { deckId, dispatcherPaneId: row.dispatcherPaneId, agentId: row.agentId, requestId: delivery.requestId, sourceComponentId: delivery.sourceComponentId, text: delivery.text, message: true });
           }
         }
         for (const id of [...open.keys()]) {
           if (open.size <= LOST_KEPT) break;
           open.delete(id);
         }
-        waiting.set(deckId, { incarnation: views.incarnation ?? before?.incarnation, open });
+        listedMessages.set(deckId, { incarnation: views.incarnation ?? before?.incarnation, open });
       }
       /* PRD #2737 (PR #2759 review) — a dismissed page receipt is forgotten with its deck, or once its deck's listing no longer shows its request id. */
       for (const [deckId, ids] of [...dismissedReceipts]) {
@@ -556,6 +601,28 @@ export function createFleetPressStore(): FleetPressStore {
           dirty = true;
         }
         if (ids.size === 0) dismissedReceipts.delete(deckId);
+      }
+      /*
+       * PRD #2737 (issue #2876) — a press this listing shows on its way, or not confirmed, that none is kept of: this app
+       * pressed it before it started, or another window did. It is kept as any other, so it holds the buttons that send
+       * its text. The deck does not say which button of a page it was made on, so on a page it holds each that sends it.
+       */
+      for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
+        for (const row of views.dispatchers) {
+          const incarnation = row.incarnation ?? views.incarnation;
+          const known = new Set(keptOf(deckId, row.dispatcherPaneId, row.agentId, incarnation).map(({ press }) => press.requestId));
+          for (const delivery of row.deliveries) {
+            const { requestId, sourceComponentId, text, revision, sentAt } = delivery;
+            if (known.has(requestId) || clearedIds.has(requestId) || sourceComponentId === FLEET_MESSAGE_SOURCE_ID || !fleetListedMayArrive(delivery)) continue;
+            const page = fleetPageKey(deckId, row.dispatcherPaneId, row.agentId, incarnation, sourceComponentId);
+            const key = fleetStructuredKey(requestId);
+            const pressedAt = Date.parse(sentAt);
+            /* A listing names the revision only: in any but the one shown, the press is an earlier view's. */
+            const view = row.view && row.view.revision === revision ? `${row.view.viewId}\u0000${revision}` : `\u0000${revision ?? ""}`;
+            placePage(page, new Map(pageButtons.get(page) ?? []).set(key, { key, requestId, text, view, answer: "sent", listed: true, ...(Number.isNaN(pressedAt) ? {} : { pressedAt }) }));
+            dirty = true;
+          }
+        }
       }
       /*
        * PRD #2737 (PR #2918) — what this listing shows of each page's presses, whether or not Fleet is drawn: that the
@@ -600,11 +667,10 @@ export function createFleetPressStore(): FleetPressStore {
       changed();
     },
     lost: () => lostPresses,
-    dismissLost: (deckId, requestId) => {
-      const kept = lostPresses.filter((entry) => entry.deckId !== deckId || entry.requestId !== requestId);
-      if (kept.length === lostPresses.length) return;
-      lostPresses = kept;
-      changed();
+    dismissLost: (deckId, requestId) => { if (dropLost(deckId, requestId)) changed(); },
+    neverSent: (deckId, requestId) => {
+      warnNoMore(requestId);
+      if (dropLost(deckId, requestId)) changed();
     },
     receiptDismissed: (deckId, requestId) => dismissedReceipts.get(deckId)?.has(requestId) === true,
     pageButtons: (page) => pageButtons.get(page),
@@ -612,15 +678,12 @@ export function createFleetPressStore(): FleetPressStore {
     keepPress: (page, press) => keepPageButtons(page, new Map(pageButtons.get(page) ?? []).set(press.key, press)),
     changeKept: (requestId, change) => { if (changeKept(requestId, change)) changed(); },
     clearKept: (requestId) => {
-      warnNoMore(requestId);
-      if (changeKept(requestId, () => undefined)) changed();
+      letGo(requestId);
+      changeKept(requestId, () => undefined);
+      changed();
     },
-    keptOf: (deckId, pane, agentId, incarnation) => [...pageButtons].flatMap(([page, kept]) => {
-      const owner = kept.size === 0 ? undefined : pageOwner(page);
-      return owner?.deckId === deckId && owner.pane === pane && owner.agentId === agentId && owner.incarnation === (incarnation ?? "")
-        ? [...kept.values()].map((press) => ({ componentId: owner.componentId, press }))
-        : [];
-    }),
+    cleared: (requestId) => clearedIds.has(requestId),
+    keptOf,
     listedAt: (deckId) => listings.get(deckId)?.at,
     pageView: (page) => pageViews.get(page),
     dismissReceipt: (deckId, requestId) => {

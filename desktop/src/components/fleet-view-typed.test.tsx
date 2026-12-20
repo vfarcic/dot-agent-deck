@@ -6,7 +6,7 @@ import { AgentOverview } from "./AgentOverview";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCERTAIN_TYPED, FLEET_MESSAGE_SOURCE_ID, FLEET_MESSAGE_UNCONFIRMED_TYPED, fleetForgottenWords, fleetRestartLostWords } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE } from "../lib/typedDelivery";
+import { FLEET_MESSAGE_WHOLE_VIEW_LINE, FLEET_PRESS_WHOLE_VIEW_LINE } from "../lib/typedDelivery";
 import { domIdentity } from "../lib/displayText";
 import { CONTROL_TEXT, DECK, HTML_PROMPT, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, htmlPageViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -346,8 +346,8 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(runtime.cancelTypedPress).toHaveBeenCalledWith("t-m", DECK);
     const added = within(dispatcher()).getByTestId(`fleet-view-updated-line-${PANE}`);
     expect(added).toHaveTextContent(`Every message to`);
-    expect(added).toHaveTextContent(FLEET_MESSAGE_VIEW_LINE);
-    expect(added).toHaveTextContent(FLEET_PRESS_VIEW_LINE);
+    expect(added).toHaveTextContent(FLEET_MESSAGE_WHOLE_VIEW_LINE);
+    expect(added).toHaveTextContent(FLEET_PRESS_WHOLE_VIEW_LINE);
   });
 
   /// Scenario: a typed press's answer is lost. Its warning offers Check again and no "I checked, clear this"; Check again asks the deck about the same request id and sends nothing (review D1); the deck answers that it took the press, and the warning goes.

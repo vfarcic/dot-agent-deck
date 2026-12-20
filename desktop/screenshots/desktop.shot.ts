@@ -1852,6 +1852,20 @@ desktopScenario("fleet-view-page-pressed-not-sent", async (page) => {
   await previewGone(page);
 });
 
+// Start a fix typed, but the deck could not confirm that the dispatcher took
+// it: the button says Not confirmed, and the press's line in the dock has
+// "I checked, clear this", the way to press the button again (issue #2876).
+desktopScenario("fleet-view-page-pressed-not-confirmed", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "unconfirmed", state: "uncertain", waitReason: undefined } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "not-confirmed");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not confirmed");
+  await expect(page.getByText(/Typed, not confirmed/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "I checked, clear this" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "I checked, clear this" })).toBeInViewport();
+  await previewGone(page);
+});
+
 // PRD #2737 — the page's Open its pane, whose target is the unit's agent
 // (`agent:2`): the agent's pane opens over Fleet, as an AgentRef opens it.
 desktopScenario("fleet-view-page-open-agent", async (page) => {

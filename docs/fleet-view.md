@@ -57,15 +57,17 @@ A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispat
 | A check, green | Delivered, and the deck has not seen the dispatcher work on it | Nothing |
 | A check in circling arrows and **Finished without an update: press Refresh**, with a grey edge | The dispatcher stopped working without updating its page | Press **Refresh** |
 | A cross and **Not sent**, red | Not sent. Point at the button or tab to it to see why | Press again if you still want it |
-| A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
+| A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, or the deck couldn't confirm that the dispatcher took it, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
 
 The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page, whether or not you have Fleet open. When a new page is the reason the press was not sent, that page shows the mark, and the page after it clears it; with an older daemon, the new page may clear the mark at once. If your system asks for reduced motion, the icons pulse slowly instead of turning.
 
 Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
 
-A press still waiting for the dispatcher keeps its line and its **Cancel** when you press another button, a press that was not sent or not confirmed keeps its line, with the reason, when you press another button or a new page arrives, until you dismiss it, and a press refused before anything was sent says so there.
+Each press keeps its own line when you press another button or a new page arrives: one still waiting with its **Cancel** for as long as it can be cancelled, one not sent with the reason until you close the line with its **×**, and one not confirmed until it is settled or you choose **I checked, clear this**. A press refused before anything was sent says so there.
 
-**Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed): the page says **Nothing was sent: your first press of** that text **is still waiting**, and you can **Cancel** the first press under the page if you no longer want it. The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
+**Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed). The page says **Nothing was sent**, where the first press is, and what makes the button work again ([The same text is not sent twice](#the-same-text-is-not-sent-twice)).
+
+The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
 
 A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
@@ -102,11 +104,26 @@ If the deck took a press but its answer was lost, the button says **not confirme
 
 - **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked).
 - **Press again** appears when the deck cannot say (it remembers a press for about ten minutes, or it restarted). It sends the text as a new press, which the dispatcher may get twice: check its pane first.
-- **I checked, clear this** removes the warning without sending anything.
+- **I checked, clear this** removes the warning without sending anything, and the button works again.
 
-**The same text is not sent twice while the first press may still arrive.** If the dispatcher's next view has another button that sends the text you pressed, in place of the one you pressed, that button sends nothing and says why, until the press is settled or you clear its warning. Buttons that send another text work as usual.
+A press the deck did take can read **not confirmed** too, such as **Typed, not confirmed — check its pane**. Its line has **I checked, clear this** as well.
 
-**If the dispatcher stops first** (the deck restarted, another agent took its pane, or you closed it), each press that was not confirmed, and each message still waiting, gets a warning: **Not confirmed: the dispatcher stopped before this press was confirmed, so it may or may not have got it.** Check what the dispatcher did. If nothing happened, **Press again** (**Send again** for a message) sends it to the dispatcher now in that pane; a dispatcher that came back with its conversation may then get it twice. The new dispatcher's own buttons are not held. The **×** removes the warning and sends nothing.
+#### The same text is not sent twice
+
+While a press may still arrive, its button sends nothing more. If the dispatcher's next view has another button that sends the same text, in place of the one you pressed, that button sends nothing either, and says why. Buttons that send another text work as usual. The button works again when the press is settled, which you can bring about like this:
+
+| The first press | What makes the button work again |
+| --- | --- |
+| Still waiting for the deck's answer | The answer, or **Check again** once the press reads not confirmed |
+| Waiting to be typed or sent as your message | **Cancel** on its line, or its delivery |
+| Queued in the dispatcher's inbox, or being typed | Its delivery: the deck can no longer take it back |
+| Not confirmed | **Check again** where it is offered; otherwise look at the dispatcher's pane, then **I checked, clear this** |
+
+**After you restart the app**, a press the deck still lists holds its buttons as before. The app does not remember a press whose answer was lost before the restart, so nothing warns you about that one: check the dispatcher's pane before you press its button again.
+
+#### When the dispatcher stops first
+
+If the dispatcher stops (the deck restarted, another agent took its pane, or you closed it) before a press or message is known to be delivered or not sent, you get one warning for it: **Not confirmed: the dispatcher stopped before this press was confirmed, so it may or may not have got it.** Check what the dispatcher did. If nothing happened, **Press again** (**Send again** for a message) sends it to the dispatcher now in that pane; a dispatcher that came back with its conversation may then get it twice. The new dispatcher's own buttons are not held. The **×** removes the warning and sends nothing. A press or message you had already cleared gets no warning.
 
 ### How a press reaches the dispatcher
 

@@ -849,11 +849,12 @@ function pageDigest(text: string): string {
   return (hash >>> 0).toString(36);
 }
 
-/** A button of a page that sends a prompt: its key as the page's bridge gives it, exactly the text it sends, and its decision. */
+/** A button of a page that sends a prompt: its key as the page's bridge gives it, exactly the text it sends, its decision, and whether it is marked for review. */
 export interface FleetPageButton {
   key: string;
   text: string;
   decision?: string;
+  review?: true;
 }
 
 /** How many pages' buttons {@link fleetPageButtons} keeps, most recently read first out last. */
@@ -896,7 +897,7 @@ export function fleetPageButtons(html: string): readonly FleetPageButton[] {
     }
     if (text === null) continue;
     const decision = el.getAttribute("data-fleet-decision") ?? "";
-    buttons.push({ key, text, ...(decision !== "" && decision.length <= FLEET_PAGE_MAX_NAME ? { decision } : {}) });
+    buttons.push({ key, text, ...(decision !== "" && decision.length <= FLEET_PAGE_MAX_NAME ? { decision } : {}), ...(el.hasAttribute("data-fleet-review") ? { review: true as const } : {}) });
   }
   PAGE_BUTTONS.set(html, Object.freeze(buttons));
   if (PAGE_BUTTONS.size > FLEET_PAGE_BUTTONS_KEPT) PAGE_BUTTONS.delete(PAGE_BUTTONS.keys().next().value as string);

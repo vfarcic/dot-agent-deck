@@ -552,6 +552,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-page-pressed-not-confirmed",
+        description: "Start a fix typed into the dispatcher's input box, but the deck could not confirm that it was taken: the button shows the question mark with an amber edge and says Not confirmed, and the press's line in the dock reads Typed, not confirmed with its I checked, clear this button (PRD #2737, issue #2876).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "fleet-view-page-open-agent",
         description: "The agent's pane open over Fleet after the page's Open its pane was pressed, a button whose target is that unit's agent (agent:2) (PRD #2737).",
         clients: &[Client::Desktop],

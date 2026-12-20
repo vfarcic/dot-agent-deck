@@ -48,6 +48,24 @@ export function fleetListedWaiting(listed: FleetDelivery): boolean {
   return (listed.typedState === undefined || !KNOWN_TYPED_STATES.has(listed.typedState)) && listed.state === "queued";
 }
 
+/**
+ * Whether a listing shows a press the deck could not confirm: typed, or handed to the dispatcher's inbox, and it cannot
+ * say whether the dispatcher got it. Only the user can settle one, with "I checked, clear this".
+ */
+export function fleetListedUnconfirmed(listed: FleetDelivery): boolean {
+  if (listed.typedState === "unconfirmed") return true;
+  return (listed.typedState === undefined || !KNOWN_TYPED_STATES.has(listed.typedState)) && listed.state === "uncertain";
+}
+
+/**
+ * Whether what a listing shows may still reach its dispatcher, or may have: on its way, or not confirmed. A `state` this
+ * build does not know is neither, so it starts no hold the user could not leave; a press this app made itself stays held
+ * in it all the same (`fleetPageListedStage`).
+ */
+export function fleetListedMayArrive(listed: FleetDelivery): boolean {
+  return fleetListedWaiting(listed) || fleetListedUnconfirmed(listed);
+}
+
 /** What a page press must carry for its answer to be followed: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageAnswerable {
   requestId: string;

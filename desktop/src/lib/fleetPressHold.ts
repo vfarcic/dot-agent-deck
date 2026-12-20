@@ -52,19 +52,20 @@ export function fleetPressOnButton(press: Pick<FleetHoldingPress, "key" | "butto
 /**
  * The kept press that holds `pressed` in `view` (the one shown, `viewId` NUL
  * revision), if any: one of exactly its text that may still reach the
- * dispatcher (`mayArrive`), made on this very button, or made in an earlier
- * view on a button that is gone (`stillSends` says it no longer sends that
- * text), so nothing but the text tells where it went. While the pressed
- * button is still shown, only it is held, and another that sends the same
- * text is a button of its own.
+ * dispatcher (`mayArrive`), made on this very button, or on a button that is
+ * gone (`stillSends` says it no longer sends that text), so nothing but the
+ * text tells where it went. While the pressed button is still shown, only it
+ * is held, and another that sends the same text is a button of its own. A
+ * button can be gone in the very view its press names: the user clicked the
+ * page before it while the new one was being merged into the frame.
  */
 export function fleetPressHolding<T extends FleetHoldingPress, K extends FleetKeptPress<T>>(pressed: FleetPressedButton, view: string, kept: readonly K[], mayArrive: (kept: K) => boolean, stillSends: (componentId: string, press: T) => boolean): K | undefined {
   return kept.find((entry) => {
     const { componentId, press } = entry;
     if (press.text !== pressed.text || !mayArrive(entry)) return false;
     const own = componentId === pressed.componentId;
-    /* A control with no button of its own in a page: within one view its own press state and decision hold it (`useFleetView`), so only an earlier view's press counts here. */
-    if (pressed.key === undefined) return press.view !== view && (own || !stillSends(componentId, press));
-    return (own && fleetPressOnButton(press, pressed.key)) || (press.view !== view && !stillSends(componentId, press));
+    /* A control with no button of its own in a page: within one view its own press state and decision hold it (`useFleetView`), so only an earlier view's press on it counts here. */
+    if (own && pressed.key === undefined) return press.view !== view;
+    return (own && pressed.key !== undefined && fleetPressOnButton(press, pressed.key)) || !stillSends(componentId, press);
   });
 }
