@@ -1877,6 +1877,40 @@ describe("FixtureDeckBridge scenarios", () => {
   });
 
   /**
+   * Scenario: PRD #2905 — what the preview's Ask your agent offers, in the
+   * crate's order. The local deck, with no default command, offers Claude Code
+   * until an agent is started there, then that agent's command, and Claude Code
+   * again once a shell was the last thing started. The remote deck keeps
+   * offering its default command after codex was started there; played as an
+   * older deck, which reports no default, it offers codex.
+   */
+  it("offers Ask your agent the deck's default command, then its last agent, then Claude Code", async () => {
+    window.history.replaceState({}, "", "/?fixture=1&state=fleet");
+    const { createDeckBridge } = await import("./bridge");
+    const { FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } = await import("../data/fixture");
+    const bridge = createDeckBridge("fixture");
+    await bridge.connect();
+    const start = (deckId: string, command: string) => bridge.runAction({ type: "start_agent", deckId, command, cwd: "/home/dev/scratch" });
+
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ askCommand: "claude" });
+    await start(FIXTURE_DAEMON_ID, " /usr/local/bin/codex --model gpt-5.6-sol ");
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ askCommand: "/usr/local/bin/codex --model gpt-5.6-sol" });
+    await start(FIXTURE_DAEMON_ID, "zsh");
+    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ lastCommand: "zsh", askCommand: "claude" });
+
+    await start(FIXTURE_REMOTE_DAEMON_ID, "codex");
+    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ lastCommand: "codex", askCommand: "claude" });
+    await bridge.dispose();
+
+    window.history.replaceState({}, "", `/?fixture=1&state=fleet&older=${encodeURIComponent(FIXTURE_REMOTE_DAEMON_ID)}`);
+    const older = createDeckBridge("fixture");
+    await older.connect();
+    await older.runAction({ type: "start_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, command: "codex", cwd: "/home/build/scratch" });
+    expect(await older.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "unsupported", askCommand: "codex" });
+    await older.dispose();
+  });
+
+  /**
    * Scenario: `?older=` plays a named fixture deck as one from before PRD
    * #1223. That deck's connection carries the crate's `newAgentReason` and it
    * answers both queries "unsupported" — the options with a registry to fall

@@ -112,6 +112,19 @@ const FIXTURE_WHATS_NEW: WhatsNewNotes = {
   }],
 };
 
+/**
+ * The preview's `ask_command` (`src/whats_new/ask.rs`), which the packaged app
+ * gets from the crate: the deck's default command, else its last command when
+ * that starts an agent, else Claude Code. The preview knows an agent by the
+ * command's first word; the crate also looks through launchers such as `env`.
+ */
+function fixtureAskCommand(defaultCommand: string | undefined, lastCommand: string | undefined): string {
+  const last = lastCommand?.trim() ?? "";
+  const program = last.split(/\s+/)[0].split("/").pop();
+  const isAgent = fixtureAgentRegistry().some(({ id }) => id === program);
+  return defaultCommand?.trim() || (isAgent ? last : "claude");
+}
+
 /** The crate's `ASK_INTRO`, which the packaged app reads from it; `words_tests` in `desktop/src-tauri/src/whats_new.rs` fails when this preview copy differs. */
 const FIXTURE_WHATS_NEW_INTRO = "Starts an agent to explain everything in this What's new list. If it asks, trust its folder and let it run `dot-agent-deck docs`.";
 
@@ -3427,12 +3440,12 @@ class FixtureDeckBridge implements DeckBridge {
     this.connectedDeck(deckId);
     const lastCommand = this.lastCommands.get(deckId);
     const remembered = lastCommand === undefined ? {} : { lastCommand };
-    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), askCommand: "claude", ...remembered };
+    if (this.isOlderDeck(deckId)) return { kind: "unsupported", desktopAgents: fixtureAgentRegistry(), askCommand: fixtureAskCommand(undefined, lastCommand), ...remembered };
     const defaultCommand = FIXTURE_DEFAULT_COMMANDS[deckId];
     return {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
-      askCommand: defaultCommand ?? "claude",
+      askCommand: fixtureAskCommand(defaultCommand, lastCommand),
       agents: fixtureAgentRegistry(),
       authoringKinds: ["schedule", "dispatcher", "add-deck"],
       installedAgents: fixtureInstalledAgents(),
