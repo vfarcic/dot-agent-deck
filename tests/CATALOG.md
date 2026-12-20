@@ -4901,6 +4901,27 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the loader's warnings themselves (the `config.rs` unit test `a_reporting_bounded_load_returns_its_warnings_instead_of_logging_them`); the `tracing` output.
 - **Platform coverage:** mac+linux+windows.
 
+##### protocol/host-metrics/016 — A Windows host reports its disks and memory, and no load.
+- **Layer:** unit (the daemon's own sample of the machine the test runs on).
+- **Agent:** none.
+- **Asserts:** each of the three folders has a free and a total figure in bytes, with free no larger than total; both memory figures are there; the load is absent, not zero; the core count is there.
+- **Does not assert:** the figures against another program's; disk quotas; the attach transport (covered by `protocol/host-metrics/018`).
+- **Platform coverage:** windows.
+
+##### protocol/host-metrics/017 — A memory total of zero gives no memory figures.
+- **Layer:** unit (Windows' memory arithmetic, run on every platform).
+- **Agent:** none.
+- **Asserts:** used and available add up to the total; none available is a real `0`; a total of zero gives neither figure; an available count above the total gives no used figure.
+- **Does not assert:** a real `GlobalMemoryStatusEx` call (covered by `protocol/host-metrics/016`).
+- **Platform coverage:** mac+linux+windows.
+
+##### protocol/host-metrics/018 — A Windows daemon advertises and serves its host's figures.
+- **Layer:** fast-tier integration (the in-process attach server on a real named pipe, asked through `DaemonClient::host_metrics`).
+- **Agent:** none.
+- **Asserts:** the client, which withholds the request from a daemon that does not advertise `host-metrics`, gets an answer; it has the three roles with free and total space, both memory figures, and no load.
+- **Does not assert:** whether the figures are right (covered by `protocol/host-metrics/016`); rendering.
+- **Platform coverage:** windows.
+
 #### protocol/live-target
 
 ##### protocol/live-target/001 — `AgentEvent.live_target` preserves every target-kind and writability value while remaining optional for legacy events (PRD #20 M3).

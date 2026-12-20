@@ -1065,11 +1065,9 @@ pub const CAP_GENERATE_CONFIG: &str = "generate-config";
 /// [`crate::daemon_client::DaemonClient::host_metrics`], so no call site checks
 /// it itself.
 ///
-/// **Unix only.** Disk is read with `statvfs(3)` and load with `/proc/loadavg`
-/// or `getloadavg(3)`, none of which a Windows build has; there the dispatch arm
-/// refuses the verb, so advertising it would promise a reading the daemon
-/// cannot take. A client against such a daemon shows "not available from this
-/// deck", exactly as it does against a daemon that predates the verb.
+/// Advertised on every platform: the arm is not `#[cfg]`-gated. Windows
+/// publishes no load average, so that one figure is absent from a Windows
+/// daemon's answer, as any reading a host cannot take is.
 pub const CAP_HOST_METRICS: &str = "host-metrics";
 
 // PRD #1258: the host-metrics reply's wire shape and the bounds a client holds
@@ -1140,8 +1138,9 @@ where
 /// The daemon's answer to `host-metrics`: its own host, as of `sampled_at_ms`.
 ///
 /// Every reading degrades on its own: a field this host cannot read is absent,
-/// not zero. Memory is read from `/proc/meminfo` on Linux and from the Mach
-/// host statistics on macOS (see [`crate::host_metrics`]).
+/// not zero. Memory is read from `/proc/meminfo` on Linux, from the Mach host
+/// statistics on macOS and from `GlobalMemoryStatusEx` on Windows (see
+/// [`crate::host_metrics`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HostMetrics {
     #[serde(default)]
@@ -1560,8 +1559,7 @@ fn invalid_client_id_message() -> String {
 /// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`].
 /// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
 /// not `#[cfg]`-gated either, and neither is issue #824's
-/// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
-/// list only: its dispatch arm refuses the verb elsewhere.
+/// [`CAP_PROJECT_ROLE_COMMANDS`], nor PRD #1258's [`CAP_HOST_METRICS`].
 /// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
 /// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
 /// both lists: the delegate path that starts an instance is not
@@ -1636,6 +1634,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_INBOX,
     CAP_INBOX_ACTIONS,
     CAP_GENERATE_CONFIG,
+    CAP_HOST_METRICS,
     CAP_CLOSE_AGENTS,
     CAP_HELLO_FOLLOW_ON,
     CAP_DECK_OUTCOMES,
@@ -6792,7 +6791,6 @@ async fn e2e_composer_observer_control(
 /// [`crate::host_metrics::HostMetricsCache`]). With no sample to answer from
 /// within [`crate::host_metrics::HOST_METRICS_SAMPLE_WAIT`], the reply is a
 /// generic error the clients show as a failed read.
-#[cfg(unix)]
 async fn host_metrics_response(
     cache: Arc<crate::host_metrics::HostMetricsCache>,
 ) -> AttachResponse {
@@ -6803,15 +6801,6 @@ async fn host_metrics_response(
         },
         None => AttachResponse::err("host-metrics: no host sample is available yet"),
     }
-}
-
-/// Not advertised here — see [`CAP_HOST_METRICS`] — so only a raw sender that
-/// skipped the capability check reaches this.
-#[cfg(not(unix))]
-async fn host_metrics_response(
-    _cache: Arc<crate::host_metrics::HostMetricsCache>,
-) -> AttachResponse {
-    AttachResponse::err("host-metrics is not supported on this platform")
 }
 
 /// The orchestration bits of a `StartAgent`'s `TabMembership`, captured before

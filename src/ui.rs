@@ -29196,9 +29196,7 @@ fn host_metrics_lines(view: &HostMetricsView, width: u16) -> Vec<Line<'static>> 
             lines.push(Line::from(
                 "  Host metrics are not available from this deck.",
             ));
-            lines.push(Line::from(
-                "  Its daemon is an older version, or runs on Windows.",
-            ));
+            lines.push(Line::from("  Its daemon is an older version."));
         }
         HostMetricsView::Report(HostMetricsReport::Available(_))
             if usize::from(width) < HOST_METRICS_MIN_BODY_WIDTH =>
