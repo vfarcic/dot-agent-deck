@@ -6730,10 +6730,10 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** mac+linux.
 
 ##### lifecycle/stop/019 — A six-pane tab closes concurrently while preserving pane order in its outcome.
-- **Layer:** L1 (in-process `TabManager` with a delay-scripted `PaneController`).
-- **Agent:** none (six hydrated orchestration role panes with staggered 150–400 ms synthetic close delays).
-- **Asserts:** the close completes below a 1.0-second wall-clock ceiling versus a 1.65-second sequential sum, reports closed pane ids in original role order rather than completion order, and removes the clean tab.
-- **Does not assert:** production daemon/RPC latency; the synthetic delays isolate fan-out semantics.
+- **Layer:** L1 (in-process `TabManager` with a scripted `PaneController`).
+- **Agent:** none (six hydrated orchestration role panes whose synthetic closes wait for one another).
+- **Asserts:** each close finishes only once all six have started, so closing them one after another fails every close; they then finish last pane first, and the outcome still reports the closed pane ids in role order and removes the clean tab.
+- **Does not assert:** how long a close takes; production daemon/RPC latency.
 - **Platform coverage:** mac+linux.
 
 ##### lifecycle/stop/020 — "Close, keep worktree" carries the keep on the retry and on the replacement's stop (issue #1958).
