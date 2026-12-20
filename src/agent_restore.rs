@@ -208,7 +208,7 @@ use crate::interrupted_work::{
     RestoreOutcome, RestoreReason, RestoreRefusal, RestoreRefused, RestoreVerdict, RestoredAgent,
     StartOverOutcome, resolve, still_interrupted,
 };
-use crate::launch_records::{LaunchRecord, ProcessNotGone};
+use crate::launch_records::{ENDING_FOR, LaunchRecord, ProcessNotGone};
 use crate::work_journal::{
     AttemptId, CloseHow, Event, RestoreFailure, RestoredHow, ShimOutcome, WorkId, WorkJournal,
 };
@@ -571,6 +571,12 @@ pub(crate) mod claim {
         #[cfg(windows)]
         #[serde(default)]
         pub(crate) job: Option<String>,
+        /// PRD #2828: the start of the computer the agent was started in
+        /// ([`crate::launch_records::LaunchRecord::boot`]): nothing of it is
+        /// left after another one, whatever else is not known of it.
+        #[cfg(windows)]
+        #[serde(default)]
+        pub(crate) boot: Option<String>,
         /// The conversations it may be writing to.
         #[serde(default)]
         pub(crate) sessions: Vec<String>,
@@ -867,6 +873,8 @@ struct Sessions<'a> {
     /// ([`Sessions::origin`]), does not count as newer work in that folder
     /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// How long to wait for another agent that may be ending ([`launch_gone`]).
+    wait: Duration,
 }
 
 impl<'a> Sessions<'a> {
@@ -922,6 +930,15 @@ impl<'a> Sessions<'a> {
             edges,
             fences,
             restored_from,
+            wait: ENDING_FOR,
+        }
+    }
+
+    /// For who does not restore anything now.
+    fn without_waiting(self) -> Self {
+        Self {
+            wait: Duration::ZERO,
+            ..self
         }
     }
 
@@ -965,7 +982,7 @@ impl<'a> Sessions<'a> {
             }
             let mut records = launches.iter().filter(|r| r.attempt == *to);
             match (records.next(), records.next()) {
-                (Some(record), None) => launch_gone(record).is_err(),
+                (Some(record), None) => launch_gone(record, self.wait).is_err(),
                 _ => true,
             }
         };
@@ -1005,7 +1022,7 @@ impl<'a> Sessions<'a> {
                 _ => true,
             };
             (sessions.iter().any(|fenced| fenced == session) || (*unknown && same_kind))
-                && record.is_none_or(|record| launch_gone(record).is_err())
+                && record.is_none_or(|record| launch_gone(record, self.wait).is_err())
         })
     }
 
@@ -1138,7 +1155,7 @@ impl<'a> Sessions<'a> {
                 },
             };
             // Issue #2880: and still running, unless that cannot be told.
-            in_folder && launch_gone(other).is_err()
+            in_folder && launch_gone(other, self.wait).is_err()
         })
     }
 }
@@ -1390,9 +1407,11 @@ fn offers(verdict: RestoreVerdict, want: Want) -> bool {
 /// Whether the process a launch `record` names, and every process left in
 /// its session, is gone ([`crate::launch_records::process_gone`],
 /// [`old_session_left`]). On Windows the first answers for the whole tree.
-/// Blocking.
-fn launch_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
-    crate::launch_records::process_gone(record).and_then(|()| match record.pid {
+/// Blocking, there for up to `wait`: a restore waits for processes that are
+/// ending ([`ENDING_FOR`]), and who asks for another reason does not, since an
+/// agent that runs takes all of it.
+fn launch_gone(record: &LaunchRecord, wait: Duration) -> Result<(), ProcessNotGone> {
+    crate::launch_records::process_gone_within(record, wait).and_then(|()| match record.pid {
         _ if cfg!(windows) => Ok(()),
         Some(pid) => old_session_left(pid),
         None => Err(ProcessNotGone::OldProcessUnknown),
@@ -1414,7 +1433,7 @@ pub(crate) fn successor_gone_check(state_dir: &Path) -> impl Fn(&AttemptId) -> b
     move |attempt: &AttemptId| {
         let mut found = records.iter().filter(|r| r.attempt == *attempt);
         match (found.next(), found.next()) {
-            (Some(record), None) => launch_gone(record).is_ok(),
+            (Some(record), None) => launch_gone(record, Duration::ZERO).is_ok(),
             _ => false,
         }
     }
@@ -1427,13 +1446,23 @@ pub(crate) fn successor_gone_check(state_dir: &Path) -> impl Fn(&AttemptId) -> b
 /// nonce. A pane id does not identify the record: one can repeat across
 /// daemons. None of these known, or no single such record: never.
 fn marker_gone(marker: &claim::Marker, launches: &[LaunchRecord]) -> bool {
+    marker_gone_within(marker, launches, ENDING_FOR)
+}
+
+/// [`marker_gone`], with how long to wait as in [`launch_gone`].
+fn marker_gone_within(marker: &claim::Marker, launches: &[LaunchRecord], wait: Duration) -> bool {
     #[cfg(unix)]
     if let (Some(pid), Some(start)) = (marker.pid, marker.pid_start) {
         return leader_gone(pid, start).is_ok();
     }
     #[cfg(windows)]
     if let Some(job) = &marker.job {
-        return crate::launch_records::job_gone(job, None).is_ok();
+        let first = marker.pid.zip(marker.pid_start);
+        return crate::launch_records::job_gone(job, first, wait).is_ok();
+    }
+    #[cfg(windows)]
+    if crate::launch_records::started_again_since(marker.boot.as_deref()) {
+        return true;
     }
     let mut records = launches
         .iter()
@@ -1443,7 +1472,7 @@ fn marker_gone(marker: &claim::Marker, launches: &[LaunchRecord]) -> bool {
             (None, None) => false,
         });
     match (records.next(), records.next()) {
-        (Some(record), None) => launch_gone(record).is_ok(),
+        (Some(record), None) => launch_gone(record, wait).is_ok(),
         _ => false,
     }
 }
@@ -1565,7 +1594,7 @@ fn check_agent(
     if sessions.folder_in_use(&agent.attempt, &cwd, launches, live) {
         return Err(RestoreRefusal::DirectoryInUse);
     }
-    match launch_gone(&record) {
+    match launch_gone(&record, ENDING_FOR) {
         Ok(()) => {}
         Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
         // A start over writes to no old conversation; a resume would.
@@ -1587,7 +1616,7 @@ fn check_agent(
         let Some(started) = records.next() else {
             return Err(RestoreRefusal::OldProcessUnknown);
         };
-        match launch_gone(started) {
+        match launch_gone(started, ENDING_FOR) {
             Ok(()) => {}
             Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
             Err(ProcessNotGone::OldProcessUnknown) => {
@@ -1740,11 +1769,11 @@ fn verified_folder(
     Ok(dir)
 }
 
-/// The Windows half. Who may change the project is not judged there, as it is
-/// not when a team is started ([`crate::orchestrator_context`]): a folder under
-/// `C:\\` is open to every user of the computer until somebody closes it. The
-/// folder and those above it stay where they are for as long as the answer
-/// lives.
+/// The Windows half. Who may change the project is not judged here, as it is not
+/// when a person starts a team ([`crate::orchestrator_context`]): a folder under
+/// `C:\\` is open to every user of the computer until somebody closes it. A start
+/// nobody asked for does judge it ([`folder_open_to_others`]). The folder and
+/// those above it stay where they are for as long as the answer lives.
 #[cfg(windows)]
 fn verified_folder(
     cwd: &str,
@@ -1770,6 +1799,25 @@ fn verified_folder(
         return Err(RestoreRefusal::FolderMoved);
     }
     Ok(dir)
+}
+
+/// Who besides this user could change what an agent in the folder `dir` reads
+/// and runs, as a sentence that names the folder; `None` when nobody could.
+/// What is started there without anybody asking would do what they wrote, such
+/// as the hooks of the project. On Unix [`verified_folder`] refuses such a
+/// folder for everybody. Blocking.
+fn folder_open_to_others(dir: &crate::project_resolve::VerifiedProjectDir) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let path = dir.path().to_string_lossy();
+        let path = crate::platform::paths::without_verbatim_prefix(&path);
+        crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
 }
 
 /// `work`'s saved task in the verified folder `dir`
@@ -1804,7 +1852,7 @@ pub(crate) fn forecast_refusals(
     staying: &Staying<'_>,
 ) -> Vec<(usize, RestoreReason)> {
     let markers = claim::Markers::read(state_dir);
-    let sessions = Sessions::of(read);
+    let sessions = Sessions::of(read).without_waiting();
     let record_of = |attempt: &AttemptId| launches.iter().find(|r| r.attempt == *attempt);
     let resumed = |attempt: &AttemptId| {
         let record = record_of(attempt)?;
@@ -1827,8 +1875,9 @@ pub(crate) fn forecast_refusals(
     for (at, attempt) in back {
         // Its own agent is stopped by the restart, so what it left is not
         // judged here.
-        let gone =
-            |marker: &claim::Marker| marker_names(marker, attempt) || marker_gone(marker, launches);
+        let gone = |marker: &claim::Marker| {
+            marker_names(marker, attempt) || marker_gone_within(marker, launches, Duration::ZERO)
+        };
         let in_use = resumed(attempt).is_some_and(|(session, agent)| {
             agents_in.get(session).is_some_and(|n| *n > 1)
                 // Audit A6: an agent another live run keeps in it.
@@ -1862,13 +1911,14 @@ fn marker_names(marker: &claim::Marker, attempt: &AttemptId) -> bool {
     marker.to.as_ref() == Some(attempt)
 }
 
-/// Why [`verified_folder`] refuses the folder `cwd`, as the forecast says it.
+/// Why the deck's own restore would refuse the folder `cwd`
+/// ([`verified_folder`], [`folder_open_to_others`]), as the forecast says it.
 fn folder_refusal(
     cwd: &str,
     expected: Option<crate::launch_records::FolderIdentity>,
 ) -> Option<RestoreReason> {
     match verified_folder(cwd, expected) {
-        Ok(_) => None,
+        Ok(dir) => folder_open_to_others(&dir).map(|_| RestoreReason::FolderOpen),
         Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
@@ -2253,7 +2303,7 @@ async fn start_over_as(
     // (`old-process-unknown` accepted) is a person's, for the manual action.
     if auto
         && matches!(
-            launch_gone(&target.record),
+            launch_gone(&target.record, ENDING_FOR),
             Err(ProcessNotGone::OldProcessUnknown)
         )
     {
@@ -2480,8 +2530,9 @@ async fn acting_lock(journal: &WorkJournal) -> Result<claim::RestoreLock, Restor
             Ok(read) if !read.truncated && read.skipped == 0 => read.records,
             _ => Vec::new(),
         };
-        let lifted = claim::Markers::read(&state_dir)
-            .lift_gone(&state_dir, &|marker| marker_gone(marker, &launches));
+        let lifted = claim::Markers::read(&state_dir).lift_gone(&state_dir, &|marker| {
+            marker_gone_within(marker, &launches, Duration::ZERO)
+        });
         if lifted > 0 {
             tracing::info!(
                 lifted,
@@ -2549,7 +2600,7 @@ async fn start(
     // read an earlier one.
     if auto
         && want == Want::StartOver
-        && let Err(gone) = launch_gone(&target.record)
+        && let Err(gone) = launch_gone(&target.record, ENDING_FOR)
     {
         return refuse(match gone {
             ProcessNotGone::OldProcessUnknown => RestoreRefusal::OldProcessUnknown,
@@ -2588,6 +2639,9 @@ async fn start(
     let work = target.record.work.clone();
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected)?;
+        if let Some(who) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+            return Ok(Err(who));
+        }
         let task = if wants_task {
             match saved_task(&dir, &work) {
                 Ok(task) => Some(task),
@@ -2601,11 +2655,17 @@ async fn start(
         } else {
             None
         };
-        Ok((dir, task))
+        Ok(Ok((dir, task)))
     })
     .await;
     let (dir, task) = match folder {
-        Ok(Ok(found)) => found,
+        Ok(Ok(Ok(found))) => found,
+        Ok(Ok(Err(who))) => {
+            return Started::Refused(RestoreRefused {
+                message: crate::interrupted_work::folder_open_sentence(&who),
+                ..RestoreRefused::new(Some(attempt), RestoreRefusal::FolderOpen)
+            });
+        }
         Ok(Err(reason)) => return refuse(reason),
         Err(_) => return refuse(RestoreRefusal::FolderUnsafe),
     };
@@ -2834,6 +2894,8 @@ async fn start(
         pid_start: None,
         #[cfg(windows)]
         job: None,
+        #[cfg(windows)]
+        boot: crate::launch_records::this_boot(),
         sessions: planned.sessions,
         unknown: planned.unknown,
         kind: kind.clone(),
@@ -2876,8 +2938,11 @@ async fn start(
                 narrow_marker(&placed, state_dir, &marker);
             }
             #[cfg(windows)]
-            if let crate::agent_pty::Forked::Held { job, .. } = forked {
+            if let crate::agent_pty::Forked::Held { job, first } = forked {
                 marker.job = Some(job);
+                // The job's name goes when its processes are told to end, which
+                // this one may not have done yet.
+                (marker.pid, marker.pid_start) = (Some(first.0), Some(first.1));
                 narrow_marker(&placed, state_dir, &marker);
             }
             return refuse(RestoreRefusal::NotStopped);
@@ -4209,6 +4274,10 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
     crate::agent_registry::spec(agent).resume.map(|r| r.program)
 }
 
+#[cfg(all(test, windows))]
+#[path = "agent_restore_windows_tests.rs"]
+mod windows_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5406,6 +5475,8 @@ mod tests {
             pid,
             pid_start,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5549,6 +5620,8 @@ mod tests {
             pid,
             pid_start,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5626,6 +5699,8 @@ mod tests {
             pid: None,
             pid_start: None,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -5773,6 +5848,8 @@ mod tests {
             pid_start: agent.and_then(|agent| agent.start),
             #[cfg(windows)]
             job: agent.and_then(|agent| agent.job.clone()),
+            #[cfg(windows)]
+            boot: None,
             sessions: sessions.iter().map(|s| s.to_string()).collect(),
             unknown,
             kind: Some(AgentType::Pi),
@@ -5959,6 +6036,8 @@ mod tests {
             pid: Some(agent.pid),
             pid_start: agent.start,
             job: agent.job.clone(),
+            boot: None,
+            elevated: None,
             launch_nonce: nonce.map(str::to_string),
             outside_launcher: false,
             seat: None,
@@ -6393,6 +6472,8 @@ mod tests {
             pid: None,
             pid_start: None,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: Some(crate::launch_records::RoleSeat {
@@ -6839,6 +6920,8 @@ mod tests {
             pid: None,
             pid_start: None,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,

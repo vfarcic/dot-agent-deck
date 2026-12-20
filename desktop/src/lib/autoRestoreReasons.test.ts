@@ -98,6 +98,15 @@ describe("the automatic restore's reasons", () => {
     expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck\'s launcher.";');
   });
 
+  /** Scenario: an agent left because another account can change its folder is told with the daemon's own sentence, which names the folder, as the TUI does. */
+  it("names the folder another account can change", () => {
+    const message = "`C:\\shop` can be changed by Authenticated Users, so the deck did not bring this agent back on its own.";
+    const left = { attempt: "r/coder", outcome: "not_restored", reason: "folder-open" };
+    expect(words.autoOutcomeReason({ ...left, message })).toBe(message);
+    expect(words.autoOutcomeReason(left)).toBe(words.AUTO_RESTORE_FOLDER_OPEN);
+    expect(rust).toContain(`pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "${left.reason}";`);
+  });
+
   /** Scenario: an item's details say what the automatic restore did with an agent it did not bring back with its conversation, and why, as the TUI's do. */
   it("builds an item's detail line", () => {
     const outcomes = [

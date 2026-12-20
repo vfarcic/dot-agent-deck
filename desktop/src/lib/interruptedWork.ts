@@ -650,6 +650,10 @@ export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since thi
 export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
 /** An agent the deck would start over without knowing its old process is gone (audit A4). */
 export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/** PRD #2828: an agent whose folder another account can change. Its outcome's message names the folder. */
+export const AUTO_RESTORE_FOLDER_OPEN = "Another account on this computer can change the agent's folder, so the deck does not bring the agent back on its own. Restore it yourself, or close the folder to other accounts first.";
+/** PRD #2828: an agent that did not run as administrator, left by a deck that does. */
+export const AUTO_RESTORE_ELEVATED = "The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too. Restore it yourself if you want that.";
 /** Issue #2780: an agent whose item was no longer listed when the automatic restore came to it. */
 export const AUTO_RESTORE_NO_LONGER_LISTED = "It was no longer listed in Interrupted work when the deck came to bring it back, for example because it was dismissed in the meantime. If it is not running, start it again yourself in its folder.";
 /**
@@ -680,7 +684,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "incomplete-read": "The deck could not read its whole work journal or all its records of how agents were started.",
   "not-interrupted": "The restart did not stop this agent.",
   "not-resumed": "The deck tried to restore the agent's conversation and could not.",
-  "old-process-unknown": "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.",
+  "old-process-unknown": "The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it.",
   restored: "The deck already brought this agent back.",
   "auto-held": AUTO_RESTORE_HELD,
   "auto-off": AUTO_RESTORE_OFF,
@@ -693,6 +697,8 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "session-in-use": "Another agent is, or may be, in the agent's conversation.",
   // PRD #1790 PR C: a forecast for an agent its card warns about.
   "outside-launcher": "It was started outside the deck's launcher.",
+  "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "auto-elevated": AUTO_RESTORE_ELEVATED,
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
 
@@ -707,6 +713,8 @@ export interface AutoOutcome { attempt: string; name?: string; outcome: string; 
 export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   if (outcome.outcome === "restored") return undefined;
   const code = outcome.reason;
+  // The daemon's own words name the folder.
+  if (code === "folder-open" && outcome.message !== undefined) return displayValue(outcome.message);
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
   else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
@@ -757,6 +765,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "folder-unknown": "Refused: the deck does not know which folder the agent ran in.",
   "folder-missing": "Refused: the agent's folder is not on disk.",
   "folder-unsafe": "Refused: another account could change the agent's folder, or the path to it.",
+  "folder-open": AUTO_RESTORE_FOLDER_OPEN,
   "no-session-id": "Refused: the deck does not know which conversation the agent was in.",
   "session-id-invalid": "Refused: the conversation id the deck holds for the agent is not one it can resume.",
   "still-running": "Refused: the agent's old process, or a process it started, is still running. Stop it first, so two agents do not write to one conversation.",

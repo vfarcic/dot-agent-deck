@@ -1,0 +1,130 @@
+//! What a restore on Windows takes for proof that an agent is gone, and which
+//! folders it starts an agent in without being asked (PRD #2828).
+
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+use super::*;
+use crate::platform::proc::{AgentProcessGroup, process_start_of};
+
+/// A name the deck could have given a job, which no job has.
+const NO_JOB: &str = r"Global\dot-agent-deck-agent-00000000000000000000000000000000";
+
+fn marker() -> claim::Marker {
+    claim::Marker {
+        from: AttemptId::parse("r-gone/1").unwrap(),
+        to: None,
+        pane: None,
+        launch_nonce: None,
+        pid: None,
+        pid_start: None,
+        job: None,
+        boot: crate::launch_records::this_boot(),
+        sessions: vec!["s".into()],
+        unknown: false,
+        kind: None,
+    }
+}
+
+fn gone(marker: &claim::Marker) -> bool {
+    marker_gone_within(marker, &[], Duration::ZERO)
+}
+
+/// A start that failed: the job's name went as its processes were told to end,
+/// and the first of them still writes.
+#[test]
+fn a_fence_stays_while_the_first_process_of_a_failed_start_runs() {
+    let me = std::process::id();
+    let mut fence = marker();
+    fence.job = Some(NO_JOB.into());
+    (fence.pid, fence.pid_start) = (Some(me), process_start_of(me));
+    assert!(!gone(&fence));
+    fence.pid_start = Some(1);
+    assert!(gone(&fence), "another process that got its number");
+}
+
+/// An agent that could not be given a job that proves anything is not known to
+/// be gone until the computer is started again.
+#[test]
+fn a_fence_without_a_job_lifts_once_the_computer_restarted() {
+    let mut fence = marker();
+    assert!(fence.boot.is_some(), "Windows says when it started");
+    assert!(!gone(&fence));
+    fence.boot = Some("an earlier start".into());
+    assert!(gone(&fence));
+    fence.boot = None;
+    assert!(!gone(&fence), "one from before the deck wrote it down");
+}
+
+/// A running program in a job as an agent's, and the launch record of it.
+fn running_agent(state: &Path, attempt: &AttemptId) -> (Child, AgentProcessGroup) {
+    let child = Command::new("ping.exe")
+        .args(["-n", "61", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let group = AgentProcessGroup::ready().adopting(Some(child.id()));
+    let record: LaunchRecord = serde_json::from_value(serde_json::json!({
+        "v": crate::launch_records::SCHEMA_VERSION,
+        "work": "w-abcdefgh-0000000000000001",
+        "attempt": attempt,
+        "command": "claude", "shell": null, "agent_type": null,
+        "cwd": "C:\\", "name": null, "role": null,
+        "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+        "pid": child.id(), "pid_start": process_start_of(child.id()),
+        "job": group.held_by().expect("the job has a name"),
+    }))
+    .unwrap();
+    crate::launch_records::write(state, &record).unwrap();
+    (child, group)
+}
+
+/// The journal's hourly tidying asks about each agent that was brought back, and
+/// holds every reader of the journal up meanwhile. An agent that runs is the
+/// usual case and is answered at once; a restore does wait for one that ends.
+#[test]
+fn tidying_the_journal_does_not_wait_for_a_running_agent() {
+    let state = crate::test_temp::tempdir().unwrap();
+    let attempt = AttemptId::parse("r-back/1").unwrap();
+    let (mut child, group) = running_agent(state.path(), &attempt);
+    let is_gone = successor_gone_check(state.path());
+    let asked = Instant::now();
+    for _ in 0..4 {
+        assert!(!is_gone(&attempt));
+    }
+    let took = asked.elapsed();
+    assert!(took < ENDING_FOR, "it waited: {took:?}");
+    drop(group);
+    child.wait().unwrap();
+    assert!(is_gone(&attempt));
+}
+
+/// The deck starts nothing by itself where another account of the computer can
+/// put something to run. The same folder is fine for a person's restore.
+#[test]
+fn a_folder_others_can_change_keeps_the_decks_own_restore_out() {
+    let root = crate::test_temp::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let cwd = project.to_str().unwrap();
+    assert_eq!(folder_refusal(cwd, None), None, "under the profile");
+
+    let grant = |rights: &str| {
+        let icacls = crate::platform::exe_lookup::system_program("icacls.exe").unwrap();
+        let set = Command::new(icacls)
+            .arg(&project)
+            .args(["/grant:r", &format!("*S-1-5-11:(OI)(CI){rights}")])
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{set:?}");
+    };
+    grant("RX");
+    assert_eq!(folder_refusal(cwd, None), None, "others may read it");
+    grant("M");
+    assert_eq!(folder_refusal(cwd, None), Some(RestoreReason::FolderOpen));
+    let dir = verified_folder(cwd, None).expect("a person may start an agent there");
+    let who = folder_open_to_others(&dir).unwrap();
+    assert!(who.contains(r"\project` can be changed by"), "{who}");
+    assert!(who.contains("S-1-5-11"), "{who}");
+}

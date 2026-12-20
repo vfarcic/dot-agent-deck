@@ -34,6 +34,16 @@ impl AgentProcessGroup {
         Self
     }
 
+    /// As [`Self::adopt`], before the agent is started.
+    pub fn ready() -> Self {
+        Self
+    }
+
+    /// As [`Self::adopt`].
+    pub fn adopting(self, _pid: Option<u32>) -> Self {
+        self
+    }
+
     /// `None`: a Unix agent is found by its session, not by a name.
     pub fn held_by(&self) -> Option<&str> {
         None

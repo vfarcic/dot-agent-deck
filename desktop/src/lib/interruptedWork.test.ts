@@ -185,7 +185,7 @@ describe("the interrupted work wording", () => {
     ["IncompleteRead", "incomplete-read", "The deck could not read its whole work journal or all its records of how agents were started."],
     ["NotInterrupted", "not-interrupted", "The restart did not stop this agent."],
     ["NotResumed", "not-resumed", "The deck tried to restore the agent's conversation and could not."],
-    ["OldProcessUnknown", "old-process-unknown", "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."],
+    ["OldProcessUnknown", "old-process-unknown", "The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it."],
     ["Restored", "restored", "The deck already brought this agent back."],
     ["Unknown", "unknown", "The agent cannot be restored."],
   ] as const;
@@ -227,7 +227,7 @@ describe("the interrupted work wording", () => {
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
     // + command-prompt (PRD #1790 review R1).
-    expect(arms).toHaveLength(40);
+    expect(arms).toHaveLength(41);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;

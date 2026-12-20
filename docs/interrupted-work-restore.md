@@ -74,6 +74,12 @@ When the deck can tell an agent was started in a way a restore cannot use, its r
 
 It warns when your command or script calls the agent by its full path, replaces `PATH`, or puts a folder holding the agent in front of the others on `PATH`, and when the deck program that put its folder on `PATH` is gone. It cannot see a wrapper that drops arguments or changes the agent's home, so an agent without the warning is not guaranteed to come back. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
 
+The warning can also name the launcher itself, the small program the deck starts your agents through:
+
+> Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.
+
+The agent works, but the deck cannot bring it back with its conversation. Run `dot-agent-deck daemon restart`, then start the agent again. If the warning returns, read the [deck log](troubleshooting.md#enabling-debug-logs): it says why the launcher could not be set up, for example because the disk is full.
+
 ### Things to know
 
 - **A restored unit reports only to the agent that dispatched it.** If that agent is gone, the report is kept and listed with the unit in Interrupted work.

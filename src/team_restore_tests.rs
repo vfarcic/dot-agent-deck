@@ -278,6 +278,8 @@ fn launch(work: &WorkId, attempt: &AttemptId, role: Option<&str>, start: bool) -
         pid: None,
         pid_start: None,
         job: None,
+        boot: None,
+        elevated: None,
         launch_nonce: None,
         outside_launcher: false,
         seat: role.map(|_| crate::launch_records::RoleSeat {

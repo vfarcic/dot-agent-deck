@@ -18,18 +18,20 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JobObjectBasicAccountingInformation, OpenJobObjectW, QueryInformationJobObject,
-    TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, OpenJobObjectW,
+    QueryInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE};
 use windows_sys::Win32::System::Threading::{
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    WaitForSingleObject,
 };
 
 use super::{OwnedHandle, TEARDOWN_EXIT_CODE, children_of, creation_time, open_process};
-use crate::platform::fsperm;
+use crate::platform::{fsperm, paths};
 
 const PREFIX: &str = r"Global\dot-agent-deck-agent-";
 
@@ -67,8 +69,11 @@ pub(super) fn create() -> io::Result<(OwnedHandle, String)> {
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
     let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
     let name = format!("{PREFIX}{nonce}");
-    let sid = crate::platform::paths::current_user_sid()?;
-    let descriptor = fsperm::security_descriptor_from_sddl(&format!("O:{sid}D:P(A;;GA;;;{sid})"))?;
+    let sid = paths::current_user_sid()?;
+    // As on the deck's pipes: an elevated deck's job has a label that keeps the
+    // same user's ordinary programs from ending its agents.
+    let elevated = fsperm::runs_elevated()?;
+    let descriptor = fsperm::security_descriptor_from_sddl(&fsperm::own_sddl(&sid, elevated))?;
     let attributes = descriptor.security_attributes();
     let wide = wide(&name);
     // SAFETY: the attributes point at `descriptor`, which outlives the call,
@@ -88,25 +93,39 @@ pub(super) fn create() -> io::Result<(OwnedHandle, String)> {
     Ok((job, name))
 }
 
-/// Whether each process `pid` has started is in `job`. `false` when that
+/// Put what `pid` started before it was in `job` into the job as well, and what
+/// those started. Whether each of them is in it now; `false` too when that
 /// cannot be told.
 ///
-/// A process joins its job after it was started, so what it started before
-/// that is outside. Asked right after the joining, this sees such a process
-/// unless it ended already, having started another one in its turn.
-pub(super) fn holds_children_of(job: &OwnedHandle, pid: u32) -> bool {
-    children_of(pid).is_some_and(|children| {
-        children.into_iter().all(|(child, started)| {
-            match open_process(child, PROCESS_QUERY_LIMITED_INFORMATION) {
+/// A process in a job starts others in it, so this comes to an end. Asked right
+/// after `pid` joined, it misses a process only when the one that started it
+/// has ended already.
+pub(super) fn take_in_children_of(job: &OwnedHandle, pid: u32) -> bool {
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE;
+    let mut joined = vec![pid];
+    while let Some(parent) = joined.pop() {
+        let Some(children) = children_of(parent) else {
+            return false;
+        };
+        for (child, started) in children {
+            let process = match open_process(child, access) {
                 // It ended meanwhile.
-                Ok(None) => true,
-                Ok(Some(process)) => {
-                    creation_time(child) != Some(started) || in_job(process.0, job.0)
-                }
-                Err(_) => false,
+                Ok(None) => continue,
+                Ok(Some(process)) => process,
+                Err(_) => return false,
+            };
+            if creation_time(child) != Some(started) || in_job(process.0, job.0) {
+                continue;
             }
-        })
-    })
+            // SAFETY: both handles are open, the process with the rights that
+            // joining a job asks for.
+            if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
+                return false;
+            }
+            joined.push(child);
+        }
+    }
+    true
 }
 
 fn in_job(process: HANDLE, job: HANDLE) -> bool {
@@ -115,13 +134,17 @@ fn in_job(process: HANDLE, job: HANDLE) -> bool {
     unsafe { IsProcessInJob(process, job, &mut inside) != 0 && inside != 0 }
 }
 
-/// Open the job `name`, or `None` when there is none.
+/// Open the job `name`, or `None` when there is none. Every account can see the
+/// names that are in use, and take one that became free. So a job of another
+/// account's says that ours is gone.
 fn open(name: &str, access: u32) -> io::Result<Option<OwnedHandle>> {
     let wide = wide(name);
     // SAFETY: `wide` is NUL-terminated; the handle is not inheritable.
-    let job = unsafe { OpenJobObjectW(access, 0, wide.as_ptr()) };
+    let job = unsafe { OpenJobObjectW(access | READ_CONTROL, 0, wide.as_ptr()) };
     if !job.is_null() {
-        return Ok(Some(OwnedHandle(job)));
+        let job = OwnedHandle(job);
+        let ours = paths::current_user_sid()?;
+        return Ok((fsperm::object_owner_sid(job.0)? == ours).then_some(job));
     }
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) {
@@ -150,17 +173,16 @@ fn running_in(job: &OwnedHandle) -> io::Result<u32> {
     Ok(info.ActiveProcesses)
 }
 
-/// Whether the process `pid`, started at `started`, runs. One that cannot be
-/// opened is taken for another one that got its number: the deck may open the
-/// agents of its own account.
-fn runs(pid: u32, started: u64) -> bool {
+/// Whether the process `pid`, started at `started`, runs. An error when Windows
+/// does not let the deck look, as at one that runs as administrator.
+fn runs(pid: u32, started: u64) -> io::Result<bool> {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    let Ok(Some(process)) = open_process(pid, access) else {
-        return false;
+    let Some(process) = open_process(pid, access)? else {
+        return Ok(false);
     };
     // SAFETY: `process` is open with the right to wait on it.
-    creation_time(pid) == Some(started)
-        && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT
+    Ok(creation_time(pid) == Some(started)
+        && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT)
 }
 
 /// What is left of the agent whose job is `name` and whose first process is
@@ -177,14 +199,12 @@ pub fn job_state(name: &str, first: Option<(u32, u64)>, bound: Duration) -> JobS
     }
     let deadline = Instant::now() + bound;
     loop {
-        let running = open(name, JOB_OBJECT_QUERY).and_then(|job| match job {
-            Some(job) => running_in(&job).map(|count| count > 0),
-            None => Ok(false),
+        let running = open(name, JOB_OBJECT_QUERY).and_then(|job| {
+            let in_job = job.map_or(Ok(0), |job| running_in(&job))?;
+            Ok(in_job > 0 || first.map_or(Ok(false), |(pid, started)| runs(pid, started))?)
         });
         match running {
-            Ok(false) if !first.is_some_and(|(pid, started)| runs(pid, started)) => {
-                return JobState::Gone;
-            }
+            Ok(false) => return JobState::Gone,
             Ok(_) if Instant::now() >= deadline => return JobState::Running,
             Ok(_) => std::thread::sleep(POLL),
             Err(error) => {
@@ -284,20 +304,15 @@ mod tests {
     /// `wrap` puts itself and its agent in a job of its own inside the pane's.
     #[test]
     fn a_process_in_a_nested_job_counts() {
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         let mut child = waits();
         let group = AgentProcessGroup::adopt(Some(child.id()));
         let name = group.held_by().expect("the job has a name").to_string();
         // SAFETY: an unnamed job with the default descriptor.
         let inner = OwnedHandle(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
         end_with_last_handle(&inner, 0).unwrap();
-        let process = open_process(
-            child.id(),
-            windows_sys::Win32::System::Threading::PROCESS_SET_QUOTA
-                | windows_sys::Win32::System::Threading::PROCESS_TERMINATE,
-        )
-        .unwrap()
-        .unwrap();
+        let process = open_process(child.id(), PROCESS_SET_QUOTA | PROCESS_TERMINATE)
+            .unwrap()
+            .unwrap();
         // SAFETY: both handles are open.
         assert_ne!(
             unsafe { AssignProcessToJobObject(inner.0, process.0) },
@@ -312,27 +327,114 @@ mod tests {
         assert_eq!(job_state(&name, None, SOON), JobState::Gone);
     }
 
-    /// What an agent started before it was in its job outlives the daemon, so
-    /// such a job proves nothing and its name is not kept.
+    /// A busy computer lets the agent start others before it is put in its job.
+    /// They are put in too, so the job still proves that all of it is gone.
     #[test]
-    fn a_job_that_missed_a_child_gives_no_name() {
+    fn what_the_agent_had_started_already_is_in_its_job() {
         let mut parent = Command::new("cmd.exe")
-            .args(["/d", "/c", "ping -n 31 127.0.0.1 >nul"])
+            .args(["/d", "/c", "cmd /d /c \"ping -n 31 127.0.0.1 >nul\""])
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + SOON;
-        while children_of(parent.id()).is_none_or(|children| children.is_empty()) {
-            assert!(Instant::now() < deadline, "cmd started nothing");
-            std::thread::sleep(POLL);
-        }
-        let children = children_of(parent.id()).unwrap();
-        let group = AgentProcessGroup::adopt(Some(parent.id()));
-        assert_eq!(group.held_by(), None);
+        let started_by = |pid| {
+            let deadline = Instant::now() + SOON;
+            loop {
+                match children_of(pid).unwrap_or_default().first() {
+                    Some(&child) => return child,
+                    None => assert!(Instant::now() < deadline, "{pid} started nothing"),
+                }
+                std::thread::sleep(POLL);
+            }
+        };
+        let inner = started_by(parent.id());
+        let ping = started_by(inner.0);
+        let group = AgentProcessGroup::ready().adopting(Some(parent.id()));
+        let name = group.held_by().expect("it holds them all").to_string();
+        assert_eq!(job_state(&name, None, NOW), JobState::Running);
         drop(group);
-        for (child, _) in children {
-            let _ = super::super::force_kill_pid(child);
+        for left in [inner, ping] {
+            assert_eq!(job_state(&name, Some(left), SOON), JobState::Gone);
         }
         parent.wait().unwrap();
+    }
+
+    /// The name became free, and somebody else took it.
+    #[test]
+    fn a_job_of_another_account_is_not_the_agents() {
+        let name = format!("{PREFIX}{}", "1".repeat(32));
+        let sid = paths::current_user_sid().unwrap();
+        let wide = wide(&name);
+        // Owned by the Administrators group, which an elevated program may set.
+        if !fsperm::runs_elevated().unwrap() {
+            return;
+        }
+        let descriptor =
+            fsperm::security_descriptor_from_sddl(&format!("O:BAD:P(A;;GA;;;{sid})")).unwrap();
+        // SAFETY: as in `create`.
+        let job = unsafe { CreateJobObjectW(&descriptor.security_attributes(), wide.as_ptr()) };
+        assert!(!job.is_null(), "{}", io::Error::last_os_error());
+        let job = OwnedHandle(job);
+        let mut child = waits();
+        let process = open_process(child.id(), PROCESS_SET_QUOTA | PROCESS_TERMINATE);
+        // SAFETY: both handles are open.
+        let joined = unsafe { AssignProcessToJobObject(job.0, process.unwrap().unwrap().0) };
+        assert_ne!(joined, 0, "{}", io::Error::last_os_error());
+        assert_eq!(job_state(&name, None, NOW), JobState::Gone);
+        assert!(end_job(&name, None, NOW), "nothing of ours is left");
+        assert!(child.try_wait().unwrap().is_none(), "theirs was left alone");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// A process the deck may not look at is not called gone.
+    #[test]
+    fn a_first_process_that_cannot_be_opened_is_unknown() {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
+            TOKEN_ADJUST_PRIVILEGES,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut child = waits();
+        let first = identity(&child);
+        let nobody = fsperm::security_descriptor_from_sddl("D:P").unwrap();
+        let mut token = std::ptr::null_mut();
+        // SAFETY: `child` holds its process open with every right, `nobody`
+        // outlives the calls, and `token` is written by the second one. Each
+        // test has a process of its own, so no other one misses the privileges,
+        // with which an administrator can open any process.
+        unsafe {
+            let set = SetKernelObjectSecurity(
+                child.as_raw_handle(),
+                DACL_SECURITY_INFORMATION,
+                nobody.security_attributes().lpSecurityDescriptor,
+            );
+            assert_ne!(set, 0, "{}", io::Error::last_os_error());
+            let opened = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token);
+            assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+            let token = OwnedHandle(token);
+            let none = std::ptr::null_mut();
+            let dropped =
+                AdjustTokenPrivileges(token.0, 1, std::ptr::null(), 0, none, std::ptr::null_mut());
+            assert_ne!(dropped, 0, "{}", io::Error::last_os_error());
+        }
+        let name = format!("{PREFIX}{}", "2".repeat(32));
+        assert_eq!(job_state(&name, Some(first), NOW), JobState::Unknown);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// As its pipes: an elevated deck's job is out of reach of the same user's
+    /// ordinary programs.
+    #[test]
+    fn an_elevated_decks_job_has_a_high_integrity_label() {
+        let (job, _) = create().unwrap();
+        assert_eq!(
+            fsperm::object_label(job.0).unwrap().as_deref(),
+            fsperm::runs_elevated()
+                .unwrap()
+                .then_some("S:(ML;;NWNRNX;;;HI)")
+        );
     }
 
     /// Without a job, or in one that does not end with the daemon, an agent can
@@ -344,10 +446,9 @@ mod tests {
         assert_eq!(no_job.held_by(), None);
 
         let mut child = waits();
-        let refused = AgentProcessGroup::adopt_into(
-            Some(child.id()),
-            Some(|_| Err(io::Error::other("no limit for this job"))),
-        );
+        let refused =
+            AgentProcessGroup::ready_with(Some(|_| Err(io::Error::other("no limit for this job"))))
+                .adopting(Some(child.id()));
         assert!(refused.job.is_some(), "a pane's close still ends its tree");
         assert_eq!(refused.held_by(), None);
         drop(refused);

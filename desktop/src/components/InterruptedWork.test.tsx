@@ -1272,7 +1272,7 @@ describe("journal/restore/009 — the desktop restore question", () => {
     await restoreKey(dialog, "s");
     const question = within(dialog).getByTestId("interrupted-restore-question");
     expect(question).toHaveTextContent("Start restore-second over in this worktree, without its conversation?");
-    expect(question).toHaveTextContent("An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.");
+    expect(question).toHaveTextContent("The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it.");
     expect(within(question).getByTestId("interrupted-start-over")).toHaveTextContent("Start over in this worktree");
     expect(within(question).queryByTestId("interrupted-restore-continue")).toBeNull();
     expect(within(question).queryByTestId("interrupted-restore-only")).toBeNull();

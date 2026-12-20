@@ -200,7 +200,7 @@ impl AgentProcessGroup {
     /// **after** `CreateProcessW` has already returned a running child. Any
     /// descendant the child manages to spawn in that window — between
     /// `CreateProcessW` returning inside `portable-pty` and
-    /// `AssignProcessToJobObject` here — is **not** in the job, and neither are
+    /// `AssignProcessToJobObject` here — does **not** join with it, and neither do
     /// that descendant's own descendants. `TerminateJobObject` cannot reap what
     /// never joined, so such a process survives agent teardown. It is the one
     /// descendant-leak path the Job Object does not close.
@@ -228,41 +228,31 @@ impl AgentProcessGroup {
     ///
     /// Closing this properly therefore means replacing `portable-pty`'s ConPTY
     /// spawn (vendoring it, or upstreaming a "spawn into these jobs" option),
-    /// which PRD #163 scopes out of v1. Practically the exposure is small — the
-    /// window is the microseconds between `spawn_command` returning and the next
-    /// statement in [`crate::agent_pty::spawn`], while a real agent's first child
-    /// process is milliseconds-to-seconds into its startup — and it degrades the
-    /// same way the PRD's other Windows teardown gaps do: best-effort, logged, with
-    /// `TerminateJobObject` still reaping everything that *did* join the job.
+    /// which PRD #163 scopes out of v1. What the child did start in that window
+    /// is put in the job too ([`agent_job::take_in_children_of`]), so what is
+    /// left is a process whose own parent had ended by then. The window is short:
+    /// the job is made before the child ([`Self::ready`]).
     pub fn adopt(pid: Option<u32>) -> Self {
-        Self::adopt_into(pid, Some(|job| end_with_last_handle(job, 0)))
+        Self::ready().adopting(pid)
     }
 
-    /// [`Self::adopt`], with what gives the job its limit, `None` for a job whose
+    /// A group with nobody in it yet, made before the agent is started, so that
+    /// the agent runs outside its job for no longer than it takes to put it in
+    /// ([`Self::adopting`]).
+    pub fn ready() -> Self {
+        Self::ready_with(Some(|job| end_with_last_handle(job, 0)))
+    }
+
+    /// [`Self::ready`], with what gives the job its limit, `None` for a job whose
     /// processes may outlive its last handle. A job that cannot be given the
     /// limit is used without it, says so and has no name ([`Self::held_by`]).
-    fn adopt_into(
-        pid: Option<u32>,
-        limit: Option<fn(&OwnedHandle) -> std::io::Result<()>>,
-    ) -> Self {
-        let unassigned = Self::default();
-
-        let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
-            tracing::warn!(
-                ?pid,
-                "spawned agent has no usable pid; it will not be adopted into a job object, so \
-                 its descendants may survive teardown"
-            );
-            return unassigned;
-        };
-
+    fn ready_with(limit: Option<fn(&OwnedHandle) -> std::io::Result<()>>) -> Self {
         let named = limit
             .map(|_| agent_job::create())
             .and_then(|made| match made {
                 Ok(made) => Some(made),
                 Err(error) => {
                     tracing::warn!(
-                        pid,
                         %error,
                         "cannot give the agent's job a name; after a restart of the daemon the \
                          agent is not brought back by itself"
@@ -280,11 +270,10 @@ impl AgentProcessGroup {
                 let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
                 if job.is_null() {
                     tracing::warn!(
-                        pid,
                         error = %std::io::Error::last_os_error(),
                         "CreateJobObjectW failed; agent descendants may survive teardown"
                     );
-                    return unassigned;
+                    return Self::default();
                 }
                 (OwnedHandle(job), None)
             }
@@ -294,12 +283,35 @@ impl AgentProcessGroup {
             && let Err(error) = limit(&job)
         {
             tracing::warn!(
-                pid,
                 %error,
                 "cannot have the agent's processes end with the daemon; they may outlive it"
             );
             name = None;
         }
+        Self {
+            job: Some(job),
+            name,
+        }
+    }
+
+    /// Put the freshly spawned child `pid` into this group.
+    pub fn adopting(self, pid: Option<u32>) -> Self {
+        let unassigned = Self::default();
+        let Some(pid) = pid.and_then(|pid| checked_target_pid(pid).ok()) else {
+            tracing::warn!(
+                ?pid,
+                "spawned agent has no usable pid; it will not be adopted into a job object, so \
+                 its descendants may survive teardown"
+            );
+            return unassigned;
+        };
+        let Self {
+            job: Some(job),
+            mut name,
+        } = self
+        else {
+            return unassigned;
+        };
 
         // PROCESS_SET_QUOTA + PROCESS_TERMINATE are exactly the rights
         // `AssignProcessToJobObject` documents as required.
@@ -330,11 +342,11 @@ impl AgentProcessGroup {
             return unassigned;
         }
 
-        if name.is_some() && !agent_job::holds_children_of(&job, pid) {
+        if !agent_job::take_in_children_of(&job, pid) && name.is_some() {
             tracing::warn!(
                 pid,
-                "the agent started a process before it was in its job; after a restart of the \
-                 daemon the agent is not brought back by itself"
+                "what the agent started before it was in its job may be outside it; after a \
+                 restart of the daemon the agent is not brought back by itself"
             );
             name = None;
         }
@@ -398,7 +410,7 @@ impl ProbeJob {
     /// has the window this leaves and what a failed adoption means.
     pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
         Self {
-            group: AgentProcessGroup::adopt_into(Some(child.id()), None),
+            group: AgentProcessGroup::ready_with(None).adopting(Some(child.id())),
             phase,
             released: false,
         }

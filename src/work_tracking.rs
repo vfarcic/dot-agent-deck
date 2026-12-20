@@ -1101,6 +1101,8 @@ impl WorkTracker {
             pid: launch.pid,
             pid_start: launch.pid.and(launch.pid_start),
             job: launch.job.map(str::to_string),
+            boot: crate::launch_records::this_boot(),
+            elevated: crate::launch_records::deck_is_elevated(),
             launch_nonce: launch.launch_nonce.map(str::to_string),
             outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
             seat,

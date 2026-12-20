@@ -408,7 +408,7 @@ fn instances_created()
 
 /// `err`, from opening the pipe at `endpoint` as a client, in words for the
 /// user. Windows refuses with "Access is denied" alone, for a pipe of another
-/// account and for one of an elevated deck of ours (`pipe_sddl_for` in
+/// account and for one of an elevated deck of ours (`own_sddl` in
 /// `platform/fsperm/windows.rs`), and does not say which; so this names what
 /// the user can do about each. Any other error is returned as it is.
 pub fn explain_refusal(err: io::Error, endpoint: &Path) -> io::Error {

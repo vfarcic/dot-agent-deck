@@ -87,12 +87,13 @@ fn pipe_sddl(sid: &str) -> String {
     format!("O:{sid}D:P(A;;GA;;;{sid})")
 }
 
-/// [`pipe_sddl`] for a deck that runs `elevated`: with a high integrity label,
+/// [`pipe_sddl`] for a deck that runs `elevated`, which an agent's job gets too
+/// (`platform::proc::windows::agent_job`): with a high integrity label,
 /// which keeps the same user's programs that are not elevated from reading or
 /// writing the pipe. The DACL cannot: an elevated and an ordinary program of
 /// one user have the same SID, and the attach pipe starts commands for whoever
 /// may connect to it.
-fn pipe_sddl_for(sid: &str, elevated: bool) -> String {
+pub(crate) fn own_sddl(sid: &str, elevated: bool) -> String {
     let mut sddl = pipe_sddl(sid);
     if elevated {
         sddl.push_str("S:(ML;;NWNRNX;;;HI)");
@@ -382,7 +383,7 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 
 /// Build the security descriptor every pipe instance is created with: owner =
 /// the current user, protected DACL granting the current user and nobody else,
-/// and for an elevated deck the label of [`pipe_sddl_for`].
+/// and for an elevated deck the label of [`own_sddl`].
 ///
 /// Returned as an owning handle because `CreateNamedPipeW` reads the descriptor
 /// *during* the call — the caller must keep this alive across it (see
@@ -395,7 +396,7 @@ pub fn pipe_security_descriptor() -> io::Result<OwnedSecurityDescriptor> {
     // Nobody can give an object a higher level than their own, so it is the
     // level of whoever makes the pipe that counts.
     let elevated = integrity_level(EFFECTIVE_TOKEN)? >= HIGH_INTEGRITY;
-    security_descriptor_from_sddl(&pipe_sddl_for(&current_user_sid()?, elevated))
+    security_descriptor_from_sddl(&own_sddl(&current_user_sid()?, elevated))
 }
 
 /// Verify that the kernel object behind `handle` was created by the current user,
@@ -479,6 +480,53 @@ pub(crate) fn verify_owner_is_user_or_administrators(handle: HANDLE) -> Result<(
     }
 }
 
+/// The integrity label of the kernel object behind `handle`, as Windows writes
+/// it, or `None` for one without a label.
+#[cfg(test)]
+pub(crate) fn object_label(handle: HANDLE) -> io::Result<Option<String>> {
+    use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
+    use windows_sys::Win32::Security::LABEL_SECURITY_INFORMATION;
+
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is live for the call, `sd` is a stack local, and the nulls
+    // are the documented "do not report this component" form.
+    let rc = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    win32_error_to_result(rc, "GetSecurityInfo (label)")?;
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: `sd` is the descriptor the call above allocated; the text is
+    // NUL-terminated, and both are freed once after they were read.
+    let label = unsafe {
+        let written = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            1,
+            LABEL_SECURITY_INFORMATION,
+            &mut text,
+            ptr::null_mut(),
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(sd as _);
+        if written == 0 {
+            return Err(error);
+        }
+        let len = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let label = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text as _);
+        label
+    };
+    Ok(label.contains("(ML;").then_some(label))
+}
+
 /// Owner SID of the kernel object behind `handle`, in canonical string form.
 ///
 /// `SE_KERNEL_OBJECT` (not `SE_FILE_OBJECT`): both callers hold kernel objects (a
@@ -489,7 +537,7 @@ pub(crate) fn verify_owner_is_user_or_administrators(handle: HANDLE) -> Result<(
 /// Reading the owner needs `READ_CONTROL`, which every caller holds:
 /// `GENERIC_READ` expands to `STANDARD_RIGHTS_READ | …`, `STANDARD_RIGHTS_READ`
 /// *is* `READ_CONTROL`, and `MUTEX_ALL_ACCESS` includes it too.
-fn object_owner_sid(handle: HANDLE) -> io::Result<String> {
+pub(crate) fn object_owner_sid(handle: HANDLE) -> io::Result<String> {
     object_owner_sid_of(handle, SE_KERNEL_OBJECT)
 }
 
@@ -1076,6 +1124,17 @@ pub(crate) fn keeps_permissions(opened: &std::fs::File) -> io::Result<bool> {
 /// It describes the path at the time of the call: nothing holds it in place
 /// afterwards.
 pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
+    untrusted_writer_on_the_way(path, false)
+}
+
+/// [`untrusted_path_writer`] for a project: why someone who is not trusted
+/// could change the folder `path` or what is in it, or put another one in its
+/// place.
+pub(crate) fn untrusted_folder_writer(path: &Path) -> Option<String> {
+    untrusted_writer_on_the_way(path, true)
+}
+
+fn untrusted_writer_on_the_way(path: &Path, folder: bool) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::{Component, PathBuf};
@@ -1128,7 +1187,7 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
             }
             continue;
         }
-        let role = if pending.is_empty() {
+        let role = if pending.is_empty() && !folder {
             Role::Holder
         } else {
             Role::Ancestor
@@ -1186,7 +1245,13 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
         }
         return judge(&entry, &file, Role::File);
     }
-    Some(format!("`{}` does not name a file", path.display()))
+    if !folder {
+        return Some(format!("`{}` does not name a file", path.display()));
+    }
+    match open_itself(&current, 0) {
+        Ok(dir) => not_a_judged_disk(&root, &dir).or_else(|| judge(&current, &dir, Role::Holder)),
+        Err(e) => unreadable(&current, e),
+    }
 }
 
 /// Make the existing directory `path` private to the user, refusing one that
@@ -1462,8 +1527,8 @@ mod tests {
     #[test]
     fn only_an_elevated_decks_pipe_has_a_high_integrity_label() {
         let sid = current_user_sid().expect("read the current user SID");
-        assert_eq!(pipe_sddl_for(&sid, false), pipe_sddl(&sid));
-        let elevated = pipe_sddl_for(&sid, true);
+        assert_eq!(own_sddl(&sid, false), pipe_sddl(&sid));
+        let elevated = own_sddl(&sid, true);
         let label = elevated.strip_prefix(&pipe_sddl(&sid));
         // Reading, writing and executing from below are all refused.
         assert_eq!(label, Some("S:(ML;;NWNRNX;;;HI)"));
@@ -1575,6 +1640,29 @@ mod tests {
             untrusted_path_writer(exe.parent().unwrap()).is_some(),
             "no file"
         );
+    }
+
+    /// PRD #2828: where the deck starts an agent nobody asked for.
+    #[test]
+    fn a_project_is_refused_when_users_can_change_it_or_put_another_in_its_place() {
+        let fresh = || {
+            let dir = crate::test_temp::tempdir().expect("tempdir");
+            let project = dir.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            assert_eq!(untrusted_folder_writer(&project), None, "in the profile");
+            (dir, project)
+        };
+        let (_dir, project) = fresh();
+        grant_users(&project, "(WD)");
+        let reason = untrusted_folder_writer(&project).expect("a file could be added");
+        assert!(reason.contains("project` can be changed by"), "{reason}");
+
+        let (dir, project) = fresh();
+        grant_users(dir.path(), "(WD,AD)");
+        assert_eq!(untrusted_folder_writer(&project), None, "as `C:\\` is");
+        grant_users(dir.path(), "(DC)");
+        assert!(untrusted_folder_writer(&project).is_some());
+        assert!(untrusted_folder_writer(&project.join("missing")).is_some());
     }
 
     /// Scoop's layout: `apps\<app>\current` is a junction to the version.
