@@ -553,7 +553,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "whats-new-list",
-        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: v0.53.0's new item with its docs command, a sample removal under Removed naming what to use instead, and [Ask your agent a] for the whole list beside [Dismiss H] (PRD #2905).",
+        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: a sample v0.53.0 removal first, under Removed, naming what to use instead, the new item under New and changed, and [Ask your agent a] for the whole list beside [Dismiss H] (PRD #2905).",
         clients: &[Client::Tui],
     },
     Scenario {
@@ -673,7 +673,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "whats-new",
-        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: v0.53.0's new item under New and changed and a sample removal under Removed naming what to use instead, and one Ask your agent for the whole list beside Dismiss (PRD #2905).",
+        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: a sample v0.53.0 removal first, under Removed, naming what to use instead, then the new item under New and changed, and one Ask your agent for the whole list beside Dismiss (PRD #2905).",
         clients: &[Client::Desktop],
     },
     Scenario {

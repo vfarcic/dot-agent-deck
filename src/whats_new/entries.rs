@@ -39,7 +39,8 @@ pub enum EntryKind {
     New,
     /// A feature that works differently now.
     Changed,
-    /// A feature that is gone. Clients show removals in their own section.
+    /// A feature that is gone. The list shows a release's removals first, in
+    /// their own section.
     Removed,
 }
 

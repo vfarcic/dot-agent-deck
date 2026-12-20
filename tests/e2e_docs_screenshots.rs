@@ -1904,9 +1904,9 @@ fn docs_screenshot_whats_new_hint() {
 }
 
 /// Scenario: Start the deck as 0.53.0 after 0.52.4 ran, press `W` on the
-/// footer's What's new hint, and capture the list: 0.53.0's new item with its
-/// docs command, and the removal under Removed naming what to use
-/// instead, with `[Ask your agent a]` below, as `whats-new-list-tui.html`.
+/// footer's What's new hint, and capture the list: 0.53.0's removal first,
+/// under Removed, naming what to use instead, and its new item under New and
+/// changed, each with its docs command, with `[Ask your agent a]` below, as `whats-new-list-tui.html`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_whats_new_list() {

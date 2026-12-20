@@ -115,15 +115,43 @@ pub struct ReleaseNotes {
     pub entries: Vec<Entry>,
 }
 
+/// The heading over a release's removals, in both clients and the CLI. The
+/// desktop's dialog has its own copy of this and of
+/// [`NEW_AND_CHANGED_HEADING`], which a desktop-crate test reads it for.
+pub const REMOVED_HEADING: &str = "Removed";
+
+/// The heading over a release's new and changed entries. It is shown whether
+/// or not the release has removals too, so a release reads the same either way.
+pub const NEW_AND_CHANGED_HEADING: &str = "New and changed";
+
 impl ReleaseNotes {
-    /// The new and changed entries, which clients show first.
+    /// The new and changed entries, in file order.
     pub fn new_and_changed(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| !e.is_removal())
     }
 
-    /// The removals, which clients show in their own section.
+    /// The removals, in file order.
     pub fn removals(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.is_removal())
+    }
+
+    /// The release as the list shows it: its removals first, because they are
+    /// rare and probably matter most, then its new and changed entries, each
+    /// group under its heading. A group with no entries is left out. The TUI,
+    /// the CLI and Ask your agent's seed all take their order from here; the
+    /// desktop's dialog groups the same way in its own code.
+    pub fn sections(&self) -> Vec<(&'static str, Vec<&Entry>)> {
+        let mut sections = vec![
+            (REMOVED_HEADING, self.removals().collect::<Vec<_>>()),
+            (NEW_AND_CHANGED_HEADING, self.new_and_changed().collect()),
+        ];
+        sections.retain(|(_, entries)| !entries.is_empty());
+        sections
+    }
+
+    /// The release's entries in the order the list shows them ([`Self::sections`]).
+    pub fn in_list_order(&self) -> impl Iterator<Item = &Entry> {
+        self.sections().into_iter().flat_map(|(_, entries)| entries)
     }
 }
 
@@ -738,6 +766,35 @@ page = "p"
             .collect();
         assert_eq!(removals, ["Gone.", "Old removal."]);
         assert_eq!(others, ["Fifty-two five."]);
+    }
+
+    /// Scenario: a release with both kinds lists its removals under Removed
+    /// and then the rest under New and changed; a release with no removals has
+    /// that second heading alone.
+    #[test]
+    fn whats_new_select_004_a_release_lists_its_removals_first() {
+        let sections = |notes: &ReleaseNotes| -> Vec<(&'static str, Vec<String>)> {
+            let texts = |entries: Vec<&Entry>| entries.iter().map(|e| e.text.clone()).collect();
+            let sections = notes.sections().into_iter();
+            sections.map(|(h, e)| (h, texts(e))).collect()
+        };
+        let both = &select(&file(), &Since::RunningOnly, &v("0.52.5"))[0];
+        assert_eq!(
+            sections(both),
+            [
+                ("Removed", vec!["Gone.".into(), "Old removal.".into()]),
+                ("New and changed", vec!["Fifty-two five.".to_string()]),
+            ]
+        );
+        let order: Vec<_> = both.in_list_order().map(|e| e.text.as_str()).collect();
+        assert_eq!(order, ["Gone.", "Old removal.", "Fifty-two five."]);
+
+        let mut only_new = both.clone();
+        only_new.entries.retain(|e| !e.is_removal());
+        assert_eq!(
+            sections(&only_new),
+            [("New and changed", vec!["Fifty-two five.".to_string()])]
+        );
     }
 
     #[test]

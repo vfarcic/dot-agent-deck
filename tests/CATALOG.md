@@ -10091,17 +10091,17 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### cli/whats-new
 
-##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, with removals apart (PRD #2905).
+##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, removals first (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with the `e2e`-only `DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION` and `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` (the fixture `tests/fixtures/whats-new-entries.toml`) and a per-test `DOT_AGENT_DECK_WHATS_NEW_STATE`.
 - **Agent:** none.
-- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with its new and changed items before a `Removed` section, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
+- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with a `Removed` section before its `New and changed` items, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
 - **Does not assert:** a build that does not know its version.
 - **Platform coverage:** mac+linux.
 
 ##### cli/whats-new/002 — `--since <version>` and `--all` select the range given (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
 - **Agent:** none.
-- **Asserts:** `--since v1.5.0` (a leading `v` accepted) heads the output "since v1.5.0" and lists only 2.0.0; `--all` lists 2.0.0, 1.5.0 and 1.0.0 in that order and never a release newer than the running version.
+- **Asserts:** `--since v1.5.0` (a leading `v` accepted) heads the output "since v1.5.0" and lists only 2.0.0, `Removed` before `New and changed`; `--all` lists 2.0.0, 1.5.0 and 1.0.0 in that order and never a release newer than the running version.
 - **Does not assert:** the exact lines of either range (`cli/whats-new/001` pins the format).
 - **Platform coverage:** mac+linux.
 
@@ -10122,7 +10122,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/whats-new/005 — `--json` prints the range machine-readably (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
 - **Agent:** none.
-- **Asserts:** one JSON document with `running`, `range`, `since` (the start version) and `releases` newest first, each entry in file order with `kind`, `text`, `page` and `instead` (`null` when absent); `range` is `since` for the default after a version and for `--since 1.5.0` (`since` 1.5.0), `all` for `--all` (`since` null), and `running` with no record (`since` null, releases [2.0.0]).
+- **Asserts:** one JSON document with `running`, `range`, `since` (the start version) and `releases` newest first, each release's removals before its other entries, each entry with `kind`, `text`, `page` and `instead` (`null` when absent); `range` is `since` for the default after a version and for `--since 1.5.0` (`since` 1.5.0), `all` for `--all` (`since` null), and `running` with no record (`since` null, releases [2.0.0]).
 - **Does not assert:** key order or whitespace.
 - **Platform coverage:** mac+linux.
 
@@ -10137,10 +10137,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### whats-new/list
 
-##### whats-new/list/001 — The What's new list groups releases newest first, sets removals apart and offers one Ask your agent for the whole list.
+##### whats-new/list/001 — The What's new list groups releases newest first, puts each release's removals first and offers one Ask your agent for the whole list.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
 - **Agent:** none.
-- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the new and changed items before a `Removed` heading and the removals after it, `Instead: <replacement>` on the row below the removal that names one; a `Docs: dot-agent-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
+- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the removals under a `Removed` heading first and the new and changed items after them under `New and changed`, the heading 1.5.0, with no removals, has too; `Instead: <replacement>` on the row below the removal that names one; a `Docs: dot-agent-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
 - **Does not assert:** a list taller than the screen (`whats-new/list/003`), colours.
 - **Platform coverage:** mac+linux+windows.
 
@@ -10152,9 +10152,9 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/list/003 — A list taller than the screen shows every item in full and says how many rows are hidden.
-- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), two releases of five items each too long for one row, on a 90x24 screen; snapshots at the top and 12 rows down.
+- **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), two releases of five items each too long for one row, the last in the file a removal, on a 90x24 screen; snapshots at the top and 12 rows down.
 - **Agent:** none.
-- **Asserts:** no ellipsis; the key line offers `j/k scroll`; the bottom border counts the rows below at the top, the rows above and below in the middle, and only the rows above when scrolled past the end, where the last item is on screen; across the scroll positions every item's last word is shown.
+- **Asserts:** no ellipsis; the key line offers `j/k scroll`; the bottom border counts the rows below at the top, the rows above and below in the middle, and only the rows above when scrolled past the end, where the last item is on screen; the newest release's removal is on the first screen; across the scroll positions every item's last word is shown.
 - **Does not assert:** the keys (`whats-new/list/004`, and `whats_new_tui_004` in `src/ui_whats_new.rs`), the mouse wheel.
 - **Platform coverage:** mac+linux+windows.
 
@@ -10207,7 +10207,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in a folder of the deck's own with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0 in the list's order, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
 - **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 

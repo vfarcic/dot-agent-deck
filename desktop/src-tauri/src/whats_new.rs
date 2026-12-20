@@ -760,6 +760,42 @@ page = "scheduling"
         );
     }
 
+    /// The dialog heads each release's two groups with the crate's words, in
+    /// the order the TUI and the CLI show them (`ReleaseNotes::sections`).
+    #[test]
+    fn the_dialogs_groups_have_the_crates_headings_and_order() {
+        let dialog = include_str!("../../src/components/WhatsNewDialog.tsx");
+        let both = entries::parse(
+            r#"
+[[release]]
+version = "0.53.0"
+[[release.entry]]
+kind = "new"
+text = "Schedules run on any deck."
+page = "scheduling"
+[[release.entry]]
+kind = "removed"
+text = "The old filter syntax is removed."
+page = "dashboard"
+"#,
+        )
+        .unwrap();
+        let notes = crate_whats_new::select(&both, &Since::RunningOnly, &v("0.53.0"));
+        let crates: Vec<String> = notes[0]
+            .sections()
+            .iter()
+            .map(|(heading, _)| heading.to_string())
+            .collect();
+        let dialogs: Vec<String> = dialog
+            .split("<h4>")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("</h4>"))
+            .map(|(heading, _)| heading.to_string())
+            .collect();
+        assert_eq!(crates.len(), 2);
+        assert_eq!(dialogs, crates);
+    }
+
     #[test]
     fn a_reopened_list_carries_the_crates_empty_line_and_range() {
         let dir = tempfile::tempdir().unwrap();

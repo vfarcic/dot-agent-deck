@@ -28,7 +28,7 @@
 //!   its popup.
 
 use super::*;
-use crate::whats_new::{self, Entry, ReleaseNotes, Since, WhatsNewState};
+use crate::whats_new::{self, ReleaseNotes, Since, WhatsNewState};
 
 /// The widest the list grows.
 const POPUP_MAX_WIDTH: u16 = 100;
@@ -346,9 +346,9 @@ fn clean(text: &str) -> String {
     crate::untrusted_text::strip_control_and_bidi(text, false)
 }
 
-/// The list's rows at `width` columns: each release as a heading, its new and
-/// changed items, then its removals under a "Removed" heading. Every item is
-/// wrapped whole, then what to use instead when there is something, then the
+/// The list's rows at `width` columns: each release as a heading, then its
+/// [`ReleaseNotes::sections`]: its removals first, then its new and changed
+/// items, each group under its own heading. Every item is wrapped whole, then what to use instead when there is something, then the
 /// docs command that explains it, as the desktop app's dialog shows them.
 fn list_rows(notes: &[ReleaseNotes], width: usize) -> Vec<Line<'static>> {
     const INDENT: &str = "     ";
@@ -365,14 +365,7 @@ fn list_rows(notes: &[ReleaseNotes], width: usize) -> Vec<Line<'static>> {
             lines.push(Line::from(""));
         }
         lines.push(Line::styled(format!(" v{}", release.version), heading));
-        let groups: [(&str, Vec<&Entry>); 2] = [
-            ("New and changed", release.new_and_changed().collect()),
-            ("Removed", release.removals().collect()),
-        ];
-        for (title, entries) in groups {
-            if entries.is_empty() {
-                continue;
-            }
+        for (title, entries) in release.sections() {
             lines.push(Line::styled(format!("  {title}"), section));
             for entry in entries {
                 let mut push = |text: &str, first: &str, style: Style| {
@@ -539,6 +532,7 @@ pub(super) fn render_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::whats_new::Entry;
 
     fn v(text: &str) -> semver::Version {
         semver::Version::parse(text).unwrap()

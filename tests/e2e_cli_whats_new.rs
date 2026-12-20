@@ -96,8 +96,8 @@ fn release_headers(text: &str) -> Vec<String> {
 
 /// Scenario: The state says 1.0.0 ran before the running 2.0.0. Running
 /// `dot-agent-deck whats-new` with no flags prints, newest release first, the
-/// 2.0.0 and 1.5.0 entries — new and changed items first, then a Removed
-/// section with each removal's replacement — each with the
+/// 2.0.0 and 1.5.0 entries — in each release a Removed section first, with
+/// each removal's replacement, then its new and changed items — each with the
 /// `dot-agent-deck docs <page>` command that explains it, and nothing from
 /// 1.0.0 or from the newer 3.0.0. When the state's last run is older than the
 /// running version, as after an upgrade no client has launched yet, the
@@ -117,12 +117,12 @@ fn whats_new_001_default_range_prints_releases_since_the_previous_version() {
 What's new in DOT Deck (dot-agent-deck) since v1.0.0
 
 v2.0.0
-  New and changed
-  - Agents can be renamed from their dashboard card.  (docs: dot-agent-deck docs session-management)
-  - The orchestration sidebar shows each role's model.  (docs: dot-agent-deck docs orchestration)
   Removed
   - The tiled layout is removed.  Instead: Zoom the focused pane with z.  (docs: dot-agent-deck docs keyboard-shortcuts)
   - The legacy session file is no longer read.  (docs: dot-agent-deck docs session-management)
+  New and changed
+  - Agents can be renamed from their dashboard card.  (docs: dot-agent-deck docs session-management)
+  - The orchestration sidebar shows each role's model.  (docs: dot-agent-deck docs orchestration)
 
 v1.5.0
   New and changed
@@ -166,8 +166,8 @@ v1.5.0
 }
 
 /// Scenario: Run `whats-new --since v1.5.0` and then `whats-new --all` as
-/// 2.0.0. The first prints only the 2.0.0 release, headed "since v1.5.0"; the
-/// second prints 2.0.0, 1.5.0 and 1.0.0, newest first, and never the 3.0.0
+/// 2.0.0. The first prints only the 2.0.0 release, headed "since v1.5.0", its
+/// removals before its new and changed items; the second prints 2.0.0, 1.5.0 and 1.0.0, newest first, and never the 3.0.0
 /// release that is newer than the running version.
 #[spec("cli/whats-new/002")]
 #[test]
@@ -198,6 +198,12 @@ fn whats_new_002_since_and_all_select_the_range_given() {
         release_headers(&text),
         ["v2.0.0"],
         "`--since v1.5.0` lists only the releases after 1.5.0; {}",
+        output_text(&since)
+    );
+    let at = |heading: &str| text.lines().position(|line| line.trim() == heading);
+    assert!(
+        at("Removed").is_some() && at("Removed") < at("New and changed"),
+        "a range asked for lists removals first too; {}",
         output_text(&since)
     );
 
@@ -359,8 +365,8 @@ fn whats_new_004_empty_range_says_so_and_a_bad_range_fails() {
 
 /// Scenario: Run `whats-new --json` against the recorded state. The output is
 /// one JSON document naming the running version, the range's kind and the
-/// version it starts after, and each release newest first with its entries in
-/// file order; `--since`, `--all` and a run with no record name their ranges.
+/// version it starts after, and each release newest first with its removals
+/// first; `--since`, `--all` and a run with no record name their ranges.
 #[spec("cli/whats-new/005")]
 #[test]
 fn whats_new_005_json_output_is_machine_readable() {
@@ -388,17 +394,28 @@ fn whats_new_005_json_output_is_machine_readable() {
         .collect();
     assert_eq!(versions, ["2.0.0", "1.5.0"], "{json:#}");
     assert_eq!(
-        json["releases"][0]["entries"][1],
+        json["releases"][0]["entries"][0],
         serde_json::json!({
             "kind": "removed",
             "text": "The tiled layout is removed.",
             "page": "keyboard-shortcuts",
             "instead": "Zoom the focused pane with z."
         }),
-        "entries keep file order and carry every field; {json:#}"
+        "a release's removals come first, and an entry carries every field; {json:#}"
+    );
+    let kinds: Vec<_> = json["releases"][0]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("`entries` is an array: {json:#}"))
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["removed", "removed", "new", "changed"],
+        "the text list's order; {json:#}"
     );
     assert_eq!(
-        json["releases"][0]["entries"][0]["instead"],
+        json["releases"][0]["entries"][2]["instead"],
         serde_json::Value::Null,
         "an entry with no replacement says null; {json:#}"
     );

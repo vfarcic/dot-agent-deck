@@ -41,20 +41,23 @@ const DASHBOARD: &str = "No active agents";
 const HINT: &str = "What's new in DOT Deck v2.0.0 since v1.0.0.";
 const OPEN_BUTTON: &str = "[What's new W]";
 const DISMISS_BUTTON: &str = "[Dismiss H]";
-/// The first 2.0.0 item in the fixture, shown only while the list is open.
-const FIRST_ITEM: &str = "Agents can be renamed from their dashboard card.";
-/// Every entry the list shows as 2.0.0 after 1.0.0, with its page: 2.0.0's
-/// four and 1.5.0's one.
+/// The list's first item, 2.0.0's first removal, shown only while it is open.
+const FIRST_ITEM: &str = "The tiled layout is removed.";
+/// Every entry the list shows as 2.0.0 after 1.0.0, in its order, with its
+/// page: 2.0.0's four, removals first, and 1.5.0's one.
 const RANGE: [(&str, &str); 5] = [
-    (FIRST_ITEM, "session-management"),
-    (
-        "The orchestration sidebar shows each role's model.",
-        "orchestration",
-    ),
-    ("The tiled layout is removed.", "keyboard-shortcuts"),
+    (FIRST_ITEM, "keyboard-shortcuts"),
     (
         "The legacy session file is no longer read.",
         "session-management",
+    ),
+    (
+        "Agents can be renamed from their dashboard card.",
+        "session-management",
+    ),
+    (
+        "The orchestration sidebar shows each role's model.",
+        "orchestration",
     ),
     ("Schedules can run on a cron expression.", "scheduled-tasks"),
 ];
@@ -418,7 +421,7 @@ fn open_ask_form(deck: &TuiDeck) -> String {
 /// What's new, showing only Command, with the stand-in filled in. Enter starts
 /// the stand-in in the empty `whats-new-agent` folder beside the What's new
 /// state, private to the user; its first inbox message names every entry of
-/// 2.0.0 and 1.5.0 and each page's `dot-agent-deck docs` command, the list is
+/// 2.0.0 and 1.5.0, in the list's order, and each page's `dot-agent-deck docs` command, the list is
 /// recorded seen, and the next launch brings the agent back and shows no hint.
 #[spec("whats-new/ask/001")]
 #[test]
@@ -494,11 +497,12 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
         .next()
         .and_then(|message| message.text)
         .unwrap_or_default();
+    let mut after = 0;
     for (text, page) in RANGE {
-        assert!(
-            first.contains(text),
-            "the seed, the agent's first inbox message, names {text:?}: {first}"
-        );
+        let at = first[after..].find(text).unwrap_or_else(|| {
+            panic!("the seed, the agent's first inbox message, names {text:?} in the list's order: {first}")
+        });
+        after += at;
         let docs = format!("dot-agent-deck docs {page}");
         assert!(first.contains(&docs), "the seed asks for `{docs}`: {first}");
     }

@@ -77,13 +77,14 @@ fn list(notes: &[ReleaseNotes], scroll: usize, width: u16, height: u16) -> Strin
 /// Scenario: Draw the What's new list for 2.0.0 after 1.0.0 on a screen it
 /// fits. It is titled `What's new in DOT Deck` with `Since v1.0.0` below, the
 /// desktop dialog's words. The 2.0.0 group comes before the 1.5.0 group;
-/// inside it the new and changed items come first and the removals follow
-/// under "Removed", and every item shows its docs command and a removal what
-/// to use instead. The button row reads `[Ask your agent a] [Dismiss H]`, and
+/// inside it the removals come first, under "Removed", and the new and changed
+/// items follow under a "New and changed" heading of their own, which 1.5.0,
+/// with no removals, has too. Every item shows its docs command and a removal
+/// what to use instead. The button row reads `[Ask your agent a] [Dismiss H]`, and
 /// nothing offers to scroll.
 #[spec("whats-new/list/001")]
 #[test]
-fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
+fn whats_new_list_001_groups_releases_with_removals_first() {
     let notes = notes();
     let screen = list(&notes, 0, 110, 36);
     insta::assert_snapshot!(screen);
@@ -104,15 +105,23 @@ fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
         "The orchestration sidebar shows each role's model.",
     );
     let removed = row_of(&screen, "Removed");
+    let new_and_changed = row_of(&screen, "New and changed");
     let tiled = row_of(&screen, "The tiled layout is removed.");
     let legacy = row_of(&screen, "The legacy session file is no longer read.");
     assert!(
-        newer < renamed && renamed < sidebar && sidebar < removed,
-        "the 2.0.0 new and changed items come before the Removed heading:\n{screen}"
+        newer < removed && removed < tiled && tiled < legacy && legacy < new_and_changed,
+        "the 2.0.0 removals come first, under the Removed heading:\n{screen}"
     );
     assert!(
-        removed < tiled && tiled < legacy && legacy < older,
-        "the 2.0.0 removals follow the Removed heading, before 1.5.0:\n{screen}"
+        new_and_changed < renamed && renamed < sidebar && sidebar < older,
+        "the 2.0.0 new and changed items follow under their own heading, before 1.5.0:\n{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .nth(older + 1)
+            .is_some_and(|line| line.contains("New and changed")),
+        "a release with no removals still names its items' heading:\n{screen}"
     );
     assert_eq!(
         row_of(&screen, "Instead: Zoom the focused pane with z."),
@@ -148,7 +157,7 @@ fn whats_new_list_001_groups_releases_and_sets_removals_apart() {
 }
 
 /// A range taller than a small screen: two releases of items too long for one
-/// row, the last a removal.
+/// row, the last in the file a removal, which the list shows first.
 fn long_notes() -> Vec<ReleaseNotes> {
     let item = |release: &str, n: usize, kind: &str| {
         format!(
@@ -171,7 +180,8 @@ fn long_notes() -> Vec<ReleaseNotes> {
 /// Scenario: Draw a two-release list of long items on a screen too short for
 /// it. Every item on screen is wrapped whole, with no ellipsis; the bottom
 /// border says how many rows are below, and the key line offers `j/k scroll`.
-/// Scrolled down, it says how many are above too; scrolled past the end, it
+/// The newest release's removal is at the top, with nothing to scroll to reach
+/// it. Scrolled down, it says how many are above too; scrolled past the end, it
 /// stops at the last item and says only how many are above. Between them the
 /// rows show every item to its last word.
 #[spec("whats-new/list/003")]
@@ -210,7 +220,11 @@ fn whats_new_list_003_a_long_list_wraps_every_item_and_scrolls() {
         end.contains('\u{2191}') && !end.contains('\u{2193}'),
         "{end}"
     );
-    assert!(end.contains("one-5-end."), "the last item:\n{end}");
+    assert!(
+        top.contains("two-5-end.") && row_of(&top, "Removed") == row_of(&top, "v2.0.0") + 1,
+        "the newest release's removal is on the first screen:\n{top}"
+    );
+    assert!(end.contains("one-4-end."), "the last item:\n{end}");
 
     let seen: String = (0..80).map(|scroll| list(&notes, scroll, 90, 24)).collect();
     for name in ["two", "one"] {

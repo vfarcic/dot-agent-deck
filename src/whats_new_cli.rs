@@ -46,8 +46,9 @@ pub fn render(file: &EntriesFile, since: &Since, running: &semver::Version, json
 }
 
 /// The text list: a heading naming the range, then each release, newest
-/// first, its new and changed entries before its removals, each entry with the
-/// `dot-agent-deck docs` command that explains it.
+/// first, its removals before its new and changed entries
+/// ([`ReleaseNotes::sections`]), each entry with the `dot-agent-deck docs`
+/// command that explains it.
 pub fn render_text(notes: &[ReleaseNotes], since: &Since, running: &semver::Version) -> String {
     if notes.is_empty() {
         return format!("{}\n", whats_new::empty_message(since, running));
@@ -60,17 +61,9 @@ pub fn render_text(notes: &[ReleaseNotes], since: &Since, running: &semver::Vers
     for release in notes {
         out.push('\n');
         out.push_str(&format!("v{}\n", release.version));
-        let changes: Vec<&Entry> = release.new_and_changed().collect();
-        if !changes.is_empty() {
-            out.push_str("  New and changed\n");
-            for entry in changes {
-                out.push_str(&entry_line(entry));
-            }
-        }
-        let removals: Vec<&Entry> = release.removals().collect();
-        if !removals.is_empty() {
-            out.push_str("  Removed\n");
-            for entry in removals {
+        for (heading, entries) in release.sections() {
+            out.push_str(&format!("  {heading}\n"));
+            for entry in entries {
                 out.push_str(&entry_line(entry));
             }
         }
@@ -124,7 +117,7 @@ struct JsonEntry<'a> {
 /// One JSON document: the running version, the range (`since`, `running` or
 /// `all`, [`Since::range_name`]), the version the range starts after (`null`
 /// for `all` and for `running`), and each release newest first with its
-/// entries in file order.
+/// entries in the text list's order, removals first.
 pub fn render_json(notes: &[ReleaseNotes], since: &Since, running: &semver::Version) -> String {
     let list = JsonList {
         running: running.to_string(),
@@ -138,8 +131,7 @@ pub fn render_json(notes: &[ReleaseNotes], since: &Since, running: &semver::Vers
             .map(|release| JsonRelease {
                 version: release.version.to_string(),
                 entries: release
-                    .entries
-                    .iter()
+                    .in_list_order()
                     .map(|entry| JsonEntry {
                         kind: entry.kind.as_str(),
                         text: &entry.text,
@@ -170,13 +162,13 @@ mod tests {
 [[release]]
 version = "1.1.0"
 [[release.entry]]
+kind = "new"
+text = "A new view."
+page = "dashboard"
+[[release.entry]]
 kind = "removed"
 text = "The old view is removed."
 instead = "Use the new view."
-page = "dashboard"
-[[release.entry]]
-kind = "new"
-text = "A new view."
 page = "dashboard"
 
 [[release]]
@@ -190,8 +182,9 @@ page = "orchestration"
         .unwrap()
     }
 
-    /// Removals come after the new and changed entries, under their own
-    /// heading, each naming what to use instead and its docs command.
+    /// Removals come first, then the new and changed entries, each group under
+    /// its own heading, a removal naming what to use instead and every entry
+    /// its docs command. A release with no removals has its one heading.
     #[test]
     fn whats_new_cli_001_groups_and_names_the_docs_command() {
         let text = render(&file(), &Since::After(v("0.9.0")), &v("1.1.0"), false);
@@ -199,8 +192,8 @@ page = "orchestration"
             text,
             "What's new in DOT Deck (dot-agent-deck) since v0.9.0\n\
              \n\
-             v1.1.0\n  New and changed\n  - A new view.  (docs: dot-agent-deck docs dashboard)\n  \
-             Removed\n  - The old view is removed.  Instead: Use the new view.  (docs: dot-agent-deck docs dashboard)\n\
+             v1.1.0\n  Removed\n  - The old view is removed.  Instead: Use the new view.  (docs: dot-agent-deck docs dashboard)\n  \
+             New and changed\n  - A new view.  (docs: dot-agent-deck docs dashboard)\n\
              \n\
              v1.0.0\n  New and changed\n  - Something changed.  (docs: dot-agent-deck docs orchestration)\n"
         );
@@ -226,10 +219,11 @@ page = "orchestration"
         );
     }
 
-    /// The JSON keeps file order and says `null` for a missing `instead` and
-    /// for a range that starts after no version.
+    /// The JSON lists a release's removals first, as the text does, and says
+    /// `null` for a missing `instead` and for a range that starts after no
+    /// version.
     #[test]
-    fn whats_new_cli_003_json_keeps_file_order() {
+    fn whats_new_cli_003_json_lists_removals_first() {
         let text = render(&file(), &Since::Beginning, &v("1.1.0"), true);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(json["running"], "1.1.0");

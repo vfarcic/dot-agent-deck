@@ -119,13 +119,15 @@ async function dismiss(dialog: HTMLElement): Promise<void> {
 }
 
 describe("the What's new dialog", () => {
-  /** Scenario: the dialog opens on two releases. It is titled What's new, lists v0.53.0 above v0.52.0, and in each release puts the new and changed items under New and changed and the removals in a Removed section of their own, a removal naming what to use instead. */
-  it("lists each release, newest first, with removals in their own section", () => {
-    render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={vi.fn()} onAsk={vi.fn()} />);
+  /** Scenario: the dialog opens on two releases. It is titled What's new, lists v0.53.0 above v0.52.0, and in each release puts the removals first, in a Removed section of their own, a removal naming what to use instead, and then the new and changed items under New and changed. A release with only removals or only new and changed items has that one heading. A screen reader meets the headings in the same order, each group one level below its release. */
+  it("lists each release, newest first, with its removals first in their own section", () => {
+    const onlyChanged = { version: "0.51.1", entries: [{ ...GROUPS, text: "A change on its own." }] };
+    const notes: WhatsNewNotes = { ...structuredClone(NOTES), releases: [...NOTES.releases, onlyChanged] };
+    render(<WhatsNewDialog notes={notes} onDismiss={vi.fn()} onAsk={vi.fn()} />);
     const dialog = screen.getByRole("dialog", { name: WHATS_NEW_TITLE });
     expect(dialog).toHaveAttribute("data-testid", "whats-new-dialog");
     const releases = within(dialog).getAllByTestId("whats-new-release");
-    expect(releases.map((release) => within(release).getByRole("heading", { name: /^v\d/ }).textContent)).toEqual(["v0.53.0", "v0.52.0"]);
+    expect(releases.map((release) => within(release).getByRole("heading", { name: /^v\d/ }).textContent)).toEqual(["v0.53.0", "v0.52.0", "v0.51.1"]);
 
     const [newest, older] = releases;
     const changes = within(newest).getByTestId("whats-new-changes");
@@ -135,6 +137,10 @@ describe("the What's new dialog", () => {
     expect(removals).toHaveTextContent("Removed");
     expect(within(removals).getAllByRole("listitem").map((li) => li.textContent)).toEqual([expect.stringContaining(CLASSIC.text)]);
     expect(changes).not.toHaveTextContent(CLASSIC.text);
+    expect(removals.compareDocumentPosition(changes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const headings = (level: number) => within(dialog).getAllByRole("heading", { level }).map((heading) => heading.textContent);
+    expect(headings(3)).toEqual(["v0.53.0", "v0.52.0", "v0.51.1"]);
+    expect(headings(4)).toEqual(["Removed", "New and changed", "Removed", "New and changed"]);
 
     expect(within(older).queryByTestId("whats-new-changes")).toBeNull();
     const olderRemovals = within(older).getByTestId("whats-new-removals");

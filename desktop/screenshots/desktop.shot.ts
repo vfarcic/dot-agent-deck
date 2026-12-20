@@ -1074,9 +1074,8 @@ desktopScenario("star-prompt", async (page) => {
  * PRD #2905 — a preview seam: `DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES` names a
  * JSON file holding a What's new list (the desktop's `WhatsNewNotes`, which is
  * `dot-agent-deck whats-new --json` plus `empty`), such as a release's drafted
- * entries, and the What's new scenes show it instead of the fixture's.
- * `DAD_DOCS_SCREENSHOTS_WHATS_NEW_SCROLL=removals` scrolls the startup
- * dialog to its Removed section. Unset, the scenes are the docs' images.
+ * entries, and the What's new scenes show it instead of the fixture's. Unset,
+ * the scenes are the docs' images.
  */
 const WHATS_NEW_PREVIEW = process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES
   ? JSON.parse(fs.readFileSync(process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES, "utf8")) as unknown
@@ -1096,12 +1095,7 @@ desktopScenario("whats-new", async (page) => {
   await page.goto("/?fixture=1&state=docs&whats-new=1");
   const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
   await expect(dialog).toBeVisible();
-  if (WHATS_NEW_PREVIEW !== undefined) {
-    if (process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_SCROLL === "removals") {
-      await dialog.getByTestId("whats-new-removals").scrollIntoViewIfNeeded();
-    }
-    return;
-  }
+  if (WHATS_NEW_PREVIEW !== undefined) return;
   await expect(dialog.getByTestId("whats-new-changes")).toContainText("What's new lists what changed after an upgrade");
   await expect(dialog.getByTestId("whats-new-removals")).toContainText("Instead: Columns, to choose what the table shows");
   await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(1);

@@ -1,6 +1,6 @@
 # What's New
 
-After you upgrade, DOT Deck (`dot-agent-deck`) shows a short list of what is new, changed and removed since the version you last ran, in the desktop app and the TUI, at each start until you dismiss it. To see it again later, press **Show what's new** in the desktop app's **Settings → What's new**, press `W` in the TUI's command mode, or run `dot-agent-deck whats-new` in a terminal.
+After you upgrade, DOT Deck (`dot-agent-deck`) shows a short list of what was removed, what is new and what changed since the version you last ran, in the desktop app and the TUI, at each start until you dismiss it. To see it again later, press **Show what's new** in the desktop app's **Settings → What's new**, press `W` in the TUI's command mode, or run `dot-agent-deck whats-new` in a terminal.
 
 ## When the list appears
 
@@ -9,7 +9,7 @@ After you upgrade, DOT Deck (`dot-agent-deck`) shows a short list of what is new
 - **One list per machine.** The desktop app and the TUI share one record of what you have seen, so dismissing the list in one client hides it in the other too, until the next upgrade.
 - **Skipped releases come together.** If you upgrade across several releases, or never dismissed an earlier list, the list covers every release since the version you last saw, newest first.
 - **A list you open again can be shorter.** Once dismissed, it starts after the version you ran before this one, even when the list you dismissed went further back. `dot-agent-deck whats-new --since <version>` lists every release after the version you name.
-- **Removals are set apart.** Each release lists its new and changed items first, then its removals under **Removed**. A removal says what to use instead when there is something.
+- **Removals come first.** Each release lists its removals under **Removed**, then its other items under **New and changed**. A removal says what to use instead when there is something. A release with nothing removed has only **New and changed**.
 - **Starting an older version** shows nothing and changes nothing.
 
 Each item names its documentation page, as `dot-agent-deck docs <page>`, which prints the page for the version you run.
@@ -37,7 +37,7 @@ The list shows every item in full. When it is taller than the terminal, its bott
 
 **Ask your agent** (the button beside **Dismiss** in the desktop app, `a` in the TUI's list) asks one agent about everything the list shows: every item of every release in it. It closes the list, which dismisses it, and opens the New Agent form, titled **Ask your agent about what's new** and showing one field, **Command**. Command is filled in with the configured `default_command` ([Configuration](configuration.md#configtoml-reference)). When none is configured, it is the command last started from a New Agent form, if that starts an agent DOT Deck knows, or else Claude Code. You can change it; left empty, it starts the agent it was filled in with. The agent is named `whats-new` and starts with no mode: no dispatcher, orchestration or schedule. It starts in an empty folder DOT Deck keeps for it, `whats-new-agent` in DOT Deck's configuration folder (`~/.config/dot-agent-deck/` on Linux and macOS, `%APPDATA%\dot-agent-deck\` on Windows), not in one of your projects.
 
-Starting it (**Create agent** in the desktop app; `Enter` or **[Submit]** in the TUI) starts the agent with the list as its task. It is asked to read each item's page with `dot-agent-deck docs <page>` and to explain, release by release, what is new, what changed and what was removed, how it affects you, and whether you need to do anything. The agent then opens like any other new agent, and you can ask it follow-up questions there. Return to the dashboard the usual way: `Ctrl+D` in the TUI, the **×** (**Back to dashboard**) at the top right of the agent's view in the desktop app.
+Starting it (**Create agent** in the desktop app; `Enter` or **[Submit]** in the TUI) starts the agent with the list as its task. It is asked to read each item's page with `dot-agent-deck docs <page>` and to explain, release by release in the list's order, what was removed, what is new and what changed, how it affects you, and whether you need to do anything. The agent then opens like any other new agent, and you can ask it follow-up questions there. Return to the dashboard the usual way: `Ctrl+D` in the TUI, the **×** (**Back to dashboard**) at the top right of the agent's view in the desktop app.
 
 **The agent may ask you something before it explains anything**, and waits until you answer. Claude Code can ask two questions:
 
@@ -56,12 +56,12 @@ In the desktop app, the agent starts on this machine's daemon, the only one this
 dot-agent-deck whats-new                  # what changed since the version you ran before this one
 dot-agent-deck whats-new --since v0.52.0  # what changed after v0.52.0, up to the version you run
 dot-agent-deck whats-new --all            # every release up to the version you run
-dot-agent-deck whats-new --json           # the same list, as JSON
+dot-agent-deck whats-new --json           # the same list in the same order, as JSON
 ```
 
 With no flags, the list starts after the version you ran before this one: the version the desktop app or the TUI last ran, when you have not started this version in either of them yet, or else the version before that. When the version you ran before is not known, it covers the running version only.
 
-The output names each release, newest first, with its new and changed items, then its removals, and each item's `dot-agent-deck docs <page>` command. When nothing falls in the range, it prints one line instead:
+The output names each release, newest first, with its removals, then its new and changed items, and each item's `dot-agent-deck docs <page>` command. When nothing falls in the range, it prints one line instead:
 
 - `Nothing new since v<version>.` for a list that starts after a version (the default, or `--since`);
 - `Nothing new in v<version>.` for the running version only;

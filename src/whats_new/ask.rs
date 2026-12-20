@@ -17,13 +17,13 @@ use super::{EntryKind, ReleaseNotes};
 /// offered, has no seed: the empty string.
 ///
 /// It quotes every entry, release by release in the list's order with each
-/// release's removals after its other entries, saying each entry's kind and
+/// release's removals before its other entries, saying each entry's kind and
 /// page and, for a removal that names one, what to use instead. A sentence
 /// before the quotes says they are data from the release notes rather than
 /// instructions. It then tells the agent to read each distinct page with
 /// `dot-agent-deck docs <page>` and explain every entry, release by release,
-/// under the kind it is given: from its quoted text when its page cannot be
-/// read, and with no reason or use that neither of them states. The entries
+/// under the kind it is given and in the order the list showed them: from its
+/// quoted text when its page cannot be read, and with no reason or use that neither of them states. The entries
 /// are the build's own and the parser refuses control and format characters,
 /// but [`quotable`] still keeps every field to one line that cannot end its
 /// own quotation, so the seed is one line.
@@ -46,9 +46,8 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
     let mut pages: Vec<String> = Vec::new();
     for release in &releases {
         seed.push_str(&format!(" Release v{}:", release.version));
-        let ordered = release.new_and_changed().chain(release.removals());
         let mut first = true;
-        for entry in ordered {
+        for entry in release.in_list_order() {
             let page = quotable(&entry.page);
             if !pages.contains(&page) {
                 pages.push(page.clone());
@@ -73,10 +72,14 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
         .map(|page| format!("`dot-agent-deck docs {page}`"))
         .collect();
     let count: usize = releases.iter().map(|release| release.entries.len()).sum();
-    let every = if count == 1 {
-        "the one entry quoted above,".to_string()
+    let (every, order) = if count == 1 {
+        ("the one entry quoted above,".to_string(), "")
     } else {
-        format!("all {count} entries quoted above, each")
+        (
+            format!("all {count} entries quoted above, each"),
+            "; keep the order they are quoted in, where a release's removals come first, apart \
+             from the rest",
+        )
     };
     // The count and a missing page's own sentence are there because, without
     // them, a live Haiku left an entry whose page is missing out of its answer
@@ -84,12 +87,11 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
     seed.push_str(&format!(
         " First run each of these commands and read the page it prints, which covers those \
          entries: {}. Then go through the releases one at a time and explain {every} under the \
-         kind it is given (New, Changed or Removed; keep the removals apart from the rest): what \
-         it is, how it affects the way I use DOT Deck, and what, if anything, I need to do about \
-         it. Explain each from its page rather than from memory. If a page cannot be read, each of \
-         its entries still gets its place in the list: explain it from its quoted text, and say \
-         that its page was missing. Give no reason or use for an entry that neither its text nor \
-         its page states.",
+         kind it is given (New, Changed or Removed{order}): what it is, how it affects the \
+         way I use DOT Deck, and what, if anything, I need to do about it. Explain each from its \
+         page rather than from memory. If a page cannot be read, each of its entries still gets \
+         its place in the list: explain it from its quoted text, and say that its page was \
+         missing. Give no reason or use for an entry that neither its text nor its page states.",
         commands.join(", ")
     ));
     seed
@@ -267,16 +269,16 @@ mod tests {
                 "0.53.0",
                 vec![
                     entry(
-                        EntryKind::Removed,
-                        "The old filter syntax is removed.",
-                        "dashboard",
-                        Some("the filter chips"),
-                    ),
-                    entry(
                         EntryKind::New,
                         "Filter chips in the search box.",
                         "dashboard",
                         None,
+                    ),
+                    entry(
+                        EntryKind::Removed,
+                        "The old filter syntax is removed.",
+                        "dashboard",
+                        Some("the filter chips"),
                     ),
                     entry(
                         EntryKind::Changed,
@@ -328,27 +330,33 @@ mod tests {
         assert!(one.contains("which covers v0.52.0."), "{one}");
     }
 
-    /// Scenario: in each release the seed quotes the removals after the other
+    /// Scenario: in each release the seed quotes the removals before the other
     /// entries, whatever their order in the file, and asks the agent to keep
-    /// them apart when it explains the list release by release.
+    /// that order and the removals apart when it explains the list release by
+    /// release. A list of one entry has no order to keep.
     #[test]
-    fn whats_new_ask_008_the_range_seed_sets_removals_apart() {
+    fn whats_new_ask_008_the_range_seed_puts_removals_first() {
         let seed = ask_seed_for_notes(&range());
         let new = seed.find("New: \"Filter chips").unwrap();
         let changed = seed.find("Changed: \"Schedules").unwrap();
         let removed = seed.find("Removed: \"The old filter").unwrap();
         let older = seed.find("Release v0.52.0:").unwrap();
-        assert!(
-            new < removed && changed < removed && removed < older,
-            "{seed}"
-        );
+        assert!(removed < new && new < changed && changed < older, "{seed}");
         assert!(
             seed.contains("go through the releases one at a time"),
             "{seed}"
         );
         assert!(
-            seed.contains("keep the removals apart from the rest"),
+            seed.contains(
+                "(New, Changed or Removed; keep the order they are quoted in, where a release's \
+                 removals come first, apart from the rest): what it is,"
+            ),
             "{seed}"
+        );
+        let one = ask_seed_for_notes(&range()[1..]);
+        assert!(
+            one.contains("(New, Changed or Removed): what it is,"),
+            "{one}"
         );
     }
 

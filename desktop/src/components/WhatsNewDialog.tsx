@@ -69,9 +69,9 @@ const KEYS: Record<string, "dismiss"> = { Escape: "dismiss" };
 
 /**
  * PRD #2905 — the What's new dialog: each release since the version last
- * seen, newest first, its new and changed items first and its removals in a
- * section of their own, a removal naming what to use instead when there is
- * something. **Dismiss** (or `Esc`) closes it, and the list does not come
+ * seen, newest first, its removals first, in a section of their own, then its
+ * new and changed items in theirs, a removal naming what to use instead when
+ * there is something. **Dismiss** (or `Esc`) closes it, and the list does not come
  * back until the next upgrade. Beside it, one **Ask your agent** for the whole
  * list (not offered when the list is empty): it closes the list the way
  * Dismiss does and opens the New agent form, showing only Command, to
@@ -125,15 +125,16 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
           : notes.releases.map((release) => {
             const changes = release.entries.filter((entry) => entry.kind !== "removed");
             const removals = release.entries.filter((entry) => entry.kind === "removed");
+            // The order and the headings are the crate's too: `ReleaseNotes::sections`, which a desktop-crate test reads this file against.
             return <section key={release.version} className="whats-new-release" data-testid="whats-new-release">
               <h3>v{release.version}</h3>
-              {changes.length > 0 && <div data-testid="whats-new-changes">
-                <h4>New and changed</h4>
-                <ul>{changes.map(item)}</ul>
-              </div>}
               {removals.length > 0 && <div data-testid="whats-new-removals">
                 <h4>Removed</h4>
                 <ul>{removals.map(item)}</ul>
+              </div>}
+              {changes.length > 0 && <div data-testid="whats-new-changes">
+                <h4>New and changed</h4>
+                <ul>{changes.map(item)}</ul>
               </div>}
             </section>;
           })}

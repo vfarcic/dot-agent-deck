@@ -5,23 +5,23 @@ expression: down
                                                                                           
   ┌ What's new in DOT Deck ────────────────────────────────────────────────────────────┐  
   │ Since v1.0.0                                                                       │  
-  │     upgrade, and where in the deck to find it, ending two-4-end.                   │  
   │     Docs: dot-agent-deck docs dashboard                                            │  
-  │  Removed                                                                           │  
-  │   • Item two-5 says at some length what is different for the user after the        │  
-  │     upgrade, and where in the deck to find it, ending two-5-end.                   │  
-  │     Instead: The other view.                                                       │  
+  │   • Item two-3 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-3-end.                   │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
+  │   • Item two-4 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending two-4-end.                   │  
   │     Docs: dot-agent-deck docs dashboard                                            │  
   │                                                                                    │  
   │ v1.5.0                                                                             │  
+  │  Removed                                                                           │  
+  │   • Item one-5 says at some length what is different for the user after the        │  
+  │     upgrade, and where in the deck to find it, ending one-5-end.                   │  
+  │     Instead: The other view.                                                       │  
+  │     Docs: dot-agent-deck docs dashboard                                            │  
   │  New and changed                                                                   │  
   │   • Item one-1 says at some length what is different for the user after the        │  
   │     upgrade, and where in the deck to find it, ending one-1-end.                   │  
-  │     Docs: dot-agent-deck docs dashboard                                            │  
-  │   • Item one-2 says at some length what is different for the user after the        │  
-  │     upgrade, and where in the deck to find it, ending one-2-end.                   │  
-  │     Docs: dot-agent-deck docs dashboard                                            │  
-  │   • Item one-3 says at some length what is different for the user after the        │  
   │ j/k scroll · a ask your agent · Esc dismiss                                        │  
   │ [Ask your agent a] [Dismiss H]                                                     │  
   └ ↑ 12 more · ↓ 10 more ─────────────────────────────────────────────────────────────┘
