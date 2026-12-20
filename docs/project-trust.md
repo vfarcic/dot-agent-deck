@@ -34,7 +34,7 @@ Read them as commands that will run as you and instructions your agents will fol
 | `Esc` | Cancel. Nothing starts and nothing is remembered. |
 | `↑` / `↓`, `PgUp` / `PgDn` | Scroll a long review. |
 
-You can also click the footer's `a approve and start` or `Esc cancel`. In both clients, `Enter` does not approve, and a key pressed before the review appeared does not answer it. If the file changes while the review is open, the review shows the new text and you answer again.
+You can also click the footer's `a approve and start` or `Esc cancel`. In both clients, `Enter` does not approve, and a key pressed before the review appeared does not answer it. If the file changes while the review is open, the review shows the new text and you answer again. In the TUI, that second review, and one you opened by clicking `[Submit]`, ignores keys and clicks for a moment, so a held key or a double click cannot answer it.
 
 ## What is remembered
 

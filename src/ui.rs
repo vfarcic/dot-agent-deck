@@ -2001,6 +2001,11 @@ struct TrustPromptState {
     /// it scrolls the review. `None` until a frame has drawn it.
     drawn_inner: Option<Rect>,
     purpose: TrustPromptPurpose,
+    /// Whether it answers nothing for its first moment on screen
+    /// ([`Self::unarmed`]): a review the deck opened on its own, and one the
+    /// user's own key or click opened in the place of another
+    /// ([`wait_before_answering`]).
+    waits: bool,
     /// When it opened, or last ignored a key or a click: a review the deck
     /// opened on its own ignores both until
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither
@@ -2046,13 +2051,10 @@ impl TrustPromptState {
     /// when it appeared, however long it goes on, cannot answer it (issue
     /// #2330). A held-back restore's review opens as soon as the one before it
     /// is answered, so it waits too: a repeated key or a double click is meant
-    /// for that one. A review the user opened answers at once.
+    /// for that one. A review the user opened answers at once, unless it took
+    /// the place of another ([`Self::waits`]).
     fn unarmed(&self) -> bool {
-        let opened_by_the_deck = match self.purpose {
-            TrustPromptPurpose::Restore(_) | TrustPromptPurpose::Request { .. } => true,
-            TrustPromptPurpose::Open { .. } => false,
-        };
-        opened_by_the_deck && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
+        self.waits && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
     }
 }
 
@@ -9726,6 +9728,8 @@ fn open_trust_prompt(
         scroll: 0,
         max_scroll: 0,
         drawn_inner: None,
+        // A review the user opened from the New Agent form answers at once.
+        waits: !matches!(purpose, TrustPromptPurpose::Open { .. }),
         purpose,
         opened_at: std::time::Instant::now(),
     });
@@ -9790,6 +9794,18 @@ fn scroll_trust_prompt(ui: &mut UiState, up: bool, col: u16, row: u16) {
     } else {
         prompt.scroll.saturating_add(1).min(prompt.max_scroll)
     };
+}
+
+/// Make a review that `opened` has just opened wait before it answers, as one
+/// the deck opens on its own does: a repeat of the key, or the second click of
+/// a double click, that opened it was not meant for it. Returns `opened`.
+fn wait_before_answering(ui: &mut UiState, opened: Flow) -> Flow {
+    if ui.mode == UiMode::TrustPrompt
+        && let Some(prompt) = ui.trust_prompt.as_mut()
+    {
+        prompt.waits = true;
+    }
+    opened
 }
 
 /// Whether the open trust prompt ignores a key or a click now
@@ -15112,7 +15128,7 @@ fn dispatch_action(
                 // Issue #555: kept, not dropped, while the start is in flight.
                 ui.submitted_orchestration_form =
                     Some(form).filter(|f| f.selected_orchestration().is_some());
-                return dispatch_action(
+                let opened = dispatch_action(
                     Action::SpawnPane(Box::new(req)),
                     ui,
                     pane,
@@ -15123,6 +15139,10 @@ fn dispatch_action(
                     selected_id,
                     frame_area,
                 );
+                // Only a click on [Submit] comes here (`Enter` submits by
+                // `SpawnPane`), and the review it opens can put its approve
+                // label where [Submit] was.
+                return wait_before_answering(ui, opened);
             }
         }
         // [Cancel] → close the form without spawning (== Esc). PRD #170 finding 5:
@@ -15404,9 +15424,11 @@ fn dispatch_action(
                 return Flow::Continue;
             }
             match prompt.purpose {
+                // A file that changed while it was shown opens the review of
+                // its new text in its place.
                 TrustPromptPurpose::Open { req, form } => {
                     ui.submitted_orchestration_form = form;
-                    return dispatch_action(
+                    let opened = dispatch_action(
                         Action::SpawnPane(req),
                         ui,
                         pane,
@@ -15417,6 +15439,7 @@ fn dispatch_action(
                         selected_id,
                         frame_area,
                     );
+                    return wait_before_answering(ui, opened);
                 }
                 TrustPromptPurpose::Restore(pending) => {
                     restore_held_orchestration(ui, pane, state, tab_manager, frame_area, pending);
@@ -54181,6 +54204,166 @@ mod tests {
             assert_eq!(answered(&ui), 2, "{label}: a click after a pause answers");
             assert!(ui.trust_prompt.is_none());
         }
+    }
+
+    /// A review the user opened from the New Agent form, drawn, whose file
+    /// changes while it is on screen: the daemon refuses the next approval as
+    /// made for text that has changed.
+    fn review_with_changed_text(
+        pc: &TrustingPaneController,
+        tm: &mut TabManager,
+        config: &OrchestrationConfig,
+    ) -> UiState {
+        let mut ui = default_ui();
+        let open = open_request(std::path::Path::new(&pc.view.config_dir), config);
+        dispatch_against(open, &mut ui, pc, tm);
+        draw_sized(&mut ui, 100, 30);
+        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
+            "{}: changed",
+            crate::daemon_protocol::PROJECT_ERR_TRUST_TEXT_CHANGED
+        )));
+        ui
+    }
+
+    /// Scenario: The user opens a review from the New Agent form and its file
+    /// changes while it is on screen. Held down, `a` answers the first review
+    /// at once, which shows the new text in a second one; the repeats do not
+    /// approve that one, and `a` after a pause does.
+    #[test]
+    fn changed_text_001_a_repeated_a_does_not_approve_the_new_text() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = review_with_changed_text(&pc, &mut tm, &config);
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let mut press = |ui: &mut UiState| {
+            assert!(refuse_undrawn_choice(&a, ui).is_none(), "label is drawn");
+            let action = handle_trust_prompt_key(a, ui);
+            dispatch_against(action, ui, pc.as_ref(), &mut tm);
+        };
+        let approved = || *pc.approved.lock().unwrap();
+
+        press(&mut ui);
+        assert_eq!(pc.approvals.lock().unwrap().len(), 1, "answers at once");
+        assert!(!approved() && ui.trust_prompt.is_some(), "asks again");
+        draw_sized(&mut ui, 100, 30);
+        for _ in 0..3 {
+            press(&mut ui);
+        }
+        assert!(!approved(), "a repeated `a` approved the new text unread");
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+        arm(&mut ui);
+        press(&mut ui);
+        assert!(approved(), "after a pause `a` approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: As `changed_text_001`, with a double click on `a approve and
+    /// start`: the second click lands on the same label of the review of the
+    /// new text and approves nothing; a click after a pause does.
+    #[test]
+    fn changed_text_002_a_double_click_does_not_approve_the_new_text() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = review_with_changed_text(&pc, &mut tm, &config);
+        let rows = draw_sized(&mut ui, 100, 30);
+        let (col, row) = find_in_rows(&rows, "a approve and start").expect("the label");
+        let mut click = |ui: &mut UiState| {
+            let action = modal_click(ui, (col + 4, row)).expect("the label, same place");
+            dispatch_against(action, ui, pc.as_ref(), &mut tm);
+        };
+        let approved = || *pc.approved.lock().unwrap();
+
+        click(&mut ui);
+        assert!(!approved() && ui.trust_prompt.is_some(), "asks again");
+        draw_sized(&mut ui, 100, 30);
+        click(&mut ui);
+        assert!(
+            !approved(),
+            "the second click of a double click approved the new text unread"
+        );
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+        arm(&mut ui);
+        click(&mut ui);
+        assert!(approved(), "a click after a pause approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// The New Agent form for `config`, drawn in a terminal of `width` by
+    /// `height`, and where the middle of its `[Submit]` is, when it has room
+    /// to draw it.
+    fn form_to_submit(
+        dir: &std::path::Path,
+        config: &OrchestrationConfig,
+        (width, height): (u16, u16),
+    ) -> Option<(UiState, (u16, u16))> {
+        let mut ui = default_ui();
+        let mut form = NewPaneFormState::new(
+            dir.to_path_buf(),
+            "team".to_string(),
+            String::new(),
+            vec![config.clone()],
+        );
+        form.selection_index = form.first_orchestration_index();
+        ui.new_pane_form = Some(form);
+        ui.mode = UiMode::NewPaneForm;
+        draw_sized(&mut ui, width, height);
+        let submit = ui
+            .form_button_rects
+            .iter()
+            .find_map(|(action, rect)| matches!(action, Action::FormSubmit).then_some(*rect))?;
+        Some((ui, (submit.x + submit.width / 2, submit.y)))
+    }
+
+    /// Scenario: The user double-clicks `[Submit]` in the New Agent form for an
+    /// orchestration whose review, in a terminal of the size this looks for,
+    /// draws its `a approve and start` under the pointer. The second click
+    /// approves nothing; a click after a pause does. Opened with `Enter`
+    /// instead, a review answers at once
+    /// (`prompt_004_the_form_asks_before_opening_and_a_approves_the_shown_digest`).
+    #[test]
+    fn submit_double_click_does_not_approve_the_review_it_opens() {
+        let sizes = (8..=45).flat_map(|height| (0..3).map(move |rows| (height, rows)));
+        let mut lined_up = None;
+        for (height, rows) in sizes {
+            let tmp = tempdir().expect("tempdir");
+            let mut config = make_orchestration("review");
+            config.roles[0].prompt_template = Some("line\n".repeat(rows + 1));
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let Some((mut ui, at)) = form_to_submit(tmp.path(), &config, (80, height)) else {
+                continue;
+            };
+
+            let submit = hit_test_button(&ui.form_button_rects, at.0, at.1).expect("[Submit]");
+            dispatch_against(submit, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+            draw_sized(&mut ui, 80, height);
+            let Some(second @ Action::ApproveProjectTrust) = modal_click(&ui, at) else {
+                continue;
+            };
+            lined_up = Some((height, rows));
+            dispatch_against(second.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert!(
+                pc.approvals.lock().unwrap().is_empty(),
+                "80x{height}: the second click on [Submit] approved the review unread"
+            );
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+            arm(&mut ui);
+            dispatch_against(second, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(pc.approvals.lock().unwrap().len(), 1, "after a pause");
+            break;
+        }
+        assert!(
+            lined_up.is_some(),
+            "no terminal size put the review's approve label under [Submit]"
+        );
     }
 
     /// Scenario: A request's review opens under the pointer while the user is
