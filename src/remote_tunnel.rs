@@ -45,10 +45,10 @@
 //!   a **compile-time absence** rather than a runtime refusal: there is no
 //!   `RemoteTunnel` on Windows and no error variant standing in for one, because
 //!   a variant nothing can construct is a claim the code does not keep. The
-//!   `proxy-stdio` option (1B) is the Windows answer and is separate work: its
-//!   remote half is `dot-agent-deck daemon proxy-stdio`
-//!   ([`crate::daemon_proxy_stdio`], PRD #164), and until a client uses it a
-//!   Windows caller cannot reach a remote deck through this module.
+//!   `proxy-stdio` option (1B) is the Windows answer: its remote half is
+//!   `dot-agent-deck daemon proxy-stdio` ([`crate::daemon_proxy_stdio`], PRD
+//!   #164), and `remote test` ([`crate::remote_test`]) uses it when either end
+//!   is Windows ([`proxy_command_args`]). The desktop app does not yet (#2829).
 
 use std::fmt;
 use std::num::NonZeroU16;

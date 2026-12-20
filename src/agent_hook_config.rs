@@ -632,8 +632,7 @@ const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 
 ///   pid reads as running, which keeps the file — the safe direction;
 /// - it was last modified more than [`STALE_TEMP_AGE`] ago.
 ///
-/// Unix only: where the deck cannot ask whether a pid is running, it keeps
-/// everything.
+/// Unix only: elsewhere it keeps everything.
 fn reap_stale_temps(dir: &Path, name: &str) {
     #[cfg(unix)]
     {

@@ -5451,16 +5451,15 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
     /// PRD #1790 PR C: why this running agent will not come back after a
-    /// restart, when the deck can tell from its launch — today only "it was
-    /// started outside the deck's launcher."
-    /// ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]). The reason alone:
+    /// restart, when the deck can tell from its launch:
+    /// [`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`] or
+    /// [`crate::launch_mark::LAUNCHER_MISSING_REASON`]. The reason alone:
     /// both clients put [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front
     /// of it. Copied from [`RunningAgent::launch_check`].
     ///
     /// `None` for an agent the deck saw come through its launcher, one it
     /// has not decided about yet or cannot judge (a restore, a Start over, an
-    /// older hook binary, Windows, a
-    /// failed shim install, an agent it cannot resume), and from a daemon
+    /// older hook binary, an agent it cannot resume), and from a daemon
     /// predating the field. Additive and optional, so no `PROTOCOL_VERSION`
     /// bump: an older client ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

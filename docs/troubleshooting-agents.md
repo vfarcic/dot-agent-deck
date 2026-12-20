@@ -164,7 +164,7 @@ Codex runs only hooks it trusts; the deck records trust for its own hooks in the
 3. **Run `dot-agent-deck hooks install --agent codex`** to see errors, then check with [the listing command](#checking-that-hooks-are-installed).
 4. **Approve the hooks** in Codex's `/hooks` review as a fallback.
 
-A deck hook you turned off in Codex's `/hooks` list stays off, and the install names it (`Note: the deck's Codex hook for PreToolUse is turned off in Codex's /hooks list, …`); turn it on to get the detail back. While the hooks are untrusted, or `UserPromptSubmit` is off, Codex takes messages only by running `dot-agent-deck inbox fetch`, which needs [sandbox network access](#codex-as-a-role-or-worker-allow-sandbox-network-access).
+A deck hook you turned off in Codex's `/hooks` list stays off, and the install names it (`Note: the deck's Codex hook for PreToolUse is turned off in Codex's /hooks list, …`); turn it on to get the detail back. While the hooks are untrusted, or `UserPromptSubmit` is off, the card says `waiting: ask the agent to run dot-agent-deck inbox fetch; …` when a message arrives, and Codex takes messages only that way, which needs [sandbox network access](#codex-as-a-role-or-worker-allow-sandbox-network-access).
 
 ### Two Codex panes report as one
 

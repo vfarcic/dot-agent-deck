@@ -15270,7 +15270,7 @@ mod hook_ingestion_tests {
     }
 
     /// PRD #1666 hardening M2, where the deck cannot read the caller's user
-    /// (a platform that does not, as on Windows today): a component is
+    /// (on Windows, a client that does not let itself be identified): a component is
     /// admitted only from the pane's agent process tree, and a receiver only
     /// under an instance that is the caller's own ancestry; where the
     /// platform cannot say, best effort does not check.

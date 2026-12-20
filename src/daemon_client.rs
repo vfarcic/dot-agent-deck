@@ -11580,7 +11580,8 @@ start = true
     /// Issue #1045: the client's choice of prepare spelling, for the three
     /// daemons it can meet — one of this build (both strings), one built
     /// before the rename (legacy only), and one that answers the verb in
-    /// neither spelling (older still, or a non-Unix build).
+    /// neither spelling (older still, or a Windows daemon from before PRD
+    /// #2828).
     #[test]
     fn prepare_orchestration_spelling_prefers_the_new_op_and_falls_back_to_the_legacy_one() {
         use crate::daemon_protocol::{CAP_PREPARE_ORCHESTRATION, PrepareSpelling};
