@@ -714,8 +714,7 @@ mod tests {
     }
 
     /// PRD #164: a Windows row's daemon verbs are `cmd.exe` lines: the
-    /// recorded binary in quotes, the socket as a `set "…" && ` prefix, and
-    /// the whole line in one more pair of quotes for `cmd /c` to remove.
+    /// recorded binary in quotes, and the socket as a `set "…" && ` prefix.
     #[test]
     fn a_windows_rows_daemon_verbs_are_cmd_lines() {
         let hello = AttachResponse::hello(crate::daemon_protocol::PROTOCOL_VERSION);
@@ -733,8 +732,8 @@ mod tests {
         assert_eq!(
             p.executor.commands.borrow().as_slice(),
             [
-                format!(r#"""{shim}" daemon probe --json""#),
-                format!(r#"""{shim}" --version""#),
+                format!(r#""{shim}" daemon probe --json"#),
+                format!(r#""{shim}" --version"#),
             ]
         );
 
@@ -744,7 +743,7 @@ mod tests {
         assert_eq!(
             p.executor.commands.borrow().as_slice(),
             [format!(
-                r#""set "DOT_AGENT_DECK_ATTACH_SOCKET={pipe}" && "{shim}" daemon probe --json""#
+                r#"set "DOT_AGENT_DECK_ATTACH_SOCKET={pipe}" && "{shim}" daemon probe --json"#
             )]
         );
     }

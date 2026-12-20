@@ -10155,24 +10155,31 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ##### remote/setup/007 — A Windows host with a Scoop install is registered with cmd.exe command lines.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
-- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
-- **Asserts:** `remote add sandbox deck@fixture.invalid --version 1.2.3` against a cmd.exe host whose `where dot-agent-deck.exe` names Scoop's shim exits 0 and prints `Added remote 'sandbox'`; the host is sent `where dot-agent-deck.exe`, then `""C:\Users\deck\scoop\shims\dot-agent-deck.exe" --version"`, then `""C:\Users\deck\scoop\shims\dot-agent-deck.exe" hooks install"`, and no line naming `~/.local/bin`, `PATH=` or `curl`; the one row records `platform = "windows-amd64"`, `windows_binary` set to the shim's path, the host's version and no `binary`; the stand-in is reaped.
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
+- **Asserts:** `remote add sandbox deck@fixture.invalid --version 1.2.3` against a cmd.exe host whose `where dot-agent-deck.exe` names Scoop's shim exits 0 and prints `Added remote 'sandbox'`; the host is sent `where dot-agent-deck.exe`, then `"C:\Users\deck\scoop\shims\dot-agent-deck.exe" --version`, then `"C:\Users\deck\scoop\shims\dot-agent-deck.exe" hooks install`, and no line naming `~/.local/bin`, `PATH=` or `curl`; the one row records `platform = "windows-amd64"`, `windows_binary` set to the shim's path, the host's version and no `binary`; the stand-in is reaped.
 - **Does not assert:** a real Windows sshd's hand-off to cmd.exe, the `install` value recorded, `remote add --service`, or the wording of the success line beyond its start.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/setup/008 — A Windows host whose ssh shell is PowerShell is refused with the DefaultShell remedy.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
-- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
 - **Asserts:** `remote add` against a host whose shell is PowerShell (`uname` is an unknown term, and the platform probe answers `%OS%:%PROCESSOR_ARCHITECTURE%:Desktop:`) exits 1 with stderr naming `DefaultShell` and `cmd.exe`, writes no deck list, and sends the host nothing but `uname -s -m` and the `$PSEdition` probe; the stand-in is reaped.
 - **Does not assert:** the remedy's full wording, PowerShell Core's `Core` answer (unit-covered), or a real Windows sshd.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/setup/009 — A Windows host without a deck is refused, and nothing is downloaded.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
-- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
 - **Asserts:** `remote add` against a cmd.exe host whose `where dot-agent-deck.exe` finds nothing exits 1 with stderr saying installing `waits for Windows releases`, after sending `where dot-agent-deck.exe`; no line containing `curl`, `Invoke-WebRequest`, `move `, `hooks install` or `daemon install` is sent, no deck list is written, and the stand-in is reaped.
 - **Does not assert:** the Windows download command (unit-tested against a stub release base), or a real Windows sshd.
 - **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/setup/010 — A host that accepts the connection and never speaks ssh is given up on.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_add_deck.rs`), with the machine's real `ssh` client.
+- **Agent:** none; a loopback port whose connections are never read stands in for the host.
+- **Asserts:** `remote add` exits 1 by itself, says the connection timed out, and writes no deck list.
+- **Does not assert:** a host that falls silent after the handshake (unit-tested as ssh options), or the exact time taken.
+- **Platform coverage:** mac+linux.
 
 #### remote/test
 
@@ -10256,7 +10263,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/012 — A Windows row's nondefault attach pipe reaches `daemon proxy-stdio` (PRD #164 review R4).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in with `attach_pipe` set: its `daemon proxy-stdio` relays to the sandbox daemon only on a line that sets `DOT_AGENT_DECK_ATTACH_SOCKET` to `\\.\pipe\dad-custom-attach`, and to an endpoint nothing serves otherwise.
-- **Asserts:** for a row with `platform = "windows-amd64"`, the Scoop shim as `windows_binary` (as `remote add` records it) and `socket = '\\.\pipe\dad-custom-attach'`, `remote test` exits 0, reports Reachable, runs `daemon proxy-stdio` (never `-L`) on exactly `"set "DOT_AGENT_DECK_ATTACH_SOCKET=\\.\pipe\dad-custom-attach" && "C:\Users\deck\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio"`, leaves the deck list unchanged and reaps the stand-in.
+- **Asserts:** for a row with `platform = "windows-amd64"`, the Scoop shim as `windows_binary` (as `remote add` records it) and `socket = '\\.\pipe\dad-custom-attach'`, `remote test` exits 0, reports Reachable, runs `daemon proxy-stdio` (never `-L`) on exactly `set "DOT_AGENT_DECK_ATTACH_SOCKET=\\.\pipe\dad-custom-attach" && "C:\Users\deck\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio`, leaves the deck list unchanged and reaps the stand-in.
 - **Does not assert:** a real Windows named pipe; the line for a row with a pipe and no binary (`remote_test::tests::a_windows_rows_attach_pipe_reaches_its_proxy_stdio_command` pins it).
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10277,7 +10284,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/015 — A Windows row whose deck lookup fails is probed with the binary `connect` runs (PRD #164 re-check C1).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in with the deck at `C:\Tools\dot-agent-deck\dot-agent-deck.exe` (on the host's Path, not Scoop) and `where_unavailable` set, so `where dot-agent-deck.exe` fails as an unknown command. A by-name `dot-agent-deck daemon proxy-stdio` would reach the sandbox daemon; a quoted line runs only its own binary, and Scoop's shim is not there.
-- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row with no `platform` that is relearned as Windows, `remote test` sends `where dot-agent-deck.exe`, then runs exactly one proxy line, `""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio"`, exits non-zero, prints no `reaches it from a terminal` sentence, records no `windows_binary`, and reaps the stand-in.
+- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row with no `platform` that is relearned as Windows, `remote test` sends `where dot-agent-deck.exe`, then runs exactly one proxy line, `"%USERPROFILE%\scoop\shims\dot-agent-deck.exe" daemon proxy-stdio`, exits non-zero, prints no `reaches it from a terminal` sentence, records no `windows_binary`, and reaps the stand-in.
 - **Does not assert:** whether the relearned row's `platform` is recorded; a timed-out or truncated `where` (the same fallback by decision); a host where Scoop's shim is there.
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10300,6 +10307,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none; the `ssh-windows-host` stand-in with the deck at Scoop's shim and its attach endpoint a regular file, so this build's `daemon proxy-stdio` on the host refuses it as untrusted with exit 1.
 - **Asserts:** for a row tagged `windows-amd64` that records Scoop's shim, `remote test` runs the proxy through that binary, exits non-zero, prints `refused its own attach endpoint`, prints no `reaches it from a terminal` sentence, and reaps the stand-in.
 - **Does not assert:** the proxy's stderr wording; a Windows named pipe owned by another user (the unit control covers that message).
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/019 — A daemon that accepts the connection and never answers is not reported as absent.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the Python ssh stand-in forwards to a socket whose connections are never read.
+- **Asserts:** `remote test` reports DeckNotAnswering, says the daemon did not answer within 15 seconds and not that nothing is listening, exits 1, leaves the deck list byte for byte, and reaps the stand-in.
+- **Does not assert:** the `daemon proxy-stdio` route, or the desktop app's report (a unit test in `desktop/src-tauri/src/endpoint_test.rs`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 #### remote/proxy-stdio
@@ -10498,23 +10512,30 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ##### remote/connect/005 — A Windows row connects with a cmd.exe command line.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`), with no terminal on either end.
-- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
-- **Asserts:** `connect sandbox` for a row recording `platform = "windows-amd64"` and `windows_binary` (Scoop's shim) sends `""C:\Users\deck\scoop\shims\dot-agent-deck.exe" --version"` before the session, then runs the session with `-t` and exactly `"set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Users\deck\scoop\shims\dot-agent-deck.exe""`; no line names `~/.local/bin` or `env DOT_AGENT_DECK`; it exits 0 and the stand-in is reaped.
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
+- **Asserts:** `connect sandbox` for a row recording `platform = "windows-amd64"` and `windows_binary` (Scoop's shim) sends `"C:\Users\deck\scoop\shims\dot-agent-deck.exe" --version` before the session, then runs the session with `-t` and exactly `set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Users\deck\scoop\shims\dot-agent-deck.exe"`; no line names `~/.local/bin` or `env DOT_AGENT_DECK`; it exits 0 and the stand-in is reaped.
 - **Does not assert:** the keep-daemon line (`set "DOT_AGENT_DECK_KEEP_DAEMON=1" && `), which only the upgrade question on a terminal reaches and the unit tests pin; the remote TUI itself; a real Windows sshd's hand-off to cmd.exe.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/connect/006 — A row `remote test` learned is Windows connects to the deck it found there (PRD #164 review R5).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`), with no terminal on either end.
 - **Agent:** none; the `ssh-windows-host` stand-in with the deck installed at `C:\Tools\dot-agent-deck\dot-agent-deck.exe` (not Scoop), which is what `where dot-agent-deck.exe` answers and the only binary its cmd.exe runs.
-- **Asserts:** for a row with no `platform`, `remote test sandbox` exits 0, says `Recorded that sandbox is a Windows host.`, sends `where dot-agent-deck.exe`, and records `platform = "windows-amd64"` and `windows_binary` as that path; `connect sandbox` then sends that binary's `--version` line before the session line `"set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Tools\dot-agent-deck\dot-agent-deck.exe""`, sends no line naming Scoop, exits 0, and the stand-in is reaped.
+- **Asserts:** for a row with no `platform`, `remote test sandbox` exits 0, says `Recorded that sandbox is a Windows host.`, sends `where dot-agent-deck.exe`, and records `platform = "windows-amd64"` and `windows_binary` as that path; `connect sandbox` then sends that binary's `--version` line before the session line `set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Tools\dot-agent-deck\dot-agent-deck.exe"`, sends no line naming Scoop, exits 0, and the stand-in is reaped.
 - **Does not assert:** a host where `where` finds several decks; the remote TUI itself.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/connect/007 — A Windows row with no recorded binary connects to the deck `remote test` found there (PRD #164 review R5).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`), with no terminal on either end.
 - **Agent:** none; the `ssh-windows-host` stand-in with the deck installed at `C:\Tools\dot-agent-deck\dot-agent-deck.exe` (not Scoop), which is what `where dot-agent-deck.exe` answers and the only binary its cmd.exe runs.
-- **Asserts:** for a row with `platform = "windows-amd64"` and no `windows_binary`, `remote test sandbox` exits 0, reports Reachable, sends `where dot-agent-deck.exe` before the proxy line `""C:\Tools\dot-agent-deck\dot-agent-deck.exe" daemon proxy-stdio"`, records `windows_binary` as that path, keeps every other key and records no socket; `connect sandbox` then sends that binary's `--version` line before the session line `"set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Tools\dot-agent-deck\dot-agent-deck.exe""`, sends no line naming Scoop, exits 0, and the stand-in is reaped.
+- **Asserts:** for a row with `platform = "windows-amd64"` and no `windows_binary`, `remote test sandbox` exits 0, reports Reachable, sends `where dot-agent-deck.exe` before the proxy line `"C:\Tools\dot-agent-deck\dot-agent-deck.exe" daemon proxy-stdio`, records `windows_binary` as that path, keeps every other key and records no socket; `connect sandbox` then sends that binary's `--version` line before the session line `set "DOT_AGENT_DECK_VIA_DAEMON=1" && "C:\Tools\dot-agent-deck\dot-agent-deck.exe"`, sends no line naming Scoop, exits 0, and the stand-in is reaped.
 - **Does not assert:** a host where `where` finds nothing (nothing is recorded then); a failed probe; the remote TUI itself.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/connect/008 — A session that dies gives the terminal back.
+- **Layer:** L2, lane 1 (`tests/e2e_remote_upgrade.rs`), real `connect` under portable-pty.
+- **Agent:** none; the ssh stand-in switches on what the deck's TUI does (alternate screen, mouse, paste and focus reports, raw mode) and dies, first with ssh's 255 and then by SIGKILL.
+- **Asserts:** after each death every one of those modes is switched off, before the reconnecting line; the second session finds echo and line input on; `connect` exits 137.
+- **Does not assert:** a Windows console (`cmd.exe` or Windows Terminal), or a real ssh.
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ### Upgrading this machine's copies (issue #1635)
@@ -10925,9 +10946,16 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ##### remote/doctor/013 — A Windows host skips the forwarding checks, keeps the ForwardAgent advisory, and checks the deck in cmd.exe form.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
-- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it parses each line as `cmd /c` does (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
-- **Asserts:** `remote doctor sandbox` for a row recording only `platform = "windows-amd64"` reads `SKIP` (or `SKIPPED`) with a non-empty reason for `RemoteForward`, `DynamicForward`, `ExitOnForwardFailure`, `AllowTcpForwarding`, `ClientAliveInterval` and `ForwardBound`; `ForwardAgent` reads `PASS`, its advisory kept on a Windows host (SEC-4), for the stand-in's `ssh -G` that says `forwardagent no`; `HostReachable`, `RemoteBinary` and `ProtocolCompatible` read `PASS`; it exits 0; the host is sent `""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version"` and no line containing `sshd -T`, `/dev/tcp` or `~/.local/bin`; the deck list is unchanged and the stand-in is reaped.
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`) plays a Windows OpenSSH host: it runs each line as that server does, `cmd.exe /c "<line>"` (or answers as PowerShell), answers `where dot-agent-deck.exe`, the deck's `--version` and `hooks install`, runs this build's `daemon hello` and `daemon proxy-stdio` against a sandbox daemon, and records every command line.
+- **Asserts:** `remote doctor sandbox` for a row recording only `platform = "windows-amd64"` reads `SKIP` (or `SKIPPED`) with a non-empty reason for `RemoteForward`, `DynamicForward`, `ExitOnForwardFailure`, `AllowTcpForwarding`, `ClientAliveInterval` and `ForwardBound`; `ForwardAgent` reads `PASS`, its advisory kept on a Windows host (SEC-4), for the stand-in's `ssh -G` that says `forwardagent no`; `HostReachable`, `RemoteBinary` and `ProtocolCompatible` read `PASS`; it exits 0; the host is sent `"%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version` and no line containing `sshd -T`, `/dev/tcp` or `~/.local/bin`; the deck list is unchanged and the stand-in is reaped.
 - **Does not assert:** whether `ProtocolCompatible` uses `daemon hello` or `daemon proxy-stdio` (the stand-in answers both), the skip reasons' wording, or a real Windows sshd.
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/doctor/014 — A Windows host whose deck is gone still reads as reachable.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in with no deck installed, so `cmd.exe` cannot find the recorded path.
+- **Asserts:** `remote doctor` reads `HostReachable` PASS and `RemoteBinary` FAIL, says to install with Scoop and not to run `remote upgrade`, exits 1, and reaps the stand-in.
+- **Does not assert:** `cmd.exe`'s "is not recognized" answer or a deck that starts and fails (unit tests in `src/connect.rs` and `src/remote_doctor.rs`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ### Fresh-start escape hatch (PRD #89 Phase 4)

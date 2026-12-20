@@ -566,3 +566,66 @@ fn remote_connect_004_partial_upgrade_connects_to_the_upgraded_homebrew_binary()
         "the session must run the upgraded Homebrew binary {linked}, not the legacy copy: {session:?}"
     );
 }
+
+/// Scenario: Connect over a PTY to a remote whose session draws on the alternate screen with mouse, paste and focus reporting on and the terminal raw, and then dies without its own teardown: first because ssh lost the connection, then because ssh was killed. Each time the terminal is the user's again at once, so the reconnecting line lands on their own screen with every mode off, the second session finds echo and line input back on, and connect exits 137.
+#[spec("remote/connect/008")]
+#[test]
+fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
+    const MODES: &str =
+        "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[?25l";
+    let remote = Remote::new();
+    let root = remote.dir.path();
+    let ssh = remote.stubs.join("ssh");
+    let probes = remote.stubs.join("ssh-probes");
+    fs::rename(&ssh, &probes).unwrap();
+    let cooked = root.join("cooked");
+    script(
+        &ssh,
+        &format!(
+            "#!/usr/bin/env python3\nimport os, signal, sys, termios, tty\nif '-t' not in sys.argv:\n    os.execv({probes}, sys.argv)\nflags = termios.tcgetattr(0)[3]\nsessions = {cooked}\nwith open(sessions, 'a') as log:\n    log.write('cooked\\n' if flags & termios.ECHO and flags & termios.ICANON else 'raw\\n')\ntty.setraw(0)\nsys.stdout.write({modes})\nsys.stdout.write('REMOTE-TUI')\nsys.stdout.flush()\nif len(open(sessions).readlines()) == 1:\n    sys.exit(255)\nos.kill(os.getpid(), signal.SIGKILL)\n",
+            probes = serde_json::to_string(&probes).unwrap(),
+            cooked = serde_json::to_string(&cooked).unwrap(),
+            modes = serde_json::to_string(MODES).unwrap(),
+        ),
+    );
+    let mut terminal = remote.tty(&["connect", DECK]);
+    terminal.wait("Upgrade and connect? [y/N]");
+    terminal.send("\n");
+    let mut status = None;
+    assert!(
+        common::wait_until(WAIT, || {
+            fs::read_to_string(&cooked).is_ok_and(|log| log.lines().count() == 2)
+        }),
+        "connect never opened its second session:\n{}",
+        terminal.output()
+    );
+    for _ in 0..200 {
+        status = terminal.child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let status = status.expect("connect must exit once ssh is killed");
+    let text = terminal.output();
+    assert_eq!(status.exit_code(), 137, "{text}");
+    assert_eq!(
+        fs::read_to_string(&cooked).unwrap(),
+        "cooked\ncooked\n",
+        "the second session found the terminal as the first one left it"
+    );
+    let sessions: Vec<&str> = text.split("REMOTE-TUI").collect();
+    assert_eq!(sessions.len(), 3, "{text:?}");
+    for (after, then) in [(sessions[1], Some("reconnecting")), (sessions[2], None)] {
+        let off = [1000, 1002, 1003, 1004, 1006, 1049, 2004]
+            .map(|mode| after.find(&format!("\x1b[?{mode}l")));
+        assert!(off.iter().all(Option::is_some), "{off:?} in {after:?}");
+        if let Some(then) = then {
+            let line = after.find(then).expect("the reconnecting line");
+            assert!(
+                off.iter().flatten().all(|at| *at < line),
+                "the line was printed before the terminal was back: {after:?}"
+            );
+        }
+    }
+}

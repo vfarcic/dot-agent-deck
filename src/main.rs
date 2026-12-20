@@ -3756,7 +3756,7 @@ fn main() -> ExitCode {
                     service,
                 };
                 let path = dot_agent_deck::remote::default_remotes_path();
-                let executor = dot_agent_deck::remote::SystemSshExecutor::new();
+                let executor = dot_agent_deck::remote::SystemSshExecutor::for_add();
                 match dot_agent_deck::remote::add(&opts, &executor, &path) {
                     Ok(_) => ExitCode::SUCCESS,
                     Err(e) => {

@@ -1011,6 +1011,11 @@ pub const PROXY_PROBE_OPTIONS: &[&str] = &[
     "ForwardX11Trusted=no",
     "GSSAPIDelegateCredentials=no",
     "AddKeysToAgent=no",
+    // Shorter than `remote test`'s wait for an answer, so a host that accepts
+    // the connection and never speaks ssh is reported as unreachable by ssh
+    // itself rather than as a daemon that did not answer. The tunnel forces
+    // the same number (`TUNNEL_CONNECT_TIMEOUT_SECS`).
+    "ConnectTimeout=10",
 ];
 
 /// The argv for the `daemon proxy-stdio` probe from a machine with no tunnel
@@ -4086,6 +4091,7 @@ mod tests {
             "ForwardAgent=no",
             "ForwardX11=no",
             "GSSAPIDelegateCredentials=no",
+            "ConnectTimeout=10",
         ] {
             assert!(
                 PROXY_PROBE_OPTIONS.contains(&option),

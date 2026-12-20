@@ -87,6 +87,32 @@ impl Drop for ConsoleModes {
     }
 }
 
+/// The modes of this process's standard streams that are consoles, as they
+/// were when read.
+pub struct SavedModes(Vec<(RawHandle, CONSOLE_MODE)>);
+
+impl SavedModes {
+    pub fn capture() -> Self {
+        let streams = [
+            handle_of(&io::stdin()),
+            handle_of(&io::stdout()),
+            handle_of(&io::stderr()),
+        ];
+        Self(
+            streams
+                .into_iter()
+                .filter_map(|handle| Some((handle as RawHandle, mode_of(handle)?)))
+                .collect(),
+        )
+    }
+
+    pub fn restore(&self) {
+        for (handle, mode) in &self.0 {
+            set_mode(*handle as HANDLE, *mode);
+        }
+    }
+}
+
 /// Keystrokes read from the wrapper's own console input, as UTF-8 bytes.
 ///
 /// `std::io::stdin` reads a console the same way, but ends the input at a
