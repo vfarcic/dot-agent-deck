@@ -332,7 +332,19 @@ mod tests {
     #[test]
     fn what_the_agent_had_started_already_is_in_its_job() {
         let mut parent = Command::new("cmd.exe")
-            .args(["/d", "/c", "cmd /d /c \"ping -n 31 127.0.0.1 >nul\""])
+            // No quotes: Rust escapes them as `\"`, which cmd.exe does not read.
+            .args([
+                "/d",
+                "/c",
+                "cmd",
+                "/d",
+                "/c",
+                "ping",
+                "-n",
+                "31",
+                "127.0.0.1",
+            ])
+            .stdout(Stdio::null())
             .spawn()
             .unwrap();
         let started_by = |pid| {
@@ -429,8 +441,11 @@ mod tests {
     #[test]
     fn an_elevated_decks_job_has_a_high_integrity_label() {
         let (job, _) = create().unwrap();
+        // Windows may add `AI`, which says the list was inherited in part.
+        let label = fsperm::object_label(job.0).unwrap();
+        let label = label.map(|label| label.replace("S:AI(", "S:("));
         assert_eq!(
-            fsperm::object_label(job.0).unwrap().as_deref(),
+            label.as_deref(),
             fsperm::runs_elevated()
                 .unwrap()
                 .then_some("S:(ML;;NWNRNX;;;HI)")

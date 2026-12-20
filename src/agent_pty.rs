@@ -3639,6 +3639,12 @@ impl AgentBus {
     /// attach replay keeps today's behaviour and `geometry_changes` keeps its
     /// meaning. A failed restore leaves the width unknown until the next
     /// successful resize.
+    ///
+    /// A restore to the size the pane already has, because a real resize came
+    /// in the gap, is no edge: the program is told of no change, on Unix
+    /// as through ConPTY, so it draws nothing that would make the screen
+    /// current again, and a pane taken for dirty would wait for that forever
+    /// (PRD #2828).
     fn resize_and_mark_edge<E>(
         &self,
         reason: crate::evidence_state::EdgeReason,
@@ -3647,7 +3653,20 @@ impl AgentBus {
         resize: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         let mut state = self.state.lock().unwrap();
+        let unchanged = matches!(reason, crate::evidence_state::EdgeReason::NudgeRestore)
+            && state.size == (rows, cols);
         let result = resize();
+        if unchanged && result.is_ok() {
+            drop(state);
+            tracing::debug!(
+                target: "pane_layout",
+                edge = reason.as_str(),
+                rows,
+                cols,
+                "pane layout edge skipped: the size did not change"
+            );
+            return result;
+        }
         if result.is_ok() {
             self.input.size_change(Instant::now());
         }
@@ -19170,7 +19189,8 @@ impl AgentPtyRegistry {
     /// `geometry_changes`, clears no scrollback ring and tells no viewer:
     /// shrinking means everything drawn in the gap still fits every viewer's
     /// parser. The restore goes to the size recorded **at restore time**, so a
-    /// real resize during the gap wins. Coalesced per agent: a request while
+    /// real resize during the gap wins, and is skipped when that is the size
+    /// the pane already has. Coalesced per agent: a request while
     /// one runs schedules at most one more after it, one gap after its restore.
     pub fn nudge_repaint(self: &Arc<Self>, agent_id: &str) {
         if let Some(deferred) = self.doorbell_txns.lock().unwrap().get_mut(agent_id) {
@@ -34499,6 +34519,40 @@ mod spawn_tests {
         assert_eq!(kernel_size(&registry, &id), (30, 100));
         assert_eq!(registry.pty_size_for_agent(&id), Some((30, 100)));
         assert!(!registry.nudge_shrink("no-such-agent"));
+        registry.shutdown_all();
+    }
+
+    /// PRD #2828: a real resize while a nudge waits makes the program redraw,
+    /// and the nudge's restore to that same size tells it of nothing. So the
+    /// restore is no edge, and a screen taken for current after the resize
+    /// stays current.
+    #[test]
+    fn a_nudge_restore_to_the_size_a_real_resize_set_is_no_edge() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let id = spawn_focus_agent(&registry);
+        let epoch =
+            |registry: &AgentPtyRegistry| registry.inner.lock().agents[&id].bus.evidence().1;
+
+        assert!(registry.nudge_shrink(&id));
+        registry.resize(&id, 30, 100).expect("a real resize");
+        let after_resize = epoch(&registry);
+        registry.nudge_restore(&id);
+        assert_eq!(
+            epoch(&registry),
+            after_resize,
+            "the restore changed nothing"
+        );
+        assert_eq!(kernel_size(&registry, &id), (30, 100));
+
+        assert!(registry.nudge_shrink(&id));
+        let shrunk = epoch(&registry);
+        registry.nudge_restore(&id);
+        assert_eq!(
+            epoch(&registry),
+            shrunk + 1,
+            "a restore that widens is an edge"
+        );
+        assert_eq!(kernel_size(&registry, &id), (30, 100));
         registry.shutdown_all();
     }
 
