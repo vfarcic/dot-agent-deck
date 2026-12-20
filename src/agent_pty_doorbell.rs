@@ -302,6 +302,35 @@ pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
     }
 }
 
+/// Whether the pane still reads single keys, read for one step of a typed
+/// press (its paste, then its Enter). A contended read is asked again after
+/// a short async sleep, until `deadline` or for [`ADMISSION_CONTENDED_WAIT`],
+/// and still contended then reads as no.
+async fn mode_for_step(generation: &Generation, deadline: Instant) -> bool {
+    let until = (Instant::now() + ADMISSION_CONTENDED_WAIT).min(deadline);
+    loop {
+        let read = generation
+            .mode
+            .try_lock()
+            .ok()
+            .map(|store| generation.mode_now(&store));
+        match read {
+            Some(Ok(())) => return true,
+            Some(Err(clause)) => {
+                tracing::debug!(
+                    target: "doorbell",
+                    agent_id = %generation.agent_id,
+                    clause,
+                    "typed press: the pane's input mode refuses this step"
+                );
+                return false;
+            }
+            None if Instant::now() >= until => return false,
+            None => real_sleep(txn::SEAM_RETRY).await,
+        }
+    }
+}
+
 impl AgentPtyRegistry {
     /// `agent_id`'s handles, when it still holds `pane_id`.
     pub(crate) fn doorbell_generation(&self, pane_id: &str, agent_id: &str) -> Option<Generation> {
@@ -2396,6 +2425,12 @@ impl AgentPtyRegistry {
                 .ok()
                 .map(|state| frame_of(&state, profile, None))
         };
+        // The admission read the input mode, and time has passed since: the
+        // agent may have gone back to line editing, or ended and left the
+        // pane to a shell. Read again for the paste, and for the Enter below.
+        if !mode_for_step(generation, deadline).await {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
         // Audit A2, the doorbell's rule (`doorbell_txn`'s final seam): before
         // the first byte, no person's operation may have been admitted since
         // the admission's reads (the watermark); after it, none may have
@@ -2465,10 +2500,13 @@ impl AgentPtyRegistry {
         real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
         // The re-check before the Enter: still admitted (review R4; review
         // R8: a contended read is asked again here, not on the writer
-        // thread), then, synchronously, still open, no dialog, and nobody
-        // else's bytes went in after the text.
+        // thread), the pane still reading single keys, then, synchronously,
+        // still open, no dialog, and nobody else's bytes went in after the
+        // text.
         let still_admitted = admission_now(admitted).await;
+        let still_single_keys = mode_for_step(generation, deadline).await;
         let fit = still_admitted
+            && still_single_keys
             && generation.open()
             && !written_since()
             && frame_now().is_some_and(|frame| {
