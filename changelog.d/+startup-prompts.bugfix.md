@@ -1,3 +1,5 @@
-## The desktop app opens its own prompts one at a time
+## A prompt that opens by itself is not answered by accident
 
 When an approval a daemon asked for (**Review project commands**) became due at the same moment as the star reminder or the Antigravity notice, the desktop app opened both dialogs, one over the other. Now only one of the app's own prompts opens at a time, and the next opens once you answer it. An approval that waits behind another prompt says so in its **approval waiting** marker, which opens it at once. The buttons of these prompts now answer only after the prompt has been on screen for a moment, and ignore the second click of a double click. Before, double-clicking one prompt away could approve a project's commands, or answer the next prompt, before you had read it.
+
+In the TUI, every **Review project commands** that opens by itself now ignores clicks for that moment too, and the ones shown for saved orchestrations at startup also ignore keys. Before, with two saved orchestrations waiting for approval, a double click or a held `a` on the first review could approve the second unread, and a repeated `Esc` could skip it.

@@ -730,6 +730,17 @@ fn click_label(deck: &TuiDeck, label: &str) {
     deck.click(col + half, row);
 }
 
+/// Let a restore prompt, which the deck opens on its own, start taking keys and
+/// clicks ([`dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM`]), asserting it
+/// stays open meanwhile.
+fn let_the_restore_arm(deck: &TuiDeck) {
+    deck.wait_until_grid_then_hold(
+        "the restore prompt, until it takes an answer",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + Duration::from_millis(300),
+        |grid| grid.contains(APPROVE_RESTORE),
+    );
+}
+
 /// Whether the trust prompt is still on screen after `window`, sampled the
 /// whole time (it must not close and reopen in between).
 fn prompt_stays_open(deck: &TuiDeck, window: Duration) -> bool {
@@ -934,6 +945,7 @@ fn prompt_004_clicking_approve_on_the_restore_prompt_restores() {
     let deck = staged.launch_to_prompt();
     let attach = deck.attach_socket_path().to_path_buf();
 
+    let_the_restore_arm(&deck);
     click_label(&deck, APPROVE_RESTORE);
     let restored = common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
         role_record(&attach, "coder").is_some() && role_record(&attach, "reviewer").is_some()
@@ -1106,6 +1118,7 @@ fn restore_001_a_changed_restored_orchestration_asks_before_restoring() {
         role_records(&attach)
     );
 
+    let_the_restore_arm(&deck);
     deck.send_keys(b"a");
     let restored = common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
         role_record(&attach, "coder").is_some() && role_record(&attach, "reviewer").is_some()
@@ -1264,6 +1277,7 @@ fn restore_002_cancelling_the_restore_prompt_leaves_the_orchestration_unrestored
     let mut deck = staged.launch_to_prompt();
     let attach = deck.attach_socket_path().to_path_buf();
 
+    let_the_restore_arm(&deck);
     deck.send_keys(b"\x1b"); // Esc
     let closed = common::wait_until(common::load_scaled(Duration::from_secs(5)), || {
         !deck.snapshot_grid().contains(PROMPT_TITLE)
@@ -1450,6 +1464,7 @@ fn restore_005_an_approved_held_restore_starts_only_the_roles_that_were_running(
     // Approved: only the roles that were running start.
     let second = launch();
     let attach = second.attach_socket_path().to_path_buf();
+    let_the_restore_arm(&second);
     second.send_keys(b"a");
     // Checkpoint: the prompt is gone and the restored tab is drawn with its
     // `reviewer` card. Approving restores in one pass that starts the roles in

@@ -70,8 +70,8 @@ export const CANCEL = "Cancel";
 /**
  * How long a review the deck opened on its own ignores `Esc`, Approve and Deny
  * after its text is drawn, so a key or a click the user was already making
- * elsewhere cannot answer it — the star reminder's guard, and for keys the
- * TUI's (`REQUEST_KEYS_ARM`).
+ * elsewhere cannot answer it — the star reminder's guard, and the TUI's
+ * (`REQUEST_KEYS_ARM`).
  */
 export const REQUEST_KEYS_ARM_MS = 400;
 

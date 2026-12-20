@@ -82,9 +82,10 @@ pub const REQUEST_INTRO: &str = "The deck refused to start this orchestration be
 /// Issue #2330: the label of what asked for the approval.
 pub const ASKED_BY_LABEL: &str = "Asked by";
 
-/// Issue #2330: how long a review the deck opened on its own ignores keys
-/// after it appears, so typing already under way cannot answer it. The star
-/// reminder's guard (`STAR_KEYS_ARM_MS` in `desktop/src/lib/starPrompt.ts`).
+/// Issue #2330: how long a review the deck opened on its own ignores keys and
+/// clicks after it appears, so typing or a double click already under way
+/// cannot answer it. The star reminder's guard (`STAR_KEYS_ARM_MS` in
+/// `desktop/src/lib/starPrompt.ts`).
 pub const REQUEST_KEYS_ARM: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Issue #2511: the footer badge saying how many requests wait while a dialog

@@ -2001,10 +2001,10 @@ struct TrustPromptState {
     /// it scrolls the review. `None` until a frame has drawn it.
     drawn_inner: Option<Rect>,
     purpose: TrustPromptPurpose,
-    /// When it opened, or last took a key while unarmed: a review the deck
-    /// opened on its own ignores keys until
-    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with none
-    /// (issue #2330).
+    /// When it opened, or last ignored a key or a click: a review the deck
+    /// opened on its own ignores both until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither
+    /// (issue #2330, [`trust_prompt_ignores_input`]).
     opened_at: std::time::Instant,
 }
 
@@ -2026,6 +2026,7 @@ impl TrustPromptState {
     }
 
     /// The request this review answers, when the deck asked (issue #2330).
+    #[cfg(test)]
     fn request_id(&self) -> Option<u64> {
         self.request_key().map(|(id, _)| id)
     }
@@ -2038,14 +2039,20 @@ impl TrustPromptState {
         }
     }
 
-    /// Whether a key reaching it now is ignored: a review the deck opened on
-    /// its own answers nothing until [`crate::trust_prompt::REQUEST_KEYS_ARM`]
-    /// has passed since it opened or since the last key it ignored, so typing
-    /// that was under way in a pane when it appeared — however long it goes
-    /// on — cannot answer it (issue #2330).
-    fn keys_unarmed(&self) -> bool {
-        self.request_id().is_some()
-            && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
+    /// Whether a key or a click reaching it now is ignored: a review the deck
+    /// opened on its own answers nothing until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed since it opened or
+    /// since the last one it ignored, so typing that was under way in a pane
+    /// when it appeared, however long it goes on, cannot answer it (issue
+    /// #2330). A held-back restore's review opens as soon as the one before it
+    /// is answered, so it waits too: a repeated key or a double click is meant
+    /// for that one. A review the user opened answers at once.
+    fn unarmed(&self) -> bool {
+        let opened_by_the_deck = match self.purpose {
+            TrustPromptPurpose::Restore(_) | TrustPromptPurpose::Request { .. } => true,
+            TrustPromptPurpose::Open { .. } => false,
+        };
+        opened_by_the_deck && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
     }
 }
 
@@ -9785,11 +9792,25 @@ fn scroll_trust_prompt(ui: &mut UiState, up: bool, col: u16, row: u16) {
     };
 }
 
+/// Whether the open trust prompt ignores a key or a click now
+/// ([`TrustPromptState::unarmed`]). Each ignored one restarts the wait, so a
+/// stream of typing never reaches a key that answers.
+fn trust_prompt_ignores_input(ui: &mut UiState) -> bool {
+    let Some(prompt) = ui.trust_prompt.as_mut().filter(|prompt| prompt.unarmed()) else {
+        return false;
+    };
+    prompt.opened_at = std::time::Instant::now();
+    true
+}
+
 /// PRD #1885: the trust prompt's keys. `a` approves and starts (or restores);
 /// `Esc` cancels; `↑`/`↓`/`PgUp`/`PgDn` (and `Home`/`End`) scroll. Enter does
 /// NOT approve: a key that confirms every other dialog must not approve
 /// commands by habit.
 fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if trust_prompt_ignores_input(ui) {
+        return Action::Continue;
+    }
     let Some(prompt) = ui.trust_prompt.as_mut() else {
         ui.mode = UiMode::Normal;
         return Action::Continue;
@@ -9798,14 +9819,6 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
     let plain = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-    // Issue #2330: a review the deck opened on its own takes no key until it
-    // has been on screen a moment.
-    if prompt.keys_unarmed() {
-        // Each ignored key restarts the wait, so a stream of typing never
-        // reaches a key that answers.
-        prompt.opened_at = std::time::Instant::now();
-        return Action::Continue;
-    }
     match key.code {
         KeyCode::Char('a') if plain => return Action::ApproveProjectTrust,
         KeyCode::Esc => cancel_trust_prompt(ui),
@@ -15313,14 +15326,19 @@ fn dispatch_action(
                 ui.confirm_choices_drawn = None;
             }
         }
+        // A click on either of the trust prompt's labels comes straight here,
+        // and one made too soon after the review opened was meant for what was
+        // there before. A key that answers has already passed this check.
+        Action::CancelTrustPrompt | Action::ApproveProjectTrust
+            if trust_prompt_ignores_input(ui) => {}
+        Action::CancelTrustPrompt => {
+            cancel_trust_prompt(ui);
+        }
         // PRD #1885: `a` in the trust prompt. The daemon approves exactly the
         // text the prompt showed (its digest), then what the prompt was shown
         // for goes through its own gate again — which opens it now that it is
         // approved, or, when the file changed in the meantime, shows the new
         // text instead.
-        Action::CancelTrustPrompt => {
-            cancel_trust_prompt(ui);
-        }
         Action::ApproveProjectTrust => {
             let Some(prompt) = ui.trust_prompt.take() else {
                 ui.mode = UiMode::Normal;
@@ -53754,8 +53772,8 @@ mod tests {
         state
     }
 
-    /// Make the open review take keys, as it does once it has been on screen
-    /// for `REQUEST_KEYS_ARM`.
+    /// Make the open review take keys and clicks, as it does once it has been
+    /// on screen for `REQUEST_KEYS_ARM`.
     fn arm(ui: &mut UiState) {
         let prompt = ui.trust_prompt.as_mut().expect("a review is open");
         prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
@@ -54020,6 +54038,178 @@ mod tests {
         arm(&mut ui);
         handle_trust_prompt_key(key(KeyCode::Esc), &mut ui);
         assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Two saved orchestrations the startup restore held back, the first one's
+    /// review open and answerable, the second one waiting behind it.
+    fn two_held_reviews(pc: &TrustingPaneController) -> UiState {
+        let mut ui = default_ui();
+        for name in ["first", "second"] {
+            ui.pending_trust_restores.push_back(PendingTrustRestore {
+                saved_pane: config::SavedPane {
+                    dir: pc.view.config_dir.clone(),
+                    name: name.to_string(),
+                    command: String::new(),
+                    mode: None,
+                    orchestration: None,
+                },
+                view: pc.view.clone(),
+            });
+        }
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        arm(&mut ui);
+        ui
+    }
+
+    /// The saved orchestration the open review is about.
+    fn held_review(ui: &UiState) -> Option<&str> {
+        match &ui.trust_prompt.as_ref()?.purpose {
+            TrustPromptPurpose::Restore(pending) => Some(&pending.saved_pane.name),
+            _ => None,
+        }
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. `a` is
+    /// held down on the first review: it is approved, the second review opens
+    /// and is drawn, and the repeats approve nothing however long they go on.
+    /// After a pause, `a` approves the second.
+    #[test]
+    fn held_reviews_001_a_repeated_a_does_not_approve_the_next_one() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = two_held_reviews(&pc);
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let approvals = || pc.approvals.lock().unwrap().len();
+
+        let action = handle_trust_prompt_key(a, &mut ui);
+        dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(approvals(), 1, "precondition: the first is approved");
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        assert!(
+            refuse_undrawn_choice(&a, &ui).is_none(),
+            "precondition: the second review is on screen, its approve label shown"
+        );
+        for _ in 0..5 {
+            let prompt = ui.trust_prompt.as_mut().expect("the second review");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM / 2;
+            let action = handle_trust_prompt_key(a, &mut ui);
+            dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(approvals(), 1, "a repeated `a` approved the second unread");
+            assert_eq!(held_review(&ui), Some("second"));
+        }
+
+        arm(&mut ui);
+        let action = handle_trust_prompt_key(a, &mut ui);
+        dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(approvals(), 2, "after a pause `a` approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. A
+    /// repeated `Esc` on the first review declines that one only; the second
+    /// stays open, and declines once `Esc` comes after a pause.
+    #[test]
+    fn held_reviews_002_a_repeated_esc_does_not_decline_the_next_one() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut ui = two_held_reviews(&pc);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        handle_trust_prompt_key(esc, &mut ui);
+        assert_eq!(ui.declined_trust_restores.len(), 1, "the first is declined");
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        for _ in 0..3 {
+            handle_trust_prompt_key(esc, &mut ui);
+        }
+        assert_eq!(
+            ui.declined_trust_restores.len(),
+            1,
+            "a repeated `Esc` declined the second unread"
+        );
+        assert_eq!(held_review(&ui), Some("second"));
+
+        arm(&mut ui);
+        handle_trust_prompt_key(esc, &mut ui);
+        assert_eq!(ui.declined_trust_restores.len(), 2);
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. The
+    /// user double-clicks the first review's `a approve and restore`, then, on
+    /// a fresh pair, its `Esc cancel`. The second click lands on the same
+    /// label of the second review, already drawn there, and answers nothing;
+    /// a click after a pause does.
+    #[test]
+    fn held_reviews_003_a_double_click_does_not_answer_the_next_one() {
+        for label in ["a approve and restore", "Esc cancel"] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = two_held_reviews(&pc);
+            let answered = |ui: &UiState| {
+                pc.approvals.lock().unwrap().len() + ui.declined_trust_restores.len()
+            };
+            let rows = draw_sized(&mut ui, 100, 30);
+            let (col, row) = find_in_rows(&rows, label).expect(label);
+            let at = (col + 4, row);
+
+            let first = modal_click(&ui, at).expect("the first review's label");
+            dispatch_against(first, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 1, "{label}: the first click answers");
+            open_next_trust_restore(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert_eq!(held_review(&ui), Some("second"));
+            let second = modal_click(&ui, at).expect("the second review's label, same place");
+            dispatch_against(second, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(
+                answered(&ui),
+                1,
+                "{label}: the second click of a double click answered the next review unread"
+            );
+            assert_eq!(held_review(&ui), Some("second"));
+
+            arm(&mut ui);
+            let later = modal_click(&ui, at).expect("the second review's label");
+            dispatch_against(later, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 2, "{label}: a click after a pause answers");
+            assert!(ui.trust_prompt.is_none());
+        }
+    }
+
+    /// Scenario: A request's review opens under the pointer while the user is
+    /// clicking. A click on `a approve` or `Esc deny` the moment it is drawn
+    /// answers nothing; the same click after a pause does.
+    #[test]
+    fn request_tui_009_a_click_the_moment_it_opens_answers_nothing() {
+        for label in ["a approve", "Esc deny"] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            poll_trust_requests(&mut ui, &requesting(&pc.view, 5, 1), pc.as_ref());
+            let rows = draw_sized(&mut ui, 120, 40);
+            let (col, row) = find_in_rows(&rows, label).expect(label);
+            let answered =
+                |ui: &UiState| pc.approvals.lock().unwrap().len() + ui.trust_request_denials.len();
+
+            let click = modal_click(&ui, (col + 4, row)).expect("a drawn label");
+            dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 0, "{label}: answered unread");
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+            arm(&mut ui);
+            dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 1, "{label}: a click after a pause answers");
+            assert!(ui.trust_prompt.is_none());
+        }
     }
 
     /// Scenario: Draw a request's review: it is led by the deck's sentence and
