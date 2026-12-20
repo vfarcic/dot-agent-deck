@@ -553,28 +553,28 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 #### telemetry/windows-shim
 
 ##### telemetry/windows-shim/001 — An `.exe` gets its arguments unchanged.
-- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is a small program the test compiles, which writes down its program, arguments and whether it came through the shim.
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** an agent installed as `claude.exe` and started by its bare name goes through the shim and is the same program with the same arguments as the same command run by `cmd.exe` without the shim: none, blanks, an empty one, quotes, trailing backslashes, `%`, `&`, `|`, `<`, `>`, `^`, `!` and letters of two scripts.
 - **Does not assert:** the arguments telemetry adds.
 - **Platform coverage:** windows.
 
 ##### telemetry/windows-shim/002 — npm's `.cmd` gets its arguments unchanged.
-- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim. npm's three files are there: `claude.cmd`, `claude` for `sh` and `claude.ps1`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is a small program the test compiles, which writes down its program, arguments and whether it came through the shim. npm's three files are there: `claude.cmd`, `claude` for `sh` and `claude.ps1`.
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** as `/001` through the `.cmd`; a `claude.cmd` in the project's folder is not what starts.
 - **Does not assert:** a real npm installation.
 - **Platform coverage:** windows.
 
 ##### telemetry/windows-shim/003 — The exit code is the agent's.
-- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is a small program the test compiles, which writes down its program, arguments and whether it came through the shim.
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** a command that runs the agent and prints its exit code prints the 37 the agent ended with.
 - **Does not assert:** an exit code above 255.
 - **Platform coverage:** windows.
 
 ##### telemetry/windows-shim/004 — Ctrl-C reaches the agent and ends nothing else.
-- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is a small program the test compiles, which writes down its program, arguments and whether it came through the shim.
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** each press in the pane reaches the agent once; the agent runs on after the first and ends at the second, as it decides.
 - **Does not assert:** Ctrl-Break, or a closed pane.
@@ -3081,6 +3081,27 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** Interrupted work lists the unit with its name, branch and worktree and what git says of it, and the worktree's mark names that item; a dry run answers `would-remove` and changes nothing, and a reclaim removes the worktree, keeps the branch and takes the item off the list.
 - **Does not assert:** a worktree with changes of its own, or one in which an agent runs.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/014 — Codex comes back after `daemon stop`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again behind a `codex.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real commands. The deck starts it through its wrapper and its launcher. As Codex 0.178.0, it keeps its conversation in its home, and a resumed one takes that conversation's writer lock and runs no hook before its first prompt.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** Codex ends with the daemon; the next start restores it, started once more, in its folder, with `resume` and its conversation's id on its command line, and tells it of the restart by one message; Interrupted work is empty.
+- **Does not assert:** that a real Codex takes that lock on Windows, a Codex whose home no `CODEX_HOME` names, or an update Codex makes of itself.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/015 — Codex comes back after the daemon was killed.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again behind a `codex.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real commands. The deck starts it through its wrapper and its launcher. As Codex 0.178.0, it keeps its conversation in its home, and a resumed one takes that conversation's writer lock and runs no hook before its first prompt.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** as `/014`, after the daemon's process was terminated and could record nothing.
+- **Does not assert:** a computer that lost its power.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/016 — OpenCode and Pi come back after `daemon stop`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again behind an `opencode.cmd` and a `pi.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real commands. Each reports its conversation as the deck's plugin or extension for it does, beside the id its card is filed under.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** both end with the daemon; the next start restores both, each started once more, in its folder, with `--session` and its own conversation's id on its command line; Interrupted work is empty.
+- **Does not assert:** that the restart message reaches them, or the deck's real plugin and extension.
 - **Platform coverage:** windows.
 
 #### journal/compat

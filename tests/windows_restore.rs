@@ -3,10 +3,10 @@
 //! and started again on the same files. Catalog area `journal/windows-restore`.
 //!
 //! The agent is this test binary run again, behind a `claude.cmd` as npm writes
-//! one, in the folder the deck itself is installed in. It writes down each of
-//! its starts with the arguments it got, so a test can say that an agent came
-//! back once, in its folder and in its conversation, and it runs the deck's
-//! real hooks.
+//! one, in the folder the deck itself is installed in; a `codex`, an `opencode`
+//! and a `pi` stand beside it. It writes down each of its starts with the
+//! arguments it got, so a test can say that an agent came back once, in its
+//! folder and in its conversation, and it runs the deck's real hooks.
 //!
 //! On Windows an agent's processes end with the daemon. A test that needs one
 //! left over holds the daemon's job object open past the daemon's end
@@ -43,7 +43,7 @@ use dot_agent_deck::interrupted_work::{
 use dot_agent_deck::worktree_owner::{MarkedLaunch, git_dir_of, marked_launch_in};
 use folder_links::windows_folders::{icacls, identity, junction, open_to_everyone, own_sid};
 use folder_links::{link_file, unlink_folder};
-use pane_stand_in::{COLS, ROWS};
+use pane_stand_in::{COLS, Plays, ROWS};
 use serde_json::{Value, json};
 use spec::spec;
 use windows_deck::*;
@@ -60,10 +60,67 @@ const AGENTS: &str = "DAD_TEST_CLAUDE_AGENTS";
 /// The conversation of an agent whose arguments name none. A test sets it for
 /// the first start; the deck does not hand it to a later one.
 const FIRST_SESSION: &str = "DAD_TEST_CLAUDE_FIRST_SESSION";
+/// Set by the `.cmd` of an agent: its [`Program::command`].
+const PROGRAM: &str = "DAD_TEST_AGENT_PROGRAM";
 /// Set for an agent that leaves a process behind which has no console.
 const LEAVES: &str = "DAD_TEST_CLAUDE_LEAVES";
 /// Set for that process.
 const LEFT: &str = "DAD_TEST_CLAUDE_LEFT";
+
+/// An agent the deck resumes by its conversation's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Program {
+    Claude,
+    Codex,
+    OpenCode,
+    Pi,
+}
+
+impl Program {
+    const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::OpenCode, Self::Pi];
+
+    /// What a person types to start it.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Pi => "pi",
+        }
+    }
+
+    fn agent_type(self) -> AgentType {
+        match self {
+            Self::Claude => AgentType::ClaudeCode,
+            Self::Codex => AgentType::Codex,
+            Self::OpenCode => AgentType::OpenCode,
+            Self::Pi => AgentType::Pi,
+        }
+    }
+
+    /// What stands before the id of the conversation it is to reopen.
+    fn resume(self) -> &'static str {
+        match self {
+            Self::Claude => "--resume",
+            Self::Codex => "resume",
+            Self::OpenCode | Self::Pi => "--session",
+        }
+    }
+
+    /// The `n`th conversation of a test, as it names one.
+    fn conversation(self, n: u32) -> String {
+        match self {
+            Self::OpenCode => format!("ses_{n:026}"),
+            _ => conversation(n),
+        }
+    }
+}
+
+/// Not a test of its own: the `codex app-server` the deck asks for its hooks.
+#[test]
+fn stand_in_codex_app_server() {
+    answer_as_codexs_app_server();
+}
 
 /// Not a test of its own: the agent in this file's panes.
 #[test]
@@ -81,13 +138,19 @@ fn stand_in_agent() {
         let at = words.iter().position(|word| *word == flag)?;
         words.get(at + 1).map(|word| word.to_string())
     };
-    let resumed = after("--resume");
+    let program = std::env::var(PROGRAM).expect("the agent's name");
+    let program = Program::ALL
+        .into_iter()
+        .find(|known| known.command() == program)
+        .expect("a known agent");
+    let resumed = after(program.resume());
     let source = if resumed.is_some() {
         "resume"
     } else {
         "startup"
     };
     let session = resumed
+        .clone()
         .or_else(|| after("--session-id"))
         .or_else(|| std::env::var(FIRST_SESSION).ok())
         .unwrap_or_else(a_new_conversation);
@@ -118,6 +181,16 @@ fn stand_in_agent() {
             .expect("start the process that stays");
         publish(&dir, "left", &left.id().to_string());
     }
+    match program {
+        Program::Claude => {}
+        Program::Codex => open_as_codex(&dir, &session, resumed.is_some()),
+        Program::OpenCode | Program::Pi => {
+            report_as(program, &dir, &session);
+            append(&dir, "ready", "ready\n");
+            std::thread::sleep(Duration::from_secs(240));
+            return;
+        }
+    }
     // SAFETY: Windows' environment is safe to change from any thread.
     unsafe {
         std::env::set_var(pane_stand_in::DIR, &dir);
@@ -125,6 +198,86 @@ fn stand_in_agent() {
         std::env::set_var(pane_stand_in::SOURCE, source);
     }
     pane_stand_in::be_an_agent();
+}
+
+fn append(dir: &Path, name: &str, text: &str) {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(name))
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+}
+
+/// Run the deck with `args` and `payload`, as an agent's hook or extension
+/// does, and leave how it went in `hooks`.
+fn report(dir: &Path, args: &[&str], payload: &str) {
+    let deck = std::env::var_os(pane_stand_in::DECK).expect("the deck's program");
+    let mut child = Command::new(deck)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the deck");
+    let mut stdin = child.stdin.take().expect("piped");
+    let _ = stdin.write_all(payload.as_bytes());
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for the deck");
+    append(dir, "hooks", &format!("{args:?} {payload}: {output:?}\n"));
+}
+
+/// Open `session` as Codex 0.178.0 does. It keeps a conversation in its home,
+/// knows only those it keeps, and takes the lock of the one it opens. Resumed,
+/// it writes nothing else and runs no hook before its first prompt. A new one is
+/// reported here at once, as its first prompt would.
+fn open_as_codex(dir: &Path, session: &str, resumed: bool) {
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").expect("a Codex home"));
+    let day = home.join("sessions").join("2026").join("12").join("20");
+    let kept = day.join(format!("rollout-2026-12-20T10-00-00-{session}.jsonl"));
+    if resumed && !kept.is_file() {
+        eprintln!("ERROR: No saved session found with ID {session}");
+        std::process::exit(1);
+    }
+    if !resumed {
+        std::fs::create_dir_all(&day).expect("create the day's folder");
+        let meta = json!({"type": "session_meta", "payload": {"id": session}});
+        std::fs::write(&kept, format!("{meta}\n")).expect("keep the conversation");
+    }
+    let locks = home.join("thread-writer-locks");
+    std::fs::create_dir_all(&locks).expect("create the locks' folder");
+    let pid = std::process::id().to_string();
+    std::fs::write(locks.join(format!("{session}.lock")), pid).expect("take the lock");
+    if !resumed {
+        let start = json!({
+            "hook_event_name": "SessionStart", "session_id": session, "source": "startup",
+            "cwd": std::env::current_dir().expect("a working folder"),
+        });
+        report(dir, &["hook", "--agent", "codex"], &start.to_string());
+    }
+}
+
+/// Report `session` as the deck's plugin in OpenCode 2 and its extension in Pi
+/// do: beside the id the deck files the report under, which is another one.
+fn report_as(program: Program, dir: &Path, session: &str) {
+    let cwd = std::env::current_dir().expect("a working folder");
+    let cwd = cwd.to_str().expect("UTF-8");
+    if program == Program::Pi {
+        let own = format!("--agent-session={session}");
+        let cwd = format!("--cwd={cwd}");
+        report(dir, &["agent-event", "--type", "finished", &cwd, &own], "");
+        return;
+    }
+    for (event, status) in [("session.created", None), ("session.status", Some("idle"))] {
+        let mut payload = json!({
+            "session_id": "ses_0000000000firstAAAAAAAAAA", "agent_session": session,
+            "event": event, "cwd": cwd,
+        });
+        if let Some(status) = status {
+            payload["status"] = json!(status);
+        }
+        report(dir, &["hook", "--agent", "opencode"], &payload.to_string());
+    }
 }
 
 /// Not a test of its own: what an agent told by [`LEAVES`] leaves behind. It
@@ -156,23 +309,52 @@ fn conversation(n: u32) -> String {
     format!("0a1b2c3d-0000-4000-8000-{n:012}")
 }
 
-/// A deck whose `claude` and `devin` are this file's stand-in.
+/// A deck whose agents are this file's stand-in.
 fn deck(more: &[(&str, &str)]) -> Daemon {
     let git = git_program();
     let git = git.parent().expect("git is in a folder").to_path_buf();
     Daemon::start_installed_with(Start::Detached, more, &[git], |bin| {
         let agents = bin.with_file_name("agents");
         std::fs::create_dir(&agents).expect("create the agents' folder");
-        for name in ["claude.cmd", "devin.cmd"] {
+        // The deck also runs Codex for its hooks and OpenCode for its version.
+        std::fs::rename(bin.join("codex.cmd"), bin.join("codexs-app-server.cmd"))
+            .expect("keep Codex's app server");
+        for (name, program, first) in [
+            ("claude", Program::Claude, ""),
+            ("devin", Program::Claude, ""),
+            (
+                "codex",
+                Program::Codex,
+                "if \"%~1\"==\"app-server\" \"%~dp0codexs-app-server.cmd\"\r\n",
+            ),
+            (
+                "opencode",
+                Program::OpenCode,
+                "if \"%~1\"==\"--version\" (echo 2.4.2& exit /b 0)\r\n",
+            ),
+            (
+                "pi",
+                Program::Pi,
+                "if \"%~1\"==\"--version\" (echo 1.3.0& exit /b 0)\r\n",
+            ),
+        ] {
+            let plays = if program == Program::Codex {
+                Plays::Codex
+            } else {
+                Plays::Claude
+            };
             let text = format!(
-                "@echo off\r\nset \"{ARGS}=%*\"\r\nset \"{AGENTS}={}\"\r\nset \"{}=claude-code\"\r\nset \"{}={}\"\r\n{}\r\n",
+                "@echo off\r\n{first}set \"{ARGS}=%*\"\r\nset \"{AGENTS}={}\"\r\nset \"{PROGRAM}={}\"\r\nset \"{}={}\"\r\nset \"{}={}\"\r\n{}\r\n",
                 agents.display(),
+                program.command(),
                 pane_stand_in::AGENT,
+                plays.name(),
                 pane_stand_in::DECK,
                 bin.join("dot-agent-deck.exe").display(),
                 stand_in("stand_in_agent"),
             );
-            std::fs::write(bin.join(name), text).expect("write the agent's program");
+            std::fs::write(bin.join(format!("{name}.cmd")), text)
+                .expect("write the agent's program");
         }
     })
 }
@@ -180,6 +362,7 @@ fn deck(more: &[(&str, &str)]) -> Daemon {
 /// A stand-in agent, told by its conversation.
 #[derive(Debug, Clone)]
 struct Agent {
+    program: Program,
     session: String,
     /// Where it writes to.
     dir: PathBuf,
@@ -196,30 +379,46 @@ impl Agent {
     }
 
     fn start_with(daemon: &Daemon, n: u32, name: &str, cwd: &Path, env: &[(&str, &str)]) -> Self {
+        Self::start_program(daemon, Program::Claude, n, name, cwd, env)
+    }
+
+    fn start_program(
+        daemon: &Daemon,
+        program: Program,
+        n: u32,
+        name: &str,
+        cwd: &Path,
+        env: &[(&str, &str)],
+    ) -> Self {
         std::fs::create_dir_all(cwd).expect("create the agent's project");
         let mut env: Vec<(String, String)> = env
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        env.push((FIRST_SESSION.into(), conversation(n)));
+        let session = program.conversation(n);
+        env.push((FIRST_SESSION.into(), session.clone()));
         env.push(("DOT_AGENT_DECK_PANE_ID".into(), format!("{name}-pane")));
         daemon.start_agent_with(StartAgentOptions {
-            command: Some("claude".into()),
+            command: Some(program.command().into()),
             cwd: Some(cwd.to_str().expect("UTF-8").into()),
             display_name: Some(name.into()),
             rows: ROWS,
             cols: COLS,
             env,
-            agent_type: Some(AgentType::ClaudeCode),
+            agent_type: Some(program.agent_type()),
             ..StartAgentOptions::default()
         });
-        let agent = Self::in_conversation(daemon, &conversation(n), name, cwd);
+        let agent = Self {
+            program,
+            ..Self::in_conversation(daemon, &session, name, cwd)
+        };
         agent.await_start(daemon, 1);
         agent
     }
 
     fn in_conversation(daemon: &Daemon, session: &str, name: &str, cwd: &Path) -> Self {
         Self {
+            program: Program::Claude,
             session: session.into(),
             dir: daemon.dir.path().join("agents").join(session),
             cwd: cwd.into(),
@@ -262,6 +461,10 @@ impl Agent {
             self.starts(),
             self.file("hooks")
         );
+        // A resumed Codex names its conversation only with its first prompt.
+        if self.program == Program::Codex && n > 1 {
+            return;
+        }
         let kept = wait_until(WAIT, || {
             let mut attempts: Vec<String> = journal(daemon)
                 .iter()
@@ -374,7 +577,7 @@ impl Agent {
             .collect();
         assert!(
             args.windows(2)
-                .any(|pair| pair == ["--resume", self.session.as_str()]),
+                .any(|pair| pair == [self.program.resume(), self.session.as_str()]),
             "{} came back without its conversation: {args:?}",
             self.name
         );
@@ -1302,4 +1505,80 @@ fn windows_restore_013_an_interrupted_unit_is_named_and_reclaimed() {
         "{:?}",
         listed(&daemon)
     );
+}
+
+/// A Codex, which the deck starts through its wrapper, through an end of the
+/// daemon.
+fn codex_comes_back_after(end: fn(&mut Daemon)) {
+    let mut daemon = deck(&[]);
+    let project = daemon.dir.path().join("project");
+    let codex = Agent::start_program(&daemon, Program::Codex, 1, "codex", &project, &[]);
+    end(&mut daemon);
+    assert!(
+        wait_until(WAIT, || !alive(codex.pid(1))),
+        "Codex outlived the daemon"
+    );
+
+    daemon.start_again();
+    let status = after_the_restart(&daemon);
+    let outcome = only_outcome(&status);
+    assert_eq!(
+        outcome.outcome,
+        AutoRestoreOutcomeKind::Restored,
+        "{outcome:?}; its starts: {:?}",
+        codex.starts()
+    );
+    let record = codex.assert_back(&daemon, 2);
+    assert_eq!(outcome.successor_agent.as_deref(), Some(record.id.as_str()));
+    codex.assert_told_of_the_restart(&daemon, 2, &record);
+    assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
+}
+
+/// Scenario: A Codex runs in a pane when `daemon stop` ends the deck. The next start brings it back by itself, once, in its folder, with `resume` and its conversation's id on its command line, and tells it that the deck restarted.
+#[spec("journal/windows-restore/014")]
+#[test]
+fn windows_restore_014_codex_comes_back_after_a_stop() {
+    codex_comes_back_after(Daemon::stop);
+}
+
+/// Scenario: As after a `daemon stop`, but the daemon's process is killed. Codex ends with it, through the deck's wrapper and launcher, and the next start brings it back.
+#[spec("journal/windows-restore/015")]
+#[test]
+fn windows_restore_015_codex_comes_back_after_the_daemon_was_killed() {
+    codex_comes_back_after(Daemon::crash);
+}
+
+/// Scenario: An OpenCode and a Pi run in two folders when `daemon stop` ends the deck; each had reported its own conversation's id beside another one. The next start brings both back by themselves, each once, in its folder and with `--session` and its own id on its command line.
+#[spec("journal/windows-restore/016")]
+#[test]
+fn windows_restore_016_opencode_and_pi_come_back_after_a_stop() {
+    let mut daemon = deck(&[]);
+    let projects = daemon.dir.path().join("projects");
+    let agents = [Program::OpenCode, Program::Pi].map(|program| {
+        let name = program.command();
+        Agent::start_program(&daemon, program, 1, name, &projects.join(name), &[])
+    });
+    daemon.stop();
+    for agent in &agents {
+        assert!(
+            wait_until(WAIT, || !alive(agent.pid(1))),
+            "{} outlived the daemon",
+            agent.name
+        );
+    }
+
+    daemon.start_again();
+    let status = after_the_restart(&daemon);
+    assert_eq!(status.outcomes.len(), 2, "{status:?}");
+    for outcome in &status.outcomes {
+        assert_eq!(
+            outcome.outcome,
+            AutoRestoreOutcomeKind::Restored,
+            "{status:?}"
+        );
+    }
+    for agent in &agents {
+        agent.assert_back(&daemon, 2);
+    }
+    assert!(listed(&daemon).items.is_empty(), "{:?}", listed(&daemon));
 }
