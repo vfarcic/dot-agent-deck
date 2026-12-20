@@ -155,10 +155,51 @@ pub struct Daemon {
     pub attach: PathBuf,
     pub runtime: tokio::runtime::Runtime,
     pub dir: tempfile::TempDir,
+    how: Start,
+    /// What its environment holds besides [`isolated`].
+    more: Vec<(String, String)>,
 }
 
 /// The daemon's log, in its folder.
 const LOG: &str = "daemon.log";
+
+/// `program` on the files and pipes of the daemon under `dir`, with `more` in
+/// its environment.
+fn deck_command(dir: &Path, program: &Path, more: &[(String, String)]) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("DOT_AGENT_DECK_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .envs(isolated(dir, "deck"))
+        .env("DOT_AGENT_DECK_LOG", dir.join(LOG))
+        .envs(more.iter().cloned())
+        .current_dir(dir);
+    command
+}
+
+/// Start `program` as the daemon whose files are in `dir`.
+fn launch(dir: &Path, program: &Path, how: Start, more: &[(String, String)]) -> Child {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("daemon-output"))
+        .expect("a log file");
+    let mut command = deck_command(dir, program, more);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    match how {
+        Start::Detached => command
+            .args(["daemon", "serve"])
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
+        Start::Supervised => command.args(["daemon", "supervise"]),
+    };
+    command.spawn().expect("start the daemon")
+}
 
 impl Daemon {
     pub fn start(how: Start) -> Self {
@@ -179,6 +220,17 @@ impl Daemon {
     /// binary's [`CODEX_APP_SERVER`], which the deck asks for the hooks to
     /// trust.
     pub fn start_installed(how: Start, more: &[(&str, &str)]) -> Self {
+        Self::start_installed_with(how, more, &[], |_| {})
+    }
+
+    /// [`Self::start_installed`], the folders `beside` on `PATH` too, and
+    /// `prepare` run on the install folder before the daemon starts.
+    pub fn start_installed_with(
+        how: Start,
+        more: &[(&str, &str)],
+        beside: &[PathBuf],
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         let dir = test_temp::tempdir().expect("tempdir");
         let bin = dir.path().join("installed");
         std::fs::create_dir(&bin).expect("create the install folder");
@@ -192,7 +244,9 @@ impl Daemon {
             ),
         )
         .expect("write the codex stand-in");
-        let path = std::env::join_paths([bin, system32()]).expect("a search path");
+        prepare(&bin);
+        let folders = [bin, system32()].into_iter().chain(beside.iter().cloned());
+        let path = std::env::join_paths(folders).expect("a search path");
         let mut more = more.to_vec();
         more.push(("PATH", path.to_str().expect("UTF-8 path")));
         Self::start_in(dir, program, how, &more)
@@ -205,46 +259,84 @@ impl Daemon {
         how: Start,
         more: &[(&str, &str)],
     ) -> Self {
-        let env = isolated(dir.path(), "deck");
-        let mut command = Command::new(&program);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("DOT_AGENT_DECK_") {
-                command.env_remove(name);
-            }
-        }
-        command
-            .envs(env)
-            .env("DOT_AGENT_DECK_LOG", dir.path().join(LOG))
-            .envs(more.iter().copied())
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        let log = std::fs::File::create(dir.path().join("daemon-output")).expect("a log file");
-        command.stderr(log);
-        match how {
-            Start::Detached => command
-                .args(["daemon", "serve"])
-                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
-            Start::Supervised => command.args(["daemon", "supervise"]),
-        };
-        let started = command.spawn().expect("start the daemon");
-        let attach = PathBuf::from(pipes(dir.path(), "deck").1);
-        let runtime = runtime();
-        let mut pid = None;
-        let answered = wait_until(WAIT, || {
-            pid = serving_pid(&runtime, &attach);
-            pid.is_some()
-        });
-        let daemon = Self {
+        let more = more
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect::<Vec<_>>();
+        let started = launch(dir.path(), &program, how, &more);
+        let mut daemon = Self {
             program,
             started,
-            pid: pid.unwrap_or_default(),
-            attach,
-            runtime,
+            pid: 0,
+            attach: PathBuf::from(pipes(dir.path(), "deck").1),
+            runtime: runtime(),
             dir,
+            how,
+            more,
         };
-        assert!(answered, "{how:?}: no daemon answered");
+        daemon.await_answer();
         daemon
+    }
+
+    /// Wait until the daemon answers, and learn its pid.
+    fn await_answer(&mut self) {
+        self.pid = 0;
+        let mut pid = None;
+        let answered = wait_until(WAIT, || {
+            pid = serving_pid(&self.runtime, &self.attach);
+            pid.is_some()
+        });
+        self.pid = pid.unwrap_or_default();
+        assert!(answered, "{:?}: no daemon answered", self.how);
+    }
+
+    /// Where the daemon keeps its state.
+    pub fn state(&self) -> PathBuf {
+        self.dir.path().join("deck-state")
+    }
+
+    /// The deck with `args`, as a person runs it in a terminal of their own.
+    pub fn cli(&self, args: &[&str]) -> std::process::Output {
+        deck_command(self.dir.path(), &self.program, &self.more)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the deck")
+    }
+
+    /// Stop the daemon with `daemon stop`, as a person does, and wait until it
+    /// is gone.
+    pub fn stop(&mut self) {
+        let stopped = self.cli(&["daemon", "stop"]);
+        assert!(
+            stopped.status.success(),
+            "`daemon stop` did not stop the deck: {stopped:?}"
+        );
+        self.await_end();
+    }
+
+    /// [`Self::kill`], and wait until it is gone.
+    pub fn crash(&mut self) {
+        self.kill();
+        self.await_end();
+    }
+
+    fn await_end(&mut self) {
+        let pid = self.pid;
+        assert!(wait_until(WAIT, || !alive(pid)), "the daemon did not end");
+        let _ = self.started.wait();
+    }
+
+    /// Start the daemon again on the same files and pipes, after
+    /// [`Self::stop`] or [`Self::crash`].
+    pub fn start_again(&mut self) {
+        self.started = launch(self.dir.path(), &self.program, self.how, &self.more);
+        self.await_answer();
+    }
+
+    /// Give `name` another value in the environment of the next start.
+    pub fn set_env(&mut self, name: &str, value: &str) {
+        self.more.push((name.to_string(), value.to_string()));
     }
 
     /// What the daemon has logged.

@@ -4213,6 +4213,7 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project_resolve::folder_links::{link_folder, unlink_folder};
 
     /// R6: a kindless record of a scheduled fire's pane (a plain agent item
     /// with a launcher) comes back as an agent's pane, even when its command
@@ -4251,17 +4252,37 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     mod folder_recovery {
         use super::*;
         use crate::launch_records::FolderIdentity;
-        use std::os::unix::fs::PermissionsExt;
+
+        /// Make `path` a folder of this account alone, as a restore asks.
+        fn create_own(path: &Path) {
+            std::fs::create_dir(path).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+
+        /// The folder `path`, held open.
+        fn open(path: &Path) -> std::fs::File {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+                options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options.open(path).unwrap()
+        }
 
         fn project() -> (tempfile::TempDir, std::path::PathBuf) {
             let root = crate::test_temp::tempdir().unwrap();
             let path = root.path().join("project");
-            std::fs::create_dir(&path).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(&path);
             (root, path.canonicalize().unwrap())
         }
 
@@ -4299,11 +4320,10 @@ mod tests {
 
         fn recreate(path: &Path) -> std::fs::File {
             // Hold the deleted inode so the filesystem cannot immediately reuse it.
-            let original = std::fs::File::open(path).unwrap();
+            let original = open(path);
             let before = FolderIdentity::of_open_dir(&original).unwrap();
             std::fs::remove_dir(path).unwrap();
-            std::fs::create_dir(path).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(path);
             assert_ne!(before.ino, FolderIdentity::of_path(path).unwrap().ino);
             original
         }
@@ -4452,14 +4472,13 @@ mod tests {
         fn a_retargeted_symlink_still_refuses_restore() {
             let (root, path) = project();
             let other = root.path().join("other-project");
-            std::fs::create_dir(&other).unwrap();
-            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+            create_own(&other);
             let alias = root.path().join("alias");
-            std::os::unix::fs::symlink(&path, &alias).unwrap();
+            link_folder(&path, &alias);
             let launch = record(&alias);
             assert_eq!(forecast(root.path(), &launch), vec![]);
-            std::fs::remove_file(&alias).unwrap();
-            std::os::unix::fs::symlink(&other, &alias).unwrap();
+            unlink_folder(&alias);
+            link_folder(&other, &alias);
             assert_eq!(
                 forecast(root.path(), &launch),
                 vec![(0, RestoreReason::FolderMoved)]
@@ -6520,7 +6539,6 @@ mod tests {
     }
 
     /// Scenario: Two plain agents start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's predecessor recorded its folder in another spelling; one that recorded the same string is still a sibling, and one without exactly one launch record is not.
-    #[cfg(unix)]
     #[spec("journal/restore/255")]
     #[test]
     fn journal_restore_255_a_same_run_sibling_must_have_recorded_the_same_folder() {
@@ -6529,7 +6547,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
         std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
         let alias = root.path().join("alias");
-        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        link_folder(&root.path().join("b"), &alias);
         let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
         let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
         let plain = |attempt: &AttemptId, cwd: &str| {
@@ -6549,8 +6567,8 @@ mod tests {
                 .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
             "premise: B's folder was another before the retarget"
         );
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        unlink_folder(&alias);
+        link_folder(&root.path().join("a"), &alias);
         let read = restored(&[("r-two/1", "r-one/2")]);
         let sessions = Sessions::of(&read);
         let live = |run: &str| run == "r-two";
@@ -6606,7 +6624,6 @@ mod tests {
     }
 
     /// Scenario: Two members of one team start in one daemon run, A in `a/repo` and B through `alias/repo` while `alias` points to `b`; the run stops, `alias` is retargeted to `a`, and B is brought back. Restoring A is refused `directory-in-use` beside live B, because B's record spells its folder differently from A's, although both first ran in that run as members of one team; a member that recorded the same string is still a sibling, whether it shares A's run or only its first run, and a target record without a folder grants nothing.
-    #[cfg(unix)]
     #[spec("journal/restore/256")]
     #[test]
     fn journal_restore_256_a_team_sibling_must_have_recorded_the_same_folder() {
@@ -6615,7 +6632,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("a/repo")).unwrap();
         std::fs::create_dir_all(root.path().join("b/repo")).unwrap();
         let alias = root.path().join("alias");
-        std::os::unix::fs::symlink(root.path().join("b"), &alias).unwrap();
+        link_folder(&root.path().join("b"), &alias);
         let (a_cwd, b_cwd) = (path("a/repo"), path("alias/repo"));
         let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
         let member =
@@ -6626,8 +6643,8 @@ mod tests {
                 .same(&DirKey::of(Path::new(&b_cwd)).unwrap()),
             "premise: B's folder was another before the retarget"
         );
-        std::fs::remove_file(&alias).unwrap();
-        std::os::unix::fs::symlink(root.path().join("a"), &alias).unwrap();
+        unlink_folder(&alias);
+        link_folder(&root.path().join("a"), &alias);
         let live = |run: &str| run == "r-two";
 
         // The auditor's case: A = r-one/1 (target) and B = r-one/2 of one
@@ -6766,15 +6783,12 @@ mod tests {
             sessions.folder_in_use(&target, &w, &with(&dotted), &live),
             "a `..` spelling"
         );
-        #[cfg(unix)]
-        {
-            let link = root.path().join("link");
-            std::os::unix::fs::symlink(&dir, &link).unwrap();
-            assert!(
-                sessions.folder_in_use(&target, &w, &with(link.to_str().unwrap()), &live),
-                "a symlink to the folder"
-            );
-        }
+        let link = root.path().join("link");
+        link_folder(&dir, &link);
+        assert!(
+            sessions.folder_in_use(&target, &w, &with(link.to_str().unwrap()), &live),
+            "a link to the folder"
+        );
         let gone = root.path().join("gone");
         assert!(
             sessions.folder_in_use(&target, &w, &with(gone.to_str().unwrap()), &live),

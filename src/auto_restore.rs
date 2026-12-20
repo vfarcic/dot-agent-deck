@@ -4435,7 +4435,6 @@ mod tests {
         assert!(!plain_shell_for(Some("nu"), ""));
     }
 
-    #[cfg(unix)]
     fn running(dir: &Path) -> AutoRestore {
         let auto = AutoRestore::default();
         {
@@ -4448,7 +4447,6 @@ mod tests {
 
     /// A graceful stop whose marker cannot be written is not claimed later:
     /// the run still trips the guard.
-    #[cfg(unix)]
     #[test]
     fn an_unrecorded_stop_still_trips_the_guard() {
         let state = tempfile::tempdir().unwrap();
@@ -4568,7 +4566,6 @@ mod tests {
     /// PR #2646 audit A6: an agent this daemon stops comes back into its
     /// conversation only while no agent of a run that stays live is in it;
     /// an agent of the run being stopped does not count.
-    #[cfg(unix)]
     #[test]
     fn a_conversation_another_live_run_keeps_is_forecast_in_use() {
         let state = tempfile::tempdir().unwrap();
@@ -4638,7 +4635,6 @@ mod tests {
     /// launch record) still holds that conversation, as the next restore
     /// finds; so agent 1, the one being stopped, is forecast not to come back
     /// into it.
-    #[cfg(unix)]
     #[test]
     fn an_ended_restored_agent_of_the_stopping_run_keeps_its_fence() {
         use crate::work_journal::{EndHow, RestoredHow};
@@ -4714,7 +4710,6 @@ mod tests {
     /// reported another, and its launch cannot be proven gone. Its fence
     /// still holds agent 1's conversation, as the next restore finds; so
     /// agent 1 is forecast not to come back into it.
-    #[cfg(unix)]
     #[test]
     fn a_stopped_id_whose_attempt_already_ended_keeps_its_fence() {
         use crate::work_journal::{EndHow, RestoredHow};
@@ -4814,7 +4809,6 @@ mod tests {
     }
 
     /// Scenario: A dead daemon run left one dispatched unit with seventeen agent attempts: sixteen finished, and the newest interrupted by the shutdown with its Claude conversation recorded. The stop gate forecasts that agent back with its conversation, and the next start's plan claims it to resume, though a reply of the item lists only sixteen agents (issue #2751).
-    #[cfg(unix)]
     #[spec("journal/restore/286")]
     #[test]
     fn journal_restore_286_an_interrupted_agent_past_the_lists_cut_is_planned_as_forecast() {
@@ -4922,13 +4916,12 @@ mod tests {
     /// plan was published is seen by the restore of the same agent until its
     /// agent is published, under any spelling of the folder; a refused start,
     /// and one of another command, is not waited for.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_let_through_before_the_plan_holds_its_agents_restore() {
         let dir = crate::test_temp::tempdir().unwrap();
         let (real, link) = (dir.path().join("real"), dir.path().join("link"));
         std::fs::create_dir(&real).unwrap();
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        crate::project_resolve::folder_links::link_folder(&real, &link);
         let agent =
             |command: &str| Guarded::of(Some(command.into()), real.to_string_lossy().into_owned());
         let auto = AutoRestore::default();
@@ -4981,11 +4974,10 @@ mod tests {
     }
 
     /// PR #2646 audit A3/A4: a start that names no folder is held in the one
-    /// its child's `HOME` names; one whose folder cannot be told is held in
-    /// every folder; and a start that published its agent keeps the restore
-    /// of the same agent away while that agent runs and the restore has not
-    /// settled, whatever its launch record says.
-    #[cfg(unix)]
+    /// its child's `HOME` names (`USERPROFILE` on Windows); one whose folder
+    /// cannot be told is held in every folder; and a start that published its
+    /// agent keeps the restore of the same agent away while that agent runs
+    /// and the restore has not settled, whatever its launch record says.
     #[tokio::test]
     async fn the_effective_start_is_held_and_its_agent_kept_until_settled() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -4993,7 +4985,8 @@ mod tests {
         let agent = Guarded::of(Some("claude".into()), real.clone());
         let auto = AutoRestore::default();
         let moment = Duration::from_millis(20);
-        let home = [("HOME".to_string(), real.clone())];
+        let home_name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let home = [(home_name.to_string(), real.clone())];
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
         for cwd in [None, Some(missing.as_str())] {
             let admission = auto

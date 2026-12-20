@@ -550,6 +550,36 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** exact counts, a nested agent of another kind, or the per-pane cap.
 - **Platform coverage:** mac+linux when authenticated.
 
+#### telemetry/windows-shim
+
+##### telemetry/windows-shim/001 — An `.exe` gets its arguments unchanged.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** an agent installed as `claude.exe` and started by its bare name goes through the shim and is the same program with the same arguments as the same command run by `cmd.exe` without the shim: none, blanks, an empty one, quotes, trailing backslashes, `%`, `&`, `|`, `<`, `>`, `^`, `!` and letters of two scripts.
+- **Does not assert:** the arguments telemetry adds.
+- **Platform coverage:** windows.
+
+##### telemetry/windows-shim/002 — npm's `.cmd` gets its arguments unchanged.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim. npm's three files are there: `claude.cmd`, `claude` for `sh` and `claude.ps1`.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** as `/001` through the `.cmd`; a `claude.cmd` in the project's folder is not what starts.
+- **Does not assert:** a real npm installation.
+- **Platform coverage:** windows.
+
+##### telemetry/windows-shim/003 — The exit code is the agent's.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** a command that runs the agent and prints its exit code prints the 37 the agent ended with.
+- **Does not assert:** an exit code above 255.
+- **Platform coverage:** windows.
+
+##### telemetry/windows-shim/004 — Ctrl-C reaches the agent and ends nothing else.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_launch_shim.rs`, Windows only): the built deck as `daemon serve`, installed at a lasting path, and real ConPTY panes on a machine without `sh`; no LLM, no `e2e` feature gate. The agent is the test binary run again, which writes down its program, arguments and whether it came through the shim.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** each press in the pane reaches the agent once; the agent runs on after the first and ends at the second, as it decides.
+- **Does not assert:** Ctrl-Break, or a closed pane.
+- **Platform coverage:** windows.
+
 ### Project config trust (PRD #1885)
 
 #### config-trust/cli
@@ -1931,10 +1961,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/144 — A failed launcher-warning write still blocks a non-forced stop.
 
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
-- **Agent:** `/bin/cat` shell-pane stand-in with a synthetic journalled Claude conversation and launch evidence.
-- **Asserts:** after a permission-denied launch-record rewrite, the registry forecast and stop guard still report `outside-launcher`, including after directory access recovers without another launch decision. An ordinary saved conversation is the positive control.
+- **Agent:** a waiting shell-pane stand-in (`/bin/cat`, on Windows `findstr`) with a synthetic journalled Claude conversation and launch evidence.
+- **Asserts:** after a launch-record rewrite the system refuses, the registry forecast and stop guard still report `outside-launcher`, including after access recovers without another launch decision. An ordinary saved conversation is the positive control.
 - **Does not assert:** the attached card's rendering, daemon broadcast ordering or recovery after a daemon crash while the decision is unwritten.
-- **Platform coverage:** mac+linux (Unix), running as an unprivileged user.
+- **Platform coverage:** mac+linux+windows; on Unix running as an unprivileged user.
 
 ##### journal/restore/145 — A delayed previous-launch clear cannot overwrite a new launch's warning.
 
@@ -2434,19 +2464,19 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/255 — A same-run sibling must have recorded the same folder string.
 
-- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent symlink, fast tier (`src/agent_restore.rs`).
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent link (a junction on Windows), fast tier (`src/agent_restore.rs`).
 - **Agent:** none (synthetic plain launch records).
 - **Asserts:** with A started in `a/repo` and B through `alias/repo` in one run, `alias` then retargeted from `b` to `a` and B brought back, restoring A is refused `directory-in-use` beside live B; a predecessor that recorded the same folder string is still a sibling; a predecessor with no launch record, or with two, grants nothing.
 - **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the team rule's cases (`journal/restore/253`, `254`), or a restore end to end (`journal/restore/039`).
-- **Platform coverage:** mac+linux (Unix).
+- **Platform coverage:** mac+linux+windows.
 
 ##### journal/restore/256 — A team sibling must have recorded the same folder string.
 
-- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent symlink, fast tier (`src/agent_restore.rs`).
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal, launch records and real temp folders with a retargeted parent link (a junction on Windows), fast tier (`src/agent_restore.rs`).
 - **Agent:** none (synthetic role launch records of one orchestration instance and team folder).
 - **Asserts:** with team members A started in `a/repo` and B through `alias/repo` in one run, `alias` then retargeted from `b` to `a` and B brought back, restoring A is refused `directory-in-use` beside live B although both first ran in that run as one team; a member that recorded the same folder string is still a sibling, both in that run and when only the first run is shared and the first run's records are gone; a target record with no folder grants nothing.
 - **Does not assert:** that one recorded string named one directory throughout (it can be retargeted too), the same-run rule's cases (`journal/restore/255`), or a restore end to end (`journal/restore/251`).
-- **Platform coverage:** mac+linux (Unix).
+- **Platform coverage:** mac+linux+windows.
 
 ##### journal/restore/257 — A carried team member in a symlinked folder returns beside its teammate.
 
@@ -2678,7 +2708,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none: seventeen recorded Claude Code attempts of one dispatched unit in a dead run, the first sixteen exited and the seventeenth interrupted by a daemon shutdown with its own session recorded.
 - **Asserts:** the stop gate's forecast for the seventeenth is `conversation`, and the next start's plan claims exactly that attempt, to resume it (issue #2751: the plan read the list's sixteen-agent cut and left it out, while the forecast let the stop through). The restore that plan sends may name up to `MAX_AUTO_RESTORE` agents of one item, where a client's names at most sixteen (`agent_restore::tests::a_repeated_or_oversized_selection_is_refused_before_anything_is_read`).
 - **Does not assert:** the restore itself starting the agent, a role's seat, or more interrupted agents than one start brings back (`MAX_AUTO_RESTORE`).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### journal/restore/287 — A dismissal or reclaim sent while the restart's restore brings a team back does not drop the team.
 
@@ -2959,6 +2989,99 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** beta stopped by B-to-C and gamma stopped by C-to-D are both named when processed together; D's automatic result for gamma leaves beta in the footer and opened notice and after the first dismiss key.
 - **Does not assert:** actual daemon restarts or agent restoration.
 - **Platform coverage:** in-process TestBackend (mac+linux).
+
+#### journal/windows-restore
+
+##### journal/windows-restore/001 — Agents come back after `daemon stop`.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** every agent ends with the daemon; after the next start two agents run, each started once more, in its folder (one with a blank, an `&` and letters of two scripts in its name) and with its own conversation id on its command line, each told of the restart by one message; the pane the user closed does not come back and Interrupted work is empty.
+- **Does not assert:** that a real agent shows its conversation again.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/002 — Agents come back after the daemon was killed.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** as `/001`, after the daemon's process was terminated and could record nothing.
+- **Does not assert:** a computer that lost its power.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/003 — No second agent while a process of the first runs.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks. The process is left over because the test holds a handle of its own to the job the agent is in, so the job ends nothing when the daemon dies.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** with the agent gone and a process it started still running, the next start reports `still-running` and starts nothing, the notice names the agent and a person's restore is refused for the same reason; once that process has ended, the person's restore brings the agent back.
+- **Does not assert:** a process that left the job, which the job does not allow.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/004 — An agent of an older deck does not come back by itself.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks. The launch record of one agent is cut back to the fields that decks before this one wrote.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** the deck writes more than those fields; the agent with the cut record is not started and is offered to be started over for `old-process-unknown`, while the other agent comes back.
+- **Does not assert:** a record that an older release wrote itself.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/005 — A folder in use through a junction is in use.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** with another agent in the same folder through a junction, a person's restore is refused `directory-in-use`; once that agent is closed it succeeds.
+- **Does not assert:** other spellings of one folder, such as a short name or a share.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/006 — An agent is not started in another folder of that name.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** with the agent's folder moved away and another made under its name, the next start reports `folder-moved`, starts nothing, and refuses a person's restore; with the folder back in place the restore succeeds.
+- **Does not assert:** a folder deleted and made again, which `agent_restore::tests::folder_recovery` covers.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/007 — A team comes back in its seats and works on.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** `daemon stop` does not refuse; after the next start the orchestrator and the worker hold the same seats of the same orchestration in their own conversations; a delegated task reaches the worker and its report reaches the orchestrator.
+- **Does not assert:** the wording of a restored worker's restart note, or a worker with `clear = true`.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/008 — A saved task is sent after the restart.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks. The unit's launch record is changed to an agent that cannot resume a conversation.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** the unit's agent is started over in its worktree, sent nothing and reported with its saved task held; sending the task adds one message that holds it, and a second send is refused.
+- **Does not assert:** the desktop's or the TUI's button for it.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/009 — A saved task that somebody else could have written is refused.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** a start over of a unit is refused `task-unsafe` and starts nothing while its saved task is a symbolic link, is owned by another account (LocalService), or can be written by everyone; with the file as the deck left it the unit starts and has its task.
+- **Does not assert:** a folder above the file that another account can write.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/010 — The restart notice is shown until it is closed.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** the notice names the agent that came back; closing it is answered and every later list reads it as closed; the restart after that has a notice of its own.
+- **Does not assert:** how a client draws the notice.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/011 — Nothing comes back by itself when that is switched off.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** with `DOT_AGENT_DECK_AUTO_RESTORE=off`, and with `restore_after_restart = false` in the config, the next start starts nothing and reports the restore as switched off; Interrupted work offers the conversation and a person's restore brings the agent back.
+- **Does not assert:** a change of the setting while the daemon runs.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/012 — A restarted computer is told from a restarted deck.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks. The other boot is written into the run file while the deck is stopped.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** the deck keeps which boot it ran in, and two daemons of one boot keep the same; with another boot in the run file the next start reports `computer-restarted` and starts nothing, and a person's restore brings the agent back.
+- **Does not assert:** a real restart of the computer, or a changed clock.
+- **Platform coverage:** windows.
+
+##### journal/windows-restore/013 — An interrupted unit is named and reclaimed.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_restore.rs`, Windows only): the built deck as `daemon serve` on named pipes, installed at a lasting path, stopped and started again on the same state; real ConPTY panes; no LLM, no `e2e` feature gate. The agent is the test binary run again (`tests/support/pane_stand_in.rs`) behind a `claude.cmd`: it writes down each start with its process, folder and command line, and speaks to the deck through the deck's real hooks.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** Interrupted work lists the unit with its name, branch and worktree and what git says of it, and the worktree's mark names that item; a dry run answers `would-remove` and changes nothing, and a reclaim removes the worktree, keeps the branch and takes the item off the list.
+- **Does not assert:** a worktree with changes of its own, or one in which an agent runs.
+- **Platform coverage:** windows.
 
 #### journal/compat
 
@@ -9015,7 +9138,7 @@ without depending on the config struct API.
 - **Asserts:** three orchestrations in ONE reattach, because the interesting claim is a comparison. A **dispatch** into a worktree-shaped cwd (`dispatch-team` in `.../issue-960`) publishes `dispatch-team · issue-960` on its live `OrchestrationSurface`, EVERY one of its role panes carries that same title back through the daemon echo, and the rebuilt tab's strip label is that title rather than the bare config name. A **`Ctrl+n`-shaped control** (the membership `tab.rs` stamps, title included) reattaches under `My Custom Run` — it passed before the fix and must keep passing, so a future regression names WHICH producer broke. A **dispatch with no per-run identity** (cwd basename equal to the orchestration name) surfaces no title at all and correctly reattaches under its canonical `bare-team`, which is the leg that fails if the producer ever stamps `Some("")` — read as "no title" by both the hydration fallback and `validate_tab_membership` — instead of `None`. Since issue #1339, a **second dispatch of `dispatch-team` into the same `issue-960`** while the first is live — two schedules firing one repo, or a fresh-tab schedule firing again before its last run ended — surfaces and reattaches as `dispatch-team · issue-960 · 2`, and the two `dispatch-team` tabs' strip labels are asserted to differ. For that leg the server is served with the daemon's real `AppState`, shared with the spawn primitive as `run_daemon_with` shares it, since the run-title record both consult lives there. Verified red before the fix with both live surfaces reading `dispatch-team · issue-960`.
 - **Why it exists:** `surface_spawned_orchestration` computed the title and put it on the transient broadcast ALONE while the role loop stamped `display_title: None`. Nothing persists a broadcast, so the live tab read `mixed · issue-950` and the reattached one read bare `mixed` — and with N concurrent dispatches every tab reattaches under the same label, which is the exact confusion the suffix was added to prevent. It went unnoticed because no test drove a PRODUCER: `tab.rs`'s `orchestration_010_reattach_preserves_user_title` hand-feeds a title straight into the tab-open call, and every orchestration fixture in `tests/rehydration.rs` used `display_title: None`, so the field was never observed surviving anything. Verified load-bearing: with the producer half reverted the tab-label assertion fails `left: "dispatch-team", right: "dispatch-team · issue-960"` while the control still passes — the issue's own reported shape.
 - **Does not assert:** how the label PAINTS once the tab strip runs out of room (`tabs/orchestration/013` covers the truncation, which is where the name-first ordering earns itself); the title on the LIVE tab as painted by `surface_one_orchestration` (asserted at its source, the broadcast field that function reads, since the live and reattached labels now come from one value); the secondary `PaneRecreateIdentity` path (`orchestration/delegate/022` covers the re-created worker's membership); the local-config branch of `resolve_orch_config_for_hydration` (the title argument is independent of it, and the synthesised branch is the harsher case for the fallback); routing, delegation, PTY attach or scrollback replay.
-- **Platform coverage:** linux+mac (the suite is `#![cfg(unix)]` — the mock attach servers bind Unix-domain sockets; Windows port tracked by #164).
+- **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/dispatch/006 — Nothing the deck hands a dispatched orchestration's agents names the developer's checkout, and neither does the `PATH` they inherit (PRD #1666).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_real_agent_containment.rs`: `TuiDeck` on the `orch-deck` fixture with the harness's default launch, no opt-in) driving the REAL `dot-agent-deck dispatch --orchestration` and `dot-agent-deck delegate` CLIs against the deck's own hook socket, then reading the dispatched worktree's coordination files, the worker's inbox over the attach socket, and the deck process's environment.
@@ -9636,7 +9759,7 @@ without depending on the config struct API.
 - **Agent:** none (four `sh -c 'sleep 30'` stand-ins: `orchestrator` + `coder` for each of tab A and tab B, sharing one orchestration name and one cwd). Until issue #463 a third, token-less pair stood in for a pre-#140 client; the daemon now refuses that start (`orchestration/identity/011`). Since issue #555 tabs A and B carry distinct run titles (`route-iso-orchestrator-1`/`-2`, as the form suggests them), because the daemon refuses a second tab under a resolved title another live tab holds in the same directory; the titles are no part of the identity asserted here.
 - **Asserts:** every pane round-trips its own `orchestration_id` through the daemon echo; the partition yields TWO buckets (tab A, tab B) rather than one merged bucket, each holding exactly its own two panes; the two buckets' `OrchestrationIdentity`s differ; rebuilding every bucket produces two orchestration tabs with each pane owned by exactly one tab; and (PRD #140 review) a dead role slot in each tab mints a DISTINCT synthetic dead-slot id with its own placeholder card — pre-fix the `(cwd, orchestration_name)`-keyed id aliased across the two partitioned tabs onto one shared card.
 - **Does not assert:** live delegate/work-done routing across the reattach (that is `orchestration/route/001` and the `src/state.rs` routing unit tests); PTY attach or scrollback replay of the rebuilt panes; the same-cwd spawn warning (`orchestration/guard/001`); the on-disk snapshot restore branch.
-- **Platform coverage:** linux+mac (the suite is `#![cfg(unix)]` — the mock attach servers bind Unix-domain sockets; Windows port tracked by #164).
+- **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/route/003 — An Antigravity orchestration role receives its first delegate after OSC idle and returns its work-done report.
 
@@ -9767,11 +9890,11 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### session/restore/007 — A warm daemon carrying an orchestration hydrates the orchestrator + role panes in their saved order (PRD #89 Phase 2b M2b.1).
-- **Layer:** in-process (real in-process attach daemon over a Unix socket; `EmbeddedPaneController::hydrate_from_daemon`; no real binary, no PTY drive). Runs in the fast tier.
+- **Layer:** in-process (real in-process attach daemon over a Unix socket, or on Windows a named pipe; `EmbeddedPaneController::hydrate_from_daemon`; no real binary, no PTY drive). Runs in the fast tier.
 - **Agent:** none (each role agent runs `sh -c 'sleep 30'`; no LLM).
 - **Asserts:** spawning three orchestration role agents (orchestrator + coder + reviewer), each tagged with its `TabMembership::Orchestration` `role_index` / `role_name` / `is_start_role` / `display_title`, then hydrating a fresh controller from the warm daemon reproduces every role as a pane; placing each hydrated pane at its `role_index` yields the panes in their saved display order; the start (orchestrator) role — the `start_role_index` cursor — is recoverable from `is_start_role`; and EVERY pane brings the tab's `display_title` (`TDD Cycle · run-42`, deliberately distinct from the orchestration name so a fallback cannot read as a pass) back with it. Regression guard that warm-daemon orchestration hydration (PRD #76 M2.12 + #111) survives detach/reattach so M2b.3's snapshot fallback is only needed when the daemon is empty. The title leg is issue #960's: this fixture used `display_title: None`, like every other orchestration fixture in the file, so the field was never observed surviving anything and a producer stamping `None` went unnoticed.
 - **Does not assert:** the daemon-empty snapshot-fallback rebuild (`session/restore/008`); the orchestrator-prompt replay (intentionally NOT replayed on warm reconnect — `src/tab.rs` design decision 3); the full `OrchestrationConfig` re-resolution (the partition + `resolve_orch_config_for_hydration` path, exercised elsewhere); which PRODUCER stamped the `display_title` it round-trips — the membership is hand-built here, and `orchestration/dispatch/005` owns the producer question.
-- **Platform coverage:** mac+linux (Unix-only; `#![cfg(unix)]`).
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/restore/008 — A daemon-empty launch with an orchestration snapshot rebuilds the orchestration tab and replays the orchestrator prompt (PRD #89 Phase 2b M2b.3).
 - **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path; daemon freshly spawned and empty).
@@ -9911,25 +10034,25 @@ These entries cover PRD #162: on TUI reconnect the daemon's `ListAgents` must at
 - **Platform coverage:** mac+linux+windows.
 
 ##### session/live/002 — The `ListAgents` handler attaches the live event-derived snapshot; the dummy-state path yields `None` (PRD #162 M1.2).
-- **Layer:** in-crate integration (in-process attach daemon over a Unix socket; fast tier; spawns a `sleep` PTY only to populate the registry record, does not drive vt100).
+- **Layer:** in-crate integration (in-process attach daemon over a Unix socket, or on Windows a named pipe; fast tier; spawns a `sleep` PTY only to populate the registry record, does not drive vt100).
 - **Agent:** none.
 - **Asserts:** with a registry agent whose spawn-time `agent_type` is `None` and a live `AppState` session (same `agent_id` + `pane_id`) driven via `apply_event` to `Working` with an active tool, `tool_count > 0`, an event-derived `agent_type` (ClaudeCode) and a first prompt, the `ListAgents` response carries `AgentRecord.live = Some` with that status, the event-derived `agent_type` (even though the registry record's spawn-time `agent_type` is `None`), the active tool name, the tool count, and the first/last prompt. The empty dummy-state `serve_attach` path returns the same record with `live == None` — no harness regression and the older-daemon fallback shape.
 - **Does not assert:** the pure serde shape (session/live/001); newest-wins (session/live/003); the TUI-side seeding (Phase 2).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/003 — When two sessions map to the same agent, the join attaches the newest-`last_activity` snapshot (PRD #162 M1.2 newest-wins).
-- **Layer:** in-crate integration (in-process attach daemon over a Unix socket; fast tier; spawns a `sleep` PTY only to populate the registry record, does not drive vt100).
+- **Layer:** in-crate integration (in-process attach daemon over a Unix socket, or on Windows a named pipe; fast tier; spawns a `sleep` PTY only to populate the registry record, does not drive vt100).
 - **Agent:** none.
 - **Asserts:** with two hand-built `SessionState`s in `AppState.sessions` that both map to the same agent (same `agent_id` + `pane_id`, e.g. a `/clear` restart leaving a stale entry) but different `last_activity` and distinguishing status/prompt, the `ListAgents` join attaches the snapshot from the entry with the most-recent `last_activity` (the live session), not the dead predecessor.
 - **Does not assert:** the pure serde shape (session/live/001); the populated-vs-dummy contrast (session/live/002); the TUI-side seeding (Phase 2).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/004 — Hydrating a fresh controller seeds the reconnected card from the daemon's live snapshot (status/agent_type/active_tool/tool_count/prompts), and falls back to the bare placeholder when no snapshot is present (PRD #162 M2.1/M2.2).
-- **Layer:** in-process (real in-process attach daemon over a Unix socket; `EmbeddedPaneController::hydrate_from_daemon`; spawns two `sleep` PTYs only to populate the registry, does not drive vt100). Runs in the fast tier.
+- **Layer:** in-process (real in-process attach daemon over a Unix socket, or on Windows a named pipe; `EmbeddedPaneController::hydrate_from_daemon`; spawns two `sleep` PTYs only to populate the registry, does not drive vt100). Runs in the fast tier.
 - **Agent:** none.
 - **Asserts:** a warm daemon carries agent A (spawn-time `agent_type = None`, the "No agent" case) driven via `apply_event` to a live `Working` session with an active `Edit` tool, `tool_count > 0`, an event-derived `ClaudeCode` type and a first prompt, plus agent B (spawn-time `OpenCode`) with NO live session. Hydrating a fresh controller threads the live `SessionSnapshot` through `HydratedPane.live` (`Some` for A, `None` for B); seeding each hydrated session via `AppState::seed_hydrated_session` — exactly as the `ui.rs` hydration loop does — makes agent A's card carry the snapshot's `status` (Working, not Idle) / `agent_type` (ClaudeCode, overriding the `None` spawn-time value, not "No agent") / `active_tool` / `tool_count` / `first_prompts` / `last_user_prompt`, with the PRD #110 `agent_id` minted on the card; agent B's snapshot-absent card falls back to today's bare placeholder (Idle, spawn-time `OpenCode`, no active tool). Each pane seeds exactly one card (no duplicate). Issue #804: agent A's daemon-side session is quiet since an instant an hour old, `HydratedPane.live.last_activity_ms` carries that instant, and the seeded card's `last_activity` equals it rather than the moment of seeding; agent B's card keeps the freshly minted value.
 - **Does not assert:** the pure serde shape (session/live/001); the `ListAgents` join in isolation (session/live/002); newest-wins (session/live/003); the post-reconnect remap (session/live/005); the rendered-grid reconnect against a real daemon (session/live/006); the rendered `Last:` readout (session/live/016); whether the seeded instant changes any ordering decision (`status/supersede/016`, `/017`).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/005 — A post-reconnect `SessionStart` from the same agent remaps onto the snapshot-seeded card instead of spawning a duplicate (PRD #162 M2.2, PRD #110 property preserved).
 - **Layer:** pure-state (in-process `AppState`; `seed_hydrated_session` + `apply_event`; no daemon/TUI harness). Runs in the fast tier.
@@ -9946,12 +10069,12 @@ These entries cover PRD #162: on TUI reconnect the daemon's `ListAgents` must at
 - **Platform coverage:** mac+linux.
 
 ##### session/live/007 — `DaemonClient::list_agents` scrubs and clamps a hostile `AgentRecord` at the wire boundary so a malformed daemon can't corrupt the rebuilt card (PRD #162 review-fix, parallels embed/attach/005; `display_name` added by issue #833).
-- **Layer:** in-crate integration (a hand-rolled mock attach daemon over a Unix socket advertises one hostile `AgentRecord`; the real `DaemonClient::list_agents` boundary sanitizer runs; fast tier; no PTY/vt100).
+- **Layer:** in-crate integration (a hand-rolled mock attach daemon over a Unix socket (on Windows a named pipe) advertises one hostile `AgentRecord`; the real `DaemonClient::list_agents` boundary sanitizer runs; fast tier; no PTY/vt100).
 - **Agent:** none (the mock daemon hand-crafts the hostile `AttachResponse`).
 - **Asserts:** a daemon advertises an `AgentRecord.live` whose `last_user_prompt`, every `first_prompts` entry, and `active_tool.name` / `.detail` carry ANSI escapes, NUL bytes, and other ASCII control chars AND are over-long (~100 KiB each), and whose `first_prompts` is oversized (6 entries — double the `MAX_FIRST_PROMPTS` cap of 3). `list_agents` returns the record with its live snapshot PRESERVED (the agent is real) but SCRUBBED — no byte `< 0x20` or `== 0x7f` survives in `last_user_prompt`, any `first_prompts` entry, or `active_tool.name` / `.detail` — and CLAMPED — every one of `last_user_prompt`, `active_tool.name`, `active_tool.detail`, and each `first_prompts` entry is length-bounded to <= 65536 bytes (not passed through verbatim), and `first_prompts` is cut to at most `MAX_FIRST_PROMPTS` (3) entries.
 - **Asserts (issue #833 extension):** the same record's `display_name` — the card TITLE `ui::render_card_grid` PREFERS, since hydration copies it into `ui.pane_display_names` and the dashboard loop fills `ui.display_names` from that — carries ESC, NUL, a `U+202E` right-to-left override and ~800 bytes of multi-byte padding, and comes back scrubbed of control bytes AND bidi overrides and clamped to `agent_pty::DISPLAY_NAME_MAX_LEN` on a character boundary. Rendering that returned string through `render_card_grid_to_buffer` — the seam that runs the deck's own `ui.display_names` → `SessionState.display_name` resolution — puts no control character or bidi override in any cell. Before the fix this was the one string on the record with no scrub at this boundary at all, and the daemon-side gate meant to keep it clean (`agent_pty::is_valid_display_name`) admitted the bidi override.
 - **Does not assert:** the daemon-side join/serde (session/live/001–003); the seeding of the card's fields (session/live/004); the `agent_type` precedence fallback (session/live/008); the `tab_membership` scrub itself (embed/attach/005); the rename writer of `ui.display_names` (`dashboard/pane/012`); the exact sanitized output beyond "no raw control bytes or bidi overrides survive and the values are clamped".
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/008 — An event-derived `AgentType::None` snapshot falls back to the spawn-time agent type on reconnect instead of seeding the card as "No agent" (PRD #162 review-fix).
 - **Layer:** pure-state (in-process `AppState`; `SessionState::live_snapshot` + `AppState::seed_hydrated_session`; no daemon/TUI harness). Runs in the fast tier.
@@ -10003,11 +10126,11 @@ These entries cover PRD #162: on TUI reconnect the daemon's `ListAgents` must at
 - **Platform coverage:** mac+linux+windows.
 
 ##### session/live/015 — `AgentRecord.cli_name` reports the binary THIS daemon's registry names for the identity the reply reports, and names none where it cannot (issue #856).
-- **Layer:** in-crate integration (in-process attach daemon over a Unix socket; fast tier; spawns two `sleep` PTYs only to populate the registry records, does not drive vt100).
+- **Layer:** in-crate integration (in-process attach daemon over a Unix socket, or on Windows a named pipe; fast tier; spawns two `sleep` PTYs only to populate the registry records, does not drive vt100).
 - **Agent:** none.
 - **Asserts:** with a registry agent whose spawn-time `agent_type` is `Codex` and a live `AppState` session on the same `agent_id` + `pane_id` reporting `ClaudeCode`, the `ListAgents` reply's `cli_name` is `claude` — the binary of the identity the reply itself carries, never the spawn-time one, so the CLI column and the agent-type column beside it can never name different agents. A second agent spawned with no `agent_type` at all reports no binary: absence is the daemon saying it cannot name one, which is what lets a client render nothing. Serving the SAME registry from an empty state so nothing joins, the first record reports `codex` — with no live session the registry's own identity is the one the reply reports, and the binary follows it there too. The same reply read raw off the socket names `claude` for the first record and carries no `prompt_keys` field (PRD #2875).
 - **Does not assert:** the resolution itself over every `AgentType` variant, or that it overwrites rather than fills in (`attach_cli_names`' own unit tests in `src/agent_pty.rs`); the wire additivity of the field (`cli_name_is_additive_and_optional_in_both_directions` in `src/daemon_protocol.rs`); the wire-boundary scrub (`session/live/007`); the desktop projection and the empty CLI cell (the desktop crate's `dto.rs` tests, `bridge.test.ts` and `AgentOverview.test.tsx`).
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/016 — A reconnected card's `Last:` readout says how long the agent has been quiet instead of resetting to `0s` (issue #804).
 - **Layer:** L1 (`AppState::seed_hydrated_session` then `ui::render_card_to_buffer` into a ratatui buffer; no daemon, no PTY).
@@ -10022,7 +10145,7 @@ These entries cover PRD #162: on TUI reconnect the daemon's `ListAgents` must at
 - **Asserts:** the daemon holds the conversation Codex announced; a fresh TUI state that applied a wrapper frame before seeding, then sees a Codex `ToolStart`, holds that same conversation (before the fix: the wrapper's id); a fresh TUI state that applied a genuine `SessionStart` for a new session before seeding keeps it rather than rolling back to the reply (Qodo on #1515). Control: the same reply with `hook_generation` removed — an older daemon — leaves the TUI on the id it built from events.
 - **Does not assert:** a PTY-attached reconnect or the real event subscriber's timing (the pre-seed frames are applied directly to stand for what it delivered); the daemon's hook-socket admission of the frames.
 - **Diagnostics (#1786):** every run records the debug lines `hydrate_from_daemon` and the client log while it hydrates, on the hydrating thread only, so an empty hydration prints the step that absorbed an error (`list_agents failed` or timed out, `attach failed` or timed out) beside the registry records with `observed_exited` (`false` for a live child, `true` for a retained exited child) and the agent's terminal output, where a wrapper that exited early leaves its error. The pane's child is the deck's own `wrap --agent codex -- cat`, because Codex is a wrapper-strategy agent, so that child is the build's `dot-agent-deck` binary rather than a bare `cat`. For the wire as well, opt in with the literal `DAD_REHYDRATION_DIAGNOSTICS=1` to forward hydration through a test-only socket observer that also prints the actual `ListAgents` response and each `AttachStream` response; with the variable absent or set to another value (including `0`), the controller uses the original socket. Separate diagnostic controls under this catalog ID check the printed flags against registered live and retained exited children, check activation for absent, `1`, `0`, empty and other option strings, and check that the recorded log names the `ListAgents` step when nothing listens. The observer adds scheduling, so compare with uninstrumented runs when investigating the race. The test was quarantined from 2026-10-21 and returned to the fast tier after thousands of isolated runs on both the quarantined code and `main` reproduced nothing; issue #1786 records the counts.
-- **Platform coverage:** mac+linux.
+- **Platform coverage:** mac+linux+windows.
 
 ##### session/live/018 — A TUI event subscriber that reconnects after its stream is torn down brings the client state back into agreement with the daemon (issue #1520).
 - **Layer:** L1 (the production `event_subscriber::run` loop, as `main.rs` spawns it, against a scripted daemon on a real Unix socket that answers `SubscribeEvents` and `ListAgents`, and, run a second time as a daemon that advertises it (issue #1555), `Hello` and `SubscribeEventsWithSnapshot`; the snapshot is joined from a real daemon-side `AppState` by `attach_live_sessions`, as the real handler joins it; no PTY, no binary, no agent).

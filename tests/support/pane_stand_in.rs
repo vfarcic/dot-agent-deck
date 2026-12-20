@@ -169,6 +169,10 @@ mod windows {
     pub const AGENT: &str = "DAD_TEST_AGENT_PLAYS";
     /// The deck's program, whose hooks it runs; without it, it runs none.
     pub const DECK: &str = "DAD_TEST_AGENT_DECK";
+    /// The conversation it says it is in; without it, one named after the agent.
+    pub const SESSION: &str = "DAD_TEST_AGENT_SESSION";
+    /// How it says that conversation began; without it, as a new one.
+    pub const SOURCE: &str = "DAD_TEST_AGENT_SOURCE";
     /// Set when it starts with line editing on.
     pub const EDITS_LINES: &str = "DAD_TEST_AGENT_EDITS_LINES";
     /// What its input box has to end on for it to turn line editing on,
@@ -305,9 +309,10 @@ mod windows {
             return Value::Null;
         };
         let mut payload = json!({
-            "session_id": format!("{}-session", plays.name()),
+            "session_id": std::env::var(SESSION)
+                .unwrap_or_else(|_| format!("{}-session", plays.name())),
             "hook_event_name": event,
-            "cwd": dir,
+            "cwd": std::env::current_dir().expect("a working folder"),
         });
         if plays == Plays::Claude {
             payload["transcript_path"] = json!(dir.join("session.jsonl"));
@@ -364,8 +369,9 @@ mod windows {
     /// in a process that was not started as a stand-in.
     ///
     /// In its folder: `keys` (each character it was sent), `taken` (what its
-    /// prompt hook handed it), `hooks` (how each hook went), and `ready` once
-    /// it has drawn its first screen and, as Claude Code, reported its start.
+    /// prompt hook handed it), `hooks` (how each hook went), and a line in `ready`
+    /// each time it has drawn its first screen and, as Claude Code, reported its
+    /// start.
     /// A file `raw` or `edits-lines` put there sets the input mode, and is
     /// gone once it is set; a file `run`, a JSON list, has it run the deck with
     /// those arguments, and how that went is in `ran`.
@@ -397,9 +403,10 @@ mod windows {
         draw(&composer, &transcript);
         // Codex's first hook comes with its first prompt.
         if plays == Plays::Claude {
-            hook(&dir, plays, "SessionStart", json!({"source": "startup"}));
+            let source = std::env::var(SOURCE).unwrap_or_else(|_| "startup".into());
+            hook(&dir, plays, "SessionStart", json!({"source": source}));
         }
-        append(&dir, "ready", "");
+        append(&dir, "ready", "ready\n");
 
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(240) {
