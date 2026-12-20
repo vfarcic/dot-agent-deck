@@ -546,10 +546,11 @@ export function fixtureAgentRegistry(): NewAgentOption[] {
 /**
  * The `default_command` each fixture deck's host configures, if any. The remote
  * deck has one and the local deck does not, so the preview shows both halves
- * of the Command prefill order.
+ * of the Command prefill order; it is not the bare `claude` that Ask your agent
+ * falls back to, so a test can tell the two apart.
  */
 export const FIXTURE_DEFAULT_COMMANDS: Readonly<Record<string, string>> = {
-  [FIXTURE_REMOTE_DAEMON_ID]: "claude",
+  [FIXTURE_REMOTE_DAEMON_ID]: "claude --model opus",
 };
 
 /**

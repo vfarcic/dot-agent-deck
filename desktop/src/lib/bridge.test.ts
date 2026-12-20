@@ -1865,7 +1865,7 @@ describe("FixtureDeckBridge scenarios", () => {
     const bridge = createDeckBridge("fixture");
     await bridge.connect();
 
-    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "deck", defaultCommand: "claude" });
+    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ kind: "deck", defaultCommand: "claude --model opus" });
     expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).not.toHaveProperty("defaultCommand");
 
     await bridge.runAction({ type: "start_agent", deckId: FIXTURE_DAEMON_ID, command: "codex --model gpt-5.6-sol", cwd: "/home/dev/scratch" });
@@ -1899,7 +1899,7 @@ describe("FixtureDeckBridge scenarios", () => {
     expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ lastCommand: "zsh", askCommand: "claude" });
 
     await start(FIXTURE_REMOTE_DAEMON_ID, "codex");
-    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ lastCommand: "codex", askCommand: "claude" });
+    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ lastCommand: "codex", askCommand: "claude --model opus" });
     await bridge.dispose();
 
     window.history.replaceState({}, "", `/?fixture=1&state=fleet&older=${encodeURIComponent(FIXTURE_REMOTE_DAEMON_ID)}`);

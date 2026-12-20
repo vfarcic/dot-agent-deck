@@ -63,7 +63,7 @@ test.describe("the New agent flow", () => {
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     await expect(page.getByTestId("new-agent-dir")).toHaveText("/home/build/scratch");
     await expect(page.getByTestId("new-agent-name")).toHaveValue("scratch");
-    await expect(page.getByTestId("new-agent-command")).toHaveValue("claude");
+    await expect(page.getByTestId("new-agent-command")).toHaveValue("claude --model opus");
     await page.getByTestId("new-agent-start").click();
 
     const overlay = page.getByTestId("agent-pane-overlay");
@@ -162,7 +162,7 @@ test.describe("the New agent flow", () => {
    * with Space. The Mode row offers the three authoring agents (`add a deck`
    * since issue #2663, which the fixture deck advertises); move to
    * `schedule` with the arrow keys, clear the prefilled Command and
-   * Start. The blank Command resolves to `claude` rather than the daemon's
+   * Start. The blank Command resolves to the deck's default command rather than the daemon's
    * default shell, and the new authoring agent's pane opens over the overview.
    */
   test("starts an authoring agent with its blank Command resolved and opens its pane", async ({ page }) => {
@@ -184,7 +184,7 @@ test.describe("the New agent flow", () => {
     await expect(page.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("new-agent-mode-schedule")).toBeFocused();
     await page.getByTestId("new-agent-command").fill("");
-    await expect(page.getByTestId("new-agent-command")).toHaveAttribute("placeholder", "Empty starts claude");
+    await expect(page.getByTestId("new-agent-command")).toHaveAttribute("placeholder", "Empty starts claude --model opus");
     await page.getByTestId("new-agent-start").click();
 
     const overlay = page.getByTestId("agent-pane-overlay");

@@ -66,7 +66,7 @@ function runtimeOf(extra: Partial<DeckRuntimeState> & Record<string, unknown>): 
 
 /**
  * The folder the crate names for Ask your agent's form, as this machine's
- * daemon lists it: inside a git repository (a config folder kept in one),
+ * daemon would list it for an ordinary New agent form: inside a git repository (a config folder kept in one),
  * where an ordinary New agent form's Mode defaults to the dispatcher (issue
  * #2895), so the tests show the What's new form never does.
  */
@@ -259,7 +259,7 @@ describe("What's new in the app", () => {
     expect(await screen.findByText(why)).toBeVisible();
   });
 
-  /** Scenario: the user clicks Ask your agent in the startup list. The list closes and is dismissed, as Dismiss does, and the New agent form opens titled "Ask your agent about what's new", with the crate's line saying what it starts, the command in it shown as code rather than between backticks. It shows one field, Command, prefilled with the crate's choice for this machine's daemon and editable: no daemon, directory, Name or Mode (no dispatcher, orchestration or schedule), and no orchestrations are asked for. */
+  /** Scenario: the user clicks Ask your agent in the startup list. The list closes and is dismissed, as Dismiss does, and the New agent form opens titled "Ask your agent about what's new", with the crate's line saying what it starts, the command in it shown as code rather than between backticks. It shows one field, Command, prefilled with the crate's choice for this machine's daemon and editable: no daemon, directory, Name or Mode (no dispatcher, orchestration or schedule), and neither the folder's listing nor its orchestrations are asked for. */
   it("dismisses the list and opens the New agent form showing only Command", async () => {
     const current = askRuntime();
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
@@ -271,7 +271,7 @@ describe("What's new in the app", () => {
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
     expect(current.whatsNewDismiss).toHaveBeenCalledOnce();
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
-    expect(current.listDirectories).toHaveBeenCalledWith(FIXTURE_DAEMON_ID, ASK_LISTING.path);
+    expect(current.listDirectories).not.toHaveBeenCalled();
     expect(within(form).getByTestId("new-agent-command")).toHaveValue("opencode");
     expect(within(form).getByTestId("new-agent-command")).toHaveFocus();
     expect(within(form).getAllByRole("textbox")).toEqual([within(form).getByTestId("new-agent-command")]);
@@ -304,6 +304,24 @@ describe("What's new in the app", () => {
     rerender(<DeckShell runtime={{ ...current, snapshot: listed, fleet: [listed] }} initialView={{ kind: "overview" }} />);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: WHATS_NEW_ASK_TITLE })).toBeNull());
     expect(await screen.findByTestId("terminal-9")).toBeInTheDocument();
+  });
+
+  /** Scenario: this machine's daemon cannot list directories, or fails to. Ask your agent needs no listing, so Create agent is enabled, no directory message shows, and the agent starts in the folder the crate names. */
+  it("starts on a daemon that cannot list directories", async () => {
+    for (const listDirectories of [
+      vi.fn(async (): Promise<DeckDirectoryListing> => ({ kind: "unsupported" })),
+      vi.fn(async (): Promise<DeckDirectoryListing> => { throw new Error("could not list that directory"); }),
+    ]) {
+      const current = askRuntime({ listDirectories, runAction: vi.fn(async () => ({ ok: true, agentId: "9" })) });
+      const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
+      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
+      await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
+      expect(within(form).queryByRole("alert")).toBeNull();
+      fireEvent.click(within(form).getByTestId("new-agent-start"));
+      await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "start_agent", deckId: FIXTURE_DAEMON_ID, cwd: ASK_LISTING.path, command: "opencode" })));
+      unmount();
+    }
   });
 
   /** Scenario: the user clicks Ask your agent, then Cancel. No agent is started, and the list stays closed: it was dismissed when the form opened, and comes back only from Settings → What's new. */

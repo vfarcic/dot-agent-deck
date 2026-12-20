@@ -91,9 +91,10 @@ export type NewAgentField = "deck" | "directory" | "name" | "mode";
  * - `deck`: hidden once its deck is chosen; `local` offers only this
  *   machine's deck (the field shows, with `noDeck`, while it cannot be
  *   chosen).
- * - `directory`: `directory` is the path, listed on the chosen deck and used
- *   as the deck returns it; `null` with `noDirectory` says why there is none,
- *   and the form then starts nothing.
+ * - `directory`: `directory` is the path, used as given: the deck is not
+ *   asked to list it, so one that cannot list directories still starts the
+ *   agent. `null` with `noDirectory` says why there is none, and the form
+ *   then starts nothing.
  * - `name`: `name` is the agent's Name.
  * - `mode`: a plain agent, with no Mode at all (no dispatcher,
  *   orchestration or schedule, and no orchestrations query).
@@ -280,8 +281,8 @@ function messageOf(cause: unknown): string {
  * # A variant (PRD #2905)
  *
  * With `variant`, the caller fixes and hides fields ({@link NewAgentVariant}):
- * the form still chooses its deck, lists the fixed directory there and
- * starts through the same start, bounds and errors, but shows only what the
+ * the form still chooses its deck, takes the fixed directory and starts
+ * through the same start, bounds and errors, but shows only what the
  * caller left. What's new's Ask your agent shows only Command. Without one,
  * nothing here changes.
  */
@@ -774,7 +775,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
         }
         setOptionsError(message);
       }
-      if (variant?.hidden.has("directory")) void chooseFixedDirectory(deckId, variant.directory ?? null);
+      if (variant?.hidden.has("directory")) chooseFixedDirectory(deckId, variant.directory ?? null);
       else if (resume) void resumeDraft(deckId, resume, startAt);
       else void loadListing(deckId, startAt, undefined, startAt !== undefined ? "home" : "report");
     })();
@@ -782,19 +783,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
 
   /**
    * PRD #2905 — a variant's fixed directory, chosen for the user once its
-   * deck is: listed there and chosen as Use this directory chooses it, by the
-   * path the deck returned. One the deck cannot list is said in the listing's
-   * own error and leaves nothing chosen, and `null` (the caller has none)
-   * leaves nothing chosen either: the form says why ({@link NewAgentVariant}'s
-   * `noDirectory`) and starts nothing.
+   * deck's options have answered. It is not listed: the caller named it, and
+   * the form shows neither the path nor a Mode, all a listing would add.
+   * `null` (the caller has none) leaves nothing chosen: the form says why
+   * ({@link NewAgentVariant}'s `noDirectory`) and starts nothing.
    */
-  const chooseFixedDirectory = async (deckId: string, path: string | null) => {
-    if (path === null) {
-      setListingState("idle");
-      return;
-    }
-    const outcome = await loadListing(deckId, path, undefined, "report");
-    if (outcome.kind === "listed") confirmDirectory(outcome.listing.path, outcome.listing.displayPath, outcome.listing.inGitRepo === true, { deckId, mode: undefined });
+  const chooseFixedDirectory = (deckId: string, path: string | null) => {
+    setListingState("idle");
+    if (path !== null) confirmDirectory(path, path, false, { deckId, mode: undefined });
   };
 
   /**
@@ -1683,11 +1679,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
     PRD #2905 — a variant's fixed directory in place of the browser: nothing
     to choose, only why there is no directory, when there is none.
   */
-  const fixedDirectory = (
-    <>
-      {variant?.directory === null && <p className="new-agent-error" role="alert" data-testid="new-agent-no-directory">{displayText(variant.noDirectory ?? "No directory is set for this agent, so it cannot be started.", DISPLAY_LIMITS.message)}</p>}
-      {listingError && <p className="new-agent-error" role="alert" data-testid="new-agent-directory-error">{displayText(listingError, DISPLAY_LIMITS.message)}</p>}
-    </>
+  const fixedDirectory = variant?.directory === null && (
+    <p className="new-agent-error" role="alert" data-testid="new-agent-no-directory">{displayText(variant.noDirectory ?? "No directory is set for this agent, so it cannot be started.", DISPLAY_LIMITS.message)}</p>
   );
 
   const form = (
