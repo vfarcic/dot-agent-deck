@@ -5,10 +5,14 @@ use crate::{common, inbox, route};
 use inbox::{Endpoint, Pane, WAIT};
 use serde_json::{Value, json};
 
-pub const UPDATE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
-/// What a message to the dispatcher ends with. Not every file that includes this module sends one.
+#[path = "fleet_view_lines.rs"]
+pub mod lines;
+
+/// What a press of [`publish`]'s view, which has no page, ends with.
+pub const UPDATE: &str = lines::PRESS_WHOLE_VIEW;
+/// What a message to a dispatcher with that view ends with. Not every file that includes this module sends one.
 #[allow(dead_code)]
-pub const MESSAGE_UPDATE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file).";
+pub const MESSAGE_UPDATE: &str = lines::MESSAGE_WHOLE_VIEW;
 
 pub fn fleet(endpoint: &impl Endpoint, pane: &Pane) -> Value {
     let reply = inbox::attach(endpoint, json!({"op":"list-fleet-views"}));
@@ -23,12 +27,37 @@ pub fn fleet(endpoint: &impl Endpoint, pane: &Pane) -> Value {
 }
 
 pub fn publish(endpoint: &impl Endpoint, pane: &Pane, text: &str) -> Value {
+    publish_component(
+        endpoint,
+        pane,
+        json!({"id":"go","component":"PromptButton","agent":"dispatcher","text":text}),
+    )
+}
+
+/// [`publish`], the button drawn by a page in place of the PromptButton.
+pub fn publish_page(endpoint: &impl Endpoint, pane: &Pane, text: &str) -> Value {
+    let asked = inbox::attach(
+        endpoint,
+        json!({"op":"request-fleet-view","dispatcher_pane_id":pane.id,"force":false,
+            "catalog_version":3}),
+    );
+    assert_eq!(asked["fleet_view_request"]["asked"], true, "{asked}");
+    let html = format!(
+        "<!doctype html><html><body><section id=\"native\"><button id=\"native-go\" data-fleet-prompt=\"{text}\">Go</button></section></body></html>"
+    );
+    publish_component(
+        endpoint,
+        pane,
+        json!({"id":"go","component":"HtmlPage","html":html}),
+    )
+}
+
+fn publish_component(endpoint: &impl Endpoint, pane: &Pane, component: Value) -> Value {
     let file = endpoint.home().join("native-typed-view.json");
     std::fs::write(&file, json!([
         {"version":"1.0","createSurface":{"surfaceId":"fleet","catalogId":dot_agent_deck::fleet_view::CATALOG_ID}},
         {"version":"1.0","updateComponents":{"surfaceId":"fleet","components":[
-            {"id":"root","component":"Column","children":["go"]},
-            {"id":"go","component":"PromptButton","agent":"dispatcher","text":text}
+            {"id":"root","component":"Column","children":["go"]}, component
         ]}},
         {"version":"1.0","updateDataModel":{"surfaceId":"fleet","path":"/composedAt","value":chrono::Utc::now().to_rfc3339()}}
     ]).to_string()).unwrap();

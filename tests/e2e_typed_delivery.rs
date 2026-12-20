@@ -7,11 +7,14 @@ dot_agent_deck_test_harness::link!(then = live::native_entry);
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
+#[path = "support/fleet_view_lines.rs"]
+mod lines;
 #[path = "support/live_segments.rs"]
 mod live;
 #[path = "support/inbox_route.rs"]
 mod route;
 
+use lines::{MESSAGE_WHOLE_VIEW, PRESS_WHOLE_VIEW};
 use live::{Fixture, WAIT};
 use serde_json::{Value, json};
 use spec::spec;
@@ -21,8 +24,6 @@ use std::process::Output;
 use std::time::Duration;
 
 const PANE: &str = "live-segments";
-const UPDATE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
-const MESSAGE_UPDATE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file).";
 const ENV: &[(&str, &str)] = &[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")];
 
 fn fixture() -> Fixture {
@@ -199,7 +200,7 @@ fn typed_001_prompt_button_is_one_exact_user_turn() {
     let first = accepted(&request(&f, press.clone(), "typed-control-once"));
     let again = accepted(&request(&f, press, "typed-control-once"));
     assert_eq!(again["delivery_id"], first["delivery_id"]);
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert_eq!(first["typed_text"], text);
     assert_turns(&f, std::slice::from_ref(&text));
     assert_paste(&f, &text);
@@ -218,7 +219,7 @@ fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     for shown in ["Please check ✓\nThen tell me", "/prd-next"] {
         let f = fixture();
         let result = accepted(&request(&f, message(&f, shown), "typed-message"));
-        let text = format!("{shown}\n{MESSAGE_UPDATE}");
+        let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
         assert_eq!(result["typed_text"], text);
         assert_turns(&f, std::slice::from_ref(&text));
         assert_paste(&f, &text);
@@ -244,7 +245,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
             message(&control, "Untouched box"),
             "typed-human-control",
         ));
-        assert_turns(&control, &[format!("Untouched box\n{MESSAGE_UPDATE}")]);
+        assert_turns(&control, &[format!("Untouched box\n{MESSAGE_WHOLE_VIEW}")]);
         wait_state(
             &control,
             result["delivery_id"].as_str().unwrap(),
@@ -269,7 +270,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
     assert_eq!(reply["ok"], true, "Fleet message accepted: {reply}");
     assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
     let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-    let expected = format!("{shown}\n{MESSAGE_UPDATE}");
+    let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
     let inbox_has_message = || {
         let out = as_agent(&f, &["inbox", "fetch", "--json"]);
         out.status.success() && String::from_utf8_lossy(&out.stdout).contains(shown)
@@ -330,7 +331,7 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
         assert_eq!(reply["ok"], true, "Fleet accepted: {reply}");
         assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
         let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-        let expected = format!("{shown}\n{MESSAGE_UPDATE}");
+        let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
         assert!(
             common::wait_until(Duration::from_secs(30), || {
                 if turns(&f).iter().any(|turn| turn == &expected) {
@@ -500,7 +501,7 @@ fn typed_003_busy_dispatcher_waits_until_idle() {
     f.stable(b"");
     assert!(turns(&f).is_empty());
     f.hook_event("idle");
-    assert_turns(&f, &[format!("Busy press\n{UPDATE}")]);
+    assert_turns(&f, &[format!("Busy press\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -522,14 +523,14 @@ fn typed_013_typed_presses_wait_for_separate_agent_turns() {
     f.hook_event("idle");
     wait_state(&f, a, "delivered", None);
     wait_state(&f, b, "waiting", Some("agent_busy"));
-    assert_eq!(turns(&f), [format!("First turn\n{MESSAGE_UPDATE}")]);
+    assert_eq!(turns(&f), [format!("First turn\n{MESSAGE_WHOLE_VIEW}")]);
     f.hook_event("thinking");
     f.hook_event("idle");
     assert_turns(
         &f,
         &[
-            format!("First turn\n{MESSAGE_UPDATE}"),
-            format!("Second turn\n{MESSAGE_UPDATE}"),
+            format!("First turn\n{MESSAGE_WHOLE_VIEW}"),
+            format!("Second turn\n{MESSAGE_WHOLE_VIEW}"),
         ],
     );
     wait_state(&f, b, "delivered", None);
@@ -542,7 +543,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
     let f = fixture();
     let first = accepted(&request(&f, message(&f, "/cost"), "typed-no-turn-first"));
     let a = first["delivery_id"].as_str().unwrap();
-    let first_text = format!("/cost\n{MESSAGE_UPDATE}");
+    let first_text = format!("/cost\n{MESSAGE_WHOLE_VIEW}");
     assert_turns(&f, std::slice::from_ref(&first_text));
     wait_state(&f, a, "delivered", None);
 
@@ -556,7 +557,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
     let b = second["delivery_id"].as_str().unwrap();
     let expected = [
         first_text,
-        format!("Message after the local command\n{MESSAGE_UPDATE}"),
+        format!("Message after the local command\n{MESSAGE_WHOLE_VIEW}"),
     ];
     let bound = Duration::from_secs(30);
     assert!(
@@ -621,7 +622,9 @@ fn typed_014_busy_after_admission_blocks_the_first_byte() {
     f.hook_event("idle");
     assert_turns(
         &f,
-        &[format!("Wait for the actual idle turn\n{MESSAGE_UPDATE}")],
+        &[format!(
+            "Wait for the actual idle turn\n{MESSAGE_WHOLE_VIEW}"
+        )],
     );
     wait_state(&f, &id, "delivered", None);
 }
@@ -658,7 +661,7 @@ fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
         control(&entry, "Merge PR 1", json!({})),
         "typed-human-during-submit",
     ));
-    let text = format!("Merge PR 1\n{UPDATE}");
+    let text = format!("Merge PR 1\n{PRESS_WHOLE_VIEW}");
     let paste = format!("\x1b[200~{text}\x1b[201~");
     // The stand-in's raw-byte log is the ordering witness: no guessed
     // sleep between acceptance and injecting the user's text plus Enter.
@@ -726,7 +729,7 @@ fn typed_004_a_press_never_merges_into_a_human_draft() {
         "draft remains visible"
     );
     human.write("\x15");
-    assert_turns(&f, &[format!("After the draft\n{UPDATE}")]);
+    assert_turns(&f, &[format!("After the draft\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -877,7 +880,7 @@ fn typed_007_a_field_value_that_starts_a_button_is_refused_naming_the_field() {
         control(&entry, shown, json!({"/note":"cost"})),
         "typed-field-word",
     ));
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
 }
 
 /// Scenario: Queue a Fleet button while the dispatcher is busy, cancel it, and then make the agent idle. The delivery reads cancelled and its text never reaches the composer.
@@ -930,7 +933,7 @@ fn wrapper_control(program: Option<&str>, launch: &str) {
         "typed-wrapper-control",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert!(
         common::wait_until(Duration::from_secs(40), || {
             turns(&f) == ["Human seed turn".to_owned(), text.clone()]
@@ -1006,7 +1009,7 @@ fn typed_021_a_suggestion_the_probe_reads_empty_does_not_hold_a_press() {
         "typed-suggestion",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert_turns(&f, std::slice::from_ref(&text));
     wait_state(&f, id, "delivered", None);
     assert!(
@@ -1069,7 +1072,7 @@ fn typed_021_a_draft_the_probe_reads_holds_a_press() {
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1134,7 +1137,7 @@ fn typed_021_an_earlier_empty_read_does_not_admit_a_press_into_a_restored_draft(
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1199,7 +1202,7 @@ fn typed_021_a_draft_restored_after_an_empty_admission_is_not_joined_by_the_past
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1280,7 +1283,7 @@ fn typed_021_an_empty_read_across_a_cleared_and_restored_draft_does_not_admit_a_
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1316,6 +1319,6 @@ fn typed_021_without_a_probe_text_on_screen_holds_a_press() {
         "the admission decision names the screen: {log:#?}"
     );
     f.remove("suggestion");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }

@@ -12,7 +12,8 @@ import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
-import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE, inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
+import { fleetViewLines } from "../lib/fleetViewLines";
+import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -2672,6 +2673,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
  * the text and says why.
  */
 function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
+  const lines = fleetViewLines(dispatcher.view?.messages);
   const keysId = useId();
   const message = controls.message;
   const draft = message?.draftFor(dispatcher) ?? "";
@@ -2805,8 +2807,13 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
           })}
         </div>
       )}
-      {/* Issue #2620 — what the deck adds under every press and under every message it sends this dispatcher, each with its own line, shown so nothing it types is hidden. */}
-      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every message to {name} ends with this line: “{FLEET_MESSAGE_VIEW_LINE}” Every press ends with this one: “{FLEET_PRESS_VIEW_LINE}” These are this app version's lines; an older deck may add other ones.</p>
+      {/* Issue #2620, PRD #2737 — what the deck adds under a message and under a press for the view on screen, shown so nothing it types is hidden. */}
+      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+        Every message to {name} ends with this line: “{lines.message}”
+        {lines.pagePress !== undefined && <> {lines.otherPress !== undefined ? "Every press on the page" : "Every press"} ends with this one: “{lines.pagePress}”</>}
+        {lines.otherPress !== undefined && <> {lines.pagePress !== undefined ? "A press of any other button" : "Every press"} ends with this one: “{lines.otherPress}”</>}
+        {" "}These are this app version's lines; an older deck may add other ones.
+      </p>
     </div>
   );
 }

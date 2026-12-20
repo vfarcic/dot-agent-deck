@@ -482,15 +482,18 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
     Admission::Wait(reason)
 }
 
-/// The exact text a press types, from what its source shows: a Fleet
-/// control's text followed by one newline and
-/// [`crate::fleet_view_store::PRESS_VIEW_LINE`], a message's by one newline
-/// and [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]; a card action's text as
-/// it is. No marker, no token, nothing the user was not shown.
+/// The exact text a press of something on a page types, or a message to a
+/// dispatcher with one, from what its source shows: the text, one newline and
+/// [`crate::fleet_view_store::PRESS_VIEW_LINE`] or
+/// [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]; a card action's text as it
+/// is. No marker, no token, nothing the user was not shown. A Fleet press or
+/// message the deck accepts gets the line that fits the view it holds
+/// ([`crate::fleet_view_store::ViewLine::under`]).
 pub fn typed_text(press: &PressSource, shown: &str) -> String {
+    use crate::fleet_view_store::ViewLine;
     match press {
-        PressSource::FleetControl { .. } => crate::fleet_view_store::with_press_view_line(shown),
-        PressSource::FleetMessage { .. } => crate::fleet_view_store::with_message_view_line(shown),
+        PressSource::FleetControl { .. } => ViewLine::PressPage.under(shown),
+        PressSource::FleetMessage { .. } => ViewLine::MessagePage.under(shown),
         PressSource::CardAction { .. } => shown.to_string(),
     }
 }

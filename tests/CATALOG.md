@@ -20277,6 +20277,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a time bound (the merge's cost is pinned by the single-scan unit tests in `src/fleet_page_html.rs`), a page changing between the merge and the turn, or desktop drawing.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/send/011 — Sections sent where there is no page name the command that works.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_011_sections_without_a_page_name_the_command_that_works`).
+- **Agent:** two recording stand-in dispatchers, one that has sent nothing and one whose view has no page.
+- **Asserts:** fleet send --sections with a file holding a whole view, one message of a view, a section of HTML, plain text or an element with no `id` exits non-zero each time with `[no_view]`, "the deck holds no page" and "send the whole view with `fleet send --file`", and leaves what the deck holds unchanged.
+- **Does not assert:** a file over the 128 KiB section limit or one that cannot be read, which the CLI refuses before it asks the deck, or the refusals for a dispatcher that has a page (`fleet-view/send/008`, `010`).
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/refs
 
 ##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
@@ -20506,6 +20513,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** `typed-press-status` for a press waiting behind a busy dispatcher answers accepted with the same delivery id and `waiting`/`agent_busy`, repeatedly, and an id the deck never took answers `unknown`/`unknown_request`; the lookups queue nothing and the composer receives nothing while busy; once idle the press is typed exactly once, the lookup reads it delivered, and a lookup after delivery types nothing.
 - **Does not assert:** an id forgotten by time or capacity (the store's unit test covers both), a restarted daemon, or the desktop's Check again controls (vitest).
 - **Platform coverage:** linux.
+
+##### fleet-view/typed/026 — The line added under a press or a message fits the dispatcher's view.
+- **Layer:** L2 real daemon, hooks, CLI and attach, lane 1: the typed route and both handoffs from typed to inbox with a native composer (`tests/e2e_fleet_added_line.rs`), the native route through OpenCode's generated plugin (`tests/e2e_inbox_opencode.rs`, `typed_026_native_presses_carry_the_line_for_the_view`), and the inbox verbs (`tests/e2e_fleet_view.rs`, `typed_026_inbox_bodies_from_a_page_ask_for_its_sections`; `fleet-view/control/001` and `fleet-view/message/001` cover a view without a page). The four lines are written out in `tests/support/fleet_view_lines.rs`.
+- **Agent:** synthetic Claude Code dispatcher, with a composer probe for the typed route and behind a launcher that swaps its executable for the handoffs; a fake OpenCode running the generated plugin; a recording stand-in for the inbox verbs.
+- **Asserts:** for a press on a page's button, a press on a button of a view without a page, and a message to a dispatcher with each, the agent receives the shown text, one newline and that case's line exactly: the page lines name `--sections` and not `--file`, the others `--file` and not `--sections`. On the typed route the press's receipt shows the same text. A typed press or message the deck cannot check the box for reaches the inbox with the line its view has, a message with its `Message from the user in Fleet: ` marker, and nothing is typed. With a PromptButton beside a page in one view (`typed_026_a_button_beside_a_page_gets_the_whole_view_line`), the page's button gets the page line, the one beside it the whole-view line, and a message the page line.
+- **Does not assert:** a view replaced while its press waits, the words the desktop shows, or a real agent following the line (lane 2, `fleet-view/live`).
+- **Platform coverage:** linux for the typed route and the handoffs; mac+linux for the others.
 
 ##### fleet-view/typed/027 — What Claude Code draws above its empty box does not hold a press, and never lets one in over the user's text.
 - **Layer:** L2 native composer, composer probe, real daemon, hooks and human attach, lane 1 (`tests/e2e_typed_box_notice.rs`, test names starting `typed_027_`).

@@ -2750,14 +2750,26 @@ pub struct FleetDispatcherDto {
 
 /// Issue #2620: the longest typed text passed on: the longest text a press
 /// or a message sends, the message marker before it and the line the deck
-/// adds after it, the longer of a press's and a message's (PRD #2737).
+/// adds after it, the longest of the four (PRD #2737).
 const FLEET_MAX_TYPED_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
     + dot_agent_deck::fleet_view_store::MESSAGE_MARKER.len()
     + 1
     + {
-        let press = dot_agent_deck::fleet_view_store::PRESS_VIEW_LINE.len();
-        let message = dot_agent_deck::fleet_view_store::MESSAGE_VIEW_LINE.len();
-        if press > message { press } else { message }
+        use dot_agent_deck::fleet_view_store as store;
+        let lines = [
+            store::PRESS_VIEW_LINE,
+            store::PRESS_WHOLE_VIEW_LINE,
+            store::MESSAGE_VIEW_LINE,
+            store::MESSAGE_WHOLE_VIEW_LINE,
+        ];
+        let (mut longest, mut at) = (0, 0);
+        while at < lines.len() {
+            if lines[at].len() > longest {
+                longest = lines[at].len();
+            }
+            at += 1;
+        }
+        longest
     };
 
 /// PRD #2737: one reply a dispatcher posted beside its view.

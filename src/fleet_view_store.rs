@@ -76,31 +76,83 @@ pub const MESSAGE_MARKER: &str = "Message from the user in Fleet: ";
 pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 
 /// Issue #2616: the line the deck appends, after one newline, to the text a
-/// control press delivers, so the dispatcher sends a newer view once it has
-/// acted and the desktop's pressed mark clears. A message gets
-/// [`MESSAGE_VIEW_LINE`] instead. The ledger keeps the user's text without
-/// either.
+/// press of a page's button delivers, so the dispatcher sends a newer view
+/// once it has acted and the desktop's pressed mark clears. [`ViewLine`]
+/// says which line a press or a message gets. The ledger keeps the user's
+/// text without it.
 ///
 /// PRD #2737: the order comes first (a "Working on ..." line before the
 /// work), because an agent given the instruction without one did the work
 /// first; and it says that a sent section replaces the whole one, because an
 /// agent that rebuilt the section left the button out. One literal on one
 /// line: the desktop's `typedDelivery.test.ts` reads it from this file.
-pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
+pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
+
+/// [`PRESS_VIEW_LINE`] for a press of a button that is not part of a page: a
+/// section update can't change that button, so the whole view is sent again.
+/// One literal on one line, as that one is.
+pub const PRESS_WHOLE_VIEW_LINE: &str = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
 
 /// Issue #2616, PRD #2737: the line the deck appends, after one newline, to
-/// the text a message delivers: answer it with a reply, and update what it
-/// changes. One literal on one line, as [`PRESS_VIEW_LINE`] is.
-pub const MESSAGE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file).";
+/// the text a message to a dispatcher with a page delivers: answer it with a
+/// reply, and update what it changes. One literal on one line, as
+/// [`PRESS_VIEW_LINE`] is.
+pub const MESSAGE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
 
-/// The body a press delivers: `shown` and [`PRESS_VIEW_LINE`].
-pub(crate) fn with_press_view_line(shown: &str) -> String {
-    format!("{shown}\n{PRESS_VIEW_LINE}")
+/// [`MESSAGE_VIEW_LINE`] for a dispatcher whose view has no page, or that has
+/// no view yet. One literal on one line, as that one is.
+pub const MESSAGE_WHOLE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
+
+/// PRD #2737: the line a press or a message gets, which names only the
+/// command that works for what it concerns. Chosen once, when the deck
+/// accepts the press or message against the view it holds
+/// ([`validate_control`], [`validate_message`]), and used for the typed
+/// text, the receipt and the stored inbox body alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewLine {
+    /// A press of a button of a page.
+    PressPage,
+    /// A press of any other control, also one beside a page.
+    PressWholeView,
+    /// A message to a dispatcher whose view has a page.
+    MessagePage,
+    /// A message to a dispatcher whose view has none, or with no view yet.
+    MessageWholeView,
 }
 
-/// The body a message delivers: `shown` and [`MESSAGE_VIEW_LINE`].
-pub(crate) fn with_message_view_line(shown: &str) -> String {
-    format!("{shown}\n{MESSAGE_VIEW_LINE}")
+impl ViewLine {
+    /// The line of a press of `component_id` in `view`: by what was pressed,
+    /// not by whether the view has a page.
+    fn of_control(view: &ValidatedView, component_id: &str) -> Self {
+        if view.html_pages.iter().any(|id| id == component_id) {
+            Self::PressPage
+        } else {
+            Self::PressWholeView
+        }
+    }
+
+    /// The line of a message to a dispatcher whose latest view is `view`.
+    fn of_message(view: Option<&ValidatedView>) -> Self {
+        if view.is_some_and(|view| !view.html_pages.is_empty()) {
+            Self::MessagePage
+        } else {
+            Self::MessageWholeView
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::PressPage => PRESS_VIEW_LINE,
+            Self::PressWholeView => PRESS_WHOLE_VIEW_LINE,
+            Self::MessagePage => MESSAGE_VIEW_LINE,
+            Self::MessageWholeView => MESSAGE_WHOLE_VIEW_LINE,
+        }
+    }
+
+    /// The body a press or message delivers: `shown` and this line.
+    pub fn under(self, shown: &str) -> String {
+        format!("{shown}\n{}", self.text())
+    }
 }
 
 /// The deliveries a dispatcher's row keeps, newest last.
@@ -375,7 +427,7 @@ pub struct FleetMessageRequest {
     /// been replaced in the same pane never reaches its replacement.
     pub expected_agent_id: String,
     /// What the user typed, sent after [`MESSAGE_MARKER`] exactly as it is,
-    /// followed by [`MESSAGE_VIEW_LINE`].
+    /// followed by the line that fits the dispatcher's view ([`ViewLine`]).
     pub text: String,
     pub request_id: String,
 }
@@ -1582,7 +1634,7 @@ fn sendable(text: &str) -> bool {
 /// a PromptButton's text filled with `values`, each checked against the
 /// input bound to its path, or what the user typed in a TextField
 /// ([`crate::fleet_view::ValidatedView::check_control`]). The delivered body
-/// ends with [`PRESS_VIEW_LINE`]; the ledger keeps `text` alone. A repeat
+/// ends with the line for what was pressed ([`ViewLine`]); the ledger keeps `text` alone. A repeat
 /// of `request_id` answers the first press's message id and sends nothing
 /// again.
 pub async fn control(
@@ -1631,7 +1683,7 @@ pub async fn control(
             };
         }
     }
-    let agent_id = validate_control(registry, state, deadline, &request, false)
+    let (agent_id, line) = validate_control(registry, state, deadline, &request, false)
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
@@ -1641,7 +1693,7 @@ pub async fn control(
         &agent_id,
         CONTROL_POST_REASON,
         format!("fleet control: {}", request.source_component_id),
-        with_press_view_line(&request.text),
+        line.under(&request.text),
     )?;
     {
         let mut inner = store.lock();
@@ -1675,8 +1727,9 @@ pub async fn control(
 /// Issue #2620: the checks a control press passes before anything is sent,
 /// shared by `fleet-control` and the typed press: its text, the view it
 /// names, the pane's live dispatcher, and the control and values against
-/// that view. The dispatcher's agent id, or the typed refusal code and the
-/// sentence `fleet-control` answers. The caller holds the store's turn.
+/// that view. The dispatcher's agent id and the line the press gets
+/// ([`ViewLine`]), or the typed refusal code and the sentence
+/// `fleet-control` answers. The caller holds the store's turn.
 /// With `typed`, also what only a typed press refuses
 /// ([`crate::fleet_view::ValidatedView::typed_control_refusal`]).
 pub(crate) async fn validate_control(
@@ -1685,7 +1738,7 @@ pub(crate) async fn validate_control(
     deadline: tokio::time::Instant,
     request: &FleetControlRequest,
     typed: bool,
-) -> Result<String, (&'static str, String)> {
+) -> Result<(String, ViewLine), (&'static str, String)> {
     use crate::typed_delivery::{
         CODE_CONTROL_INVALID, CODE_NOT_DISPATCHER, CODE_REQUEST_INVALID, CODE_STALE_VIEW,
         CODE_TEXT_INVALID,
@@ -1754,20 +1807,22 @@ pub(crate) async fn validate_control(
     {
         return Err((CODE_TEXT_INVALID, format!("{why}; nothing was sent")));
     }
-    Ok(agent_id)
+    let line = ViewLine::of_control(&view, &request.source_component_id);
+    Ok((agent_id, line))
 }
 
 /// Issue #2620: the checks a message passes before anything is sent, shared
 /// by `send-fleet-view-message` and the typed press: its text, the pane's
 /// live dispatcher, and that it is still the one the message was written
-/// for. The dispatcher's agent id, or the typed refusal code and the
-/// sentence the inbox verb answers. The caller holds the store's turn.
+/// for. The dispatcher's agent id and the line the message gets
+/// ([`ViewLine`]), or the typed refusal code and the sentence the inbox verb
+/// answers. The caller holds the store's turn.
 pub(crate) async fn validate_message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     deadline: tokio::time::Instant,
     request: &FleetMessageRequest,
-) -> Result<String, (&'static str, String)> {
+) -> Result<(String, ViewLine), (&'static str, String)> {
     use crate::typed_delivery::{CODE_NOT_DISPATCHER, CODE_REPLACED, CODE_TEXT_INVALID};
     if let Some(refusal) = message_refusal(&request.text) {
         return Err((CODE_TEXT_INVALID, refusal));
@@ -1782,7 +1837,17 @@ pub(crate) async fn validate_message(
     if dispatcher.agent_id != request.expected_agent_id {
         return Err((CODE_REPLACED, replaced_dispatcher(pane_id)));
     }
-    Ok(dispatcher.agent_id.clone())
+    let agent_id = dispatcher.agent_id.clone();
+    let line = {
+        let inner = registry.fleet_views().lock();
+        let view = inner
+            .slots
+            .get(pane_id)
+            .filter(|s| s.agent_id == agent_id)
+            .and_then(|s| s.view.as_ref());
+        ViewLine::of_message(view.map(|stored| &*stored.view))
+    };
+    Ok((agent_id, line))
 }
 
 /// Issue #2620: the store's turn, for a typed press that checks and records
@@ -2036,7 +2101,7 @@ fn message_refusal(text: &str) -> Option<String> {
 /// view of the dispatcher in
 /// `request.dispatcher_pane_id` to that dispatcher's inbox only, bound to its
 /// live agent, as [`MESSAGE_MARKER`] followed by the text exactly as typed
-/// and [`MESSAGE_VIEW_LINE`]. It is tracked in the dispatcher's delivery
+/// and the line that fits its view ([`ViewLine`]). It is tracked in the dispatcher's delivery
 /// ledger under [`MESSAGE_SOURCE_ID`] with the user's text alone, as a
 /// control press is, and a repeat of `request_id` answers the first send's
 /// message id and sends nothing again. The dispatcher need not have a view
@@ -2093,7 +2158,7 @@ pub async fn message(
             };
         }
     }
-    let agent_id = validate_message(registry, state, deadline, &request)
+    let (agent_id, line) = validate_message(registry, state, deadline, &request)
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
@@ -2103,7 +2168,7 @@ pub async fn message(
         &agent_id,
         MESSAGE_POST_REASON,
         "fleet view message".to_string(),
-        with_message_view_line(&format!("{MESSAGE_MARKER}{}", request.text)),
+        line.under(&format!("{MESSAGE_MARKER}{}", request.text)),
     )?;
     {
         let mut inner = store.lock();
@@ -2446,15 +2511,12 @@ pub async fn store_sections(
             Vec::new(),
         );
     }
-    let sections = match crate::fleet_page_html::sections(fragment) {
-        Ok(sections) => sections,
-        Err(reasons) => {
-            return FleetViewSendReply::refused(
-                CODE_SECTIONS_INVALID,
-                "the section update was not accepted; fix every reason and send it again",
-                reasons,
-            );
-        }
+    let invalid = |reasons: Vec<String>| {
+        FleetViewSendReply::refused(
+            CODE_SECTIONS_INVALID,
+            "the section update was not accepted; fix every reason and send it again",
+            reasons,
+        )
     };
     enum Kept {
         Revision(u64),
@@ -2479,13 +2541,21 @@ pub async fn store_sections(
         ))
     };
     let store = registry.fleet_views();
+    // With no page to update, what the file holds doesn't matter: the answer
+    // below names the command that works, not the file's faults.
+    let sections = match crate::fleet_page_html::sections(fragment) {
+        Err(reasons) if held_page(&store.lock()).is_some() => return invalid(reasons),
+        sections => sections,
+    };
     for _ in 0..SECTION_ATTEMPTS {
         let held = held_page(&store.lock());
         let based_on = held
             .as_ref()
             .map(|(revision, version, _)| (*revision, *version));
         let prepared = held.map(|(_, version, view)| {
-            let merged = merge_sections(&view.messages, &sections).map_err(|reasons| {
+            // A page published since the check above.
+            let sections = sections.as_ref().map_err(|r| invalid(r.clone()))?;
+            let merged = merge_sections(&view.messages, sections).map_err(|reasons| {
                 FleetViewSendReply::refused(
                     CODE_SECTIONS_INVALID,
                     "the section update was not accepted; nothing was changed",

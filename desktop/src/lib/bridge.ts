@@ -21,7 +21,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { FLEET_MESSAGE_VIEW_LINE, FLEET_PRESS_VIEW_LINE } from "./typedDelivery";
+import { fleetMessageLine, fleetPressLine } from "./fleetViewLines";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
@@ -2611,7 +2611,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, FLEET_PRESS_VIEW_LINE) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, fleetPressLine(target.view?.messages, request.sourceComponentId)) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -2650,7 +2650,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, FLEET_MESSAGE_VIEW_LINE) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, fleetMessageLine(target.view?.messages)) }];
     this.pushFleetViews(next);
     return { messageId };
   }

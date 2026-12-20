@@ -7,6 +7,8 @@
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/fleet_view_lines.rs"]
+mod lines;
 #[path = "support/inbox_route.rs"]
 mod route;
 
@@ -790,6 +792,57 @@ fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
     assert!(
         entry(&test, &fresh)["view"].is_null(),
         "nothing is stored for the dispatcher without a page"
+    );
+}
+
+/// Scenario: A dispatcher that has sent nothing yet, and one whose view has no page, each run fleet send --sections with a file holding a whole view, part of one, a section of HTML, plain text or an HTML element with no id. Every time the deck answers that it holds no page and to send the whole view with fleet send --file, and what it holds is unchanged.
+#[test]
+#[spec("fleet-view/send/011")]
+fn fleet_view_send_011_sections_without_a_page_name_the_command_that_works() {
+    let test = FleetDeck::new(&[]);
+    let fresh = test.dispatcher("sections-no-view");
+    let plain = test.dispatcher("sections-no-page");
+    accepted(&test, &plain, &view(), 1);
+    let whole = view().to_string();
+    let partial = json!([view()[1]]).to_string();
+    let files = [
+        ("a whole view", whole.as_str()),
+        ("part of a view", partial.as_str()),
+        (
+            "a section of HTML",
+            "<section id=\"status\"><p>Working on it</p></section>",
+        ),
+        ("plain text", "Working on it"),
+        ("an element with no id", "<p>Working on it</p>"),
+    ];
+    let mut wrong = Vec::new();
+    for (pane, held) in [(&fresh, "no view"), (&plain, "a view without a page")] {
+        let before = entry(&test, pane)["view"].clone();
+        for (name, content) in files {
+            let sent = send_sections(&test, pane, content);
+            let said = describe(&sent);
+            assert!(!sent.status.success(), "{held}, {name}: refused: {said}");
+            let told = [
+                "[no_view]",
+                "the deck holds no page",
+                "send the whole view with `fleet send --file`",
+            ]
+            .iter()
+            .all(|part| said.contains(part));
+            if !told {
+                wrong.push(format!("{held}, {name}: {said}"));
+            }
+            assert_eq!(
+                entry(&test, pane)["view"],
+                before,
+                "{held}, {name}: what the deck holds is unchanged"
+            );
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "each refusal must say there is no page and to send the whole view:\n{}",
+        wrong.join("\n")
     );
 }
 
@@ -1846,7 +1899,7 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
         "one control delivery despite retry: {added:?}"
     );
     assert_eq!(added[0]["id"], id);
-    const UPDATE_REQUEST: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead.";
+    const UPDATE_REQUEST: &str = lines::PRESS_WHOLE_VIEW;
     assert_eq!(
         message_body(&added[0]),
         format!("{shown}\n{UPDATE_REQUEST}"),
@@ -1920,7 +1973,8 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
     assert_eq!(
         message_body(&added[0]),
         format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file)."
+            "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
+            lines::MESSAGE_WHOLE_VIEW
         )
     );
     assert_eq!(added[0]["bind_agent"], dispatcher.agent);
@@ -1996,6 +2050,60 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
             "daemon must advertise {capability}: {hello}"
         );
     }
+}
+
+/// Scenario: A dispatcher publishes a page with one button. Pressing it through the legacy fleet-control verb, and writing to the dispatcher through send-fleet-view-message, each post one inbox message that ends with the line for a page: update it by section, with no mention of sending the whole view.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_inbox_bodies_from_a_page_ask_for_its_sections() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-page-line");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    accepted(&test, &dispatcher, &html_view(HTML_PAGE), 1);
+    let view_id = view_id_of(&test, &dispatcher);
+    let mut wrong = Vec::new();
+    for (name, request, expected) in [
+        (
+            "a press",
+            json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
+                "revision":1, "view_id":view_id, "source_component_id":"page",
+                "text":"Hold the release", "request_id":"page-line-press"}),
+            format!("Hold the release\n{}", lines::PRESS_PAGE),
+        ),
+        (
+            "a message",
+            json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+                "expected_agent_id":dispatcher.agent,
+                "text":CONTROL_TEXT, "request_id":"page-line-message"}),
+            format!(
+                "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
+                lines::MESSAGE_PAGE
+            ),
+        ),
+    ] {
+        let before = ids(&test, &dispatcher);
+        let reply = inbox::attach(&test.daemon, request);
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "{name}: one inbox message: {added:?}");
+        if message_body(&added[0]) != expected {
+            wrong.push(format!(
+                "{name}: the inbox holds {:?}, expected {expected:?}",
+                message_body(&added[0])
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a page's inbox messages must ask for its sections:\n{}",
+        wrong.join("\n")
+    );
 }
 
 /// Scenario: Send a message to a dispatcher, then stop it and start a replacement in the same pane before it has composed any view. A stale field naming the old agent is refused without posting anything, and the old request id cannot be reused to send to the replacement; a fresh request bound to the replacement reaches only that agent.
@@ -2095,7 +2203,8 @@ fn fleet_view_message_002_a_reused_pane_refuses_the_old_dispatchers_message() {
     assert_eq!(
         message_body(&added[0]),
         format!(
-            "Message from the user in Fleet: {CONTROL_TEXT}\nAnswer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path> (a view without a page: --file)."
+            "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
+            lines::MESSAGE_WHOLE_VIEW
         )
     );
 }
@@ -2179,9 +2288,7 @@ fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(
         message_body(&added[0]),
-        format!(
-            "{CONTROL_TEXT}\nBefore you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead."
-        )
+        format!("{CONTROL_TEXT}\n{}", lines::PRESS_WHOLE_VIEW)
     );
 }
 
@@ -2256,6 +2363,6 @@ fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
     assert_eq!(added.len(), 1, "{added:?}");
     assert_eq!(
         message_body(&added[0]),
-        "Do merge now\nBefore you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button. For a view without a page, send the whole view with --file instead."
+        format!("Do merge now\n{}", lines::PRESS_WHOLE_VIEW)
     );
 }

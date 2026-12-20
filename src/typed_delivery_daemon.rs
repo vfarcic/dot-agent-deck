@@ -193,7 +193,7 @@ pub async fn press(
                 values: values.clone(),
                 request_id: rid.clone(),
             };
-            fleet_control(registry, state, &request.press, control).await
+            fleet_control(registry, state, control).await
         }
         PressSource::FleetMessage {
             dispatcher_pane_id,
@@ -206,7 +206,7 @@ pub async fn press(
                 text: text.clone(),
                 request_id: rid.clone(),
             };
-            fleet_message(registry, state, &request.press, message).await
+            fleet_message(registry, state, message).await
         }
         PressSource::CardAction {
             pane_id,
@@ -240,7 +240,6 @@ pub async fn press(
 async fn fleet_control(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
-    press: &PressSource,
     control: FleetControlRequest,
 ) -> TypedPressResult {
     let rid = control.request_id.clone();
@@ -249,15 +248,15 @@ async fn fleet_control(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let agent_id =
+    let (agent_id, line) =
         match crate::fleet_view_store::validate_control(registry, state, deadline, &control, true)
             .await
         {
-            Ok(agent_id) => agent_id,
+            Ok(checked) => checked,
             Err((code, why)) => return refused(&rid, code, why),
         };
     // The whole body the press sends, on every route (audit A1).
-    let body = crate::typed_delivery::typed_text(press, &control.text);
+    let body = line.under(&control.text);
     if let Some(why) = press_text_refusal(TextAuthor::Agent, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -265,7 +264,6 @@ async fn fleet_control(
     let (route, why) = route_of(registry, &pane_id, &agent_id);
     match route {
         route @ (Route::Typed | Route::Native) => {
-            let text = crate::typed_delivery::typed_text(press, &control.text);
             let view_id = control.view_id.clone();
             let post = NativePost {
                 reason: crate::fleet_view_store::CONTROL_POST_REASON,
@@ -275,9 +273,10 @@ async fn fleet_control(
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: crate::fleet_view_store::with_press_view_line(&control.text),
+                // What the inbox verb posts for a press: the same body.
+                body: body.clone(),
             };
-            let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, view_id, post)
+            let delivery = match enqueue(registry, route, &pane_id, &agent_id, body, view_id, post)
             {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
@@ -330,7 +329,6 @@ async fn fleet_control(
 async fn fleet_message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
-    press: &PressSource,
     message: FleetMessageRequest,
 ) -> TypedPressResult {
     let rid = message.request_id.clone();
@@ -339,17 +337,17 @@ async fn fleet_message(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let agent_id = match crate::fleet_view_store::validate_message(
+    let (agent_id, line) = match crate::fleet_view_store::validate_message(
         registry, state, deadline, &message,
     )
     .await
     {
-        Ok(agent_id) => agent_id,
+        Ok(checked) => checked,
         Err((code, why)) => return refused(&rid, code, why),
     };
     // The whole body the press sends, on every route (audit A1): the user's
     // text may start with anything, but must show as itself.
-    let body = crate::typed_delivery::typed_text(press, &message.text);
+    let body = line.under(&message.text);
     if let Some(why) = press_text_refusal(TextAuthor::User, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -357,7 +355,6 @@ async fn fleet_message(
     let (route, why) = route_of(registry, &pane_id, &agent_id);
     match route {
         route @ (Route::Typed | Route::Native) => {
-            let text = crate::typed_delivery::typed_text(press, &message.text);
             let post = NativePost {
                 reason: crate::fleet_view_store::MESSAGE_POST_REASON,
                 subject: "fleet view message".to_string(),
@@ -366,13 +363,13 @@ async fn fleet_message(
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: crate::fleet_view_store::with_message_view_line(&format!(
+                body: line.under(&format!(
                     "{}{}",
                     crate::fleet_view_store::MESSAGE_MARKER,
                     message.text
                 )),
             };
-            let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, None, post) {
+            let delivery = match enqueue(registry, route, &pane_id, &agent_id, body, None, post) {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
             };
