@@ -76,4 +76,18 @@ describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
     const backend = readFileSync(resolve("src-tauri/src/lib.rs"), "utf8");
     expect(backend).toContain('const FLEET_CONTROL_REFUSED: &str = "fleet_control_refused";');
   });
+
+  /// Scenario: Check again asks the backend about a press, and the deck answers that it refused it, with its refusal code beside the sentence. The bridge's answer carries that code; one with no code, or with something that is not a string, has none.
+  it("desktop/fleet-view/049: a refusal found by Check again carries the deck's code", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const message = "the view this control was pressed in (revision 3) is no longer shown; nothing was sent";
+    invoke.mockResolvedValueOnce({ outcome: "refused", message, code: "stale_view" });
+    expect(await bridge.typedPressStatus("fleet-0011", DECK)).toEqual({ outcome: "refused", message, code: "stale_view" });
+    expect(invoke).toHaveBeenLastCalledWith("typed_press_status", { deckId: DECK, requestId: "fleet-0011" });
+    for (const code of [undefined, null, 7]) {
+      invoke.mockResolvedValueOnce({ outcome: "refused", message, code });
+      expect(await bridge.typedPressStatus("fleet-0011", DECK), `code ${String(code)}`).toEqual({ outcome: "refused", message });
+    }
+  });
 });

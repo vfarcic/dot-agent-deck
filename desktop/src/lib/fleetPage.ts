@@ -842,31 +842,70 @@ export function fleetPageTargetKeyValid(key: string): boolean {
   return /^[A-Za-z0-9._:-]{1,64}$/.test(key);
 }
 
-/** How many pages' prompts {@link fleetPagePrompts} keeps, most recently read first out last. */
-const FLEET_PAGE_PROMPTS_KEPT = 16;
-/* The prompts of the pages read most recently, by their HTML, so a page is parsed once while it is shown rather than on every render of every warning that asks (PR #2759 review). */
-const PAGE_PROMPTS = new Map<string, readonly string[]>();
+/** The bridge's own digest of a text (`digest` in {@link FLEET_PAGE_BRIDGE}), so the app finds a button's key as the page does. */
+function pageDigest(text: string): string {
+  let hash = 5381;
+  for (let at = 0; at < text.length; at++) hash = ((hash << 5) + hash + text.charCodeAt(at)) | 0;
+  return (hash >>> 0).toString(36);
+}
+
+/** A button of a page that sends a prompt: its key as the page's bridge gives it, exactly the text it sends, and its decision. */
+export interface FleetPageButton {
+  key: string;
+  text: string;
+  decision?: string;
+}
+
+/** How many pages' buttons {@link fleetPageButtons} keeps, most recently read first out last. */
+const FLEET_PAGE_BUTTONS_KEPT = 16;
+/* The buttons of the pages read most recently, by their HTML, so a page is parsed once while it is shown rather than on every render of every warning that asks (PR #2759 review). */
+const PAGE_BUTTONS = new Map<string, readonly FleetPageButton[]>();
 
 /**
- * The prompts a page's buttons send (`data-fleet-prompt`), exactly as its
- * bridge posts them, in document order; none for a page over the size limit.
- * Press again after a restart finds the button a lost press pressed by them.
+ * The buttons of a page that send a prompt (`data-fleet-prompt`), in document
+ * order, each with the key the page's bridge posts for it (`keyOf` in
+ * {@link FLEET_PAGE_BRIDGE}: `#id`, `^<digest>` for an id too long to be a
+ * key, else `~<digest>.<n>`, counted over every declared button with no id);
+ * none for a page over the size limit. By them the app tells whether a
+ * pressed button is still in the page, and which one Press again presses.
  * Parsed once per page HTML while it is among the last
- * {@link FLEET_PAGE_PROMPTS_KEPT} pages asked about.
+ * {@link FLEET_PAGE_BUTTONS_KEPT} pages asked about.
  */
-export function fleetPagePrompts(html: string): readonly string[] {
+export function fleetPageButtons(html: string): readonly FleetPageButton[] {
   if (fleetPageTooLarge(html) || typeof DOMParser !== "function") return [];
-  const cached = PAGE_PROMPTS.get(html);
+  const cached = PAGE_BUTTONS.get(html);
   if (cached !== undefined) {
-    PAGE_PROMPTS.delete(html);
-    PAGE_PROMPTS.set(html, cached);
+    PAGE_BUTTONS.delete(html);
+    PAGE_BUTTONS.set(html, cached);
     return cached;
   }
   const page = new DOMParser().parseFromString(html, "text/html");
-  const prompts = Object.freeze(Array.from(page.querySelectorAll("[data-fleet-prompt]"), (button) => button.getAttribute("data-fleet-prompt") ?? ""));
-  PAGE_PROMPTS.set(html, prompts);
-  if (PAGE_PROMPTS.size > FLEET_PAGE_PROMPTS_KEPT) PAGE_PROMPTS.delete(PAGE_PROMPTS.keys().next().value as string);
-  return prompts;
+  /* As the frame's document is built (`fleetPageDocument`): nothing in a <noscript> is in it. */
+  for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
+  const counts = new Map<string, number>();
+  const buttons: FleetPageButton[] = [];
+  for (const el of Array.from(page.querySelectorAll("[data-fleet-prompt], [data-fleet-open]"))) {
+    const text = el.getAttribute("data-fleet-prompt");
+    let key: string;
+    if (el.id !== "") key = el.id.length < FLEET_PAGE_MAX_NAME ? `#${el.id}` : `^${pageDigest(el.id)}`;
+    else {
+      const hash = pageDigest(text !== null ? `p${text}` : `o${el.getAttribute("data-fleet-open") ?? ""}`);
+      const seen = counts.get(hash) ?? 0;
+      counts.set(hash, seen + 1);
+      key = `~${hash}.${seen}`;
+    }
+    if (text === null) continue;
+    const decision = el.getAttribute("data-fleet-decision") ?? "";
+    buttons.push({ key, text, ...(decision !== "" && decision.length <= FLEET_PAGE_MAX_NAME ? { decision } : {}) });
+  }
+  PAGE_BUTTONS.set(html, Object.freeze(buttons));
+  if (PAGE_BUTTONS.size > FLEET_PAGE_BUTTONS_KEPT) PAGE_BUTTONS.delete(PAGE_BUTTONS.keys().next().value as string);
+  return buttons;
+}
+
+/** Whether a page has a button that sends exactly `text`. */
+export function fleetPageSends(html: string, text: string): boolean {
+  return fleetPageButtons(html).some((button) => button.text === text);
 }
 
 /** What a page's frame posted, once checked: a prompt to send, an address to open, its height, or where a link to a part of it scrolled. */

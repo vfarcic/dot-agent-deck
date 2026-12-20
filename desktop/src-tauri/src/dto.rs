@@ -2872,6 +2872,10 @@ pub struct TypedPressStatusDto {
     /// The deck's reason for a refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The daemon's code for a refusal, when it gave one the webview reads
+    /// (`is_refusal_code`): what a refused press's error carries in front.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// The press's typed state now, as the daemon spells it, when the deck
     /// still holds its delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2884,6 +2888,7 @@ impl TypedPressStatusDto {
         TypedPressStatusDto {
             outcome: outcome.to_string(),
             message: None,
+            code: None,
             typed_state: None,
         }
     }
@@ -2901,6 +2906,10 @@ impl TypedPressStatusDto {
             message: (outcome == TYPED_STATUS_REFUSED)
                 .then(|| result.message.clone().map(safe_message))
                 .flatten(),
+            code: result
+                .code
+                .clone()
+                .filter(|code| outcome == TYPED_STATUS_REFUSED && crate::is_refusal_code(code)),
             typed_state: typed_word(&result.state),
         }
     }

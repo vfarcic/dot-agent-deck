@@ -88,7 +88,7 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 
 Every control sends text to the dispatcher that composed the view, and nothing else: no control runs a command or reaches another agent. A dispatcher offers buttons for answers it can predict (merge it, hold it), choices or checkboxes for picking several things, and a text box for anything else.
 
-- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated page. Both lines are shown in full under the **Message the dispatcher** box.
+- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated page. Both lines are shown in full under the **Message the dispatcher** box, as this version of the app knows them; an older deck may add other ones.
 - **A pressed button stays pressed** (a check and a **Pressed** tag) until the dispatcher answers with an updated view, and the other buttons of the same decision (one item, or one card) are disabled, so you cannot send two answers to one decision. If no updated view comes, press **Refresh**.
 - **A press acts only on the view you made it in.** If a newer view arrived or the dispatcher restarted, nothing is sent; press again in the view now shown.
 - **Not sent** and why: nothing was sent, and the button works again.
@@ -104,7 +104,9 @@ If the deck took a press but its answer was lost, the button says **not confirme
 - **Press again** appears when the deck cannot say (it remembers a press for about ten minutes, or it restarted). It sends the text as a new press, which the dispatcher may get twice: check its pane first.
 - **I checked, clear this** removes the warning without sending anything.
 
-Presses still waiting when the daemon restarts are dropped and read **Not confirmed: the deck restarted after this press was last seen waiting**; check the dispatcher's pane before pressing again.
+**The same text is not sent twice while the first press may still arrive.** If the dispatcher's next view has another button that sends the text you pressed, in place of the one you pressed, that button sends nothing and says why, until the press is settled or you clear its warning. Buttons that send another text work as usual.
+
+**If the dispatcher stops first** (the deck restarted, another agent took its pane, or you closed it), each press that was not confirmed, and each message still waiting, gets a warning: **Not confirmed: the dispatcher stopped before this press was confirmed, so it may or may not have got it.** Check what the dispatcher did. If nothing happened, **Press again** (**Send again** for a message) sends it to the dispatcher now in that pane; a dispatcher that came back with its conversation may then get it twice. The new dispatcher's own buttons are not held. The **×** removes the warning and sends nothing.
 
 ### How a press reaches the dispatcher
 

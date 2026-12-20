@@ -520,7 +520,7 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     expect(button().disabled).toBe(true);
   });
 
-  /// Scenario: a press's answer is lost, so its item says it may have been sent. The dispatcher then sends a new view that reuses the button's component id and text. The new view's button shows no warning and can be pressed.
+  /// Scenario: a press's answer is lost, so its item says it may have been sent. The dispatcher then sends a new view that gives the button's component id to a button with another text. That button shows no warning and can be pressed.
   it("a replacement view reusing a component id shows no old press's warning", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
@@ -530,10 +530,10 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
 
     const replaced = fleetViews() as FleetViews;
-    replaced.dispatchers[0].view = { ...replaced.dispatchers[0].view!, viewId: `${VIEW_ID}-next`, revision: 8 };
+    replaced.dispatchers[0].view = { ...replaced.dispatchers[0].view!, viewId: `${VIEW_ID}-next`, revision: 8, messages: messagesWith([{ id: "send-control", component: "PromptButton", agent: "dispatcher", text: "Hold it instead" }]) };
     rerenderWith(drawn, runtime, replaced);
     await waitFor(() => expect(uncertainLine()).toBeNull());
-    expect(button().disabled).toBe(false);
+    expect(within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: "Hold it instead" }).disabled).toBe(false);
   });
 
 });

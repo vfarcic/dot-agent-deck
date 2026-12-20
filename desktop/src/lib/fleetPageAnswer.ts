@@ -39,6 +39,15 @@ export function fleetListedDelivered(listed: FleetDelivery): boolean {
   return listed.state === "delivered";
 }
 
+/**
+ * Whether a listing shows a press still on its way: waiting to be typed, being typed, or, in a typed state this build does
+ * not know or none, queued in the dispatcher's inbox.
+ */
+export function fleetListedWaiting(listed: FleetDelivery): boolean {
+  if (listed.typedState === "waiting" || listed.typedState === "typing") return true;
+  return (listed.typedState === undefined || !KNOWN_TYPED_STATES.has(listed.typedState)) && listed.state === "queued";
+}
+
 /** What a page press must carry for its answer to be followed: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageAnswerable {
   requestId: string;

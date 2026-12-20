@@ -1842,7 +1842,8 @@ async fn fleet_view_control(
 /// and sends nothing) gets `inbox`, the verb the press replaces. A typed
 /// press whose answer was lost is unanswered, as an inbox one is, and marked
 /// typed ([`FLEET_TYPED_UNANSWERED`]): asking again with the same request id
-/// answers the first press and types nothing twice.
+/// answers the first press and types nothing twice. So is one answered with an
+/// outcome this build does not know: only `refused` says nothing was sent.
 async fn typed_or_inbox<I>(
     typed: impl std::future::Future<
         Output = Result<GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>, ClientError>,
@@ -1867,13 +1868,29 @@ where
                 },
             ))
         }
-        Ok(GatedQuery::Answered(result)) => {
+        Ok(GatedQuery::Answered(result))
+            if result.outcome == dot_agent_deck::typed_delivery::OUTCOME_REFUSED =>
+        {
             let sentence = result
                 .message
                 .unwrap_or_else(|| "the deck refused the press; nothing was sent".to_string());
             Err(ClientError::Server(refusal_with_code(
                 result.code.as_deref(),
                 sentence,
+            )))
+        }
+        // An outcome this build does not know, a newer daemon's: the press may
+        // have been taken, so it is unanswered and never read as a refusal.
+        // The daemon's own sentence is left out: it was written for a client
+        // that knows the outcome.
+        Ok(GatedQuery::Answered(result)) => {
+            let outcome = if is_refusal_code(&result.outcome) {
+                format!(" ({})", result.outcome)
+            } else {
+                String::new()
+            };
+            Err(ClientError::Unanswered(format!(
+                "{FLEET_TYPED_UNANSWERED} the deck answered in a way this app does not know{outcome}"
             )))
         }
         Ok(GatedQuery::Unsupported) => inbox().await,
@@ -1900,7 +1917,7 @@ fn refusal_with_code(code: Option<&str>, sentence: String) -> String {
 
 /// Whether `code` is one the webview reads: lower-case letters, digits and
 /// `_`, at most 64 of them.
-fn is_refusal_code(code: &str) -> bool {
+pub(crate) fn is_refusal_code(code: &str) -> bool {
     (1..=64).contains(&code.len())
         && code
             .bytes()
@@ -9329,6 +9346,97 @@ command = "configured-planner"
         ))
         .await;
         assert_eq!(inbox.unwrap_err(), plain);
+    }
+
+    /// PR #2918 review (auditor's finding 3): a typed press or message answered
+    /// with an outcome this build does not know (a newer daemon's) may have been
+    /// taken, so it is unanswered, marked typed, and never a refusal, whatever
+    /// code or sentence came with it. Only `refused` is a refusal.
+    #[tokio::test]
+    async fn a_typed_outcome_this_build_does_not_know_is_unanswered_not_refused() {
+        use dot_agent_deck::fleet_view_store::FleetControlResult;
+        use dot_agent_deck::typed_delivery::{OUTCOME_UNKNOWN, TypedPressResult};
+        type Inbox = Result<GatedQuery<FleetControlResult>, ClientError>;
+        let answered = |outcome: &str, message: Option<&str>, code: Option<&str>| {
+            let result = TypedPressResult {
+                outcome: outcome.into(),
+                message: message.map(str::to_string),
+                code: code.map(str::to_string),
+                ..TypedPressResult::default()
+            };
+            typed_or_inbox(async move { Ok(GatedQuery::Answered(result)) }, || async {
+                panic!("a press the deck answered never goes the inbox way") as Inbox
+            })
+        };
+        let unanswered = format!("{FLEET_CONTROL_UNANSWERED}: {FLEET_TYPED_UNANSWERED} ");
+        for (outcome, message, code) in [
+            ("parked", None, None),
+            ("parked", Some("the press is parked until tomorrow"), None),
+            ("parked", None, Some("stale_view")),
+            (OUTCOME_UNKNOWN, None, None),
+            ("", None, None),
+        ] {
+            let control = fleet_control_answer(answered(outcome, message, code))
+                .await
+                .unwrap_err();
+            let sent = fleet_message_answer(answered(outcome, message, code))
+                .await
+                .unwrap_err();
+            for error in [control, sent] {
+                assert!(error.starts_with(&unanswered), "{outcome:?}: {error}");
+                assert!(!error.contains("nothing was sent"), "{outcome:?}: {error}");
+                assert!(!error.contains("refused"), "{outcome:?}: {error}");
+            }
+        }
+    }
+
+    /// PR #2918 review (auditor's finding 2): Check again's answer carries a
+    /// refusal's code beside its sentence, so the webview knows a press refused
+    /// because its view was replaced. A code the webview would not read, and one
+    /// beside any other outcome, is left out.
+    #[test]
+    fn typed_press_status_carries_a_refusals_readable_code() {
+        use dot_agent_deck::typed_delivery::{
+            CODE_STALE_VIEW, CODE_UNKNOWN_REQUEST, OUTCOME_ACCEPTED, OUTCOME_REFUSED,
+            OUTCOME_UNKNOWN, TypedPressResult,
+        };
+        const WHY: &str = "the view is no longer shown; nothing was sent";
+        let status = |outcome: &str, code: Option<&str>| {
+            let answer = typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+                outcome: outcome.into(),
+                message: Some(WHY.into()),
+                code: code.map(str::to_string),
+                ..TypedPressResult::default()
+            })));
+            serde_json::to_value(answer.unwrap()).unwrap()
+        };
+        assert_eq!(
+            status(OUTCOME_REFUSED, Some(CODE_STALE_VIEW)),
+            serde_json::json!({ "outcome": "refused", "message": WHY, "code": "stale_view" })
+        );
+        let long = "a".repeat(65);
+        for code in [
+            None,
+            Some(""),
+            Some("Stale View"),
+            Some("x) y"),
+            Some(long.as_str()),
+        ] {
+            assert_eq!(
+                status(OUTCOME_REFUSED, code),
+                serde_json::json!({ "outcome": "refused", "message": WHY }),
+                "code {code:?}"
+            );
+        }
+        for (outcome, code) in [
+            (OUTCOME_ACCEPTED, CODE_STALE_VIEW),
+            (OUTCOME_UNKNOWN, CODE_UNKNOWN_REQUEST),
+        ] {
+            assert!(
+                status(outcome, Some(code)).get("code").is_none(),
+                "{outcome}"
+            );
+        }
     }
 
     /// Issue #2620: Cancel answers nothing when the deck cancelled the

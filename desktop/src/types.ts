@@ -2386,5 +2386,7 @@ export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatur
 export interface TypedPressStatus {
   outcome: "accepted" | "refused" | "unknown" | "restarted" | "unsupported";
   message?: string;
+  /** The deck's code for a refusal, as a refused press's error carries it (`fleetRefusalCode`). */
+  code?: string;
   typedState?: string;
 }

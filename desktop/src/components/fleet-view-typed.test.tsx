@@ -508,7 +508,7 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
   };
   const entries = async () => within(await within(dispatcher()).findByTestId(`fleet-view-restart-lost-${PANE}`)).getAllByTestId("fleet-view-restart-lost-entry");
 
-  /// Scenario: the listing shows a button's press and a message waiting to be typed, and the deck's next listing comes from a restarted daemon that lists neither. Whether the restart dropped them or the old daemon typed them after that listing, unseen, the app gets the same two listings, so each reads Not confirmed: the deck restarted after it was last seen waiting, it may or may not have reached the dispatcher, check its pane; never Not sent. Dismiss removes one, and nothing is sent.
+  /// Scenario: the listing shows a button's press and a message waiting to be typed, and the deck's next listing comes from a restarted daemon that lists neither. Whether the restart dropped them or the old daemon typed them after that listing, unseen, the app gets the same two listings, so each reads Not confirmed: the dispatcher stopped first, it may or may not have got it, check what it did; never Not sent. Dismiss removes one, and nothing is sent.
   it.each([
     ["the restart dropped them"],
     ["the old daemon typed them after the last listing the app saw, before it restarted"],
@@ -522,8 +522,8 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(message).toHaveTextContent(fleetRestartLostWords(true));
     expect(message).toHaveTextContent("Message waiting at the restart");
     for (const entry of [press, message]) {
-      expect(entry).toHaveTextContent("may or may not have reached the dispatcher");
-      expect(entry).toHaveTextContent("Check the dispatcher's pane");
+      expect(entry).toHaveTextContent("may or may not have got it");
+      expect(entry).toHaveTextContent("Check what it did before you");
       expect(entry).not.toHaveTextContent(/Not sent/);
       expect(entry).toHaveClass("is-uncertain");
     }

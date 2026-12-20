@@ -1637,6 +1637,7 @@ export function typedPressStatusOf(answer: unknown): TypedPressStatus {
   return {
     outcome,
     ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.code === "string" ? { code: record.code } : {}),
     ...(typeof record.typedState === "string" ? { typedState: record.typedState } : {}),
   };
 }

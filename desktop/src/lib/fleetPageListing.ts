@@ -109,6 +109,11 @@ export function fleetPageListedStage(press: Pick<FleetPageListable, "answer" | "
   return undefined;
 }
 
+/** Whether a press may still reach its dispatcher, by its own record: the deck did not refuse it, and no listing showed it delivered or not sent. A dispatcher that stops while one may gives the user a warning about it (`fleetPresses.reconcile`). */
+export function fleetPressMayArrive(press: Pick<FleetPageListable, "answer" | "settled">): boolean {
+  return press.answer !== "refused" && press.settled === undefined;
+}
+
 /** What a page press must carry for a listing to be recorded on it: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageListable extends FleetPageAnswerable {
   answer: FleetPagePressAnswer;
