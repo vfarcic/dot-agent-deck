@@ -23244,13 +23244,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** either client's own rendering of the refusal.
 - **Platform coverage:** mac+linux.
 
-##### cluster/registry/014 — An ssh deck and a cluster deck of one id are both reachable.
-- **Layer:** desktop unit (`desktop/src-tauri/src/cluster_decks.rs`, `desktop/src-tauri/src/deck_list_watch.rs`).
-- **Agent:** none.
-- **Asserts:** with an ssh row whose hand-written id is `cluster-<deck id>` of a registered cluster deck, the ssh row keeps its id and selecting it opens the ssh deck; the cluster deck is listed under an id of its own, which opens the cluster deck; All daemons has both; and after the ssh row is removed, the cluster deck chosen before is still selected and listed under the id it was chosen by. While the app is open, an ssh row that takes the cluster deck's id, or gives it up, has the window told the cluster deck's new id, and a change to another row tells it nothing.
-- **Does not assert:** the selector's rendering.
-- **Platform coverage:** mac+linux+windows.
-
 ##### cluster/registry/002 — A remote deck cannot take a cluster deck's name.
 - **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
 - **Agent:** none.
@@ -23345,6 +23338,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with `cluster-decks.toml` malformed, the desktop removes an SSH deck and changes another's address; adding a deck and renaming one are refused with a message naming `cluster-decks.toml` and not `remotes.toml`, and `remotes.toml` keeps only what the accepted edits wrote.
 - **Does not assert:** the window showing the message; the message is the one the settings save and the rename command return.
 - **Platform coverage:** linux, macOS.
+
+##### cluster/registry/014 — An ssh deck and a cluster deck of one id are both reachable.
+- **Layer:** desktop unit (`desktop/src-tauri/src/cluster_decks.rs`, `desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** with an ssh row whose hand-written id is `cluster-<deck id>` of a registered cluster deck, the ssh row keeps its id and selecting it opens the ssh deck; the cluster deck is listed under an id of its own, which opens the cluster deck; All daemons has both; and after the ssh row is removed, the cluster deck chosen before is still selected and listed under the id it was chosen by. While the app is open, an ssh row that takes the cluster deck's id, or gives it up, has the window told the cluster deck's new id, and a change to another row tells it nothing.
+- **Does not assert:** the selector's rendering.
+- **Platform coverage:** mac+linux+windows.
 
 ##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.
 - **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
