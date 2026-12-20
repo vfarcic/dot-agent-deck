@@ -70,6 +70,8 @@ pub struct RunningId {
 struct SlotInner {
     generation: u32,
     started_any: bool,
+    /// The newest generation whose process was made, 0 before any.
+    ran: u32,
     running: Option<Running>,
     preparing: Option<Preparing>,
 }
@@ -268,8 +270,9 @@ impl Input {
 }
 
 impl AgentSlot {
-    /// The state and latest generation, as `HELLO` reports them.
-    pub fn state(&self) -> (HostState, u32) {
+    /// The state, the latest generation and whether its agent ever had a
+    /// process, as `HELLO` reports them.
+    pub fn state(&self) -> (HostState, u32, bool) {
         let inner = self.lock();
         let running = inner.preparing.is_some()
             || inner
@@ -279,6 +282,7 @@ impl AgentSlot {
         (
             super::host_state(running, inner.started_any),
             inner.generation,
+            inner.started_any && inner.ran == inner.generation,
         )
     }
 
@@ -494,16 +498,18 @@ impl AgentSlot {
     }
 
     /// Send `signo` to generation `generation`'s process group, if it is
-    /// the running one. One whose project is still being checked out is
-    /// stopped instead: it has no process, and whatever the signal, the
-    /// daemon sends one to end the agent.
+    /// the running one. One whose project is still being checked out has no
+    /// process: a signal that would end one stops the checkout, and the
+    /// others ([`leaves_running`]) are dropped.
     pub fn signal(&self, generation: u32, signo: i32) {
         let mut inner = self.lock();
         if let Some(preparing) = &mut inner.preparing
             && preparing.generation == generation
         {
-            preparing.signo.get_or_insert(signo);
-            let _ = preparing.stop.send(true);
+            if !leaves_running(signo) {
+                preparing.signo.get_or_insert(signo);
+                let _ = preparing.stop.send(true);
+            }
             return;
         }
         match inner.running.as_ref() {
@@ -588,6 +594,15 @@ fn did_not_start(host: &Host, generation: u32, error: String) {
         signal: None,
         error: Some(error),
     }));
+}
+
+/// Whether `signo` leaves a process that does not handle it running, as the
+/// `SIGWINCH` does with which a daemon asks for a redraw.
+fn leaves_running(signo: i32) -> bool {
+    matches!(
+        signo,
+        libc::SIGWINCH | libc::SIGCHLD | libc::SIGURG | libc::SIGCONT
+    )
 }
 
 pub(super) fn signal_group(pgid: i32, signo: i32) {
@@ -978,6 +993,10 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         .map_err(|e| format!("cannot start the agent: {e}"))?;
     drop(pair.slave);
     let pgid = child.process_id().map(|pid| pid as i32);
+    {
+        let mut slot = host.agent.lock();
+        slot.ran = slot.ran.max(spec.generation);
+    }
     // First in the log for this generation: no output or exit can be pushed
     // ahead of it, since the threads that push those start below.
     host.push(Sequenced::Event(Event::Started {
@@ -1220,6 +1239,48 @@ mod tests {
             allow_revision: 0,
             checkout: None,
         }
+    }
+
+    /// Scenario: An agent's repository is still being cloned on its host, and the daemon asks for a redraw, as one that takes the agent back does; then it stops the agent, and a second signal follows. The redraw leaves the clone alone, the stop ends it as that signal's, and until then the host greets as running an agent that has had no process.
+    #[spec("substrate/host/019")]
+    #[tokio::test]
+    async fn host_019_a_redraw_signal_does_not_cancel_a_clone_and_a_stop_does() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let base = scratch.path();
+        let (host, _inbound) = Host::new(super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: base.join("state"),
+            hook_socket: base.join("run").join("h.sock"),
+            home: base.join("home"),
+            work: base.join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        });
+        let slot = &host.agent;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        assert!(slot.begin_preparing(&host, 1, stop, Default::default()));
+        slot.signal(1, libc::SIGWINCH);
+        assert!(!*stopped.borrow(), "a redraw is not a stop");
+        assert_eq!(slot.state(), (HostState::Running, 1, false));
+        slot.signal(1, libc::SIGTERM);
+        assert!(*stopped.borrow(), "a stop is");
+        slot.signal(1, libc::SIGKILL);
+        slot.prepared(&host, spec(None), Err("stopped".into()));
+        let exits: Vec<_> = host.link.with_out(|out| {
+            out.after(0)
+                .filter_map(|(_, body)| match body {
+                    Sequenced::Event(Event::Exited { signal, error, .. }) => {
+                        Some((signal.clone(), error.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        let by = Some(format!("signal {}", libc::SIGTERM));
+        assert_eq!(exits, [(by, None)]);
+        assert_eq!(slot.state(), (HostState::Exited, 1, false));
     }
 
     /// A multi-word command runs through the shell, a bare one directly, and

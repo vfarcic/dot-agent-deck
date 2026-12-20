@@ -394,7 +394,7 @@ impl Host {
                 "agent host: a new daemon process adopts this host"
             );
         }
-        let (state, generation) = self.agent.state();
+        let (state, generation, ran) = self.agent.state();
         let (out_head, out_tail) = self.link.out_range();
         let hello = Hello {
             link: LINK_VERSION,
@@ -406,6 +406,7 @@ impl Host {
             out_tail,
             in_applied: self.link.applied(),
             input: (!before_adoption).then(|| self.link.input_counts()),
+            ran: Some(ran),
         };
         let hello = Frame::Hello(hello);
         let greeted = tokio::select! {
@@ -904,7 +905,7 @@ async fn watch_drop_link(host: Arc<Host>) {
                 host.net.refused(name, crate::agent_link::frame::unix_now());
             }
         }
-        let (state, generation) = host.agent.state();
+        let (state, generation, _) = host.agent.state();
         let status = serde_json::json!({
             "attached": host.attached(),
             "attaches": host.attaches.load(Ordering::SeqCst),
