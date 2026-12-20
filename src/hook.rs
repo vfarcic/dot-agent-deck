@@ -984,8 +984,7 @@ enum CodexInbox {
 /// [`crate::inbox_hub::AGENT_FRAMING`], and its whole JSON — envelope, framing
 /// and escaped blocks — stays within
 /// [`crate::event::InboxComponent::CodexHooks`]'s byte budget; what does not
-/// fit stays queued for the next `Stop` or doorbell. The one-shots are Unix
-/// only: elsewhere Codex's hooks hand nothing over, as Claude Code's do not.
+/// fit stays queued for the next `Stop` or doorbell.
 fn codex_inbox_hooks(
     input: &str,
     event: &mut AgentEvent,

@@ -747,7 +747,13 @@ fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
 /// shown in a wider pane the old notice ends further left, in a narrower one
 /// its end is cut off, and in a taller one it is not on the last row. A row
 /// that runs on from the one above is the end of a wider one, so it is no
-/// sign either. Codex draws the notice only when it has a warning to show.
+/// sign either.
+///
+/// **The deck relies on it, and Codex may stop drawing it**: it shows the
+/// notice only while it has a warning the user has not dismissed. In a deck's
+/// pane 0.179.0 has one because `wrap` starts it with `-c`. In the
+/// recordings of a Windows pane no other sign followed a size change, so
+/// without the notice the doorbell did not become ready there again.
 fn codex_notice_at_edge(screen: &vt100::Screen) -> bool {
     let (rows, cols) = crate::vt_grid::size(screen);
     let row = rows - 1;

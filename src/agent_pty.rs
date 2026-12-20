@@ -16428,10 +16428,7 @@ impl AgentPtyRegistry {
         #[cfg(windows)]
         if let Some((pid, start)) = child.process_id().zip(child_started) {
             let target = if child_role == ChildRole::Wrapper {
-                crate::console_mode::Target::Inside {
-                    wrapper: pid,
-                    start,
-                }
+                crate::console_mode::Target::Inside { child: pid, start }
             } else {
                 crate::console_mode::Target::Pane { pid, start }
             };

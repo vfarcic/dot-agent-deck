@@ -180,7 +180,7 @@ impl IpcStream {
                     tokio::time::sleep(CONNECT_RETRY_INTERVAL).await;
                     waited += CONNECT_RETRY_INTERVAL;
                 }
-                Err(e) => return Err(refused_open(e, endpoint)),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -406,11 +406,12 @@ fn instances_created()
     CREATED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// An error from opening the pipe at `endpoint` as a client. Windows refuses
-/// with "Access is denied" alone, for a pipe of another account and for one of
-/// an elevated deck of ours (`pipe_sddl_for` in `platform/fsperm/windows.rs`),
-/// and does not say which; so this names what the user can do about each.
-fn refused_open(err: io::Error, endpoint: &Path) -> io::Error {
+/// `err`, from opening the pipe at `endpoint` as a client, in words for the
+/// user. Windows refuses with "Access is denied" alone, for a pipe of another
+/// account and for one of an elevated deck of ours (`pipe_sddl_for` in
+/// `platform/fsperm/windows.rs`), and does not say which; so this names what
+/// the user can do about each. Any other error is returned as it is.
+pub fn explain_refusal(err: io::Error, endpoint: &Path) -> io::Error {
     if err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
         return err;
     }
@@ -527,7 +528,7 @@ impl IpcClient {
                 waited += CONNECT_RETRY_INTERVAL;
                 continue;
             }
-            return Err(refused_open(err, endpoint));
+            return Err(err);
         };
         // SAFETY: `raw` is a valid, non-null, exclusively-owned handle from the
         // successful `CreateFileW` above and is not used again after this point.

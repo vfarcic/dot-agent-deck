@@ -104,6 +104,12 @@ pub(crate) fn is_trusted(sid: &str, ours: &str) -> bool {
             .any(|trusted| sid.eq_ignore_ascii_case(trusted))
 }
 
+/// Whether `sid` is the Administrators group.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_administrators(sid: &str) -> bool {
+    sid.eq_ignore_ascii_case(ADMINISTRATORS)
+}
+
 /// Why an object is not only the user's to change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Foreign {

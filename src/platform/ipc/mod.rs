@@ -75,8 +75,15 @@ pub fn max_endpoint_path_len() -> usize {
 pub(crate) use unix::sockaddr_un;
 #[cfg(windows)]
 pub use windows::{
-    Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed,
+    Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, explain_refusal,
+    peer_closed,
 };
+/// `err`, from connecting to `endpoint`, in words for the user. A Unix socket's
+/// error is returned as it is: its file says whose it is.
+#[cfg(unix)]
+pub fn explain_refusal(err: std::io::Error, _endpoint: &std::path::Path) -> std::io::Error {
+    err
+}
 
 /// PRD #741 M3: the attach protocol runs over an [`IpcStream`] on both
 /// backends, and each backend's `into_split` is what carries the drop semantics

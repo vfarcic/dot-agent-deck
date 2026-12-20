@@ -133,7 +133,10 @@ pub async fn connect(endpoint: &Path) -> Result<IpcStream, (u8, String)> {
         // Windows: the pipe exists and belongs to another user.
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Err((
             UNTRUSTED,
-            format!("{shown} is not a trusted daemon endpoint: {error}"),
+            format!(
+                "{shown} is not a trusted daemon endpoint: {}",
+                crate::platform::ipc::explain_refusal(error, endpoint)
+            ),
         )),
         Err(error) => Err((
             UNREACHABLE,

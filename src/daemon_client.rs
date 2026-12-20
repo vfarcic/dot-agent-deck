@@ -2181,7 +2181,8 @@ impl DaemonClient {
     /// the connection open is M4).
     async fn connect(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
         Ok(IpcStream::connect(&self.socket_path)
-            .await?
+            .await
+            .map_err(|err| crate::platform::ipc::explain_refusal(err, &self.socket_path))?
             .split_transport())
     }
 

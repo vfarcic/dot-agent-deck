@@ -188,8 +188,9 @@ impl Reader {
 pub enum Target {
     /// The pane's own: its child, and when that started.
     Pane { pid: u32, start: u64 },
-    /// The console the pane's child, the deck's wrapper, gave the agent.
-    Inside { wrapper: u32, start: u64 },
+    /// The console the deck's wrapper gave the agent. `child` is the pane's
+    /// own: the wrapper, or the `cmd.exe` that runs the wrapper's command line.
+    Inside { child: u32, start: u64 },
 }
 
 /// What one question found. `raw` is `None` when there was no reading.
@@ -431,7 +432,15 @@ impl Helper {
                 error: None,
                 ..
             } => Some(!line && !echo),
-            _ => None,
+            answer => {
+                tracing::debug!(
+                    target: "doorbell",
+                    agent_id = %generation,
+                    error = ?answer.error,
+                    "the helper read no input mode"
+                );
+                None
+            }
         })
     }
 }
@@ -467,15 +476,15 @@ fn ask_one(
 ) -> io::Result<Option<bool>> {
     let (process, not) = match pane.target {
         Target::Pane { pid, start } => ((pid, start), None),
-        Target::Inside { wrapper, start } => match the_one_child(wrapper, start) {
-            Some(child) => (child, Some(wrapper)),
-            None => return Ok(None),
+        Target::Inside { child, start } => match inside(child, start) {
+            Some((agent, wrapper)) => (agent, Some(wrapper)),
+            None => return Ok(no_reading(pane, "no single process inside the wrapper")),
         },
     };
     // Held until the answer is in, so the pid names this process meanwhile.
     let held = crate::platform::proc::pin_process(process.0)?;
     if held.is_none() || crate::platform::proc::process_start_of(process.0) != Some(process.1) {
-        return Ok(None);
+        return Ok(no_reading(pane, "the process to ask about is gone"));
     }
     let helper = match helper {
         Some(helper) => helper,
@@ -484,27 +493,55 @@ fn ask_one(
     helper.ask(&pane.generation, process, not, deadline)
 }
 
-/// The one process the wrapper started, if it has exactly one.
+/// No reading, though nothing is wrong with the helper.
+fn no_reading(pane: &PaneState, why: &'static str) -> Option<bool> {
+    tracing::debug!(
+        target: "doorbell",
+        agent_id = %pane.generation,
+        why,
+        "no reading of the console's input mode"
+    );
+    None
+}
+
+/// The process the wrapper started, and the wrapper's pid, for a pane whose
+/// child is `child`: the wrapper itself, or the `cmd.exe` that runs its
+/// command line (`start_windows_command` in `agent_pty.rs`).
 #[cfg(windows)]
-fn the_one_child(wrapper: u32, start: u64) -> Option<(u32, u64)> {
-    if crate::platform::proc::process_start_of(wrapper) != Some(start) {
-        return None;
-    }
-    let mut children = crate::platform::proc::children_of(wrapper)?
-        .into_iter()
-        .filter(|(pid, _)| {
-            // The console's own host is a child of whoever made the console.
-            !crate::platform::proc::executable_of(*pid).is_some_and(|exe| {
-                exe.file_stem()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("conhost"))
-            })
-        });
-    children.next().filter(|_| children.next().is_none())
+fn inside(child: u32, start: u64) -> Option<((u32, u64), u32)> {
+    let (wrapper, start) = if runs(child, "cmd") {
+        the_one_child(child, start)?
+    } else {
+        (child, start)
+    };
+    Some((the_one_child(wrapper, start)?, wrapper))
 }
 
 #[cfg(not(windows))]
-fn the_one_child(_wrapper: u32, _start: u64) -> Option<(u32, u64)> {
+fn inside(_child: u32, _start: u64) -> Option<((u32, u64), u32)> {
     None
+}
+
+/// The one process `parent` started, if it has exactly one.
+#[cfg(windows)]
+fn the_one_child(parent: u32, start: u64) -> Option<(u32, u64)> {
+    if crate::platform::proc::process_start_of(parent) != Some(start) {
+        return None;
+    }
+    let mut children = crate::platform::proc::children_of(parent)?
+        .into_iter()
+        // The console's own host is a child of whoever made the console.
+        .filter(|(pid, _)| !runs(*pid, "conhost"));
+    children.next().filter(|_| children.next().is_none())
+}
+
+/// Whether process `pid` runs the program `name`, by its file name.
+#[cfg(windows)]
+fn runs(pid: u32, name: &str) -> bool {
+    crate::platform::proc::executable_of(pid).is_some_and(|exe| {
+        exe.file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
+    })
 }
 
 #[cfg(test)]

@@ -311,7 +311,9 @@ where
             // started now would need: another user's, or that of a deck that
             // runs as administrator.
             Err(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(AttachError::EndpointRefused { source });
+                return Err(AttachError::EndpointRefused {
+                    source: crate::platform::ipc::explain_refusal(source, socket_path),
+                });
             }
             Err(_) => {}
         }

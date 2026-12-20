@@ -60,7 +60,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::foreign_writer::{
-    ACE_ALLOWED_CALLBACK, AclEntry, Role, Security, foreign_writer, is_trusted,
+    ACE_ALLOWED_CALLBACK, AclEntry, Role, Security, foreign_writer, is_administrators, is_trusted,
 };
 
 /// Security-descriptor string for a **named pipe** instance: we are the owner and
@@ -109,7 +109,7 @@ pub(crate) fn runs_elevated() -> io::Result<bool> {
     static ELEVATED: std::sync::OnceLock<Result<bool, String>> = std::sync::OnceLock::new();
     ELEVATED
         .get_or_init(|| {
-            own_integrity_level()
+            integrity_level(PROCESS_TOKEN)
                 .map(|level| level >= HIGH_INTEGRITY)
                 .map_err(|err| format!("cannot read this process's integrity level: {err}"))
         })
@@ -117,13 +117,17 @@ pub(crate) fn runs_elevated() -> io::Result<bool> {
         .map_err(io::Error::other)
 }
 
-/// The integrity level in this process's token, the last part of its label's
-/// SID.
-fn own_integrity_level() -> io::Result<u32> {
-    // `GetCurrentProcessToken()`, a macro in the SDK: a handle that stands for
-    // this process's token, needs no release and is not subject to an access
-    // check, so it also answers on a thread that impersonates another account.
-    let token = -4isize as HANDLE;
+/// `GetCurrentProcessToken()`, a macro in the SDK: a handle that stands for this
+/// process's token, needs no release and is not subject to an access check, so
+/// it also answers on a thread that impersonates another account.
+const PROCESS_TOKEN: HANDLE = -4isize as HANDLE;
+
+/// `GetCurrentThreadEffectiveToken()`, another: the token of the account this
+/// thread acts for, which is the process's unless it impersonates one.
+const EFFECTIVE_TOKEN: HANDLE = -6isize as HANDLE;
+
+/// The integrity level in `token`, the last part of its label's SID.
+fn integrity_level(token: HANDLE) -> io::Result<u32> {
     // A label is a fixed part and a SID of one sub-authority; `u64` keeps the
     // structure aligned.
     let mut buf = [0u64; 16];
@@ -386,7 +390,10 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 /// a fallback to the default descriptor (whose DACL grants `Everyone` read access
 /// — the pipe-squat hole this closes).
 pub fn pipe_security_descriptor() -> io::Result<OwnedSecurityDescriptor> {
-    security_descriptor_from_sddl(&pipe_sddl_for(&current_user_sid()?, runs_elevated()?))
+    // Nobody can give an object a higher level than their own, so it is the
+    // level of whoever makes the pipe that counts.
+    let elevated = integrity_level(EFFECTIVE_TOKEN)? >= HIGH_INTEGRITY;
+    security_descriptor_from_sddl(&pipe_sddl_for(&current_user_sid()?, elevated))
 }
 
 /// Verify that the kernel object behind `handle` was created by the current user,
@@ -438,7 +445,16 @@ pub fn verify_file_owner_is_current_user(handle: HANDLE) -> Result<(), String> {
         current_user_sid().map_err(|err| format!("cannot read the current user's SID: {err}"))?;
     let default_owner = crate::platform::paths::token_default_owner_sid()
         .map_err(|err| format!("cannot read the token's default owner SID: {err}"))?;
-    super::file_owner_is_trusted(&owner, &ours, &default_owner)
+    super::file_owner_is_trusted(&owner, &ours, &default_owner).or_else(|reason| {
+        // Git Bash, which runs Claude Code's hooks, makes the user the default
+        // owner in the token of what it starts. An elevated deck's files still
+        // belong to the Administrators group, which this process is in too.
+        if is_administrators(&owner) && runs_elevated().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
+    })
 }
 
 /// Verify that the file or folder behind `handle` belongs to this user, or to
