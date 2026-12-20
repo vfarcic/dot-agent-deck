@@ -1,0 +1,171 @@
+//! ConPTY's repaint, told from the bytes (PRD #2828).
+//!
+//! On Windows the deck reads what the pane's pseudo console draws, not what
+//! the agent wrote. After a size change the pseudo console first repaints the
+//! screen it holds, the OLD one, cut or padded to the new size, and the agent
+//! draws for the new size only after that. The repaint is a *sweep*: `ESC[H`
+//! with no `ESC[2J` right before it, then the rows top to bottom, each left
+//! by `CR LF` or by filling it, with no other cursor move between them.
+//!
+//! That shape is what [`SweepScanner`] looks for, and it needs no platform
+//! switch: none of the 185 recordings of agents on a Unix PTY under
+//! `tests/fixtures` holds one. Claude Code writes `ESC[H` there all the time,
+//! but leaves a row with `CR ESC[1B` or a column move, and Codex writes
+//! `ESC[1;1H`.
+
+/// What the byte just taken did to the sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SweepEvent {
+    /// `ESC[H` right after `ESC[2J`: a cleared screen, whose redraw follows.
+    Cleared,
+    /// `ESC[H` alone: a sweep may start here.
+    Home,
+    /// The first `CR LF` after it: this is a sweep.
+    Sweeping,
+}
+
+#[derive(Default)]
+struct Reader {
+    /// `ESC[H` was read and no other cursor move since.
+    open: bool,
+    /// The sweep has crossed into a second row by `CR LF`.
+    confirmed: bool,
+    /// The last thing read was `ESC[2J`.
+    after_clear: bool,
+    /// The last thing read was a carriage return.
+    after_return: bool,
+    event: Option<SweepEvent>,
+}
+
+impl Reader {
+    /// Something was read: what came right before the next thing is no longer
+    /// a clear or a carriage return.
+    fn step(&mut self) {
+        self.after_clear = false;
+        self.after_return = false;
+    }
+
+    fn end(&mut self) {
+        self.step();
+        self.open = false;
+        self.confirmed = false;
+    }
+}
+
+impl vte::Perform for Reader {
+    fn print(&mut self, _c: char) {
+        self.step();
+    }
+
+    fn execute(&mut self, byte: u8) {
+        let returned = self.after_return;
+        self.step();
+        match byte {
+            b'\r' => self.after_return = true,
+            b'\n' if returned && self.open && !self.confirmed => {
+                self.confirmed = true;
+                self.event = Some(SweepEvent::Sweeping);
+            }
+            _ => {}
+        }
+    }
+
+    fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
+        self.step();
+    }
+
+    fn csi_dispatch(
+        &mut self,
+        params: &vte::Params,
+        intermediates: &[u8],
+        _ignore: bool,
+        action: char,
+    ) {
+        let cleared = self.after_clear;
+        let only = |n: u16| params.iter().flatten().copied().eq([n]);
+        match action {
+            'H' if intermediates.is_empty() && (params.is_empty() || only(0)) => {
+                self.end();
+                if cleared {
+                    self.event = Some(SweepEvent::Cleared);
+                } else {
+                    self.open = true;
+                    self.event = Some(SweepEvent::Home);
+                }
+            }
+            'J' if intermediates.is_empty() && only(2) => {
+                self.end();
+                self.after_clear = true;
+            }
+            // Colours, erasing in the row, the move to the right ConPTY skips
+            // blanks with, modes, the size report and queries stay in the row.
+            'm' | 'K' | 'X' | 'C' | 'h' | 'l' | 't' | 'n' | 'c' | 'q' | 'u' => self.step(),
+            _ => self.end(),
+        }
+    }
+
+    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, byte: u8) {
+        // The string terminator that closes an OSC is not a move.
+        if byte == b'\\' {
+            self.step();
+        } else {
+            self.end();
+        }
+    }
+}
+
+/// Reads a stream one byte at a time, so an answer does not depend on how the
+/// reads were cut.
+#[derive(Default)]
+pub(super) struct SweepScanner {
+    parser: vte::Parser,
+    reader: Reader,
+}
+
+impl SweepScanner {
+    /// Whether the stream is inside a sweep: its first two rows are joined,
+    /// and nothing has moved the cursor another way since.
+    pub(super) fn sweeping(&self) -> bool {
+        self.reader.confirmed
+    }
+
+    pub(super) fn feed(&mut self, byte: u8) -> Option<SweepEvent> {
+        self.reader.event = None;
+        self.parser.advance(&mut self.reader, &[byte]);
+        self.reader.event
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events(bytes: &[u8]) -> Vec<SweepEvent> {
+        let mut scanner = SweepScanner::default();
+        bytes.iter().filter_map(|&b| scanner.feed(b)).collect()
+    }
+
+    #[test]
+    fn a_conpty_repaint_is_a_sweep_and_a_unix_home_is_not() {
+        use SweepEvent::{Cleared, Home, Sweeping};
+        // ConPTY: rows joined by CR LF, colours and erases between them.
+        assert_eq!(
+            events(b"\x1b[H\x1b[K\x1b[1m\r\nrow\x1b[K\x1b[90X\x1b[90C\r\nlast\x1b[27;3H"),
+            [Home, Sweeping]
+        );
+        // Claude Code on a Unix PTY: home, then relative moves.
+        assert_eq!(events(b"\x1b[H\r\x1b[1B\x1b[38;5;1mx"), [Home]);
+        assert_eq!(events(b"\x1b[H \x1b[3Gx\r\ny"), [Home]);
+        // The agent's own redraw is a clear and a home with nothing between.
+        assert_eq!(events(b"\x1b[2J\x1b[Hrow\r\nrow"), [Cleared]);
+        assert_eq!(
+            events(b"\x1b[2J\x1b[?1000h\x1b[Hrow\r\nrow"),
+            [Home, Sweeping]
+        );
+        // Claude Code's column moves end what `ESC[H` opened, and a lone CR
+        // does not join two rows.
+        assert_eq!(events(b"\x1b[H\r\x1b[2Cx\ny\x1b[3;1H\r\nz"), [Home]);
+        // Codex on a Unix PTY names the cell.
+        assert_eq!(events(b"\x1b[?2026h\x1b[1;1H\x1b[Jrow\r\nrow"), []);
+    }
+}

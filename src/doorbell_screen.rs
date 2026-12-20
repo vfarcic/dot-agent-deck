@@ -234,6 +234,22 @@ pub struct Composer {
     pub hidden: bool,
 }
 
+/// How an agent's redraw after a size change reads through ConPTY, which
+/// first repaints the old screen at the new size (PRD #2828,
+/// [`crate::evidence_state`]).
+#[derive(Clone, Copy)]
+pub enum ConptyRedraw {
+    /// Not measured: only the rules for a Unix PTY apply.
+    Unmeasured,
+    /// The profile's redraw marker comes through. A repaint after it is
+    /// ConPTY's and ends what the marker allowed.
+    Marker,
+    /// The marker does not come through: after a whole repaint, whether the
+    /// screen shows it was drawn for exactly this size. It must refuse every
+    /// screen drawn for another size and cut or padded to this one.
+    Repaint(fn(&vt100::Screen) -> bool),
+}
+
 /// The measured screen of one agent, across the releases its record lists.
 #[derive(Clone, Copy)]
 pub struct ScreenProfile {
@@ -257,6 +273,8 @@ pub struct ScreenProfile {
     /// Whether a frame, read straight off the parser's screen, ties itself to
     /// the terminal's width, given every width the terminal has had.
     pub width_witness: fn(&vt100::Screen, &WidthsSeen) -> bool,
+    /// What its redraw looks like through ConPTY.
+    pub conpty: ConptyRedraw,
     /// Whether a frame, read straight off the parser's screen, ties itself
     /// to the two widths of the current width's pair (the even width `2k`
     /// and `2k + 1`) without telling them apart. The evidence state counts
@@ -721,6 +739,37 @@ fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
     codex_logo(screen) && !seen.had(cols ^ 1)
 }
 
+/// The notice Codex aligns right on the terminal's last row, `⚠ 1 warning ·
+/// f2 to view`, whole and one written blank short of the right edge: where
+/// 0.160.0, 0.164.0 and 0.169.0 drew it in every recorded frame that has one,
+/// and 0.179.0 through ConPTY (measured 2026-12-20 at 109, 110 and 120
+/// columns). It ties a screen ConPTY repainted to the size Codex drew for:
+/// shown in a wider pane the old notice ends further left, in a narrower one
+/// its end is cut off, and in a taller one it is not on the last row. A row
+/// that runs on from the one above is the end of a wider one, so it is no
+/// sign either. Codex draws the notice only when it has a warning to show.
+fn codex_notice_at_edge(screen: &vt100::Screen) -> bool {
+    let (rows, cols) = crate::vt_grid::size(screen);
+    let row = rows - 1;
+    let padded = screen
+        .cell(row, cols - 1)
+        .is_some_and(|c| c.contents() == " ");
+    if !padded || !row_ended(screen, row) || (row > 0 && screen.row_wrapped(row - 1)) {
+        return false;
+    }
+    let text: String = (0..cols - 1)
+        .filter_map(|c| screen.cell(row, c))
+        .map(|c| if c.has_contents() { c.contents() } else { " " })
+        .collect();
+    text.strip_suffix(" · f2 to view")
+        .and_then(|t| {
+            t.strip_suffix(" warnings")
+                .or_else(|| t.strip_suffix(" warning"))
+        })
+        .map(|t| t.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .is_some_and(|t| t.ends_with("  ⚠ "))
+}
+
 /// Codex's logo before the first prompt, centred with its top row starting
 /// at column `cols / 2 - 5` (measured at eleven widths from 90 to 200 on
 /// 0.160.0 and 0.164.0). That formula puts the logo of the two widths `2k`
@@ -763,6 +812,7 @@ pub static CODEX_PROFILE: ScreenProfile = ScreenProfile {
     transcript_user_line: codex_transcript_user_line,
     redraw_marker: b"\x1b[?2026h\x1b[1;1H\x1b[J",
     width_witness: codex_width_witness,
+    conpty: ConptyRedraw::Repaint(codex_notice_at_edge),
     pair_witness: codex_logo,
     agreement: true,
     min_cols: 80,
@@ -1049,13 +1099,42 @@ fn claude_transcript_user_line(grid: &Grid, line: &str) -> bool {
 /// run, as every measured redraw drew it ([`padded_edge_row`] says what a
 /// rule drawn in two pieces does).
 fn claude_width_witness(screen: &vt100::Screen, _seen: &WidthsSeen) -> bool {
-    let (rows, cols) = crate::vt_grid::size(screen);
-    (0..rows).any(|r| {
-        (0..cols).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "─"))
-            && !screen.row_wrapped(r)
-            && (r == 0 || !screen.row_wrapped(r - 1))
-            && row_ended(screen, r)
-    })
+    let (rows, _) = crate::vt_grid::size(screen);
+    (0..rows).any(|r| claude_rule_row(screen, r) && !screen.row_wrapped(r) && row_ended(screen, r))
+        || claude_conpty_box(screen)
+}
+
+/// Whether row `r` is `─` from edge to edge and not the run-on of the row
+/// above.
+fn claude_rule_row(screen: &vt100::Screen, r: u16) -> bool {
+    let (_, cols) = crate::vt_grid::size(screen);
+    (0..cols).all(|c| screen.cell(r, c).is_some_and(|cell| cell.contents() == "─"))
+        && (r == 0 || !screen.row_wrapped(r - 1))
+}
+
+/// The input box as ConPTY draws it (PRD #2828): after a row that fills the
+/// pane it writes the next one with no line break, so both rules read as
+/// running on. Where the run of `─` ended then shows in the next row: a rule
+/// drawn for a wider terminal spills at least one `─` into that row's first
+/// cell. So both rules count together, each followed by the row that belongs
+/// there: the upper one by the box's `❯`, the lower one by a drawn cell that
+/// is not `─`. Asking for both matters: an update of the box's own row can
+/// cover what the upper rule spilled, and the lower rule's spill still shows.
+fn claude_conpty_box(screen: &vt100::Screen) -> bool {
+    let (rows, _) = crate::vt_grid::size(screen);
+    let first = |r: u16| screen.cell(r, 0);
+    let Some(prompt) = (1..rows).rev().find(|&r| {
+        first(r).is_some_and(|c| c.contents() == "❯" && c.bgcolor() == vt100::Color::Default)
+            && claude_rule_row(screen, r - 1)
+    }) else {
+        return false;
+    };
+    let Some(close) = (prompt + 1..rows).find(|&r| claude_rule_row(screen, r)) else {
+        return false;
+    };
+    screen.row_wrapped(prompt - 1)
+        && screen.row_wrapped(close)
+        && first(close + 1).is_some_and(|c| c.has_contents() && c.contents() != "─")
 }
 
 /// The suggestion Claude Code shows, dim, in an empty composer: `Try "…"`,
@@ -1075,6 +1154,7 @@ pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     transcript_user_line: claude_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
     width_witness: claude_width_witness,
+    conpty: ConptyRedraw::Marker,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 80,
@@ -1319,6 +1399,7 @@ pub static ANTIGRAVITY_PROFILE: ScreenProfile = ScreenProfile {
     transcript_user_line: antigravity_transcript_user_line,
     redraw_marker: b"\x1b[2J",
     width_witness: claude_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 80,
@@ -1466,6 +1547,7 @@ pub static STANDIN_PROFILE: ScreenProfile = ScreenProfile {
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
     width_witness: standin_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 40,
@@ -1496,6 +1578,7 @@ pub static STANDIN_CPR_PROFILE: ScreenProfile = ScreenProfile {
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
     width_witness: standin_width_witness,
+    conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
     agreement: false,
     min_cols: 40,
