@@ -52,8 +52,9 @@ use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 /// Switches the automatic restore off.
 const AUTO_RESTORE: &str = "DOT_AGENT_DECK_AUTO_RESTORE";
 
-/// Set by `claude.cmd`: the arguments it got, and the folder its agents write
-/// to, each in one named after its conversation.
+/// Set by `claude.cmd`: the arguments it got, which is no variable at all when
+/// it got none, and the folder its agents write to, each in one named after its
+/// conversation.
 const ARGS: &str = "DAD_TEST_CLAUDE_ARGS";
 const AGENTS: &str = "DAD_TEST_CLAUDE_AGENTS";
 /// The conversation of an agent whose arguments name none. A test sets it for
@@ -67,9 +68,11 @@ const LEFT: &str = "DAD_TEST_CLAUDE_LEFT";
 /// Not a test of its own: the agent in this file's panes.
 #[test]
 fn stand_in_agent() {
-    let (Ok(args), Some(agents)) = (std::env::var(ARGS), std::env::var_os(AGENTS)) else {
+    let Some(agents) = std::env::var_os(AGENTS) else {
         return;
     };
+    // `set "X="` in a batch file removes the variable.
+    let args = std::env::var(ARGS).unwrap_or_default();
     let words: Vec<&str> = args
         .split_whitespace()
         .map(|w| w.trim_matches('"'))

@@ -4140,18 +4140,8 @@ mod tests {
         let launch_of = |dir: &Path| {
             marked_launch_in(&crate::worktree_owner::git_dir_of(dir).expect("git dir resolves"))
         };
-        // Off Unix a marker never names a launch: its read could have followed
-        // a symlink planted between the check and the open, so it authorises
-        // no removal (`marked_launch_in`).
-        let names = |launch: crate::work_journal::WorkId| {
-            if cfg!(unix) {
-                MarkedLaunch::Names(launch)
-            } else {
-                MarkedLaunch::Unnamed
-            }
-        };
         // What the marker on disk names, read directly rather than through the
-        // reader, so every platform checks that a creation writes its launch.
+        // reader.
         let stored = |dir: &Path| -> Option<String> {
             let git_dir = crate::worktree_owner::git_dir_of(dir).expect("git dir resolves");
             let marker = git_dir.join(crate::worktree_owner::OWNER_MARKER_FILENAME);
@@ -4170,7 +4160,7 @@ mod tests {
             .await,
             Ok(WorktreeCreation::Created)
         );
-        assert_eq!(launch_of(&worktree_dir), names(first.clone()));
+        assert_eq!(launch_of(&worktree_dir), MarkedLaunch::Names(first.clone()));
         assert_eq!(stored(&worktree_dir).as_deref(), Some(first.as_str()));
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
@@ -4194,7 +4184,7 @@ mod tests {
         );
         assert_eq!(
             launch_of(&worktree_dir),
-            names(second),
+            MarkedLaunch::Names(second),
             "the recreated tree's marker names the latest launch"
         );
 
