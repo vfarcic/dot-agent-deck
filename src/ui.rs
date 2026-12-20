@@ -8176,9 +8176,8 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 
 /// Handle a paste from the terminal: in pane input it goes to the focused
 /// pane, wrapped in bracketed-paste markers when the pane's program turned
-/// them on; in any other mode (command mode, copy mode, a dialog) it goes
-/// nowhere, except on Windows into a text field of the deck's own
-/// ([`paste_into_own_field`]).
+/// them on; in any other mode it goes into the deck's own text field that has
+/// the keyboard, or nowhere ([`paste_into_own_field`]).
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
@@ -8206,18 +8205,18 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
         // arrives at the agent as a standalone submit, not fused
         // with the paste tail.
         ui.last_pane_keystroke_at = Some(std::time::Instant::now());
-    } else if cfg!(windows) {
+    } else {
         paste_into_own_field(ui, text);
     }
 }
 
 /// Put pasted `text` into the deck's own text field that has the keyboard, if
-/// one has. Called on Windows only, where a paste reached these fields before
-/// the deck could tell one from typing (PRD #2828), a line at a time with an
-/// Enter after each.
+/// one has. Where a key would be a command or an answer (command mode, a
+/// dialog, the directory picker outside its filter) a paste does nothing.
 ///
-/// The fields hold one line, so line breaks and tabs become spaces and a
-/// final line break is dropped: a paste never submits the field.
+/// The fields hold one line, so line breaks and tabs become spaces, other
+/// control characters go, and a final line break is dropped: a paste never
+/// submits the field.
 fn paste_into_own_field(ui: &mut UiState, text: &str) {
     let text: String = text
         .trim_end_matches(['\r', '\n'])
@@ -8232,6 +8231,9 @@ fn paste_into_own_field(ui: &mut UiState, text: &str) {
         })
         .filter(|c| !c.is_control())
         .collect();
+    if text.is_empty() {
+        return;
+    }
     match ui.mode {
         UiMode::Filter => ui.filter_text.push_str(&text),
         UiMode::Rename => ui.rename_text.push_str(&text),
@@ -27124,7 +27126,7 @@ fn render_bottom_bar_below_notice(
             ]);
             frame.render_widget(Paragraph::new(line), area);
             // Show cursor
-            let cursor_x = area.x + 2 + ui.filter_text.len() as u16;
+            let cursor_x = typed_text_end(area, 2, &ui.filter_text);
             frame.set_cursor_position(Position::new(cursor_x, area.y));
             // PRD #80 M6: inline [Apply] / [Cancel] buttons at the right edge,
             // alongside the `/ <text>` input. Typing stays keyboard; clicking
@@ -27146,7 +27148,7 @@ fn render_bottom_bar_below_notice(
                 Span::raw(&ui.rename_text),
             ]);
             frame.render_widget(Paragraph::new(line), area);
-            let cursor_x = area.x + 8 + ui.rename_text.len() as u16;
+            let cursor_x = typed_text_end(area, 8, &ui.rename_text);
             frame.set_cursor_position(Position::new(cursor_x, area.y));
             // PRD #80 M6: inline [Save] / [Cancel] buttons at the right edge,
             // alongside the `Rename: <text>` input.
@@ -27254,11 +27256,19 @@ fn render_bottom_bar_below_notice(
     // The two text inputs keep their text and cursor clear of it (Qodo, PR
     // #2525): the badge goes right of what is typed, or not at all.
     let typed_end = match ui.mode {
-        UiMode::Filter => Some(area.x + 2 + text_cells(&ui.filter_text) + 1),
-        UiMode::Rename => Some(area.x + 8 + text_cells(&ui.rename_text) + 1),
+        UiMode::Filter => Some(typed_text_end(area, 2, &ui.filter_text).saturating_add(1)),
+        UiMode::Rename => Some(typed_text_end(area, 8, &ui.rename_text).saturating_add(1)),
         _ => None,
     };
     render_trust_waiting_badge(frame, ui, full_area, typed_end);
+}
+
+/// The column after `text`, typed or pasted into a field whose label takes
+/// `label` cells at the start of `area`. It can lie outside `area`.
+fn typed_text_end(area: Rect, label: u16, text: &str) -> u16 {
+    area.x
+        .saturating_add(label)
+        .saturating_add(text_cells(text))
 }
 
 /// The terminal cells `text` takes, saturated to `u16`.
@@ -37120,62 +37130,148 @@ mod tests {
         UiState::default()
     }
 
-    /// PRD #2828: text of several lines pasted into a field of the deck's own
-    /// on Windows lands in it whole, as one line, and submits nothing.
-    #[test]
-    fn a_paste_into_the_decks_own_field_stays_in_the_field() {
-        let pasted = "Grüße\r\n\tan q 😀\rall\r\r";
-        let expected = "Grüße  an q 😀 all";
+    /// Text of several lines, with everything a one-line field has to change,
+    /// and what the field then holds.
+    const PASTED: (&str, &str) = (
+        "Grüße\r\n\tan\u{1b}\u{7} q 😀\rall\r\r",
+        "Grüße  an q 😀 all",
+    );
 
+    /// A New Agent form on `dir` with `focused` in it and nothing typed yet.
+    fn paste_form(dir: &Path, focused: FormField) -> UiState {
+        let mut ui = default_ui();
+        ui.mode = UiMode::NewPaneForm;
+        let mut form = NewPaneFormState::new(dir.into(), String::new(), String::new(), Vec::new());
+        form.focused = focused;
+        ui.new_pane_form = Some(form);
+        ui
+    }
+
+    /// PRD #2828: text of several lines pasted into the dashboard's filter
+    /// lands in it whole, as one line, and does not apply it.
+    #[test]
+    fn a_paste_lands_in_the_filter() {
         let mut ui = default_ui();
         ui.mode = UiMode::Filter;
-        paste_into_own_field(&mut ui, pasted);
-        assert_eq!(
-            (ui.mode, ui.filter_text.as_str()),
-            (UiMode::Filter, expected)
-        );
+        ui.filter_text = "a ".into();
+        forward_paste(&mut ui, &SeamPanes, PASTED.0);
+        assert_eq!(ui.mode, UiMode::Filter);
+        assert_eq!(ui.filter_text, format!("a {}", PASTED.1));
+    }
 
+    /// PRD #2828: and into the rename field, without saving the name.
+    #[test]
+    fn a_paste_lands_in_the_rename_field() {
         let mut ui = default_ui();
         ui.mode = UiMode::Rename;
-        paste_into_own_field(&mut ui, pasted);
-        assert_eq!(
-            (ui.mode, ui.rename_text.as_str()),
-            (UiMode::Rename, expected)
-        );
+        forward_paste(&mut ui, &SeamPanes, PASTED.0);
+        assert_eq!(ui.mode, UiMode::Rename);
+        assert_eq!(ui.rename_text, PASTED.1);
+    }
 
+    /// PRD #2828: the directory picker takes a paste while its filter has the
+    /// keyboard, and narrows the list by it. Outside the filter its keys are
+    /// commands, so there a paste does nothing.
+    #[test]
+    fn a_paste_lands_in_the_directory_pickers_filter_only() {
         let dir = crate::test_temp::tempdir().unwrap();
+        for name in ["alpha one", "beta"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
         let mut ui = default_ui();
         ui.mode = UiMode::DirPicker;
         ui.dir_picker = Some(DirPickerState::new(dir.path().to_path_buf()));
-        paste_into_own_field(&mut ui, pasted);
-        assert_eq!(ui.dir_picker.as_ref().unwrap().filter_text, "", "no field");
-        ui.dir_picker.as_mut().unwrap().filtering = true;
-        paste_into_own_field(&mut ui, pasted);
-        assert_eq!(ui.dir_picker.as_ref().unwrap().filter_text, expected);
+        let shown = |ui: &UiState| ui.dir_picker.as_ref().unwrap().filtered_indices.len();
+        let all = shown(&ui);
 
-        let mut ui = default_ui();
-        ui.mode = UiMode::NewPaneForm;
-        ui.new_pane_form = Some(NewPaneFormState::new(
-            dir.path().to_path_buf(),
-            String::new(),
-            String::new(),
-            Vec::new(),
-        ));
-        for field in [FormField::Name, FormField::Command] {
-            ui.new_pane_form.as_mut().unwrap().focused = field;
-            paste_into_own_field(&mut ui, pasted);
+        for keys in ["q", "alpha\r", " ", "/"] {
+            forward_paste(&mut ui, &SeamPanes, keys);
+            let picker = ui.dir_picker.as_ref().expect("the picker is open");
+            assert_eq!((ui.mode, picker.filtering), (UiMode::DirPicker, false));
+            assert_eq!(picker.filter_text, "");
+            assert_eq!(shown(&ui), all);
         }
-        let form = ui.new_pane_form.as_ref().expect("the form is still open");
-        assert_eq!(
-            (form.name.as_str(), form.command.as_str()),
-            (expected, expected)
-        );
-        assert!(form.name_touched);
 
-        // Command mode types nothing, so a paste is nothing there.
-        let mut ui = default_ui();
-        paste_into_own_field(&mut ui, "q\rx");
-        assert_eq!((ui.mode, ui.filter_text.as_str()), (UiMode::Normal, ""));
+        ui.dir_picker.as_mut().unwrap().filtering = true;
+        forward_paste(&mut ui, &SeamPanes, "ALPHA\rone\r");
+        let picker = ui.dir_picker.as_ref().expect("the picker is open");
+        assert!(picker.filtering, "a pasted line break accepts no filter");
+        assert_eq!(picker.filter_text, "ALPHA one");
+        assert_eq!(shown(&ui), all - 1, "`beta` is filtered out");
+    }
+
+    /// PRD #2828: the New Agent form's two text fields take a paste; its Mode
+    /// row, where keys choose, does not. Nothing is submitted.
+    #[test]
+    fn a_paste_lands_in_the_new_agent_forms_text_fields_only() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        for (focused, name, command) in [
+            (FormField::Name, PASTED.1, ""),
+            (FormField::Command, "", PASTED.1),
+            (FormField::Mode, "", ""),
+        ] {
+            let mut ui = paste_form(dir.path(), focused);
+            let chosen = ui.new_pane_form.as_ref().unwrap().selection_index;
+            for text in [PASTED.0, "\r"] {
+                forward_paste(&mut ui, &SeamPanes, text);
+            }
+            let form = ui.new_pane_form.as_ref().expect("the form is open");
+            assert_eq!(ui.mode, UiMode::NewPaneForm);
+            assert_eq!((form.focused, form.selection_index), (focused, chosen));
+            assert_eq!((form.name.as_str(), form.command.as_str()), (name, command));
+            assert_eq!(form.name_touched, focused == FormField::Name);
+        }
+
+        // Nothing but line breaks is no edit: the deck may go on suggesting.
+        let mut ui = paste_form(dir.path(), FormField::Name);
+        forward_paste(&mut ui, &SeamPanes, "\r\n\r");
+        assert!(!ui.new_pane_form.as_ref().unwrap().name_touched);
+    }
+
+    /// PRD #2828: where a key is a command or an answer, a paste is nothing,
+    /// whichever keys it spells.
+    #[test]
+    fn a_paste_runs_no_command_and_answers_no_question() {
+        for mode in [
+            UiMode::Normal,
+            UiMode::Help,
+            UiMode::QuitConfirm,
+            UiMode::StopConfirm,
+            UiMode::CloseConfirm,
+            UiMode::StarPrompt,
+            UiMode::ConfigGenPrompt,
+            UiMode::TrustPrompt,
+            UiMode::AgentPermissionPrompt,
+            UiMode::ScheduledTasks,
+        ] {
+            for keys in ["y\r", "n", "q", "1", "/a\r", "r", "?", "\u{e}", "\u{17}\r"] {
+                let mut ui = default_ui();
+                let selected = ui.selected_index;
+                ui.mode = mode;
+                forward_paste(&mut ui, &SeamPanes, keys);
+                assert_eq!((ui.mode, ui.selected_index), (mode, selected), "{keys:?}");
+                assert_eq!((ui.filter_text.as_str(), ui.rename_text.as_str()), ("", ""));
+                assert!(ui.dir_picker.is_none() && ui.new_pane_form.is_none());
+            }
+        }
+    }
+
+    /// PRD #2828: a paste can be longer than anything typed, and the bottom
+    /// bar's two fields place the cursor behind it.
+    #[test]
+    fn a_very_long_paste_is_drawn() {
+        for mode in [UiMode::Filter, UiMode::Rename] {
+            let mut ui = default_ui();
+            ui.mode = mode;
+            forward_paste(&mut ui, &SeamPanes, &"x".repeat(70_000));
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal
+                .draw(|frame| render_bottom_bar(frame, &mut ui, frame.area(), true, &[]))
+                .unwrap();
+        }
+        // Cells are counted, not bytes.
+        let area = Rect::new(3, 0, 80, 1);
+        assert_eq!(typed_text_end(area, 2, "ü😀"), 3 + 2 + 3);
     }
 
     /// PRD #1401: the `o` key's browser is watched off the UI thread, and its

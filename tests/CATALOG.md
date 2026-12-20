@@ -5904,6 +5904,15 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** submitting a plain agent (covered by `prompt/new-pane/020`).
 - **Platform coverage:** mac+linux.
 
+#### prompt/paste
+
+##### prompt/paste/001 — A paste lands in the deck's own text fields as one line and submits nothing, and on the dashboard it runs no command (PRD #2828).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_paste_into_fields.rs`).
+- **Agent:** none (nothing is started).
+- **Asserts:** with the dashboard in command mode, a bracketed paste of `?` opens no help; two lines pasted into the `/` filter, and into the New Agent form's Name and Command, each show there as one line joined by a space; a pasted final line break neither applies the filter nor submits the form; after `Esc` the deck still has no agent.
+- **Does not assert:** the rename field and the directory picker's filter, the Mode row, the dialogs that ask a question, control characters, or a paste longer than the field (the `a_paste_…` units and `a_very_long_paste_is_drawn` in `src/ui.rs` cover these); how a Windows console's unmarked paste is recognised (`src/terminal_input_tests.rs`).
+- **Platform coverage:** mac+linux.
+
 ### Focus / navigation
 
 #### focus/dashboard
