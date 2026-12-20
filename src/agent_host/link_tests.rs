@@ -1483,15 +1483,12 @@ async fn restart_021_a_frame_the_old_connection_holds_does_not_take_effect_after
     let served = serve_host().await;
     let key = "d".repeat(64);
     let (mut old, _hello) = attach(&served.socket, &key, 0).await;
-    session::send(
-        &mut old,
-        &Frame::Seq(
-            1,
-            start(1, "stty -echo; echo ready; exec grep --line-buffered after"),
-        ),
-    )
-    .await
-    .unwrap();
+    // `-icanon`, as an agent reads its keys: a macOS terminal in line mode
+    // drops a line past 1024 bytes, its newline too, and all that follows.
+    let agent = "stty -echo -icanon; echo ready; exec grep --line-buffered after";
+    session::send(&mut old, &Frame::Seq(1, start(1, agent)))
+        .await
+        .unwrap();
     let mut read = Vec::new();
     while !output_of(&read).contains("ready") {
         read.extend(
