@@ -148,6 +148,23 @@ impl KindCluster {
         })
     }
 
+    /// Install this test's deck with `rows` as its credentials list, each as
+    /// what it is for and its Secret. Before its daemon starts: the list is
+    /// read once.
+    #[allow(dead_code)]
+    pub fn install_credentials(&self, rows: &[(&str, String)]) {
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|(purpose, secret)| format!("{{ for = {purpose:?}, secret = {secret:?} }}"))
+            .collect();
+        let path = self
+            .deck_dir()
+            .join(dot_agent_deck::substrate::cluster_deck::INSTALL_FILE);
+        let mut install = std::fs::read_to_string(&path).expect("the install file");
+        install.push_str(&format!("credentials = [{}]\n", rows.join(", ")));
+        std::fs::write(&path, install).expect("write the install file");
+    }
+
     /// The variable that points `daemon serve --cluster` at [`Self::deck_dir`].
     pub fn deck_env(&self) -> (&'static str, &str) {
         (

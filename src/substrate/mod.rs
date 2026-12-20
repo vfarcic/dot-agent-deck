@@ -26,6 +26,7 @@ pub mod cli;
 pub mod cluster_deck;
 pub mod cluster_state;
 pub mod control;
+pub mod credential_list;
 pub mod credentials;
 pub mod deck_network;
 pub mod egress;

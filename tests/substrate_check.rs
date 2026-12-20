@@ -9,6 +9,7 @@ use dot_agent_deck::substrate::check::{
     router_piece, scope_piece, settings_piece, snapshots_piece,
 };
 use dot_agent_deck::substrate::control::{ControlError, classify_status};
+use dot_agent_deck::substrate::credential_list::CredentialList;
 use dot_agent_deck::substrate::router::{
     RouterIdentity, RouterProbe, classify_handshake_error, classify_response, classify_tls_error,
     tls_config,
@@ -361,15 +362,12 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         assert_eq!(got, want, "{name} is not what the daemon answers");
     }
 
-    // PRD #2662 M5a: the Anthropic key and the git token named, with their
+    // PRD #2662 M5a: the Anthropic key and the git token listed, with their
     // namespace granted to the deck's atespace and not.
-    let mut named = complete.clone();
-    for (key, value) in [
-        ("anthropic_key_secret", "agent-secrets/anthropic/api-key"),
-        ("git_token_secret", "agent-secrets/github"),
-    ] {
-        named.apply(key, value).unwrap();
-    }
+    let listed = credentials(&[
+        "anthropic=agent-secrets/anthropic/api-key",
+        "git:github.com=agent-secrets/github",
+    ]);
     for (name, granted, ok) in [
         (
             "credentials-granted",
@@ -378,14 +376,14 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
         ),
         ("credentials-refused", vec![], false),
     ] {
-        let mut pieces = common(&named);
+        let mut pieces = common(&complete);
         pieces.push(router_piece(
             ROUTER,
             &classify_response("HTTP/1.1 200 OK\r\n\r\n"),
             Some(SPIFFE_ID),
         ));
         pieces.push(credentials_piece(
-            &named,
+            &listed,
             atespace,
             &GrantFinding::Allowed(granted),
         ));
@@ -398,7 +396,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
     }
 }
 
-/// Scenario: run the connection check's Credentials verdict for a deck with no credential Secret named, then with the Anthropic key and the git token named, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the deck could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each setting, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.
+/// Scenario: run the connection check's Credentials verdict for a deck installed with no credentials, then with the Anthropic key and a git token listed, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the deck could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each credential, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.
 #[spec("substrate/check/006")]
 #[test]
 fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
@@ -407,24 +405,22 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     };
     let atespace = "deck-k7m2q4xa";
     let none = credentials_piece(
-        &SubstrateSettings::default(),
+        &CredentialList::default(),
         atespace,
         &GrantFinding::Allowed(vec![]),
     );
     assert_eq!(none.id, PieceId::Credentials);
     assert_eq!(none.state, PieceState::Info, "{none:?}");
     assert!(
-        none.message.contains("No credential Secret is set"),
+        none.message.contains("installed with no credentials")
+            && none.message.contains("--credential"),
         "{none:?}"
     );
 
-    let mut named = SubstrateSettings::default();
-    named
-        .apply("anthropic_key_secret", "agent-secrets/anthropic/api-key")
-        .unwrap();
-    named
-        .apply("git_token_secret", "agent-secrets/github")
-        .unwrap();
+    let named = credentials(&[
+        "anthropic=agent-secrets/anthropic/api-key",
+        "git:github.com=agent-secrets/github",
+    ]);
     let granted = credentials_piece(
         &named,
         atespace,
@@ -432,8 +428,8 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     );
     assert_eq!(granted.state, PieceState::Pass, "{granted:?}");
     for part in [
-        "anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode",
-        "git_token_secret (agent-secrets/github) serves every agent's git and gh",
+        "anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode",
+        "git:github.com (agent-secrets/github) serves every agent's git and gh",
         "may use Secrets in agent-secrets",
     ] {
         assert!(granted.message.contains(part), "{part:?} in {granted:?}");
@@ -515,23 +511,20 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     );
 }
 
-/// Scenario: Run the check's Credentials line for each way Claude Code can sign in. With a subscription and its token Secret named, the line says the token serves Claude Code and the API key OpenCode, and checks the token's namespace like any other; with a subscription and no token Secret, the line fails, says Claude Code agents start without a credential and how to fix it; with an API key and a token Secret named, it notes the token is not used and does not ask for its namespace; and with the token Secret alone under an API key, it says no credential Secret is in use rather than none is set.
-#[spec("substrate/creds/008")]
-#[test]
-fn creds_008_the_check_says_how_claude_code_signs_in() {
-    let atespace = "deck-k7m2q4xa";
-    let with = |pairs: &[(&str, &str)]| {
-        let mut s = SubstrateSettings::default();
-        for (k, v) in pairs {
-            s.apply(k, v).unwrap();
-        }
-        s
-    };
-    let key = ("anthropic_key_secret", "agent-secrets/anthropic/api-key");
-    let token = ("claude_token_secret", "claude-secrets/claude/token");
-    let subscription = ("claude_sign_in", "subscription");
+/// The deck's credentials list, each row as `FOR=REF`.
+fn credentials(rows: &[&str]) -> CredentialList {
+    let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    CredentialList::from_flags(&rows).unwrap()
+}
 
-    let both = with(&[key, token, subscription]);
+/// Scenario: Run the check's Credentials line for a deck with both an API key and a Claude subscription listed, and with the subscription alone. With both, the line says the subscription serves Claude Code and the key OpenCode, that no provider was asked, and checks the namespace of each; with the subscription alone it names that one row.
+#[spec("substrate/creds/020")]
+#[test]
+fn creds_020_the_check_says_how_claude_code_signs_in() {
+    let atespace = "deck-k7m2q4xa";
+    let key = "anthropic=agent-secrets/anthropic/api-key";
+    let token = "claude-subscription=claude-secrets/claude/token";
+    let both = credentials(&[key, token]);
     let pass = credentials_piece(
         &both,
         atespace,
@@ -539,9 +532,9 @@ fn creds_008_the_check_says_how_claude_code_signs_in() {
     );
     assert_eq!(pass.state, PieceState::Pass, "{pass:?}");
     for part in [
-        "claude_token_secret (claude-secrets/claude/token) serves Claude Code (subscription",
-        "whether Anthropic accepts the token is not checked",
-        "anthropic_key_secret (agent-secrets/anthropic/api-key) serves OpenCode",
+        "claude-subscription (claude-secrets/claude/token) serves Claude Code.",
+        "Whether a provider accepts them is not checked",
+        "anthropic (agent-secrets/anthropic/api-key) serves OpenCode;",
     ] {
         assert!(pass.message.contains(part), "{part:?} in {pass:?}");
     }
@@ -555,46 +548,11 @@ fn creds_008_the_check_says_how_claude_code_signs_in() {
         "may not use Secrets in claude-secrets",
         "claude-secrets",
     );
-
-    for settings in [with(&[subscription]), with(&[key, subscription])] {
-        failed(
-            &credentials_piece(&settings, atespace, &GrantFinding::Allowed(vec![])),
-            PieceId::Credentials,
-            "claude_token_secret is not set, so Claude Code agents in Substrate start without a credential",
-            "claude_token_secret <namespace/secret/key>",
-        );
-    }
-
-    let unused = credentials_piece(
-        &with(&[key, token]),
+    let alone = credentials_piece(
+        &credentials(&[token]),
         atespace,
-        &GrantFinding::Allowed(vec!["agent-secrets".into()]),
+        &GrantFinding::Allowed(vec!["claude-secrets".into()]),
     );
-    assert_eq!(unused.state, PieceState::Pass, "{unused:?}");
-    assert!(
-        unused
-            .message
-            .contains("claude_token_secret (claude-secrets/claude/token) is not used"),
-        "{unused:?}"
-    );
-    assert!(
-        unused.message.contains("serves Claude Code and OpenCode"),
-        "{unused:?}"
-    );
-
-    // The token alone under api_key: a Secret is set, but none is in use.
-    let only_token = credentials_piece(&with(&[token]), atespace, &GrantFinding::Allowed(vec![]));
-    assert_eq!(only_token.state, PieceState::Info, "{only_token:?}");
-    assert!(
-        only_token
-            .message
-            .starts_with("No credential Secret is in use,"),
-        "{only_token:?}"
-    );
-    assert!(
-        only_token
-            .message
-            .contains("claude_token_secret (claude-secrets/claude/token) is not used"),
-        "{only_token:?}"
-    );
+    assert_eq!(alone.state, PieceState::Pass, "{alone:?}");
+    assert!(!alone.message.contains("anthropic"), "{alone:?}");
 }

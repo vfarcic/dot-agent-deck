@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use super::credential_list::{self, CredentialList};
 use super::kube::{self, KubeClient};
 use super::router::RouterIdentity;
 
@@ -56,7 +57,10 @@ pub const NOT_FOR_MODES: &str = "this deck runs its agents in sandboxes in Subst
 
 /// Why a deck refuses to change what its installation fixed
 /// ([`Install::entries`]).
-pub const FIXED_AT_INSTALL: &str = "is fixed when the deck is installed in its cluster";
+pub const FIXED_AT_INSTALL: &str = "is set at install and cannot be changed here";
+
+/// Where a value the installation fixed came from, as every client says it.
+pub const SET_AT_INSTALL: &str = "set at install";
 
 /// How long reading the mounted Kubernetes CA and token may take before the
 /// deck gives up on them (PRD #2662 M9b re-audit R3): a regular file on a
@@ -156,6 +160,10 @@ pub struct Install {
     /// size setting falls back to it. The chart requires one, so no deck
     /// starts with a size nobody chose.
     pub default_size: InstallSize,
+    /// The credentials the deck gives its agents ([`credential_list`]); none
+    /// when the file lists none.
+    #[serde(default, deserialize_with = "credential_list::deserialize")]
+    pub credentials: CredentialList,
 }
 
 /// [`Install::default_size`]: CPU and memory, in the forms the `size.*`
@@ -169,14 +177,30 @@ pub struct InstallSize {
 
 impl Install {
     /// What a client is shown of the installation beside the settings, each
-    /// as a key and its value. A set refuses these keys ([`FIXED_AT_INSTALL`]).
-    pub fn entries(&self) -> [(&'static str, &str); 4] {
-        [
+    /// as a key, its value and what it is. A set refuses these keys
+    /// ([`Self::fixes`]).
+    pub fn entries(&self) -> Vec<(String, String, String)> {
+        let mut entries: Vec<(String, String, String)> = [
             ("control_api", &self.control_api),
             ("router", &self.router),
             ("atespace", &self.atespace),
             ("agent_image", &self.agent_image),
         ]
+        .into_iter()
+        .map(|(key, value)| {
+            let what = super::settings::describe(key);
+            (key.to_string(), value.clone(), what.to_string())
+        })
+        .collect();
+        entries.extend(self.credentials.entries());
+        entries
+    }
+
+    /// Whether `key` is one the installation fixed, or a row the credentials
+    /// list could hold.
+    pub fn fixes(&self, key: &str) -> bool {
+        key.split('.').next() == Some(credential_list::CREDENTIALS_KEY)
+            || self.entries().iter().any(|(fixed, ..)| fixed == key)
     }
 }
 
@@ -607,8 +631,13 @@ mod tests {
             deck.install().kubernetes_api,
             "https://kubernetes.default.svc"
         );
+        let entries = deck.install().entries();
+        let shown: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(key, value, _)| (key.as_str(), value.as_str()))
+            .collect();
         assert_eq!(
-            deck.install().entries(),
+            shown,
             [
                 ("control_api", "api.ate-system.svc:443"),
                 ("router", "atenet-router.ate-system.svc:8444"),
@@ -617,6 +646,7 @@ mod tests {
                     "agent_image",
                     "ghcr.io/vfarcic/dot-agent-deck/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
                 ),
+                ("credentials", "none"),
             ]
         );
 
@@ -630,6 +660,34 @@ mod tests {
         )
         .unwrap();
         assert_ne!(deck.router_identity().unwrap().key_pkcs8, before);
+    }
+
+    /// Scenario: The install file lists a credential whose Secret's key is a made-up token. The deck refuses to start, naming the file and what the credential is for, and the reason holds no part of the token. With a Secret's name there, the deck starts with that list.
+    #[spec("substrate/creds/009")]
+    #[test]
+    fn creds_009_a_deck_installed_with_a_token_for_a_reference_does_not_start() {
+        let dir = files();
+        let path = dir.path().join(INSTALL_FILE);
+        let install = std::fs::read_to_string(&path).unwrap();
+        let load = |key: &str| {
+            let list = format!(
+                "credentials = [\n  {{ for = \"openai\", secret = \"dad-secrets/openai/{key}\" }},\n]\n"
+            );
+            std::fs::write(&path, format!("{install}{list}")).unwrap();
+            ClusterDeck::load(dir.path())
+        };
+        let token = format!("sk-proj-{}", "fake0token1".repeat(5));
+        let why = load(&token).unwrap_err();
+        assert!(
+            why.contains(&path.display().to_string()) && why.contains("openai"),
+            "{why}"
+        );
+        assert!(!why.contains("fake0token1"), "{why}");
+        let deck = load("api-key").unwrap();
+        assert_eq!(
+            deck.install().credentials,
+            credential_list::listed(&[("openai", "dad-secrets/openai/api-key")])
+        );
     }
 
     /// Scenario: Each of a cluster deck's files is taken away in turn, then left empty. The deck is refused both times, naming that file.
@@ -769,11 +827,8 @@ mod tests {
         std::fs::write(&path, format!("{head}{image}{size}")).unwrap();
         let deck = ClusterDeck::load(dir.path()).unwrap();
         assert_eq!(
-            deck.install().entries()[3],
-            (
-                "agent_image",
-                "r.example/a@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
-            )
+            deck.install().agent_image,
+            "r.example/a@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455"
         );
         assert_eq!(
             deck.install().default_size,

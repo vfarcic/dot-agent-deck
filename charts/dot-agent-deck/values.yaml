@@ -22,6 +22,22 @@ defaultSize:
   cpu: ""
   memory: ""
 
+# The credentials the deck gives its agents, any number of rows or none, each
+# at most once. A row says what a credential is for and names the Kubernetes
+# Secret that holds it; the value never goes here. Substrate's gateway adds
+# each one only to requests to its own hosts.
+#
+# credentials:
+#   - for: anthropic              # an Anthropic API key
+#     secret: deck-secrets/anthropic/api-key     # namespace/secret/key
+#   - for: claude-subscription    # a token made with `claude setup-token`
+#     secret: deck-secrets/claude/token
+#   - for: openai                 # an OpenAI API key
+#     secret: deck-secrets/openai/api-key
+#   - for: git:github.com         # git:<host>, one row for each host
+#     secret: deck-secrets/github                # namespace/secret
+credentials: []
+
 # Both images, pinned by digest. A release fills them with its own; a
 # development build gets them from `cargo xtask images`.
 images:

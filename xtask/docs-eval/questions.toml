@@ -932,8 +932,8 @@ regex = []
 [[question]]
 id = "substrate-credentials-01"
 page = "substrate-credentials"
-question = "Which dot-agent-deck setting names the Kubernetes Secret that holds the OpenAI API key for Codex agents running in Agent Substrate?"
-all = ["openai_key_secret"]
+question = "How do I tell dot-agent-deck cluster-deck prepare which Kubernetes Secret holds the OpenAI API key for Codex agents running in Agent Substrate?"
+all = ["--credential", "openai="]
 any = []
 none = []
 regex = []

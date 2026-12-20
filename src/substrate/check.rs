@@ -11,7 +11,7 @@
 //!    manage actors in it (the editor role), checked by asking to create an
 //!    actor template that Substrate refuses as invalid
 //!    ([`super::control::Control::can_edit`]).
-//! 4. `credentials`: which agents each named credential Secret serves, and
+//! 4. `credentials`: which agents each row of the credentials list serves, and
 //!    whether the credential provider's namespace policy lets the deck's
 //!    atespace use the Secrets' namespaces, read from the ConfigMap and never
 //!    from a Secret; a note when it cannot tell.
@@ -21,10 +21,11 @@
 //!    every actor in the cluster, not only this deck's.
 //! 8. `snapshots`: always a note: what a sleeping agent's snapshot holds.
 //! 9. `certificate_requests` (PRD #2662 M9b): whether the deck's own account
-//!    may request certificates cluster-wide, in its own namespace or in
-//!    `ate-system`, asked with SelfSubjectAccessReviews. Such a grant lets
-//!    the deck pass as any part of Substrate, so it is a warning by name; it
-//!    does not stop agents from starting.
+//!    may request certificates cluster-wide, in its own namespace, in
+//!    `ate-system` or where its credentials' Secrets are, asked with
+//!    SelfSubjectAccessReviews. Such a grant lets the deck pass as any part
+//!    of Substrate, so it is a warning by name; it does not stop agents from
+//!    starting.
 //!
 //! A piece whose input is missing, or whose earlier piece failed, is
 //! `skipped` and says why. The report is built from names, addresses, paths,
@@ -46,6 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cluster_deck::ClusterDeck;
 use super::control::{Control, ControlError, SYSTEM_NAMESPACE};
+use super::credential_list::CredentialList;
 use super::kube::{self, KubeClient, KubeError};
 use super::router::{self, RouterIdentity, RouterProbe};
 use super::settings::{Resolved, SubstrateSettings};
@@ -546,125 +548,44 @@ pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, S
     Ok(allowed)
 }
 
-/// Who a credential serves, as the check says it, with Claude Code signing
-/// in as `sign_in` (PRD #2662 MD1).
-fn serves(
-    credential: super::credentials::Credential,
-    sign_in: super::settings::ClaudeSignIn,
-) -> &'static str {
-    use super::credentials::Credential;
-    use super::settings::ClaudeSignIn;
-    match (credential, sign_in) {
-        (Credential::AnthropicKey, ClaudeSignIn::ApiKey) => "Claude Code and OpenCode",
-        (Credential::AnthropicKey, ClaudeSignIn::Subscription) => "OpenCode",
-        (Credential::ClaudeToken, _) => {
-            "Claude Code (subscription; whether Anthropic accepts the token is not checked)"
-        }
-        (Credential::OpenAiKey, _) => "Codex and OpenCode",
-        (Credential::GitBasic | Credential::GitToken, _) => "every agent's git and gh",
-    }
-}
-
-/// The `credentials` piece: each credential setting that names a Secret,
-/// where that Secret is and which agents it serves, and whether the deck's
-/// atespace may use Secrets in its namespace, as `grant` found. It fails when
-/// Claude Code is to sign in with a subscription and no token Secret is
-/// named (PRD #2662 MD1). No Secret is read: the line is built from the
-/// settings and the policy, so a token Anthropic refuses passes here.
+/// The `credentials` piece: each row of the deck's credentials list, where
+/// its Secret is and which agents it serves, and whether the deck's atespace
+/// may use Secrets in its namespace, as `grant` found. No Secret is read: the
+/// line is built from the list and the policy, so a token a provider refuses
+/// passes here.
 pub fn credentials_piece(
-    settings: &SubstrateSettings,
+    list: &CredentialList,
     atespace: &str,
     grant: &GrantFinding,
 ) -> CheckPiece {
-    use super::credentials::Credential;
-    use super::settings::ClaudeSignIn;
     let id = PieceId::Credentials;
-    let sign_in = super::settings::claude_sign_in(settings);
-    let valid = |setting: &str| {
-        settings
-            .get(setting)
-            .filter(|v| super::settings::validate_value(setting, v).is_ok())
-            .map(str::to_string)
-    };
-    let mut named: Vec<(&str, String, Credential)> = Vec::new();
-    // The token Secret when Claude Code signs in with an API key: named, but
-    // given to nobody.
-    let mut unused: Option<String> = None;
-    for credential in Credential::ALL {
-        let setting = credential.setting();
-        if named.iter().any(|(s, ..)| *s == setting) {
-            continue;
-        }
-        let Some(value) = valid(setting) else {
-            continue;
-        };
-        if credential == Credential::ClaudeToken && sign_in == ClaudeSignIn::ApiKey {
-            unused = Some(value);
-            continue;
-        }
-        named.push((setting, value, credential));
-    }
-    let no_token = sign_in == ClaudeSignIn::Subscription && valid("claude_token_secret").is_none();
-    // A token Secret named under api_key is set but serves nobody.
-    let none = if unused.is_some() { "in use" } else { "set" };
-    let unused_note = unused
-        .map(|secret| {
-            format!(" claude_token_secret ({secret}) is not used: claude_sign_in is api_key.")
-        })
-        .unwrap_or_default();
-    if no_token {
-        let serving: String = named
-            .iter()
-            .map(|(setting, secret, credential)| {
-                format!(
-                    "{setting} ({secret}) serves {}. ",
-                    serves(*credential, sign_in)
-                )
-            })
-            .collect();
-        return CheckPiece::fail(
-            id,
-            format!(
-                "{serving}Claude Code is set to sign in with a subscription, but claude_token_secret is not set, so Claude Code agents in Substrate start without a credential."
-            ),
-            format!(
-                "Set it with `{SET} claude_token_secret <namespace/secret/key>`, or set claude_sign_in to api_key (`{SET} claude_sign_in api_key`)."
-            ),
-        );
-    }
-    if named.is_empty() {
+    if list.rows().is_empty() {
         return CheckPiece::new(
             id,
             PieceState::Info,
-            format!(
-                "No credential Secret is {none}, so agents in Substrate get no model key or git token from the deck. Name one with `{SET} anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).{unused_note}"
-            ),
+            "The deck was installed with no credentials, so agents in Substrate get no model key or git token from it. The list is set at install: give `dot-agent-deck cluster-deck prepare` a --credential for each, then install the deck's chart again with the values file it writes.",
         );
     }
-    let lines: Vec<String> = named
+    let lines: Vec<String> = list
+        .rows()
         .iter()
-        .map(|(setting, secret, credential)| {
-            format!(
-                "{setting} ({secret}) serves {}",
-                serves(*credential, sign_in)
-            )
+        .map(|row| {
+            let serves = list.serves(&row.purpose);
+            format!("{} ({}) serves {serves}", row.purpose, row.secret)
         })
         .collect();
-    let mut namespaces: Vec<&str> = Vec::new();
-    for (_, secret, _) in &named {
-        let namespace = secret.split('/').next().unwrap_or_default();
-        if !namespaces.contains(&namespace) {
-            namespaces.push(namespace);
-        }
-    }
-    let serving = format!("{}.{unused_note}", lines.join("; "));
+    let serving = format!(
+        "{}. Whether a provider accepts them is not checked.",
+        lines.join("; ")
+    );
+    let namespaces = list.namespaces();
     let wanted = namespaces.join(", ");
     match grant {
         GrantFinding::Allowed(allowed) => {
             let missing: Vec<&str> = namespaces
                 .iter()
-                .copied()
-                .filter(|n| !allowed.iter().any(|a| a == n))
+                .filter(|n| !allowed.contains(n))
+                .map(String::as_str)
                 .collect();
             if missing.is_empty() {
                 CheckPiece::pass(
@@ -713,9 +634,15 @@ const CERTIFICATE_RESOURCES: [(&str, &str); 2] = [
 /// What the `certificate_requests` piece found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CertificateFinding {
-    /// Every place was asked; each place the account may request
-    /// certificates, in words (`cluster-wide (CertificateSigningRequests)`).
-    Checked(Vec<String>),
+    /// Every place was asked.
+    Checked {
+        /// Each place the account may request certificates, in words
+        /// (`cluster-wide (CertificateSigningRequests)`).
+        found: Vec<String>,
+        /// The namespaces asked beside the deck's own and Substrate's: those
+        /// of its credentials' Secrets.
+        secrets: Vec<String>,
+    },
     /// A question went unanswered, for this reason.
     Unknown(String),
 }
@@ -724,11 +651,20 @@ pub enum CertificateFinding {
 pub fn certificate_piece(finding: &CertificateFinding) -> CheckPiece {
     let id = PieceId::CertificateRequests;
     match finding {
-        CertificateFinding::Checked(places) if places.is_empty() => CheckPiece::pass(
-            id,
-            format!("not allowed cluster-wide, in this deck's namespace or in {SYSTEM_NAMESPACE}."),
-        ),
-        CertificateFinding::Checked(places) => CheckPiece::new(
+        CertificateFinding::Checked { found, secrets } if found.is_empty() => {
+            let mut places = vec![
+                "cluster-wide".to_string(),
+                "in this deck's namespace".to_string(),
+            ];
+            places.extend(
+                std::iter::once(SYSTEM_NAMESPACE)
+                    .chain(secrets.iter().map(String::as_str))
+                    .map(|namespace| format!("in {namespace}")),
+            );
+            let last = places.pop().unwrap_or_default();
+            CheckPiece::pass(id, format!("not allowed {} or {last}.", places.join(", ")))
+        }
+        CertificateFinding::Checked { found: places, .. } => CheckPiece::new(
             id,
             PieceState::Warn,
             format!(
@@ -816,7 +752,9 @@ pub async fn check_certificate_requests_at_start(deck: Arc<ClusterDeck>) {
     let survey = Survey::begin();
     let finding = match deck.kubernetes().await {
         Ok(kube) => {
-            read_certificate_grants(&kube, kube.service_account_namespace().as_deref()).await
+            let secrets = deck.install().credentials.namespaces();
+            let namespace = kube.service_account_namespace();
+            read_certificate_grants(&kube, namespace.as_deref(), &secrets).await
         }
         Err(why) => {
             CertificateFinding::Unknown(format!("the deck cannot reach the Kubernetes API: {why}"))
@@ -837,17 +775,24 @@ fn record_certificate_finding(survey: Survey, finding: &CertificateFinding) -> C
 }
 
 /// Ask the Kubernetes API, as the deck's own account, whether it may create
-/// certificate requests cluster-wide, in `namespace` and in `ate-system`.
+/// certificate requests cluster-wide, in `namespace`, in `ate-system` and in
+/// each of `secrets`, its credentials' namespaces.
 pub async fn read_certificate_grants(
     kube: &KubeClient,
     namespace: Option<&str>,
+    secrets: &[String],
 ) -> CertificateFinding {
     let Some(namespace) = namespace else {
         return CertificateFinding::Unknown(
             "the deck's Kubernetes token does not say which namespace the deck is in".into(),
         );
     };
-    let places: [(Option<&str>, String); 3] = [
+    let secrets: Vec<String> = secrets
+        .iter()
+        .filter(|s| *s != namespace && *s != SYSTEM_NAMESPACE)
+        .cloned()
+        .collect();
+    let mut places: Vec<(Option<&str>, String)> = vec![
         (None, "cluster-wide".to_string()),
         (
             Some(namespace),
@@ -855,6 +800,11 @@ pub async fn read_certificate_grants(
         ),
         (Some(SYSTEM_NAMESPACE), format!("in {SYSTEM_NAMESPACE}")),
     ];
+    places.extend(
+        secrets
+            .iter()
+            .map(|s| (Some(s.as_str()), format!("in {s}"))),
+    );
     let mut found = Vec::new();
     for (scope, place) in &places {
         let mut kinds = Vec::new();
@@ -913,7 +863,7 @@ pub async fn read_certificate_grants(
             found.push(format!("{place} ({})", kinds.join(", ")));
         }
     }
-    CertificateFinding::Checked(found)
+    CertificateFinding::Checked { found, secrets }
 }
 
 /// The `credentials` piece's grant: the namespaces the deck's atespace may
@@ -970,7 +920,11 @@ pub async fn run(settings: &SubstrateSettings, deck: &Arc<ClusterDeck>) -> Subst
     run_within(CHECK_BUDGET, &resolved, deck, &learned, &mut pieces).await;
     let learned = learned.into_inner().unwrap_or_else(|e| e.into_inner());
     pieces.push(scope_piece(&atespace, learned.spiffe_id.as_deref()));
-    pieces.push(credentials_piece(settings, &atespace, &learned.grant));
+    pieces.push(credentials_piece(
+        &deck.install().credentials,
+        &atespace,
+        &learned.grant,
+    ));
     pieces.push(record_certificate_finding(survey, &learned.certificates));
     SubstrateTestReport::from_pieces(atespace, pieces)
 }
@@ -1090,7 +1044,12 @@ async fn run_connection(
     let (found, certificates) = match deck.kubernetes().await {
         Ok(kube) => (
             read_grant(&kube, &r.atespace).await,
-            read_certificate_grants(&kube, kube.service_account_namespace().as_deref()).await,
+            read_certificate_grants(
+                &kube,
+                kube.service_account_namespace().as_deref(),
+                &deck.install().credentials.namespaces(),
+            )
+            .await,
         ),
         Err(why) => (
             GrantFinding::Unreadable(format!(
@@ -1309,20 +1268,46 @@ mod tests {
         .unwrap()
     }
 
-    /// Scenario: The deck asks the Kubernetes API whether its account may request certificates cluster-wide, in its own namespace and in ate-system, against an API that says no everywhere, one that allows PodCertificateRequests in ate-system and CertificateSigningRequests cluster-wide, one that refuses the question, and with no namespace known. No everywhere is an ok line; each yes is a warning naming every place found and telling the reader to ask the administrator to remove it; a refused or impossible question is a warning that it could not be checked, with the reason. No warning makes the report fail.
+    /// Scenario: The deck asks the Kubernetes API whether its account may request certificates cluster-wide, in its own namespace, in ate-system and where its credentials' Secrets are, against an API that says no everywhere, one that allows PodCertificateRequests in ate-system and CertificateSigningRequests cluster-wide, one that refuses the question, and with no namespace known. No everywhere is an ok line; each yes is a warning naming every place found and telling the reader to ask the administrator to remove it; a refused or impossible question is a warning that it could not be checked, with the reason. No warning makes the report fail.
     #[spec("substrate/check/007")]
     #[tokio::test]
     async fn check_007_certificate_requests_warn_for_each_answer() {
         let none = access_reviews(|_, _| Some(false)).await;
-        let finding = read_certificate_grants(&none, Some("team-a")).await;
-        assert_eq!(finding, CertificateFinding::Checked(Vec::new()));
+        let finding = read_certificate_grants(&none, Some("team-a"), &[]).await;
+        assert_eq!(
+            finding,
+            CertificateFinding::Checked {
+                found: Vec::new(),
+                secrets: Vec::new()
+            }
+        );
         let piece = certificate_piece(&finding);
         assert_eq!(piece.state, PieceState::Pass);
+        assert_eq!(crate::substrate::piece_mark(piece.state), "ok  ");
         assert_eq!(
             piece.message,
             "not allowed cluster-wide, in this deck's namespace or in ate-system."
         );
-        assert_eq!(crate::substrate::piece_mark(piece.state), "ok  ");
+        let secrets = ["dad-secrets".to_string(), "team-a".to_string()];
+        let finding = read_certificate_grants(&none, Some("team-a"), &secrets).await;
+        assert_eq!(
+            certificate_piece(&finding).message,
+            "not allowed cluster-wide, in this deck's namespace, in ate-system or in dad-secrets."
+        );
+        let there = access_reviews(|resource, namespace| {
+            Some(resource == "podcertificaterequests" && namespace == "dad-secrets")
+        })
+        .await;
+        let finding = read_certificate_grants(&there, Some("team-a"), &secrets).await;
+        let piece = certificate_piece(&finding);
+        assert_eq!(piece.state, PieceState::Warn);
+        assert!(
+            piece
+                .message
+                .contains("in dad-secrets (PodCertificateRequests)"),
+            "{}",
+            piece.message
+        );
 
         let some = access_reviews(|resource, namespace| {
             Some(matches!(
@@ -1331,7 +1316,7 @@ mod tests {
             ))
         })
         .await;
-        let piece = certificate_piece(&read_certificate_grants(&some, Some("team-a")).await);
+        let piece = certificate_piece(&read_certificate_grants(&some, Some("team-a"), &[]).await);
         assert_eq!(piece.state, PieceState::Warn);
         assert_eq!(
             piece.message,
@@ -1342,7 +1327,7 @@ mod tests {
             Some(resource == "podcertificaterequests" && namespace == "team-a")
         })
         .await;
-        let piece = certificate_piece(&read_certificate_grants(&own, Some("team-a")).await);
+        let piece = certificate_piece(&read_certificate_grants(&own, Some("team-a"), &[]).await);
         assert!(
             piece
                 .message
@@ -1352,7 +1337,8 @@ mod tests {
         );
 
         let refused = access_reviews(|_, _| None).await;
-        let piece = certificate_piece(&read_certificate_grants(&refused, Some("team-a")).await);
+        let piece =
+            certificate_piece(&read_certificate_grants(&refused, Some("team-a"), &[]).await);
         assert_eq!(piece.state, PieceState::Warn);
         assert!(
             piece.message.starts_with("could not be checked: "),
@@ -1364,7 +1350,7 @@ mod tests {
             "{}",
             piece.message
         );
-        let piece = certificate_piece(&read_certificate_grants(&none, None).await);
+        let piece = certificate_piece(&read_certificate_grants(&none, None, &[]).await);
         assert_eq!(
             piece.message,
             "could not be checked: the deck's Kubernetes token does not say which namespace the deck is in."
@@ -1396,7 +1382,7 @@ mod tests {
             )
         })
         .await;
-        let finding = read_certificate_grants(&failing, Some("team-a")).await;
+        let finding = read_certificate_grants(&failing, Some("team-a"), &[]).await;
         let piece = certificate_piece(&finding);
         assert_eq!(piece.state, PieceState::Warn, "{}", piece.message);
         assert!(
@@ -1422,7 +1408,7 @@ mod tests {
         })
         .await;
         let piece =
-            certificate_piece(&read_certificate_grants(&allowed_anyway, Some("team-a")).await);
+            certificate_piece(&read_certificate_grants(&allowed_anyway, Some("team-a"), &[]).await);
         assert_eq!(piece.state, PieceState::Warn);
         assert!(
             piece
@@ -1443,11 +1429,11 @@ mod tests {
         })
         .await;
         let startup = Survey::begin();
-        let found_at_start = read_certificate_grants(&before, Some("team-a")).await;
+        let found_at_start = read_certificate_grants(&before, Some("team-a"), &[]).await;
         let manual = Survey::begin();
         record_certificate_finding(
             manual,
-            &read_certificate_grants(&after, Some("team-a")).await,
+            &read_certificate_grants(&after, Some("team-a"), &[]).await,
         );
         let warning = certificate_warning().expect("the newer check's warning is listed");
         assert!(
@@ -1465,7 +1451,7 @@ mod tests {
         let later = Survey::begin();
         record_certificate_finding(
             later,
-            &read_certificate_grants(&before, Some("team-a")).await,
+            &read_certificate_grants(&before, Some("team-a"), &[]).await,
         );
         assert_eq!(
             certificate_warning(),

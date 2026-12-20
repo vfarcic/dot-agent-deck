@@ -26,6 +26,7 @@ fn install() -> Install {
             cpu: "3".into(),
             memory: "6Gi".into(),
         },
+        credentials: Default::default(),
     }
 }
 
@@ -56,18 +57,11 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
             "image",
             "registry.example.com/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455",
         ),
-        ("anthropic_key_secret", "dad-secrets/anthropic/api-key"),
-        // PRD #2662 MD1: Claude Code's sign-in, stored as said in lower case.
-        ("claude_sign_in", "Subscription"),
-        ("claude_token_secret", "dad-secrets/claude/token"),
         ("size.cpu", "500m"),
         ("size.memory", "8Gi"),
         // PRD #2662 M4: a top-level key set after the `[size]` table.
         ("sleep_after", "10m"),
-        // PRD #2662 M5a: the other credentials and the network.
-        ("openai_key_secret", "dad-secrets/openai/api-key"),
-        ("git_token_secret", "dad-secrets/git"),
-        ("git_hosts", "github.com,gitlab.example.com"),
+        // PRD #2662 M5a: the network.
         ("network.allow", "pypi.org,*.example.com"),
         ("network.defaults", "off"),
     ] {
@@ -76,11 +70,6 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
     let parsed = parse(&text).expect("parses");
     assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
     assert_eq!(parsed.sleep_after.as_deref(), Some("10m"));
-    assert_eq!(parsed.get("claude_sign_in"), Some("subscription"));
-    assert_eq!(
-        parsed.get("claude_token_secret"),
-        Some("dad-secrets/claude/token")
-    );
     assert!(
         text.contains("# mine") && text.contains("future_key = \"kept\""),
         "{text}"
@@ -90,10 +79,10 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
         assert!(parsed.get(key).is_some(), "{key} round-trips");
     }
 
-    let text = edit(&text, "git_hosts", "").unwrap();
+    let text = edit(&text, "sleep_after", "").unwrap();
     let text = edit(&text, "size.cpu", " ").unwrap();
     let parsed = parse(&text).unwrap();
-    assert_eq!(parsed.git_hosts, None);
+    assert_eq!(parsed.sleep_after, None);
     assert_eq!(parsed.size.cpu, None);
     assert_eq!(parsed.size.memory.as_deref(), Some("8Gi"));
 
@@ -103,8 +92,8 @@ fn settings_001_round_trip_keeps_comments_and_unknown_keys() {
 }
 
 /// Scenario: show the settings of a deck with an empty file: where Substrate
-/// is, the deck's atespace and its agent image are as the installation fixed
-/// them, the size is the first default the installation chose, and nothing is
+/// is, the deck's atespace, its agent image and its credentials (none) are as
+/// the installation fixed them, the size is the first default the installation chose, and nothing is
 /// required. What an agent gets is read from the same two places: the
 /// installation's image and size until a setting names others.
 #[spec("substrate/settings/002")]
@@ -118,21 +107,12 @@ fn settings_002_an_empty_file_shows_the_installation_and_the_defaults() {
         Vec::new(),
     );
     assert_eq!(shown.file, "/cfg/substrate.toml");
-    let sign_in = shown.entry("claude_sign_in").unwrap();
-    assert_eq!(
-        (sign_in.value.as_deref(), sign_in.source),
-        (Some("api_key"), SettingSource::Default),
-        "Claude Code signs in with the API key until a person chooses a subscription"
-    );
-    assert_eq!(
-        shown.entry("claude_token_secret").unwrap().source,
-        SettingSource::Unset
-    );
     for (key, value) in [
         ("control_api", "api.ate-system.svc:443"),
         ("router", "atenet-router.ate-system.svc:8444"),
         ("atespace", "deck-1"),
         ("agent_image", install().agent_image.as_str()),
+        ("credentials", "none"),
     ] {
         let entry = shown.entry(key).unwrap();
         assert_eq!(
@@ -234,23 +214,10 @@ fn settings_003_validation_refuses_with_a_reason() {
         ("size.memory", "0Gi", "usable"),
         ("colour", "blue", "unknown Substrate setting"),
         ("control_api", "api:443", "unknown Substrate setting"),
-        ("claude_sign_in", "oauth", "takes api_key or subscription"),
-        // MD1 fix round 3: a token the token check takes is refused as a
-        // key; a short made-up one is not a reference either.
         (
-            "claude_token_secret",
-            "sk-ant-oat01-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up-made-up",
-            "never the key itself",
-        ),
-        (
-            "claude_token_secret",
-            "sk-ant-oat01-made-up",
-            "namespace/secret/key",
-        ),
-        (
-            "claude_token_secret",
-            "claude/token",
-            "namespace/secret/key",
+            "credentials",
+            "anthropic=dad-secrets/anthropic/api-key",
+            "set at install",
         ),
     ] {
         let mut s = SubstrateSettings::default();

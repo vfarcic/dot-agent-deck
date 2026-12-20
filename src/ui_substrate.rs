@@ -31,6 +31,7 @@ use std::time::Duration;
 use super::*;
 use crate::daemon_client::{ClientError, GatedQuery};
 use crate::substrate::check::SubstrateTestReport;
+use crate::substrate::cluster_deck::SET_AT_INSTALL;
 use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
@@ -38,11 +39,15 @@ use crate::untrusted_text::escape_control_and_bidi;
 
 /// The form's widest.
 const POPUP_MAX_WIDTH: u16 = 112;
-/// The setting column's narrowest: `control_api` and `size.memory` fit. A longer key the daemon lists (`anthropic_key_secret`)
-/// widens the column for every row, so the columns stay aligned.
+/// The setting column's narrowest: `control_api` and `size.memory` fit. A
+/// longer key the daemon lists (`credentials.git:github.com`) widens the
+/// column for every row, up to [`KEY_WIDTH_MAX`], so the columns stay aligned.
 const KEY_WIDTH: usize = 12;
-/// The source column's width: `installed`.
-const SOURCE_WIDTH: usize = 9;
+/// The setting column's widest: a git host may be any length, and a longer
+/// key is cut. Its description names the host.
+const KEY_WIDTH_MAX: usize = 44;
+/// The source column's width.
+const SOURCE_WIDTH: usize = SET_AT_INSTALL.len();
 
 /// What a key or a click asks of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -658,7 +663,7 @@ fn source_words(source: SettingSource) -> &'static str {
         SettingSource::Set => "set",
         SettingSource::Default => "default",
         SettingSource::Unset => "unset",
-        SettingSource::Installed => "installed",
+        SettingSource::Installed => SET_AT_INSTALL,
     }
 }
 
@@ -728,7 +733,8 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         .map(|entry| entry.key.chars().count())
         .chain([KEY_WIDTH])
         .max()
-        .unwrap_or(KEY_WIDTH);
+        .unwrap_or(KEY_WIDTH)
+        .min(KEY_WIDTH_MAX);
     let room = width.saturating_sub(3 + key_width + 2 + 2 + SOURCE_WIDTH);
     let widest = view
         .entries
@@ -756,7 +762,7 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         let marker = if selected { " › " } else { "   " };
         let key = format!(
             "{marker}{:key_width$}  ",
-            escape_control_and_bidi(&entry.key)
+            cut(&escape_control_and_bidi(&entry.key), key_width)
         );
         let source = source_words(entry.source);
         let mut spans = vec![Span::styled(
@@ -1053,7 +1059,7 @@ mod tests {
         SubstrateForm::seeded(Some(&view), None, None, true)
     }
 
-    /// Scenario: Press Enter on a row the installation fixed. No edit opens, and the form says the setting is fixed at install.
+    /// Scenario: Press Enter on a row the installation fixed. No edit opens, and the form says the setting is set at install.
     #[test]
     fn a_row_the_installation_fixed_opens_no_edit() {
         let mut ui = UiState {
@@ -1065,7 +1071,7 @@ mod tests {
         assert!(ui.substrate.editing.is_none());
         assert_eq!(
             ui.substrate.refusal.as_deref(),
-            Some("control_api is fixed when the deck is installed in its cluster.")
+            Some("control_api is set at install and cannot be changed here.")
         );
         ui.substrate.selected = row("image");
         press(&mut ui, Press::Edit);
@@ -1841,7 +1847,7 @@ mod tests {
     /// would keep it.
     #[test]
     fn the_form_escapes_the_deck_s_words_and_edits_no_hidden_value() {
-        let stored = settings::parse("git_hosts = \"pr\\u202eod.invalid\"\n").unwrap();
+        let stored = settings::parse("[network]\nallow = \"pr\\u202eod.invalid\"\n").unwrap();
         let view = settings::view(
             &stored,
             std::path::Path::new("/cfg/sub\u{202e}strate.toml"),
@@ -1863,7 +1869,7 @@ mod tests {
         ui.substrate.selected = view
             .entries
             .iter()
-            .position(|e| e.key == "git_hosts")
+            .position(|e| e.key == "network.allow")
             .unwrap();
         ui.substrate.refusal = None;
         press(&mut ui, Press::Edit);

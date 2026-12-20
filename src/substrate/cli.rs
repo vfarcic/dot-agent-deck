@@ -97,10 +97,10 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
         // Escaped (fix round 4, A4-4): a hand-edited file can hold anything.
         let value = escape_control_and_bidi(entry.value.as_deref().unwrap_or(""));
         let note = match entry.source {
-            SettingSource::Set => "",
-            SettingSource::Default => "  (default)",
-            SettingSource::Unset => "  (not set)",
-            SettingSource::Installed => "  (fixed when the deck was installed)",
+            SettingSource::Set => String::new(),
+            SettingSource::Default => "  (default)".into(),
+            SettingSource::Unset => "  (not set)".into(),
+            SettingSource::Installed => format!("  ({})", super::cluster_deck::SET_AT_INSTALL),
         };
         text.push_str(&format!(
             "  {:width$}  {value}{note}\n",
@@ -114,7 +114,7 @@ pub fn render_settings(view: &SubstrateSettingsView) -> String {
         text.push_str(&format!(
             "  every agent may reach: {}\n",
             if list.is_empty() {
-                "only its credential and git hosts".to_string()
+                "only the hosts its credentials are for".to_string()
             } else {
                 escape_control_and_bidi(&list.join(", "))
             }

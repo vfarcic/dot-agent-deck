@@ -95,7 +95,7 @@
       {
         "id": "credentials",
         "state": "pass",
-        "message": "anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace deck-k7m2q4xa may use Secrets in agent-secrets."
+        "message": "anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace deck-k7m2q4xa may use Secrets in agent-secrets."
       },
       {
         "id": "router_identity",
@@ -141,7 +141,7 @@
       {
         "id": "credentials",
         "state": "fail",
-        "message": "anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace deck-k7m2q4xa may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.",
+        "message": "anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace deck-k7m2q4xa may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.",
         "remedy": "Ask the cluster's admin to list agent-secrets under atespace deck-k7m2q4xa's allowedNamespaces in the namespace-policy.yaml of ConfigMap ate-system/k8s-credential-provider-namespace-policy, then restart deployment/k8s-credential-provider there."
       },
       {

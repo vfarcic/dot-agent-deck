@@ -7386,7 +7386,7 @@ fn edit_substrate_setting(
 ) -> Result<(), String> {
     use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, ONLY_IN_A_CLUSTER};
     let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
-    if install.entries().iter().any(|(key, _)| *key == edit.key) {
+    if install.fixes(&edit.key) {
         return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
     }
     if let Some(why) = crate::substrate::settings::cluster_deck_edit_refusal(edit) {
@@ -13688,7 +13688,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn net_010_a_starting_agent_holds_up_no_other_agents_allow_or_restart() {
-        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch, save_git_hosts};
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
         let dir = tempfile::tempdir().unwrap();
         let starting = Arc::new(Recorder::new(&[], &[], None));
         let release = Arc::new(tokio::sync::Notify::new());
@@ -13729,7 +13729,7 @@ mod tests {
         .expect("an allow for the healthy agent is not held up by the starting one");
         assert!(agent.ok, "{:?}", agent.error);
         assert_eq!(healthy.in_force().agent, vec!["k.example.com".to_string()]);
-        save_git_hosts(&registry.deck_network().settings_path(), "new.example.com");
+        registry.use_credentials(&[("git:new.example.com", "s/git")]);
         tokio::time::timeout(
             Duration::from_secs(10),
             registry.respawn_agent_for_pane_declared("net-010-healthy", "/bin/cat", None),
@@ -13934,7 +13934,7 @@ mod tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch and the git hosts are not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. A person then corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
+    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch is not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. The file is then edited so the sites are not valid either, and a person corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
     #[spec("substrate/net/015")]
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -13945,7 +13945,7 @@ mod tests {
         let (registry, ids) =
             deck_allow_registry(dir.path(), vec![("net-015-allow", launch(&recorder))]);
         let path = dir.path().join("substrate.toml");
-        let broken = "git_hosts = \"https://git\"\n\n[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
+        let broken = "[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
         std::fs::write(&path, broken).unwrap();
         let edit = |key: &str, value: &str| {
             edit_substrate_setting(
@@ -13966,22 +13966,57 @@ mod tests {
             agent.error.expect("the agent's allow is refused"),
             changed.expect_err("the settings change is refused"),
         ] {
-            assert!(
-                refused.contains("network.defaults") && refused.contains("git_hosts"),
-                "{refused}"
-            );
+            assert!(refused.contains("network.defaults"), "{refused}");
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 
+        let both = "[network]\nallow = \"https://kept\"\ndefaults = \"of\"\n";
+        std::fs::write(&path, both).unwrap();
         edit("network.defaults", "off").expect("one is corrected while the other is not valid");
         assert!(registry.deck_network().latest().is_none());
         assert!(recorder.writes.lock().unwrap().is_empty());
-        edit("git_hosts", "git.example.com").expect("the other is corrected");
+        edit("network.allow", "kept.example.com").expect("the other is corrected");
         eventually("the agent gets the corrected network", || {
             recorder.in_force().deck == ["kept.example.com"]
         })
         .await;
         registry.shutdown_all();
+    }
+
+    /// Scenario: A client asks a cluster deck to set its credentials list, a row of it, and each setting that used to name a credential before any release. Each is refused saying credentials are set at install, and no settings file is written.
+    #[spec("substrate/creds/010")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn creds_010_the_credentials_list_is_not_set_from_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        for key in [
+            "credentials",
+            "credentials.anthropic",
+            "credentials.git:gitlab.example.com",
+            "anthropic_key_secret",
+            "claude_token_secret",
+            "openai_key_secret",
+            "git_token_secret",
+            "claude_sign_in",
+            "git_hosts",
+        ] {
+            for value in ["dad-secrets/anthropic/api-key", ""] {
+                let refused = edit_substrate_setting(
+                    &registry,
+                    &crate::substrate::settings::SubstrateSettingEdit {
+                        key: key.into(),
+                        value: value.into(),
+                    },
+                )
+                .expect_err(key);
+                assert!(
+                    refused.contains(key) && refused.contains("set at install"),
+                    "{key}: {refused}"
+                );
+            }
+        }
+        assert!(!dir.path().join("substrate.toml").exists());
     }
 
     /// Scenario: a deck on a machine is sent each Substrate request as raw frames, with no capability check before them: read the settings, change one, test the connection, and allow a site for one agent, for the whole deck, and with a site that is no host name. Each is answered that agents run in Substrate only on a deck installed in the cluster, and no settings file appears. (Audit 5 of the removal.)

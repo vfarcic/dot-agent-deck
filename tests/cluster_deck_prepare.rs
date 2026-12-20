@@ -13,7 +13,8 @@ use std::process::Output;
 /// The stand-in: each call's arguments, one per line, then a blank line, in
 /// `calls`; its standard input in `stdin-<n>`. The pretend cluster: `ns` (the
 /// namespace exists), `label` (its api-access label), `secrets` (the Secrets'
-/// names), `ids` (the deck ids the labels name). `fail-create` makes the
+/// names), `ids` (the deck ids the labels name), `install` (the install file
+/// in the deck's ConfigMap, once it is installed). `fail-create` makes the
 /// Secrets' create fail: with the server's refusal it names (`forbidden`,
 /// `exists`, `notfound`, `unauthorized`, `connect`), or else repeating its
 /// input, as a server error might. `with-key` adds to that refusal excerpts
@@ -30,6 +31,7 @@ case "$args" in
   *" create namespace "*) touch "$dir/ns" ;;
   *" label namespace "*) printf true > "$dir/label" ;;
   *" get secrets "*) cat "$dir/secrets" 2>/dev/null || true ;;
+  *" get configmap "*) cat "$dir/install" 2>/dev/null || true ;;
   *" create --filename=- "*)
     cat > "$dir/stdin-$n"
     if [ -e "$dir/fail-create" ]; then
@@ -388,28 +390,47 @@ fn install_005_prepare_refuses_with_a_reason_and_never_repeats_a_key() {
     assert!(cluster.calls().is_empty(), "nothing ran");
 }
 
-/// Scenario: Run `cluster-deck owner-commands` for a prepared deck, with a kubeconfig and a Secret namespace. It prints the Substrate owner's step for that deck's id: the atespace, the editor binding for the deck's account, the router allow-list addition, the credential grant and the read of it, every kubectl command naming the context and the kubeconfig; for a name with no deck it says to run prepare first.
+/// Scenario: Run `cluster-deck owner-commands` with a kubeconfig for a deck installed with credentials in two namespaces. It prints the Substrate owner's step for that deck's id: the atespace, the editor binding for the deck's account, the router allow-list addition and a credential grant for exactly those namespaces, every kubectl command naming the context and the kubeconfig. Before the install it says to install first, with no credentials it asks for no grant, and for a name with no deck it says to run prepare first.
 #[spec("substrate/install/006")]
 #[test]
 fn install_006_owner_commands_name_the_context_and_the_decks_id() {
     let cluster = Cluster::new();
     assert!(cluster.prepare(&[]).status.success());
     let id = cluster.read("ids").trim().to_string();
-    let out = cluster.run(&[
-        "owner-commands",
-        "--kubeconfig",
-        "/home/me/kube config",
-        "--context",
-        "kind-dev",
-        "--namespace",
-        "team-a",
-        "--name",
-        "team-deck",
-        "--secret-namespace",
-        "dad-secrets",
-    ]);
-    let said = text(&out);
-    assert!(out.status.success(), "{said}");
+    let owner = || {
+        let out = cluster.run(&[
+            "owner-commands",
+            "--kubeconfig",
+            "/home/me/kube config",
+            "--context",
+            "kind-dev",
+            "--namespace",
+            "team-a",
+            "--name",
+            "team-deck",
+        ]);
+        let said = text(&out);
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let said = owner();
+    assert!(said.contains("The deck is not installed yet"), "{said}");
+    std::fs::write(
+        cluster.state("install"),
+        "atespace = \"x\"\ncredentials = [\n]\n",
+    )
+    .unwrap();
+    let said = owner();
+    assert!(
+        said.contains("installed with no credentials") && !said.contains("allowedNamespaces"),
+        "{said}"
+    );
+    std::fs::write(
+        cluster.state("install"),
+        "credentials = [\n  { for = \"openai\", secret = \"dad-secrets/openai/api-key\" },\n  { for = \"git:github.com\", secret = \"team-a/github\" },\n]\n",
+    )
+    .unwrap();
+    let said = owner();
     for needle in [
         format!("create atespace dot-agent-deck-{id}"),
         format!("user:system:serviceaccount:team-a:dot-agent-deck-{id}"),
@@ -417,7 +438,7 @@ fn install_006_owner_commands_name_the_context_and_the_decks_id() {
             "--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/team-a/sa/dot-agent-deck-{id}"
         ),
         format!("- atespace: dot-agent-deck-{id}"),
-        "allowedNamespaces: [dad-secrets]".to_string(),
+        "allowedNamespaces: [dad-secrets, team-a]".to_string(),
     ] {
         assert!(said.contains(&needle), "{needle}:\n{said}");
     }
@@ -431,6 +452,10 @@ fn install_006_owner_commands_name_the_context_and_the_decks_id() {
         );
     }
     let last = cluster.calls().pop().unwrap();
+    assert!(
+        last.contains(&format!("dot-agent-deck-{id}-install")),
+        "{last:?}"
+    );
     assert_eq!(last[0], "--kubeconfig=/home/me/kube config");
     assert_eq!(last[1], "--context=kind-dev");
 
@@ -506,7 +531,7 @@ fn install_009_a_refused_key_request_is_told_in_the_decks_own_words() {
     }
 }
 
-/// Scenario: Type a made-up token that is also a valid Kubernetes name into each field of `cluster-deck prepare` and `owner-commands` in turn: the context, the namespace, the deck's name, the storage class, the kubeconfig and values-file paths, the chart, the sizes and a Secret namespace. Each run exits 1 saying that the field looks like a credential, repeats the token nowhere, runs no kubectl and writes no values file.
+/// Scenario: Type a made-up token that is also a valid Kubernetes name into each field of `cluster-deck prepare` and `owner-commands` in turn: the context, the namespace, the deck's name, the storage class, the kubeconfig and values-file paths, the chart, the sizes and each part of a credential. Each run exits 1 saying that the field looks like a credential, repeats the token nowhere, runs no kubectl and writes no values file.
 #[spec("substrate/install/010")]
 #[test]
 fn install_010_a_credential_in_any_typed_field_is_refused_before_kubectl() {
@@ -553,29 +578,42 @@ fn install_010_a_credential_in_any_typed_field_is_refused_before_kubectl() {
         ("--chart", chart.as_str()),
         ("--cpu", token.as_str()),
         ("--memory", token.as_str()),
+        ("--credential", token.as_str()),
+        ("--credential", &format!("openai={token}")),
+        ("--credential", &format!("openai={token}/openai/api-key")),
+        (
+            "--credential",
+            &format!("openai=dad-secrets/{token}/api-key"),
+        ),
+        (
+            "--credential",
+            &format!("openai=dad-secrets/openai/{token}"),
+        ),
+        (
+            "--credential",
+            &format!("git:github.com=dad-secrets/{token}"),
+        ),
+        (
+            "--credential",
+            &format!("git:{token}.example.com=dad-secrets/git"),
+        ),
     ]
     .iter()
     .map(|(flag, value)| (flag.to_string(), prepare(flag, value)))
     .collect();
-    for (flag, value) in [("--secret-namespace", &token), ("--namespace", &token)] {
-        let mut args: Vec<String> = [
-            "owner-commands",
-            "--context",
-            "kind-dev",
-            "--namespace",
-            "team-a",
-            "--name",
-            "team-deck",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        match args.iter().position(|a| a == flag) {
-            Some(i) => args[i + 1] = value.to_string(),
-            None => args.extend([flag.to_string(), value.to_string()]),
-        }
-        runs.push((format!("owner-commands {flag}"), args));
-    }
+    let owner = [
+        "owner-commands",
+        "--context",
+        "kind-dev",
+        "--namespace",
+        &token,
+        "--name",
+        "team-deck",
+    ];
+    runs.push((
+        "owner-commands --namespace".into(),
+        owner.iter().map(|s| s.to_string()).collect(),
+    ));
     for (what, args) in runs {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = cluster.run(&args);
@@ -664,5 +702,62 @@ fn install_011_the_router_step_matches_the_decks_id_exactly() {
             .unwrap();
         assert!(ran.status.success(), "{case}: {}", text(&ran));
         assert_eq!(!state.join("patched").exists(), skips, "{case}: {step}");
+    }
+}
+
+/// Scenario: Run `cluster-deck prepare` with a credential of each kind, with none, and with ones it refuses: no `=`, something unknown, a git host that is an address, a reference with too few parts and the same purpose twice. The values file holds the rows in the order given, or no list at all; each refusal exits 1 naming `--credential` and what to give, and runs no kubectl and writes no file.
+#[spec("substrate/creds/017")]
+#[test]
+fn creds_017_prepare_writes_the_credentials_it_is_given() {
+    let cluster = Cluster::new();
+    let out = cluster.prepare(&[
+        "--credential",
+        "claude-subscription=dad-secrets/claude/token",
+        "--credential",
+        "anthropic=dad-secrets/anthropic/api-key",
+        "--credential",
+        "openai=dad-secrets/openai/api-key",
+        "--credential",
+        "git:GitHub.com=dad-secrets/github",
+    ]);
+    assert!(out.status.success(), "{}", text(&out));
+    let values = std::fs::read_to_string(cluster.values()).unwrap();
+    let list = values.split_once("credentials:\n").expect(&values).1;
+    assert!(
+        list.starts_with(concat!(
+            "  - for: \"claude-subscription\"\n    secret: \"dad-secrets/claude/token\"\n",
+            "  - for: \"anthropic\"\n    secret: \"dad-secrets/anthropic/api-key\"\n",
+            "  - for: \"openai\"\n    secret: \"dad-secrets/openai/api-key\"\n",
+            "  - for: \"git:github.com\"\n    secret: \"dad-secrets/github\"\n",
+        )),
+        "{values}"
+    );
+
+    let none = Cluster::new();
+    assert!(none.prepare(&[]).status.success());
+    let values = std::fs::read_to_string(none.values()).unwrap();
+    assert!(!values.contains("credentials"), "{values}");
+
+    let refusing = Cluster::new();
+    for (flags, says) in [
+        (["anthropic"].as_slice(), "FOR=REF"),
+        (&["gemini=a/b/c"], "claude-subscription"),
+        (&["git:10.0.0.1=a/b"], "give a host name"),
+        (&["openai=a/b"], "namespace/secret/key"),
+        (&["git:github.com=a/b/c"], "namespace/secret"),
+        (&["openai=a/b/c", "openai=a/b/d"], "openai is listed twice"),
+    ] {
+        let args: Vec<&str> = flags.iter().flat_map(|f| ["--credential", f]).collect();
+        let out = refusing.prepare(&args);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{flags:?}: {said}");
+        assert!(
+            said.contains("--credential")
+                && said.contains(says)
+                && said.contains("Nothing was run."),
+            "{flags:?}: {said}"
+        );
+        assert!(refusing.calls().is_empty(), "{flags:?}: kubectl ran");
+        assert!(!refusing.values().exists(), "{flags:?}: a values file");
     }
 }

@@ -9459,6 +9459,10 @@ pub struct AgentPtyRegistry {
     deck_network: crate::substrate::deck_network::DeckNetwork,
     /// PRD #2662: where this deck is installed, and so where its agents run.
     deck_kind: crate::substrate::cluster_deck::DeckKind,
+    /// The unit tests' credentials in place of the installation's
+    /// ([`Self::credentials`]), so one can change under a running agent.
+    #[cfg(test)]
+    test_credentials: Mutex<Option<crate::substrate::credential_list::CredentialList>>,
     /// PRD #2662 M9a: a cluster deck's actor map, once its daemon opened it
     /// ([`crate::substrate::cluster_state`]).
     cluster_state: Mutex<Option<Arc<crate::substrate::cluster_state::ClusterState>>>,
@@ -12290,6 +12294,8 @@ impl AgentPtyRegistry {
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
             deck_network: crate::substrate::deck_network::DeckNetwork::default(),
             deck_kind: crate::substrate::cluster_deck::DeckKind::Machine,
+            #[cfg(test)]
+            test_credentials: Mutex::new(None),
             restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
             held_display: Arc::new(Notify::new()),
@@ -16070,6 +16076,28 @@ impl AgentPtyRegistry {
         &self.deck_kind
     }
 
+    /// PRD #2662 M9c: the credentials this deck gives its agents: the list it
+    /// was installed with.
+    #[cfg(unix)]
+    pub(crate) fn credentials(&self) -> crate::substrate::credential_list::CredentialList {
+        #[cfg(test)]
+        if let Some(list) = self.test_credentials.lock().unwrap().clone() {
+            return list;
+        }
+        self.deck_kind()
+            .install()
+            .map(|install| install.credentials.clone())
+            .unwrap_or_default()
+    }
+
+    /// [`Self::credentials`] is `rows` from now on, each what it is for and
+    /// its Secret.
+    #[cfg(all(test, unix))]
+    pub(crate) fn use_credentials(&self, rows: &[(&str, &str)]) {
+        *self.test_credentials.lock().unwrap() =
+            Some(crate::substrate::credential_list::listed(rows));
+    }
+
     /// PRD #2662 M9a: keep this cluster deck's agents in `state`, and adopt
     /// the ones it holds ([`Self::adopt_saved_agents`]).
     pub fn set_cluster_state(&self, state: Arc<crate::substrate::cluster_state::ClusterState>) {
@@ -19053,7 +19081,7 @@ impl AgentPtyRegistry {
         #[cfg(unix)]
         let mut new_access: Option<(
             Option<AgentType>,
-            crate::substrate::settings::SubstrateSettings,
+            crate::substrate::credential_list::CredentialList,
         )> = None;
         #[cfg(unix)]
         if let Some((launch, session)) = checked {
@@ -19077,7 +19105,7 @@ impl AgentPtyRegistry {
             }
             let revision = self.deck_network().observe(revision, &settings.network);
             // Qodo 4896924938: what the next generation signs in with, as a
-            // fresh start of its kind under these settings would: the policy
+            // fresh start of its kind with the deck's credentials would: the policy
             // is written with it now, and its environment is given the
             // placeholders for it once the old generation is lifted out.
             // That environment is made again when the variables the next
@@ -19090,11 +19118,11 @@ impl AgentPtyRegistry {
                 .or_else(|| AgentType::from_command(Some(command)))
                 .or(running_kind);
             let access = launch.access().map(|current| {
-                use crate::substrate::credentials::{Access, placeholders_are_for};
-                let next = Access::of(kind.as_ref(), &settings);
-                if next != current || !placeholders_are_for(&running_env, kind.as_ref(), &settings)
-                {
-                    new_access = Some((kind.clone(), settings.clone()));
+                use crate::substrate::credentials::{granted, placeholders_are_for};
+                let list = self.credentials();
+                let next = granted(kind.as_ref(), &list);
+                if next != current || !placeholders_are_for(&running_env, kind.as_ref(), &list) {
+                    new_access = Some((kind.clone(), list));
                 }
                 next
             });
@@ -19444,10 +19472,10 @@ impl AgentPtyRegistry {
         #[cfg(unix)]
         let mut spawn_env = spawn_env;
         #[cfg(unix)]
-        if let Some((kind, settings)) = &new_access {
+        if let Some((kind, list)) = &new_access {
             use crate::substrate::credentials;
             credentials::strip_placeholders(&mut spawn_env);
-            credentials::add_placeholders(&mut spawn_env, kind.as_ref(), settings);
+            credentials::add_placeholders(&mut spawn_env, kind.as_ref(), list);
         }
         let respawn_agent_type = declared
             .cloned()
@@ -43788,7 +43816,7 @@ mod sleep_view_tests {
 #[cfg(all(test, unix))]
 mod deck_network_tests {
     use super::*;
-    use crate::agent_link::remote_pty::test_policy::{Recorder, launch, save_git_hosts};
+    use crate::agent_link::remote_pty::test_policy::{Recorder, launch};
     use spec::spec;
 
     fn spawn_remote(
@@ -43950,7 +43978,7 @@ mod deck_network_tests {
     /// `deck_host` (the deck's settings now), and one agent in Substrate in
     /// pane `pane` with work directory `dir/work`, started from the deck's
     /// `old-deck.example.com` and signing in at `old.example.com`, its policy
-    /// written by `recorder`. The settings now sign in at `new.example.com`.
+    /// written by `recorder`. The deck now signs in at `new.example.com`.
     fn restart_registry(
         dir: &std::path::Path,
         pane: &str,
@@ -43961,7 +43989,7 @@ mod deck_network_tests {
         registry.deck_network().use_settings_path(settings.clone());
         crate::substrate::settings::allow_at(&settings, "new-deck.example.com", |_| Ok(()))
             .unwrap();
-        save_git_hosts(&settings, "new.example.com");
+        registry.use_credentials(&[("git:new.example.com", "s/git")]);
         let cwd = dir.join("work");
         std::fs::create_dir_all(&cwd).unwrap();
         let id = spawn_remote(
@@ -44104,7 +44132,7 @@ mod deck_network_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: an agent in Substrate runs, and the deck's settings file is then edited by hand so one setting that decides what agents may reach or sign in with is not valid: the sites, the curated sites' switch, the git hosts, a Secret or Claude's sign-in. Each time, a restart is refused naming the setting, nothing is written to the agent's network, and the agent keeps what it was started with; starting another agent is refused too, and neither makes the deck's broader default the newest network. With the file corrected, the restart goes ahead. (Audit 3 of the removal.)
+    /// Scenario: an agent in Substrate runs, and the deck's settings file is then edited by hand so one setting that decides what agents may reach is not valid: the sites or the curated sites' switch. Each time, a restart is refused naming the setting, nothing is written to the agent's network, and the agent keeps what it was started with; starting another agent is refused too, and neither makes the deck's broader default the newest network. With the file corrected, the restart goes ahead. (Audit 3 of the removal.)
     #[spec("substrate/net/015")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn net_015_a_restart_is_refused_while_a_security_setting_is_not_valid() {
@@ -44122,12 +44150,6 @@ mod deck_network_tests {
         for (key, text) in [
             ("network.defaults", "[network]\ndefaults = \"of\"\n"),
             ("network.allow", "[network]\nallow = \"https://x\"\n"),
-            ("git_hosts", "git_hosts = \"https://git\"\n"),
-            ("anthropic_key_secret", "anthropic_key_secret = \"x\"\n"),
-            ("claude_token_secret", "claude_token_secret = \"x\"\n"),
-            ("openai_key_secret", "openai_key_secret = \"x\"\n"),
-            ("git_token_secret", "git_token_secret = \"x\"\n"),
-            ("claude_sign_in", "claude_sign_in = \"both\"\n"),
         ] {
             std::fs::write(&path, text).unwrap();
             let refused = registry
@@ -44151,12 +44173,12 @@ mod deck_network_tests {
         assert_eq!(recorder.in_force(), started_with(&recorder));
         assert!(registry.remote_launch_of(&id).is_some(), "it still runs");
 
-        std::fs::write(&path, "git_hosts = \"new.example.com\"\n").unwrap();
+        std::fs::write(&path, "[network]\nallow = \"new-deck.example.com\"\n").unwrap();
         registry
             .respawn_agent_for_pane_declared(pane, "/bin/cat", None)
             .await
             .expect("the corrected settings restart it");
-        assert_eq!(recorder.in_force().sign_in, ["new.example.com"]);
+        assert_eq!(recorder.in_force().deck, ["new-deck.example.com"]);
         registry.shutdown_all();
     }
 
@@ -44184,13 +44206,13 @@ mod deck_network_tests {
         }));
     }
 
-    /// Restart `pane` with the deck's settings signing in at `host`.
+    /// Restart `pane` with the deck signing in at `host`.
     async fn restart(
         registry: &Arc<AgentPtyRegistry>,
         pane: &str,
         host: &str,
     ) -> Result<String, AgentPtyError> {
-        save_git_hosts(&registry.deck_network().settings_path(), host);
+        registry.use_credentials(&[(&format!("git:{host}"), "s/git")]);
         registry
             .respawn_agent_for_pane_declared(pane, "/bin/cat", None)
             .await
@@ -44411,18 +44433,20 @@ mod deck_network_tests {
     #[spec("substrate/creds/004")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn creds_004_a_changed_agent_gets_its_own_credentials() {
-        use crate::substrate::credentials::{Access, Credential, add_placeholders, is_placeholder};
+        use crate::substrate::credentials::{
+            Credential, add_placeholders, granted, is_placeholder,
+        };
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("substrate.toml");
-        std::fs::write(
-            &path,
-            "anthropic_key_secret = \"s/anthropic/api-key\"\nopenai_key_secret = \"s/openai/api-key\"\n",
-        )
-        .unwrap();
-        let settings = crate::substrate::settings::load_from(&path).unwrap();
         let registry = Arc::new(AgentPtyRegistry::new());
-        registry.deck_network().use_settings_path(path);
-        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
+        registry
+            .deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        registry.use_credentials(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("openai", "s/openai/api-key"),
+        ]);
+        let list = registry.credentials();
+        let claude = granted(Some(&AgentType::ClaudeCode), &list);
         let recorder = Arc::new(Recorder::new(&[], &[], None));
         *recorder.access.lock().unwrap() = claude.clone();
         let pane = "creds-004";
@@ -44430,7 +44454,7 @@ mod deck_network_tests {
             (DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string()),
             ("EDITOR".to_string(), "vim".to_string()),
         ]);
-        add_placeholders(&mut env, Some(&AgentType::ClaudeCode), &settings);
+        add_placeholders(&mut env, Some(&AgentType::ClaudeCode), &list);
         registry.run_next_agent_on(launch(&recorder));
         registry
             .spawn_agent(SpawnOptions {
@@ -44449,7 +44473,8 @@ mod deck_network_tests {
 
         registry.inner.lock().cleanup_holds.remove(pane);
         let id = as_codex().await.expect("the restart goes ahead");
-        assert_eq!(written().credentials, [Credential::OpenAiKey]);
+        let signs_in_with: Vec<Credential> = written().iter().map(|g| g.credential).collect();
+        assert_eq!(signs_in_with, [Credential::OpenAiKey]);
         let env = registry.inner.lock().agents[&id].spawn_env.clone();
         let placeholders: Vec<&str> = env
             .iter()
@@ -44465,25 +44490,26 @@ mod deck_network_tests {
     #[spec("substrate/creds/004")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn creds_004_codex_and_opencode_read_the_same_key_from_their_own_variable() {
-        use crate::substrate::credentials::{Access, add_placeholders, is_placeholder};
+        use crate::substrate::credentials::{add_placeholders, granted, is_placeholder};
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("substrate.toml");
-        std::fs::write(&path, "openai_key_secret = \"s/openai/api-key\"\n").unwrap();
-        let settings = crate::substrate::settings::load_from(&path).unwrap();
         let registry = Arc::new(AgentPtyRegistry::new());
-        registry.deck_network().use_settings_path(path);
+        registry
+            .deck_network()
+            .use_settings_path(dir.path().join("substrate.toml"));
+        registry.use_credentials(&[("openai", "s/openai/api-key")]);
+        let list = registry.credentials();
         for (from, command, reads) in [
             (AgentType::Codex, "opencode", "OPENAI_API_KEY"),
             (AgentType::OpenCode, "codex", "CODEX_API_KEY"),
         ] {
             let recorder = Arc::new(Recorder::new(&[], &[], None));
-            *recorder.access.lock().unwrap() = Access::of(Some(&from), &settings);
+            *recorder.access.lock().unwrap() = granted(Some(&from), &list);
             let pane = format!("creds-004-to-{command}");
             let mut env = crate::test_isolation::pin_unreachable_endpoints(vec![(
                 DOT_AGENT_DECK_PANE_ID.to_string(),
                 pane.clone(),
             )]);
-            add_placeholders(&mut env, Some(&from), &settings);
+            add_placeholders(&mut env, Some(&from), &list);
             registry.run_next_agent_on(launch(&recorder));
             registry
                 .spawn_agent(SpawnOptions {
