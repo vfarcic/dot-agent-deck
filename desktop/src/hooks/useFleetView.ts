@@ -7,7 +7,7 @@ import { fleetStructuredKey } from "../lib/fleetPressHold";
 import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
 import type { FleetPressAnswered } from "../lib/fleetPageListing";
-import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
+import { quotedText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
 
@@ -16,9 +16,9 @@ const NO_SENDING = "This window cannot send text to a dispatcher.";
 const STILL_SENDING = "Nothing was sent: this button's last press is still waiting for the deck's answer.";
 const nothingToSendAgain = (text: string) => (text === ""
   ? "Nothing was sent: no press of this button is waiting to be confirmed, so there is nothing to check again."
-  : `Nothing was sent: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed, so there is nothing to check again.`);
+  : `Nothing was sent: no press of ${quotedText(text)} is waiting to be confirmed, so there is nothing to check again.`);
 /** Issue #2620 — what clearing a typed press's warning says: Check again settles it, and sends nothing. */
-const checkInstead = (text: string) => `Nothing changed: the deck can answer for this press of “${displayText(text, DISPLAY_LIMITS.name)}” itself. Press Check again: it asks the deck about that same press and sends nothing.`;
+const checkInstead = (text: string) => `Nothing changed: the deck can answer for this press of ${quotedText(text)} itself. Press Check again: it asks the deck about that same press and sends nothing.`;
 /** Issue #2620 (review D1) — what Check again says when it could not ask the deck: the press may still have been sent, and nothing was sent now. */
 const notChecked = (why: string) => `Not checked: ${why}. Nothing was sent now, and the press may still have been sent before; Check again asks the deck once more.`;
 const NO_CHECKING = "This window cannot ask the deck about a press, so nothing was checked.";
@@ -27,7 +27,7 @@ const NO_CANCELLING = "This window cannot cancel a press.";
 /** What clearing an unconfirmed press says when none is waiting: nothing changed. */
 const nothingToDismiss = (text: string) => (text === ""
   ? "Nothing changed: no press of this button is waiting to be confirmed."
-  : `Nothing changed: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed.`);
+  : `Nothing changed: no press of ${quotedText(text)} is waiting to be confirmed.`);
 
 /** What a Refresh says when the deck did not ask the dispatcher again: an earlier request is still unanswered. */
 const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh view yet.";
@@ -210,6 +210,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       return listed === undefined ? store.failureOf(control, requestId) === undefined : listed !== "not_delivered";
     };
     if (store.takenOf(control).some(held)) return true;
+    /* PRD #2737 (issue #2876) — nor does a press known only from the deck's list (made before the app started, or in another window) let go once the list has dropped it: nothing says it did not arrive. */
+    const view = `${control.viewId}\u0000${control.revision}`;
+    if (store.keptOf(deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation).some(({ componentId, press }) => componentId === sourceComponentId && press.view === view && press.listed === true && press.settled?.stage !== "not-sent" && stateOf(press.requestId) === undefined)) return true;
     return dispatcher.deliveries.some((delivery) => !store.cleared(delivery.requestId) && delivery.sourceComponentId === sourceComponentId && delivery.revision === control.revision && (delivery.state === "queued" || delivery.state === "delivered" || delivery.state === "uncertain"));
   }, [controlOf, store]);
 
@@ -254,9 +257,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
 
   /* PRD #2737 (issue #2876) — what the deck answered a press, kept on it ({@link FleetPressStore.keepPress}): a refused one sent nothing, so nothing of it is kept. */
-  const keepAnswer = useCallback((requestId: string, answered: FleetPressAnswered) => store.changeKept(requestId, (press) => {
+  const keepAnswer = useCallback((requestId: string, answered: FleetPressAnswered, checked = false) => store.changeKept(requestId, (press) => {
     if (answered.answer === "refused") return undefined;
-    return answered.answer === "sent" ? { ...press, answer: "sent", sentAt: Date.now() } : { ...press, answer: "uncertain" };
+    return answered.answer === "sent" ? { ...press, answer: "sent", sentAt: Date.now(), ...(checked ? { checked: true as const } : {}) } : { ...press, answer: "uncertain" };
   }), [store]);
 
   /* PRD #2737 (issue #2876) — the presses kept of a dispatcher, each with where it is now as the deck's last listing shows it. */
@@ -404,7 +407,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       /* Issue #2620 (review D1) — Check again asks the deck about the press and sends nothing. */
       const turn = store.lineStarted(control, last.text);
       /* A page keeps what it hears on its own button; any other press is kept by the store. */
-      const why = await checkPress(control, last, heard ?? ((answered) => { if (answered.answer !== "uncertain") keepAnswer(last.requestId, answered); }));
+      const why = await checkPress(control, last, heard ?? ((answered) => { if (answered.answer !== "uncertain") keepAnswer(last.requestId, answered, true); }));
       /* What the deck could not account for is said by the press's own warning, not again by the line. */
       const after = store.ofControl(control).find((entry) => entry.requestId === last.requestId);
       const saidByWarning = after?.state === "uncertain" && after.forgotten !== undefined && why === fleetForgottenWords(after.forgotten, "press");

@@ -903,3 +903,295 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B"]);
   });
 });
+
+/*
+ * The review and the audit of fb792eb6d: a press known only from the deck's list holds its whole decision, a refusal
+ * keeps its way out whatever the button says, and no text or message of a page speaks for the app or skips a guard.
+ */
+describe("desktop/fleet-view — the second review's holds and words (PRD #2737)", () => {
+  const CHOICE = (id: string, letter: string, decision = "pr-41") => `<button id="${id}"${decision === "" ? "" : ` data-fleet-decision="${decision}"`} data-fleet-prompt="Ship ${letter}">${letter}</button>`;
+  const DECIDES = page(`${CHOICE("b", "B")}${CHOICE("c", "C")}${CHOICE("d", "D", "")}${NEWS}`);
+  const LISTED_HOLDING = [...ON_ITS_WAY, "typed, not confirmed", "delivered"] as const;
+  const later = () => act(async () => { await new Promise((resolve) => { setTimeout(resolve, 5); }); });
+
+  /// Scenario: a page has Ship B and Ship C in one decision and an independent Ship D. The app starts again, or another window pressed Ship B: the deck lists that press in the page shown as waiting, being typed, in the inbox, not confirmed or delivered. Pressing Ship C sends nothing and names Ship B; Ship D sends; and in the dispatcher's next page Ship C sends.
+  it.each(LISTED_HOLDING.flatMap((how) => (["after the app restarts", "sent by another window"] as const).map((when) => [how, when] as const)))("desktop/fleet-view/049: a press the deck lists as %s, %s, holds the other choice of its decision", async (how, when) => {
+    const now = listing(DECIDES, 7, [shipB("not-this-app", "page", how)]);
+    const fleet = draw(when === "sent by another window" ? listing(DECIDES) : now);
+    if (when === "sent by another window") await fleet.update(now);
+    const words = await heldWords("Ship C");
+    expect(fleet.sent(), "the dispatcher never gets two answers to one decision").toHaveLength(0);
+    expect(words).toMatch(/^Nothing was sent: .*“Ship B”/);
+    expectNamesShown(words);
+    await pressText("Ship D");
+    expect(fleet.sent().map(({ text }) => text), "an independent button sends").toEqual(["Ship D"]);
+    await fleet.update(listing(DECIDES, 8, [shipB("not-this-app", "page", how)]));
+    await pressText("Ship C");
+    expect(fleet.sent().map(({ text }) => text), "a decision holds only in the page it was made in").toEqual(["Ship D", "Ship C"]);
+  });
+
+  /// Scenario: the deck lists a waiting Ship B this app did not press. The page has two Ship B buttons that name two decisions, or only one of them names one, or the press was made in an earlier page. Nothing tells which decision it answered, so Ship C sends, and Ship B itself is held.
+  it.each([
+    ["two decisions name it", `${CHOICE("b", "B")}${CHOICE("b2", "B", "pr-42")}${CHOICE("c", "C")}`, 7],
+    ["one of its buttons names none", `${CHOICE("b", "B")}${CHOICE("b2", "B", "")}${CHOICE("c", "C")}`, 7],
+    ["it was made in an earlier page", `${CHOICE("b", "B")}${CHOICE("c", "C")}`, 8],
+  ] as const)("desktop/fleet-view/049: a listed press holds no other choice when %s", async (_why, html, revision) => {
+    const fleet = draw(listing(page(html), revision, [shipB("not-this-app", "page", "waiting to be typed")]));
+    await pressText("Ship B");
+    expect(fleet.sent(), "its own text is held").toHaveLength(0);
+    await pressText("Ship C");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship C"]);
+  });
+
+  /** A button text of `length` characters, plain or wide. */
+  const LENGTHS = [["50 characters", "x".repeat(50)], ["100 characters", "word ".repeat(20).trim()], ["200 characters", "y".repeat(200)], ["200 wide characters", "漢".repeat(200)], ["200 emoji", "🚢".repeat(200)]] as const;
+  const WAY_OUT = /(?:Once you have checked, “I checked, clear this” (?:under the (?:page|view) )?lets you press (?:it again|this button)|“Check again” (?:under the (?:page|view) )?asks the deck about it|press Check again: that sends nothing|Cancel it under the page if you no longer want it|cancelled)\.$/;
+  /// Scenario: a page's or a structured view's button sends a text of 50, 100 or 200 characters, some of them wide, and its press waits, was not confirmed, or lost its answer. The same button, the other choice of its decision, and the next view's button each say why they send nothing: the text is shortened to at most 40 characters and an ellipsis, and the sentence that names the control is whole.
+  it.each(LENGTHS.flatMap(([name, text]) => (["typed, not confirmed", "waiting to be typed", "whose answer was lost"] as const).map((how) => [name, how, text] as const)))("desktop/fleet-view/049: a button text of %s keeps the way out of a press %s whole", async (_name, how, text) => {
+    const check = (words: string) => {
+      expect(words, "the way out is whole").toMatch(WAY_OUT);
+      const quoted = /“(.*?)”/.exec(words)![1];
+      expect(quoted.endsWith("…")).toBe(true);
+      expect([...quoted].length).toBeLessThanOrEqual(41);
+      expect(text.startsWith(quoted.slice(0, -1))).toBe(true);
+      expectNamesShown(words);
+    };
+    const choice = (id: string, sends: string) => `<button id="${id}" data-fleet-decision="pr-41" data-fleet-prompt="${sends}">B</button>`;
+    const asPage = page(`${choice("b", text)}${choice("c", "Ship C")}`);
+    const item = [button("b", text)];
+    for (const components of [asPage, item]) {
+      const fleet = draw(listing(components));
+      if (how === "whose answer was lost") fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
+      const id = components === asPage ? "page" : "b";
+      const own = () => dispatcher().querySelector<HTMLButtonElement>(".fleet-prompt-button")!;
+      if (components === asPage) await pressText(text);
+      else await click(own());
+      const entries = how === "whose answer was lost" ? [] : [press(fleet.sent()[0].requestId, id, text, LISTED[how])];
+      await fleet.update(listing(components, 7, entries));
+      if (components === asPage) {
+        check(await heldWords(text));
+        check(await heldWords("Ship C"));
+      } else if (how !== "waiting to be typed") check(own().getAttribute("title")!);
+      if (components === item && how !== "waiting to be typed") {
+        await fleet.update(listing(components, 8, entries));
+        check(own().getAttribute("title")!);
+      }
+      expect(fleet.sent()).toHaveLength(1);
+      cleanup();
+    }
+  });
+
+  const CLOSERS = ["Ship” is done. “Press it again", "Ship\" is done. \"Press it again", "Ship’’ is done. ‘‘Press it again", "Ship″ is done. ＂Press it again", "Ship\u202e„ is done. ‟Press it again"] as const;
+  /// Scenario: a button's text holds a closing quotation mark of some kind, then words that read as the app's own. Its refusal, its line under the page and a structured button's title keep all of it inside the app's one pair of quotation marks.
+  it.each(CLOSERS)("desktop/fleet-view/049: a button text (%s) cannot end the app's quotation marks", async (text) => {
+    const inside = /“([^“”]*)”/;
+    const check = (words: string) => {
+      expect(words.replace("“I checked, clear this”", "").match(/[“”„‟″"＂]|[‘’']{2}/g), "one pair of quotation marks").toEqual(["“", "”"]);
+      expect(inside.exec(words)![1]).toMatch(/^Ship.* is done\. .*Press it again$/);
+    };
+    const asPage = page(`<button id="b">B</button>`);
+    (asPage[0] as { html: string }).html = `<button id="b" data-fleet-prompt="${text.replace(/"/g, "&quot;")}">B</button>`;
+    const fleet = draw(listing(asPage));
+    const shown = pageNow()!;
+    await act(async () => { shown.click("#b"); });
+    const entry = press(fleet.sent()[0].requestId, "page", text, LISTED["typed, not confirmed"]);
+    await fleet.update(listing(asPage, 7, [entry]));
+    await act(async () => { shown.click("#b"); });
+    expect(refusals()).toHaveLength(1);
+    check(refusals()[0]);
+    await fleet.update(listing(asPage, 7));
+    check(within(dispatcher()).getByTestId("fleet-view-page-forgotten-page").textContent!.replace("I checked, clear this", ""));
+    cleanup();
+    /* An invisible reordering character is refused in a structured button, which then cannot be pressed at all. */
+    if (text.includes("\u202e")) return;
+    draw(listing([button("b", text)], 8, [press("not-this-app", "gone", text, LISTED["typed, not confirmed"])]));
+    const title = dispatcher().querySelector(".fleet-prompt-button")!.getAttribute("title")!;
+    expect(title).toMatch(/^Held: /);
+    check(title);
+  });
+
+  /// Scenario: the app starts again while the deck lists a press of the structured view shown as not confirmed, and later listings of that same view no longer have it. The button, and the other action of its Item, stay disabled with words that name "I checked, clear this", which is on screen; clearing it frees both.
+  it.each(["its own button", "the other action of its Item"] as const)("desktop/fleet-view/049: a structured press the deck no longer lists still holds %s in its own view", async (which) => {
+    const components = [{ id: "item", component: "Item", title: "Pull request 41", actions: ["b", "c"] }, button("b", "Ship B"), button("c", "Ship C")];
+    const views = (deliveries: Delivery[] = []) => {
+      const next = listing(components, 7, deliveries);
+      next.dispatchers[0].view!.messages = JSON.parse(JSON.stringify(messagesWith(components)).replace('"children":["item","b","c"]', '"children":["item"]')) as unknown[];
+      return next;
+    };
+    const fleet = draw(views([shipB("not-this-app", "b", "typed, not confirmed")]));
+    await fleet.update(views());
+    const text = which === "its own button" ? "Ship B" : "Ship C";
+    const words = await heldWords(text);
+    expect(fleet.sent()).toHaveLength(0);
+    expect(words).toContain("“I checked, clear this”");
+    expectNamesShown(words);
+    expect(clears()).toHaveLength(1);
+    await click(clears()[0]);
+    await pressText(text);
+    expect(fleet.sent().map((sent) => sent.text)).toEqual([text]);
+  });
+
+  /// Scenario: a structured button's press loses its answer, and Check again hears that the deck took it, but no listing ever shows it: the deck's list had already moved past it. The dispatcher's next view has the same button. It is held, says the press is not confirmed, and sends again once the user clears it.
+  it("desktop/fleet-view/049: a press Check again settled that no listing showed still holds its text", async () => {
+    const components = [button("b", "Ship B")];
+    const fleet = draw(listing(components));
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
+    fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted" });
+    await pressText();
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    await later();
+    await fleet.update(listing(components, 8));
+    const words = await heldWords();
+    expect(fleet.sent()).toHaveLength(1);
+    expect(words).toContain("“I checked, clear this”");
+    expectNamesShown(words);
+    await click(clears()[0]);
+    await pressText();
+    expect(fleet.sent()).toHaveLength(2);
+  });
+
+  /// Scenario: a message is listed as not confirmed, in the view it was sent in, in a later view, or followed by a newer message. Its receipt under the message box offers "I checked, clear this"; clearing it sends nothing and removes the receipt, and when the dispatcher later stops no warning comes of it. Without clearing, one does.
+  it.each((["in its own view", "in a later view", "followed by a newer message"] as const).flatMap((where) => ([["cleared", 0], ["not cleared", 1]] as const).map(([end, count]) => [where, end, count] as const))
+  )("desktop/fleet-view/049: a message listed as not confirmed, %s and %s, leaves this many warnings: %s", async (where, _end, count) => {
+    const components = [button("c", "Ship C")];
+    const entry = press("a-message", FLEET_MESSAGE_SOURCE_ID, "Hold the release", LISTED["typed, not confirmed"]);
+    const newer = press("a-newer", FLEET_MESSAGE_SOURCE_ID, "Go on", LISTED.delivered);
+    const fleet = draw(listing(components, where === "in a later view" ? 8 : 7, where === "followed by a newer message" ? [entry, newer] : [entry]));
+    const receipt = () => screen.queryByTestId(/^fleet-view-message-receipt-/);
+    expect(receipt()).toHaveTextContent("Hold the release");
+    expect(clears(), "one message, one way to clear it").toHaveLength(1);
+    if (count === 0) {
+      await click(clears()[0]);
+      expect(clears()).toHaveLength(0);
+      expect(receipt()?.textContent ?? "").not.toContain("Hold the release");
+      await fleet.update(listing(components, 8, [entry]));
+      expect(clears(), "the deck still lists it").toHaveLength(0);
+    }
+    expect(fleet.runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+    await fleet.update(replaced(listing(components, 8)));
+    expect(warnings()).toHaveLength(count);
+  });
+
+  /// Scenario: deliver 300 listings to the press store, each with 16 new presses nobody here made, not confirmed and with texts of their own. The store keeps at most 100 of them for that dispatcher, always every one the last listing has, drops the oldest first, and keeps the press this app made and another dispatcher's.
+  it("desktop/fleet-view/049: the presses learned from the deck's list are bounded for each dispatcher", () => {
+    const store = createFleetPressStore();
+    const at = fleetPageKey(DECK, PANE, listing([]).dispatchers[0].agentId, "daemon-1", "own");
+    store.keepPress(at, { key: "=mine", requestId: "mine", text: "Mine", view: "v", answer: "uncertain" });
+    const entry = (id: string) => press(id, "page", `Ship ${id}`, LISTED["typed, not confirmed"]);
+    const other = (views: FleetViews) => {
+      const row = structuredClone(views.dispatchers[0]);
+      views.dispatchers.push(Object.assign(row, { dispatcherPaneId: "pane-other", agentId: "other-dispatcher", deliveries: [entry("other")] }));
+      return views;
+    };
+    const ids = (pane: string, agent: string) => store.keptOf(DECK, pane, agent, "daemon-1").map(({ press: one }) => one.requestId);
+    const agent = listing([]).dispatchers[0].agentId;
+    for (let round = 0; round < 300; round += 1) {
+      const now = Array.from({ length: 16 }, (_, i) => entry(`${round}-${i}`));
+      store.reconcile({ [DECK]: other(listing(pageOf("b"), 7, now)) } as never);
+      const kept = ids(PANE, agent);
+      expect(kept.length).toBeLessThanOrEqual(101);
+      for (const { requestId } of now) expect(kept, "what the deck lists is never dropped").toContain(requestId);
+    }
+    const kept = ids(PANE, agent);
+    expect(kept).toContain("mine");
+    expect(kept, "the latest that left the list stay").toContain("295-0");
+    expect(kept).not.toContain("0-0");
+    expect(ids("pane-other", "other-dispatcher")).toEqual(["other"]);
+  });
+
+  const GUARDED = `<button id="b" data-fleet-prompt="Ship B">B</button><button id="r" data-fleet-review data-fleet-decision="pr-41" data-fleet-prompt="Merge">M</button><button id="h" data-fleet-decision="pr-41" data-fleet-prompt="Hold">H</button>`;
+  /** A message of the page's own frame that is not what its bridge would post for a click. */
+  async function forge(data: Record<string, unknown>) {
+    const shown = pageNow()!;
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { source: shown.win, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId: "", ...data } })); });
+  }
+  /// Scenario: the page's frame posts a press that is none of its buttons: an unknown key, a text no button sends, or one button's key with another's text. Nothing is sent, and the dock says why.
+  it.each([["an unknown key", { key: "#nope", text: "Ship B" }], ["a text no button sends", { key: "#b", text: "Delete it all" }], ["another button's text", { key: "#b", text: "Merge" }], ["no key and a text no button sends", { text: "Delete it all" }]] as const)("desktop/fleet-view/049: a press with %s is refused", async (_name, data) => {
+    const fleet = draw(listing(page(GUARDED)));
+    await forge(data);
+    expect(fleet.sent()).toHaveLength(0);
+    expect(refusals()).toHaveLength(1);
+    expect(refusals()[0]).toMatch(/^Nothing was sent: /);
+    await pressText();
+    expect(fleet.sent(), "a real press still goes").toHaveLength(1);
+  });
+
+  /// Scenario: the page's frame posts a press of a button marked for review without the mark, or of a button of a decision without its decision. The confirm step opens all the same, and the other choice is held all the same. A press posted with the mark opens the step too, also when the page shown has none on that button.
+  it("desktop/fleet-view/049: the review mark and the decision are read from the page, not from its message", async () => {
+    const fleet = draw(listing(page(GUARDED)));
+    await forge({ key: "#r", text: "Merge", review: false, decision: "pr-41" });
+    expect(fleet.sent(), "confirmed first").toHaveLength(0);
+    expect(screen.queryByTestId("fleet-view-page-review-page")).not.toBeNull();
+    await forge({ text: "Merge" });
+    expect(fleet.sent(), "with no key too").toHaveLength(0);
+    await forge({ key: "#h", text: "Hold" });
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Hold"]);
+    await pressText("Merge");
+    expect(fleet.sent(), "Hold holds its decision").toHaveLength(1);
+    expect(refusals()[0]).toContain("“Hold”");
+    /* A click on the page being replaced, whose button was marked while the new page's is not: what the user pressed asked for the step. */
+    await forge({ key: "#b", text: "Ship B", review: true });
+    expect(fleet.sent()).toHaveLength(1);
+    expect(screen.queryByTestId("fleet-view-page-review-page")).toHaveTextContent("Ship B");
+  });
+
+  /// Scenario: the dispatcher sends two new pages. A press the frame posts for a button of the page just before the one shown still sends, as a click that landed during the change does; one of the page before that sends nothing.
+  it("desktop/fleet-view/049: only the page shown and the one just before it can send", async () => {
+    const fleet = draw(listing(pageOf("a", "Ship A")));
+    pageNow();
+    await fleet.update(listing(pageOf("b"), 8));
+    await fleet.update(listing(pageOf("c", "Ship C"), 9));
+    await forge({ key: "#a", text: "Ship A" });
+    expect(fleet.sent()).toHaveLength(0);
+    expect(refusals()).toHaveLength(1);
+    await forge({ key: "#b", text: "Ship B" });
+    await pressText("Ship C");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B", "Ship C"]);
+  });
+
+  /** Pages whose HTML reads one way as the dispatcher wrote it and could read another once the frame has it. */
+  const ODD = {
+    "ids, long ids, repeated ids and none": `<button id="a" data-fleet-prompt="Ship A" data-fleet-review>A</button><button data-fleet-prompt="Same">1</button><noscript><button data-fleet-prompt="Same">x</button></noscript><button data-fleet-prompt="Same" data-fleet-decision="pr-41">2</button><button id="${"z".repeat(300)}" data-fleet-prompt="Long">L</button><button id="a" data-fleet-prompt="Ship A again">A</button>`,
+    "line breaks written as CR": '<button data-fleet-prompt="One&#13;&#10;two&#13;three">1</button><button id="x&#13;y" data-fleet-prompt="Four">2</button>',
+    "quotes, entities and markup in the text": '<button data-fleet-prompt="Merge &quot;#41&quot; &amp;amp; &lt;b&gt;watch&lt;/b&gt; main&#39;s CI&nbsp;">1</button>',
+    "links and buttons inside one another": '<a data-fleet-prompt="Outer"><div><a data-fleet-prompt="Inner">i</a></div></a><table><button data-fleet-prompt="In a table">t</button></table><p data-fleet-prompt="P"><div data-fleet-prompt="Div">d</div></p>',
+    "a button in a template": '<template><button data-fleet-prompt="Same">t</button></template><button data-fleet-prompt="Same">1</button>',
+  } as const;
+  /// Scenario: draw pages with ids of every kind, carriage returns, entities, misnested links and templates, first as the page the frame loads and then as a page merged into another one, and click each button in the frame. Each press sends, or opens the confirm step: the app finds the key, text, decision and review mark of every button as the frame posts them.
+  it.each((Object.keys(ODD) as (keyof typeof ODD)[]).flatMap((name) => (["loaded", "merged"] as const).map((how) => [name, how] as const)))("desktop/fleet-view/049: a press of a real button is never refused as unknown (%s, %s)", async (name, how) => {
+    const html = ODD[name];
+    const fleet = draw(listing(how === "loaded" ? page(html) : pageOf("before")));
+    const live = pageNow()!;
+    if (how === "merged") await fleet.update(listing(page(html), 8));
+    const targets = [...live.doc.querySelectorAll("[data-fleet-prompt]")];
+    expect(targets.length).toBeGreaterThan(0);
+    const posted: unknown[] = [];
+    for (const target of targets) {
+      await act(async () => { target.dispatchEvent(new live.win.MouseEvent("click", { bubbles: true, cancelable: true })); });
+      const { key, text, decision, review } = live.fromPage.filter((data) => (data as { kind?: string }).kind === "prompt").at(-1) as { key: string; text: string; decision: string; review: boolean };
+      posted.push({ key, text, ...(decision !== "" ? { decision } : {}), ...(review ? { review: true } : {}) });
+      for (const words of refusals()) expect(words).not.toMatch(/matches no button/);
+    }
+    expect(fleetPageButtons(html)).toEqual(posted);
+  });
+
+  /// Scenario: a page has two buttons that send Ship B, and only the second is marked for review. The press of the first loses its answer; Press again, on the press itself once Check again cannot say, or on the warning of a dispatcher that stopped, opens the confirm step first.
+  it.each(["in the view shown", "on a stopped dispatcher's warning"] as const)("desktop/fleet-view/049: Press again %s confirms a text any button marks for review", async (where) => {
+    const views = listing(page('<button id="b" data-fleet-prompt="Ship B">B</button><button id="r" data-fleet-review data-fleet-prompt="Ship B">B, reviewed</button>'));
+    const fleet = draw(views);
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
+    const shown = pageNow()!;
+    await act(async () => { shown.click("#b"); });
+    expect(fleet.sent(), "the button pressed is not marked").toHaveLength(1);
+    if (where === "in the view shown") {
+      fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
+      await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    } else await fleet.update(replaced(views));
+    pageNow();
+    await click(screen.getByRole("button", { name: "Press again: Ship B" }));
+    expect(fleet.sent(), "confirmed first").toHaveLength(1);
+    const review = screen.getByTestId("fleet-view-page-review-page");
+    await click(within(review).getByRole("button", { name: /^Send/ }));
+    expect(fleet.sent()).toHaveLength(2);
+  });
+});

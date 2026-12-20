@@ -880,9 +880,8 @@ export function fleetPageButtons(html: string): readonly FleetPageButton[] {
     PAGE_BUTTONS.set(html, cached);
     return cached;
   }
-  const page = new DOMParser().parseFromString(html, "text/html");
-  /* As the frame's document is built (`fleetPageDocument`): nothing in a <noscript> is in it. */
-  for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
+  /* Read as the frame reads it: the document the deck builds, written out and parsed again, which changes a carriage return and some misnested markup. So a button has the key and the text here that the frame posts for it. */
+  const page = new DOMParser().parseFromString(`<!doctype html>\n${fleetPageDocument(html, "", { dark: false, vars: [] }).documentElement.outerHTML}`, "text/html");
   const counts = new Map<string, number>();
   const buttons: FleetPageButton[] = [];
   for (const el of Array.from(page.querySelectorAll("[data-fleet-prompt], [data-fleet-open]"))) {
@@ -902,6 +901,29 @@ export function fleetPageButtons(html: string): readonly FleetPageButton[] {
   PAGE_BUTTONS.set(html, Object.freeze(buttons));
   if (PAGE_BUTTONS.size > FLEET_PAGE_BUTTONS_KEPT) PAGE_BUTTONS.delete(PAGE_BUTTONS.keys().next().value as string);
   return buttons;
+}
+
+/** The decision every button of a page that sends exactly `text` names; `undefined` when they do not all name the same one, or none sends it. */
+export function fleetPageDecisionOf(html: string, text: string): string | undefined {
+  const sending = fleetPageButtons(html).filter((button) => button.text === text);
+  return sending.every((button) => button.decision === sending[0].decision) ? sending[0]?.decision : undefined;
+}
+
+/**
+ * PRD #2737 — the button a press a page's frame posted is of: one of the page shown or of the one shown just before it
+ * (`pages`, newest first), where a click that landed while the new page was being merged in was made. Its key and its text
+ * are both that button's; a press with no key is any button's that sends its text. What the button declares is read
+ * from the page, never from the message: its decision, and whether it is marked for review, on any button the press could
+ * be. `undefined` when no button matches.
+ */
+export function fleetPagePressed(pages: readonly (string | undefined)[], press: { key?: string; text: string; decision?: string }): Pick<FleetPageButton, "decision" | "review"> | undefined {
+  for (const html of new Set(pages)) {
+    const could = html === undefined ? [] : fleetPageButtons(html).filter((button) => button.text === press.text && (press.key === undefined || button.key === press.key));
+    if (could.length === 0) continue;
+    const button = could.find(({ decision }) => decision === press.decision) ?? could.find(({ decision }) => decision !== undefined) ?? could[0];
+    return { ...(button.decision !== undefined ? { decision: button.decision } : {}), ...(could.some(({ review }) => review === true) ? { review: true as const } : {}) };
+  }
+  return undefined;
 }
 
 /** Whether a page has a button that sends exactly `text`. */

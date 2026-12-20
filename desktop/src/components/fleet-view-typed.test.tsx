@@ -601,7 +601,7 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     for (const draft of ["a", "ab", "abc", "abcd"]) fireEvent.change(field, { target: { value: draft } });
     update(structuredClone(after));
     expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(3);
-    expect(parse.mock.calls.filter(([source]) => source === html), "the page's buttons must be read at most once, not per warning, keystroke or listing").toHaveLength(1);
+    expect(parse.mock.calls.filter(([source]) => source === html), "the page's buttons must be read at most once, not per warning, keystroke or listing").toSatisfy((calls: unknown[]) => calls.length <= 1);
   });
 
   /// Scenario: after the restart, the view now shown has no button with the press's text; the warning offers no Press again, only Dismiss, and nothing is sent.

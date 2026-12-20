@@ -571,7 +571,7 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button until the next view revision; nothing is sent again.
+  /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button in that view; a next view that lists the press delivered frees it, and one that lists nothing of it does not, because the deck may have dropped it unsettled. Nothing is sent again.
   it("a successful Check again holds the ordinary button until a newer view even without a delivery listing", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
@@ -587,9 +587,17 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(button()).toHaveAttribute("aria-pressed", "true");
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
     const updated = fleetViews();
+    const pressed = runtime.sendFleetControl.mock.calls[0][0] as { requestId: string; text: string };
     updated.dispatchers[0].view!.revision += 1;
-    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: updated } } as never} onNavigate={() => undefined} />);
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    const show = (views: FleetViews) => drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: views } } as never} onNavigate={() => undefined} />);
+    show(updated);
+    expect(button(), "nothing says whether it reached the dispatcher (PRD #2737, issue #2876)").toBeDisabled();
+    const delivered = structuredClone(updated);
+    delivered.dispatchers[0].deliveries = [{ requestId: pressed.requestId, sourceComponentId: "send-control", text: pressed.text, sentAt: SENT_AT, state: "delivered" }];
+    show(delivered);
     expect(button()).toBeEnabled();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
   /// Scenario: a press's answer is lost. The user checks with the dispatcher and chooses "I checked, clear this": the unconfirmed line goes, the button works again, and nothing is sent.

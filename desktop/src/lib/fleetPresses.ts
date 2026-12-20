@@ -1,8 +1,9 @@
-import type { FleetDelivery, FleetViews } from "../types";
-import { FLEET_MESSAGE_SOURCE_ID, type FleetPageButtonPress } from "../components/FleetView";
+import type { FleetDelivery, FleetDispatcher, FleetViews } from "../types";
+import { FLEET_MESSAGE_SOURCE_ID, parsedFleetView, type FleetPageButtonPress } from "../components/FleetView";
 import { FLEET_LIMITS } from "./fleetLimits";
+import { FLEET_PAGE_COMPONENT, fleetPageDecisionOf } from "./fleetPage";
 import { createFleetMessageStore, fleetMessageOwner, fleetMessagesOpen, type FleetMessageStore } from "./fleetMessages";
-import { fleetListedMayArrive } from "./fleetPageAnswer";
+import { fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
 import { fleetPageListing, fleetPressMayArrive } from "./fleetPageListing";
 import { fleetPressButton, fleetStructuredKey, type FleetKeptPress } from "./fleetPressHold";
 
@@ -225,6 +226,13 @@ const LOST_KEPT = 32;
 /** PRD #2737 — how many request ids the store remembers having warned about, so a late answer brings none back, and as many the user let go of, far more than the deck lists of one dispatcher. */
 const IDS_KEPT = 512;
 
+/**
+ * PRD #2737 (issue #2876) — how many presses learned from the deck's list are kept of one dispatcher: as many as one
+ * listing may hold, so one the deck still lists is never dropped. A deck lists 16 presses and messages of an agent, so
+ * the oldest goes only after about a hundred that the deck dropped from its list and the user cleared none of.
+ */
+const LEARNED_KEPT = FLEET_LIMITS.deliveries;
+
 /** Adds `id` to `ids`, the oldest going first past {@link IDS_KEPT}. */
 function rememberId(ids: Set<string>, id: string): void {
   ids.add(id);
@@ -251,6 +259,13 @@ function pageOwner(page: string): { deckId: string; pane: string; agentId: strin
 /** Whether two daemon processes, each `""` or `undefined` when not known, are known to be different ones. */
 function otherProcess(one: string | undefined, other: string | undefined): boolean {
   return one !== undefined && one !== "" && other !== undefined && other !== "" && one !== other;
+}
+
+/** The decision of a press the deck lists as made in the view `dispatcher` shows now, when it was made on a page: the one every button there that sends exactly its text names ({@link fleetPageDecisionOf}). */
+function listedDecision(dispatcher: FleetDispatcher, delivery: FleetDelivery): string | undefined {
+  if (!dispatcher.view || dispatcher.view.revision !== delivery.revision) return undefined;
+  const node = parsedFleetView(dispatcher.view.messages).byId.get(delivery.sourceComponentId);
+  return node?.component === FLEET_PAGE_COMPONENT && typeof node.html === "string" ? fleetPageDecisionOf(node.html, delivery.text) : undefined;
 }
 
 /** The key of one control. */
@@ -311,6 +326,7 @@ export function createFleetPressStore(): FleetPressStore {
   let changes = 0;
   let seq = 0;
   let turns = 0;
+  let learned = 0;
   const changed = () => {
     changes += 1;
     for (const listener of [...listeners]) listener();
@@ -605,7 +621,9 @@ export function createFleetPressStore(): FleetPressStore {
       /*
        * PRD #2737 (issue #2876) — a press this listing shows on its way, or not confirmed, that none is kept of: this app
        * pressed it before it started, or another window did. It is kept as any other, so it holds the buttons that send
-       * its text. The deck does not say which button of a page it was made on, so on a page it holds each that sends it.
+       * its text. The deck does not say which button of a page it was made on, so on a page it holds each that sends it,
+       * and the other choices of its decision when those buttons agree on one (`listedDecision`). One already delivered in
+       * the view shown is kept for its decision alone, which holds until the next view.
        */
       for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
         for (const row of views.dispatchers) {
@@ -613,15 +631,24 @@ export function createFleetPressStore(): FleetPressStore {
           const known = new Set(keptOf(deckId, row.dispatcherPaneId, row.agentId, incarnation).map(({ press }) => press.requestId));
           for (const delivery of row.deliveries) {
             const { requestId, sourceComponentId, text, revision, sentAt } = delivery;
-            if (known.has(requestId) || clearedIds.has(requestId) || sourceComponentId === FLEET_MESSAGE_SOURCE_ID || !fleetListedMayArrive(delivery)) continue;
+            if (known.has(requestId) || clearedIds.has(requestId) || sourceComponentId === FLEET_MESSAGE_SOURCE_ID) continue;
+            const decision = listedDecision(row, delivery);
+            if (!fleetListedMayArrive(delivery) && (decision === undefined || !fleetListedDelivered(delivery))) continue;
             const page = fleetPageKey(deckId, row.dispatcherPaneId, row.agentId, incarnation, sourceComponentId);
             const key = fleetStructuredKey(requestId);
             const pressedAt = Date.parse(sentAt);
             /* A listing names the revision only: in any but the one shown, the press is an earlier view's. */
             const view = row.view && row.view.revision === revision ? `${row.view.viewId}\u0000${revision}` : `\u0000${revision ?? ""}`;
-            placePage(page, new Map(pageButtons.get(page) ?? []).set(key, { key, requestId, text, view, answer: "sent", listed: true, ...(Number.isNaN(pressedAt) ? {} : { pressedAt }) }));
+            placePage(page, new Map(pageButtons.get(page) ?? []).set(key, { key, requestId, text, ...(decision !== undefined ? { decision } : {}), view, answer: "sent", listed: true, learned: learned += 1, ...(Number.isNaN(pressedAt) ? {} : { pressedAt }) }));
             dirty = true;
           }
+          /* The oldest learned that this listing no longer has go past the bound ({@link LEARNED_KEPT}); what this app pressed itself never does. */
+          const all = keptOf(deckId, row.dispatcherPaneId, row.agentId, incarnation).filter(({ press }) => press.learned !== undefined);
+          if (all.length <= LEARNED_KEPT) continue;
+          const listed = new Set(row.deliveries.map(({ requestId }) => requestId));
+          const gone = all.filter(({ press }) => !listed.has(press.requestId)).sort((a, b) => a.press.learned! - b.press.learned!);
+          for (const { press } of gone.slice(0, all.length - LEARNED_KEPT)) changeKept(press.requestId, () => undefined);
+          dirty = true;
         }
       }
       /*
@@ -637,8 +664,8 @@ export function createFleetPressStore(): FleetPressStore {
         const view = row.view ? `${row.view.viewId}\u0000${row.view.revision}` : "";
         pageViews.set(page, view);
         let next = fleetPageListing(value, row.deliveries, row.status, view);
-        /* A structured view's press the deck took, whose view is gone, and which the listing lacks: the deck takes a press only in the view it shows, and lists it as it takes it, so this listing is the later one and nothing more is known of it. It holds nothing. A page's own press stays marked instead (`FLEET_PAGE_UNLISTED_MS`). */
-        const over = [...next].filter(([, press]) => fleetPressButton(press) === undefined && press.answer === "sent" && press.listed !== true && press.view !== view && view !== "");
+        /* A structured view's press the deck took, whose view is gone, and which the listing lacks: the deck takes a press only in the view it shows, and lists it as it takes it, so this listing is the later one and nothing more is known of it. It holds nothing. One Check again heard of was taken some time before, so the deck may have dropped it from its list since: it stays, not confirmed. A page's own press stays marked instead (`FLEET_PAGE_UNLISTED_MS`). */
+        const over = [...next].filter(([, press]) => fleetPressButton(press) === undefined && press.answer === "sent" && press.checked !== true && press.listed !== true && press.view !== view && view !== "");
         if (over.length > 0) next = new Map([...next].filter((entry) => !over.some(([key]) => key === entry[0])));
         if (next === value) continue;
         pageButtons.set(page, next);

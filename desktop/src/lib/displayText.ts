@@ -228,6 +228,22 @@ export function displayText(value: string, max: number): string {
   return clampText(sanitizeText(value), max);
 }
 
+/** Every mark a reader takes for a double quotation mark, and two or more single ones in a row, which look like one; invisible characters between them do not part them. */
+const QUOTE_LIKE = /["\u201C-\u201F\u2033\u2036\u02BA\u02DD\u02EE\u05F4\u275D\u275E\u2760\u301D-\u301F\uFF02\u{1F676}-\u{1F678}]|['`\u00B4\u2018-\u201B\u2032\u2035\u02B9\u02BB-\u02BD\u05F3\u275B\u275C\u275F\uFF07](?:[\u200B-\u200D\u2060\uFEFF]*['`\u00B4\u2018-\u201B\u2032\u2035\u02B9\u02BB-\u02BD\u05F3\u275B\u275C\u275F\uFF07])+/gu;
+
+/** How much of a button's text a sentence of the app quotes: enough to tell which button it was. */
+const QUOTED_CHARACTERS = 40;
+
+/**
+ * PRD #2737 — text somebody else wrote (a dispatcher's button), in the app's own quotation marks inside one of the app's
+ * sentences: cleaned as {@link displayText} cleans it, at most `max` characters and an ellipsis, so what the sentence says
+ * after it is never cut off, and with each quotation mark of its own drawn as a plain `'`, so it cannot end the app's and
+ * go on as the app's own words.
+ */
+export function quotedText(value: string, max: number = QUOTED_CHARACTERS): string {
+  return `“${clampAfter(value, max, (head) => sanitizeText(head).replace(QUOTE_LIKE, "'"), max)}”`;
+}
+
 /** The display copy for a `title` attribute — sanitised exactly like the text. */
 export function displayTitle(value: string): string {
   return displayText(value, DISPLAY_LIMITS.title);

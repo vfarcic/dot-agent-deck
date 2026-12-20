@@ -116,10 +116,10 @@ While a press may still arrive, its button sends nothing more. If the dispatcher
 | --- | --- |
 | Still waiting for the deck's answer | The answer, or **Check again** once the press reads not confirmed |
 | Waiting to be typed or sent as your message | **Cancel** on its line, or its delivery |
-| Queued in the dispatcher's inbox, or being typed | Its delivery: the deck can no longer take it back |
+| Queued in the dispatcher's inbox, or being typed | Its delivery, or the dispatcher stopping: the deck can no longer take it back |
 | Not confirmed | **Check again** where it is offered; otherwise look at the dispatcher's pane, then **I checked, clear this** |
 
-**After you restart the app**, a press the deck still lists holds its buttons as before. The app does not remember a press whose answer was lost before the restart, so nothing warns you about that one: check the dispatcher's pane before you press its button again.
+**After you restart the app**, a press the deck still lists holds its buttons as before. One you had cleared shows again while the deck still lists it; clear it again. The app does not remember a press whose answer was lost before the restart, so nothing warns you about that one: check the dispatcher's pane before you press its button again.
 
 #### When the dispatcher stops first
 
