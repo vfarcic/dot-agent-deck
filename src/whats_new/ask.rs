@@ -86,10 +86,10 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
          entries: {}. Then go through the releases one at a time and explain {every} under the \
          kind it is given (New, Changed or Removed; keep the removals apart from the rest): what \
          it is, how it affects the way I use DOT Deck, and what, if anything, I need to do about \
-         it. Explain each from its page rather than from memory. If a page cannot be read, its \
-         entry still gets its place in the list: explain it from its quoted text, and say that \
-         its page was missing. Give no reason or use for an entry that neither its text nor its \
-         page states.",
+         it. Explain each from its page rather than from memory. If a page cannot be read, each of \
+         its entries still gets its place in the list: explain it from its quoted text, and say \
+         that its page was missing. Give no reason or use for an entry that neither its text nor \
+         its page states.",
         commands.join(", ")
     ));
     seed
@@ -129,8 +129,9 @@ pub fn ask_dir() -> Result<std::path::PathBuf, &'static str> {
 /// [`ask_dir`] at `dir`: created when missing, and private to the user whether
 /// or not it was there. Refused when the path is not absolute (an empty or
 /// relative home would put it wherever the client happens to run), when
-/// something other than a directory is there, and when it cannot be created;
-/// the log says which.
+/// something other than a directory is there, and when it cannot be created.
+/// Which one is a `tracing` warning: the TUI logs it when `DOT_AGENT_DECK_LOG`
+/// is set, and the desktop app, which installs no subscriber, does not.
 fn ask_dir_at(dir: std::path::PathBuf) -> Result<std::path::PathBuf, &'static str> {
     let refused = |why: &dyn std::fmt::Display| {
         tracing::warn!(folder = %dir.display(), "Ask your agent has no folder: {why}");
@@ -431,14 +432,17 @@ mod tests {
         let notes = range();
         let count: usize = notes.iter().map(|release| release.entries.len()).sum();
         assert!(count > 1);
+        let on_dashboard = notes.iter().flat_map(|release| &release.entries);
+        let on_dashboard = on_dashboard.filter(|entry| entry.page == "dashboard");
+        assert_eq!(on_dashboard.count(), 2, "one page covers two entries");
         let seed = ask_seed_for_notes(&notes);
         for asked in [
             format!(
                 "explain all {count} entries quoted above, each under the kind it is given (New, \
                  Changed or Removed;"
             ),
-            "If a page cannot be read, its entry still gets its place in the list: explain it \
-             from its quoted text, and say that its page was missing."
+            "If a page cannot be read, each of its entries still gets its place in the list: \
+             explain it from its quoted text, and say that its page was missing."
                 .to_string(),
             "Give no reason or use for an entry that neither its text nor its page states."
                 .to_string(),
