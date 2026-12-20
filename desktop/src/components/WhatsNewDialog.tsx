@@ -3,6 +3,7 @@ import { ChevronDown, MessageSquare, Sparkles } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import { useStartupTurn } from "../hooks/useStartupTurn";
 import { hasEntries, nothingNew, WHATS_NEW_ASK_LABEL, WHATS_NEW_TITLE, type WhatsNewEntry, type WhatsNewNotes } from "../lib/whatsNew";
 
 /**
@@ -14,10 +15,10 @@ export const WHATS_NEW_KEYS_ARM_MS = 400;
 
 /**
  * PRD #2905 — whether the startup list is up: once it is due and `ready` (the
- * shell's list of what it waits behind: the Antigravity notice among them)
- * and no overlay is open at all, read from the overlay stack, as the star
- * reminder's gate does. Once up it stays up until dismissed, since it is then
- * on the stack itself, and whatever waits behind it waits for that.
+ * shell's list of what it waits behind), no overlay is open at all, read from
+ * the overlay stack, as the star reminder's gate does, and it is its turn
+ * among the prompts that open by themselves ({@link useStartupTurn}). Once up
+ * it stays up until dismissed, and those prompts wait for that.
  *
  * A list the user `asked` for (Settings → What's new) is shown at once. It is
  * the same gate, and so the same dialog, as the startup list: the shell hands
@@ -32,11 +33,8 @@ export const WHATS_NEW_KEYS_ARM_MS = 400;
  */
 export function WhatsNewGate({ notes, asked = false, ready, onDismiss, onAsk }: { notes: WhatsNewNotes | null; asked?: boolean; ready: boolean; onDismiss: () => void; onAsk?: () => void }) {
   const nothingOpen = useOverlayStackEmpty();
-  const [up, setUp] = useState(false);
-  const mayOpen = notes !== null && (asked || (ready && nothingOpen));
-  if (mayOpen && !up) setUp(true);
-  if (notes === null && up) setUp(false);
-  return notes !== null && (up || mayOpen) ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} /> : null;
+  const open = useStartupTurn("whatsNew", { due: notes !== null, mayOpen: ready && nothingOpen, forced: asked });
+  return notes !== null && open ? <WhatsNewDialog notes={notes} onDismiss={onDismiss} onAsk={onAsk} /> : null;
 }
 
 /**

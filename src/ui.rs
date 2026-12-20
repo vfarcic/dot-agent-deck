@@ -53947,6 +53947,71 @@ mod tests {
         assert!(ui.trust_prompt.is_none());
     }
 
+    /// Scenario: At startup the star reminder is open while a saved
+    /// orchestration waits for approval, the daemon lists a request for
+    /// another, and an Antigravity start makes its notice due. They open one
+    /// at a time, each once the one before it is answered: the star reminder,
+    /// the notice, the saved orchestration's review, the request's.
+    #[test]
+    fn startup_prompts_open_one_at_a_time() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut ui = default_ui();
+        ui.antigravity_notice =
+            config::AntigravityNoticeSession::new(tmp.path().join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(tmp.path().join("star.json"));
+        ui.mode = UiMode::StarPrompt;
+        ui.pending_trust_restores.push_back(PendingTrustRestore {
+            saved_pane: config::SavedPane {
+                dir: tmp.path().display().to_string(),
+                name: "saved".to_string(),
+                command: String::new(),
+                mode: None,
+                orchestration: None,
+            },
+            view: pc.view.clone(),
+        });
+        record_antigravity_start(&mut ui);
+        let snapshot = requesting(&pc.view, 7, 1);
+        // What the render loop runs before each frame.
+        let pass = |ui: &mut UiState| {
+            open_next_trust_restore(ui);
+            poll_trust_requests(ui, &snapshot, pc.as_ref());
+            poll_trust_requests(ui, &snapshot, pc.as_ref());
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::StarPrompt);
+        assert!(ui.trust_prompt.is_none(), "a review opened under the star");
+        assert_eq!(ui.trust_requests_held, 1, "and the footer says one waits");
+
+        handle_star_prompt_key(key(KeyCode::Char('l')), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice);
+        assert!(
+            ui.trust_prompt.is_none(),
+            "a review opened under the notice"
+        );
+
+        handle_antigravity_notice_key(key(KeyCode::Char('l')), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+        let request = |ui: &UiState| ui.trust_prompt.as_ref().and_then(|p| p.request_id());
+        assert_eq!(request(&ui), None, "the saved orchestration's review first");
+
+        arm(&mut ui);
+        handle_trust_prompt_key(key(KeyCode::Esc), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+        assert_eq!(request(&ui), Some(7), "then the request's");
+
+        arm(&mut ui);
+        handle_trust_prompt_key(key(KeyCode::Esc), &mut ui);
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
     /// Scenario: Draw a request's review: it is led by the deck's sentence and
     /// what asked, and its footer reads `a approve · Esc deny · ↑↓ scroll`,
     /// whose two labels are its click targets.

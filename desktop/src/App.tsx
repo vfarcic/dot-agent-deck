@@ -1133,8 +1133,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   /* PRD #2905: Settings → What's new closes Settings and opens the list over the app. */
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
-  /* PRD #2905 review — what every startup dialog waits behind; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). */
-  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !overlaysOpen.settings && !prBrowser;
+  /* PRD #2905 review — what every startup dialog waits behind, a list reopened from Settings (on its way or open) included; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). That only one of them opens at a time is each gate's `useStartupTurn`, not a condition here. */
+  const startupDialogsClear = !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings && !prBrowser;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
@@ -1148,10 +1148,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
         {selfUpgradeDaemon && selfUpgrade && selfUpgradeApi && <LocalUpgradeFlow entry="notice" copies={{ check: selfUpgrade, api: selfUpgradeApi }} daemon={selfUpgradeDaemon.daemon} runtime={runtime} onClose={() => { setSelfUpgradeDaemon(undefined); recheckSelfUpgrade(); }} />}
         <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
-        {/* PRD #211: one reminder at a time — the star reminder waits while the Antigravity notice is due, and the notice waits behind the star reminder on screen (it is drawn above the pane). */}
-        {/* PRD #2905: the startup dialogs in order — the Antigravity notice, then What's new, then the star reminder. What's new waits while the notice is due; the star reminder waits while What's new is due, and both wait behind whichever is on screen (the overlay stack). */}
+        {/* PRD #2905: the dialogs that open by themselves — the Antigravity notice, What's new, the trust review and the star reminder, in that order — open one at a time: `useStartupTurn`, which each gate below asks. */}
         {/* One gate, so one dialog: the startup list, or the list Settings → What's new asked for, which is shown at once and replaces the startup list (PR #2919 review). */}
-        <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear && !antigravityNotice.due} onDismiss={whatsNew.dismiss} onAsk={whatsNewFormRuntime ? askAboutWhatsNew : undefined} />
+        <WhatsNewGate notes={whatsNew.notes} asked={whatsNew.asked} ready={startupDialogsClear} onDismiss={whatsNew.dismiss} onAsk={whatsNewFormRuntime ? askAboutWhatsNew : undefined} />
         {whatsNewForm && whatsNewFormRuntime && (
           <NewAgentDialog
             runtime={whatsNewFormRuntime}
@@ -1167,10 +1166,10 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
             }}
           />
         )}
-        <StarPromptGate due={star.due} ready={starReady && !antigravityNotice.due && !whatsNew.pending} onChoose={star.choose} />
-        <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady && !whatsNew.reopened} onChoose={antigravityNotice.choose} />
-        {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. PRD #2905: and while a What's new list is due, so a review and a list answered at the same moment do not both open. */}
-        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady && !whatsNew.pending} onNotice={setTrustNotice} />
+        <StarPromptGate due={star.due} ready={starReady} onChoose={star.choose} />
+        <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
+        {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
+        <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} onNotice={setTrustNotice} />
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
         {/* PRD #1401 — LAST, so opening it moves no sibling's position (see above). */}

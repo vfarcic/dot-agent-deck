@@ -1,8 +1,8 @@
-import { useState } from "react";
 import { Star } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import { useStartupTurn } from "../hooks/useStartupTurn";
 import {
   DONT_ASK_AGAIN,
   LATER,
@@ -19,17 +19,14 @@ import {
  * PRD #2174 — whether the reminder is up: once it is `due` and `ready` (the
  * shell's list of what it waits behind) and no overlay is open at all, read
  * from the overlay stack so whatever the user is in — an agent's pane, the
- * palette, a review — is never covered (Qodo, PR #2321). Once up it stays up
- * until answered, since it is then on the stack itself. A component of its
- * own so that only it, not the whole shell, re-renders as overlays come and go.
+ * palette, a review — is never covered (Qodo, PR #2321), and it is its turn
+ * among the prompts that open by themselves ({@link useStartupTurn}). Once up
+ * it stays up until answered. A component of its own so that only it, not the whole shell, re-renders as overlays come and go.
  */
 export function StarPromptGate({ due, ready, onChoose }: { due: boolean; ready: boolean; onChoose: (choice: StarChoice) => void }) {
   const nothingOpen = useOverlayStackEmpty();
-  const [up, setUp] = useState(false);
-  const mayOpen = due && ready && nothingOpen;
-  if (mayOpen && !up) setUp(true);
-  if (!due && up) setUp(false);
-  return due && (up || mayOpen) ? <StarPromptDialog onChoose={onChoose} /> : null;
+  const open = useStartupTurn("star", { due, mayOpen: ready && nothingOpen });
+  return open ? <StarPromptDialog onChoose={onChoose} /> : null;
 }
 
 /** The key that makes each choice, the TUI prompt's. */

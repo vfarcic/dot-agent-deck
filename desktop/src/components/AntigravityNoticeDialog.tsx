@@ -1,8 +1,8 @@
-import { useState } from "react";
 import { FlaskConical } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useNoOverlayAbove } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import { useStartupTurn } from "../hooks/useStartupTurn";
 import {
   DONT_SHOW_AGAIN,
   NOTICE_BODY,
@@ -19,17 +19,14 @@ import {
  * shell's list of what it waits behind) and nothing is drawn above an agent's
  * pane. Unlike the star reminder, it may come up over the pane: it follows a
  * start the user just made, and the new agent's pane is where they are. It
- * waits behind anything over that pane — the New agent dialog still closing,
- * a confirmation, the star reminder — so only one such dialog shows at a
- * time. Once up it stays up until answered, since it is then on the stack.
+ * waits behind anything over that pane — the New agent dialog still closing, a
+ * confirmation — and for its turn among the prompts that open by themselves
+ * ({@link useStartupTurn}). Once up it stays up until answered.
  */
 export function AntigravityNoticeGate({ due, ready, onChoose }: { due: boolean; ready: boolean; onChoose: (choice: NoticeChoice) => void }) {
   const nothingAbovePane = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  const [up, setUp] = useState(false);
-  const mayOpen = due && ready && nothingAbovePane;
-  if (mayOpen && !up) setUp(true);
-  if (!due && up) setUp(false);
-  return due && (up || mayOpen) ? <AntigravityNoticeDialog onChoose={onChoose} /> : null;
+  const open = useStartupTurn("antigravity", { due, mayOpen: ready && nothingAbovePane });
+  return open ? <AntigravityNoticeDialog onChoose={onChoose} /> : null;
 }
 
 /** The key that makes each choice, the TUI notice's. */

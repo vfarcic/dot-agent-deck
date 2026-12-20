@@ -148,8 +148,6 @@ function reason(cause: unknown): string {
  * - `reopened`: a reopen is in flight or its list is open. The other startup
  *   prompts wait while it is, as they wait behind the launch's list, so none
  *   comes up in the moment between Settings closing and the list arriving.
- * - `pending`: any What's new list is due, asked for or open: what the star
- *   reminder waits for.
  * - `ask`: Ask your agent. It dismisses the list, as Dismiss does (Settings →
  *   What's new reopens it), and answers the list that was on screen, which
  *   the shell opens the What's new New agent form for; `null` when no list
@@ -163,7 +161,6 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   notes: WhatsNewNotes | null;
   asked: boolean;
   reopened: boolean;
-  pending: boolean;
   dismiss: () => void;
   ask: () => WhatsNewNotes | null;
   reopen: () => void;
@@ -259,7 +256,6 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
     notes,
     asked: open !== null,
     reopened: reopening || open !== null,
-    pending: due !== null || open !== null || reopening,
     dismiss: dismissAll,
     ask,
     reopen,
