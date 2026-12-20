@@ -125,7 +125,8 @@ An agent without status still has its card and its pane, and you can work with i
 - **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
 - **Codex**: the deck runs it through `dot-agent-deck wrap`, as on macOS and Linux. Two things differ. When you run `dot-agent-deck wrap -- codex` yourself with some of its output redirected to a file, Codex's console takes all three streams and the redirected one does not stay apart. And the deck learns that Codex's screen is up only from its output going quiet, not from its terminal mode. A command that can start Codex in another home or folder, such as `set CODEX_HOME=D:\other&& codex`, `cd /d D:\other&& codex` or `codex.exe --cd D:\other`, gets its status from Codex's output as well as from its hooks, as on macOS and Linux.
 - **Devin**: the deck does not install Devin's hooks on Windows yet, so Devin's card shows no status. Devin runs hooks on Windows, but its docs do not say which shell runs them, and the deck has to know that to write a command the shell can run. `dot-agent-deck hooks install --agent devin` says so and writes nothing.
-- **Antigravity**: the deck installs its hooks into `%USERPROFILE%\.gemini\config\hooks.json`, quoted for `cmd.exe`, which is how agy runs a hook on Windows. Two things work on macOS and Linux only: the card shows no final reply for a finished turn, and a message from another agent is not handed to Antigravity through its hooks.
+- **Antigravity**: the deck installs its hooks into `%USERPROFILE%\.gemini\config\hooks.json`, quoted for `cmd.exe`, which is how agy runs a hook on Windows. One thing works on macOS and Linux only: the card shows no final reply for a finished turn.
+- **OpenCode** can stay on an empty screen when it starts. It installs a package for its plugins first, the deck's among them, and that can stop half way on Windows; it was seen with OpenCode 1.19.6 and any plugin, without the deck too. Close the agent, delete `node_modules` in OpenCode's config folder (`%USERPROFILE%\.config\opencode`) if it is there, run `npm install @opencode-ai/plugin@<version>` in that folder with the version `opencode --version` prints, and start the agent again.
 
 #### An agent does not start
 
@@ -228,6 +229,8 @@ After a downloaded `.exe` is replaced, the previous version can stay beside it a
 ### Who else can reach your deck
 
 The deck belongs to your Windows account, not to one sign-in: if you are signed in twice, for example at the desk and over Remote Desktop, both sessions use the same daemon and see the same agents.
+
+A deck you start as administrator is the exception: only programs that also run as administrator can connect to it, because its agents run with those rights. A TUI in an ordinary terminal then says `Windows refused access to the deck`. Start the TUI from an administrator terminal too, or stop the deck there with `dot-agent-deck daemon stop` and start it again from an ordinary one, which is the better choice unless an agent needs administrator rights. A deck started over ssh by an administrator runs as administrator.
 
 Another ordinary user of the computer cannot connect to your daemon, so they cannot read or control your agents through it, and your deck refuses to talk to a daemon another user runs in its place. Such a user can stop your deck from starting, by taking its names first. The daemon then reports that the named pipe `already exists — another daemon (or another user) holds it`: check for a daemon of your own with `dot-agent-deck daemon status`, and if there is none, ask the other user or an administrator.
 
