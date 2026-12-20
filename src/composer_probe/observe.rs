@@ -1240,8 +1240,11 @@ impl<P: Page> Seam<P> {
     }
 
     /// The exit drain, once the evidence is drained: a decisionless exit can
-    /// consume, so the page follows.
+    /// consume, so the page follows. No invocation of the helper's is open or
+    /// unread by then, so one that decided `Armed` and has no read noted was
+    /// never answered.
     pub fn drained(&mut self, key: RecordKey, now: Instant) -> Result<record::Drained, Refusal> {
+        self.input.note_unanswered(key);
         let drained = self.input.record_drained(self.generation, key, now);
         self.sync();
         drained

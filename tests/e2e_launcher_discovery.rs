@@ -267,9 +267,9 @@ fn check(f: &Fixture) {
     if !settled() {
         // The helper gives up on the daemon after two seconds
         // (`helper::EXCHANGE_BOUND`), so on a starved machine a check can end
-        // with no answer. The deck then takes the box as not empty and checks
-        // it again once it is edited. Only that is checked again here: an
-        // answered check that did not settle is a failure.
+        // with no answer. The deck then checks again after a pause, or at once
+        // when the box is edited (`inbox/probe/010`). Only that is checked
+        // again here: an answered check that did not settle is a failure.
         assert!(
             !helper_answered(f),
             "the real installed helper's empty observation must settle"

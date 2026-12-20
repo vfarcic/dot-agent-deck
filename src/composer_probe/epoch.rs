@@ -597,6 +597,9 @@ pub enum BoxRead {
     NonEmpty,
     /// The export couldn't be read: the check saw nothing of the box.
     Unreadable,
+    /// PRD #2737: the helper ended with no answer from the daemon, which so
+    /// never read its export: nothing is known of the box.
+    Unanswered,
 }
 
 /// The most daemon reads of an `Armed` export kept for the epoch's
@@ -969,9 +972,12 @@ impl Live {
     /// once: an `Armed` empty read that is the deck's own claim applies the
     /// observation and the schedule's empty, or, where the keymap is
     /// re-read at settlement ([`Self::recheck`], A-20d-1a), is parked for a
-    /// keymap read taken after this decision; another `Armed` is non-empty;
-    /// anything else, no decision included, is a failed check, counted
-    /// unless the probe's lapse was counted already (R-D-U2-02).
+    /// keymap read taken after this decision; another `Armed` is non-empty,
+    /// unless the observer saw that nobody answered its helper
+    /// ([`BoxRead::Unanswered`], PRD #2737): that is a failed check whose
+    /// wait an edit of the box ends too. Anything else, no decision
+    /// included, is a failed check. A failed check is counted unless the
+    /// probe's lapse was counted already (R-D-U2-02).
     fn settle_probe(
         &mut self,
         epoch: &mut InputEpoch,
@@ -997,6 +1003,7 @@ impl Live {
             e0 = ?probe.e0,
             "probe settled"
         );
+        let unanswered = self.box_read_of(key) == Some(BoxRead::Unanswered);
         match (decision, read) {
             // Q35-21 (A-20d-1a): parked for a keymap read taken after it,
             // the observer's, which settles it under this lock.
@@ -1026,6 +1033,10 @@ impl Live {
             // check would see as little (an export on a filesystem the check
             // doesn't support stays so), so it is a timed recheck, as before
             // Q147b.
+            //
+            // PRD #2737: a check nobody answered saw nothing either, and the
+            // next one may well be answered. So it waits out a failure's
+            // step, unless the box is edited, which ends either wait.
             (Some(Decision::Armed), _) => {
                 let saw_box = self.box_read_of(key) != Some(BoxRead::Unreadable);
                 let from = match probe.e0 {
@@ -1034,7 +1045,14 @@ impl Live {
                     }
                     _ => epoch.epoch(),
                 };
-                self.schedule.non_empty(now, from);
+                if unanswered {
+                    if self.lapse_counted != Some(number) {
+                        self.schedule.failed(now);
+                    }
+                    self.schedule.until_edited(from);
+                } else {
+                    self.schedule.non_empty(now, from);
+                }
             }
             // R-D-U2-02: a probe whose lapse the schedule already counted
             // (`lapse_due`) was one attempt; its late failed check is that
@@ -2098,6 +2116,21 @@ impl GenerationInput {
     /// whatever was typed during its check.
     pub fn note_unreadable(&self, key: RecordKey) {
         self.note_box_read(key, BoxRead::Unreadable);
+    }
+
+    /// PRD #2737: helper `key` exited and all the evidence of it is read, so
+    /// when it decided `Armed` and the daemon noted no read of its export,
+    /// nobody answered it (it gives up after two seconds, which a starved
+    /// machine can take). Its probe then settles as a failed check, on the
+    /// schedule's pauses, not as a box read non-empty. Nothing for a helper
+    /// that was answered or decided otherwise.
+    pub fn note_unanswered(&self, key: RecordKey) {
+        let armed = self
+            .record(key)
+            .is_some_and(|r| r.decision == Some(Decision::Armed));
+        if armed && self.export_read(key).is_none() {
+            self.note_box_read(key, BoxRead::Unanswered);
+        }
     }
 
     /// The daemon's latest read of `Armed` record `key`'s export, as the

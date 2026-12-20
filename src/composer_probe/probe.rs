@@ -24,8 +24,10 @@
 //! **The schedule (R2 §6.8).** The first attempt is the caller's to make when
 //! it wants one; after a read that found the box non-empty, the next waits
 //! until the epoch moves or [`NON_EMPTY_RECHECK`] passes; after a failure
-//! (a refusal, an uncertain or lapsed check) the next waits [`BACKOFF`]'s
-//! step, then every [`BACKOFF_LAST`]. A refusal at the writer only because
+//! (a refusal, an uncertain or lapsed check, one whose helper the daemon
+//! never answered) the next waits [`BACKOFF`]'s step, then every
+//! [`BACKOFF_LAST`]; after one nobody answered, an edit of the box ends that
+//! wait too ([`Schedule::until_edited`]). A refusal at the writer only because
 //! the screen moved since scheduling counts as a failure only once
 //! [`MOVED_PER_FAILURE`] of them come in a row ([`Schedule::moved`]). A
 //! refusal when scheduled only because the frame didn't show the composer
@@ -391,6 +393,17 @@ impl Schedule {
             .copied()
             .unwrap_or(BACKOFF_LAST);
         self.wait = now.checked_add(step).map_or(Wait::Never, Wait::Until);
+    }
+
+    /// The wait after a failure also ends once the epoch moves from `from`:
+    /// for a check nobody answered (PRD #2737), which waited for that alone,
+    /// or for [`NON_EMPTY_RECHECK`], while it counted as a box read
+    /// non-empty. A key so still brings the next check at once, and with no
+    /// key the failures' waits hold.
+    pub fn until_edited(&mut self, from: u64) {
+        if let Wait::Until(until) = self.wait {
+            self.wait = Wait::Epoch { from, until };
+        }
     }
 
     /// A probe read the box non-empty at `now`, with the epoch at `epoch`.
