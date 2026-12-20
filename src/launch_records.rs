@@ -1149,6 +1149,30 @@ mod tests {
         }
     }
 
+    /// Security audit: an agent whose job could not be made, or would not end
+    /// with the daemon, has a record without a job. It is never taken for gone,
+    /// neither while its process runs nor after, and a restore finds no process
+    /// in it to ask for.
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_without_a_job_is_never_taken_for_gone() {
+        let state = crate::test_temp::tempdir().unwrap();
+        let mut held_by_nothing = record(&work(), 1, 1);
+        held_by_nothing.pid = Some(std::process::id());
+        held_by_nothing.pid_start = crate::platform::proc::process_start_of(std::process::id());
+        assert!(held_by_nothing.pid_start.is_some());
+        let unknown = Err(ProcessNotGone::OldProcessUnknown);
+        assert_eq!(process_gone(&held_by_nothing), unknown, "it runs");
+        // No process started then.
+        held_by_nothing.pid_start = Some(1);
+        assert_eq!(process_gone(&held_by_nothing), unknown, "it is gone");
+
+        write(state.path(), &held_by_nothing).unwrap();
+        let read = read_to_restore(state.path()).unwrap().records;
+        assert_eq!((read[0].pid, read[0].pid_start), (None, None));
+        assert_eq!(process_gone(&read[0]), unknown);
+    }
+
     /// PR #2660 fix20: the folder's identity is an additive field. It is
     /// written when known, read back, absent from a record without it, and
     /// a record written before it existed still reads, as `None`.
