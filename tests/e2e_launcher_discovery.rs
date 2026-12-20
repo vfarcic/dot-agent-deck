@@ -269,10 +269,13 @@ fn check(f: &Fixture) {
         // (`helper::EXCHANGE_BOUND`), so on a starved machine a check can end
         // with no answer. The deck then checks again after a pause, or at once
         // when the box is edited (`inbox/probe/010`). Only that is checked
-        // again here: an answered check that did not settle is a failure.
+        // again here, and only when this run's own load verdict says the
+        // machine was starved: an answered check that did not settle, or a
+        // helper the daemon refused, is a failure.
+        let load = common::load_context::failure_report();
         assert!(
-            !helper_answered(f),
-            "the real installed helper's empty observation must settle"
+            !helper_answered(f) && load.contains("verdict: STARVED"),
+            "the real installed helper's empty observation must settle{load}"
         );
         eprintln!("the daemon never answered the first helper: checking again");
         human.write("x\x7f");
