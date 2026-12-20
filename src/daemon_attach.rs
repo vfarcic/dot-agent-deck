@@ -152,6 +152,13 @@ pub enum AttachError {
          $XDG_RUNTIME_DIR or your home directory."
     )]
     SocketUntrusted { path: PathBuf, reason: String },
+    /// On Windows, the running deck's pipe does not let this program in
+    /// (PRD #2828). The source says why and what to do.
+    #[error("{source}")]
+    EndpointRefused {
+        #[source]
+        source: std::io::Error,
+    },
     // Issue #1121 round two. Not reachable from any caller in `src/` today —
     // `run_tui_session` never hands a legacy address to the bootstrap — which
     // is precisely why the refusal is here as well as there: the property is
@@ -297,8 +304,17 @@ where
             }
             let _ = std::fs::remove_file(socket_path);
         }
-    } else if probe_socket_alive(socket_path).await {
-        return Ok(());
+    } else {
+        match crate::platform::ipc::IpcStream::connect(socket_path).await {
+            Ok(_) => return Ok(()),
+            // A pipe that refuses us is there, and holds the name a daemon
+            // started now would need: another user's, or that of a deck that
+            // runs as administrator.
+            Err(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(AttachError::EndpointRefused { source });
+            }
+            Err(_) => {}
+        }
     }
 
     spawn_fn().map_err(|source| AttachError::DaemonSpawnFailed { source })?;

@@ -56,6 +56,10 @@ pub use windows::{
 // the spool does itself.
 #[cfg(windows)]
 pub(crate) use windows::{create_dir_owner_only, verify_dacl_owner_only};
+// Windows-only (PRD #2828): whether this process runs as administrator, which
+// decides the label on its pipes.
+#[cfg(windows)]
+pub(crate) use windows::runs_elevated;
 // Windows-only, for the usage records the deck reads (PRD #2828). Its Unix
 // counterpart is the reader's own `metadata.uid()` comparison.
 #[cfg(windows)]

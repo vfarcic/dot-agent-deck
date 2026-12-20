@@ -180,7 +180,7 @@ impl IpcStream {
                     tokio::time::sleep(CONNECT_RETRY_INTERVAL).await;
                     waited += CONNECT_RETRY_INTERVAL;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(refused_open(e, endpoint)),
             }
         }
     }
@@ -406,6 +406,31 @@ fn instances_created()
     CREATED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// An error from opening the pipe at `endpoint` as a client. Windows refuses
+/// with "Access is denied" alone, for a pipe of another account and for one of
+/// an elevated deck of ours (`pipe_sddl_for` in `platform/fsperm/windows.rs`),
+/// and does not say which; so this names what the user can do about each.
+fn refused_open(err: io::Error, endpoint: &Path) -> io::Error {
+    if err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+        return err;
+    }
+    let pipe = endpoint.display();
+    let message = if crate::platform::fsperm::runs_elevated().unwrap_or(false) {
+        format!(
+            "Windows refused access to the deck at {pipe}: it belongs to another user. Start \
+             this program as the user the deck runs as"
+        )
+    } else {
+        format!(
+            "Windows refused access to the deck at {pipe}: it runs as administrator, or belongs \
+             to another user. If it is yours, either start this program as administrator too, or \
+             stop the deck from an administrator terminal with `dot-agent-deck daemon stop` and \
+             start it again without administrator rights"
+        )
+    };
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
 /// Run the client-side owner-SID check on a freshly-opened pipe handle, turning a
 /// failure into a `PermissionDenied` error that names the endpoint.
 fn verify_server_owner(handle: RawHandle, endpoint: &Path) -> io::Result<()> {
@@ -502,7 +527,7 @@ impl IpcClient {
                 waited += CONNECT_RETRY_INTERVAL;
                 continue;
             }
-            return Err(err);
+            return Err(refused_open(err, endpoint));
         };
         // SAFETY: `raw` is a valid, non-null, exclusively-owned handle from the
         // successful `CreateFileW` above and is not used again after this point.

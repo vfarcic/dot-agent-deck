@@ -33,6 +33,7 @@
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
@@ -48,9 +49,10 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, LookupAccountSidW,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+    GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetSidSubAuthority,
+    GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TokenIntegrityLevel,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -81,6 +83,76 @@ use super::foreign_writer::{
 /// residual `root` has on Unix.
 fn pipe_sddl(sid: &str) -> String {
     format!("O:{sid}D:P(A;;GA;;;{sid})")
+}
+
+/// [`pipe_sddl`] for a deck that runs `elevated`: with a high integrity label,
+/// which keeps the same user's programs that are not elevated from reading or
+/// writing the pipe. The DACL cannot: an elevated and an ordinary program of
+/// one user have the same SID, and the attach pipe starts commands for whoever
+/// may connect to it.
+fn pipe_sddl_for(sid: &str, elevated: bool) -> String {
+    let mut sddl = pipe_sddl(sid);
+    if elevated {
+        sddl.push_str("S:(ML;;NWNRNX;;;HI)");
+    }
+    sddl
+}
+
+/// The integrity level of an elevated process, `SECURITY_MANDATORY_HIGH_RID`.
+const HIGH_INTEGRITY: u32 = 0x3000;
+
+/// Whether this process runs as administrator: its integrity level is high or
+/// above. Resolved once, as a process keeps its token; a level that cannot be
+/// read is an error, which keeps a daemon from opening its pipes without the
+/// label it may need.
+pub(crate) fn runs_elevated() -> io::Result<bool> {
+    static ELEVATED: std::sync::OnceLock<Result<bool, String>> = std::sync::OnceLock::new();
+    ELEVATED
+        .get_or_init(|| {
+            own_integrity_level()
+                .map(|level| level >= HIGH_INTEGRITY)
+                .map_err(|err| format!("cannot read this process's integrity level: {err}"))
+        })
+        .clone()
+        .map_err(io::Error::other)
+}
+
+/// The integrity level in this process's token, the last part of its label's
+/// SID.
+fn own_integrity_level() -> io::Result<u32> {
+    // `GetCurrentProcessToken()`, a macro in the SDK: a handle that stands for
+    // this process's token, needs no release and is not subject to an access
+    // check, so it also answers on a thread that impersonates another account.
+    let token = -4isize as HANDLE;
+    // A label is a fixed part and a SID of one sub-authority; `u64` keeps the
+    // structure aligned.
+    let mut buf = [0u64; 16];
+    let mut needed = 0u32;
+    // SAFETY: `buf` is writable for the length given, and `needed` is a valid
+    // out-pointer.
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: on success `buf` holds a `TOKEN_MANDATORY_LABEL` whose SID points
+    // into `buf`; a valid SID's sub-authority count and the last sub-authority
+    // are readable.
+    unsafe {
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return Err(io::Error::other("the integrity label names no level"));
+        }
+        Ok(*GetSidSubAuthority(sid, u32::from(count) - 1))
+    }
 }
 
 /// Security-descriptor string for a **file** DACL; [`dir_sddl`] is a
@@ -228,8 +300,6 @@ pub fn set_create_mode_owner_only_readable(opts: &mut std::fs::OpenOptions) {
 /// granted mask can never satisfy this call, and gets a hard
 /// `PermissionDenied` naming the cause rather than a silently unprotected file.
 pub fn set_file_owner_only(file: &std::fs::File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-
     let dacl = owner_only_dacl(&file_sddl(&current_user_sid()?))?;
     let handle = file.as_raw_handle() as HANDLE;
     // SAFETY: `handle` is the live handle owned by `file` for the duration of this
@@ -305,7 +375,8 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// Build the security descriptor every pipe instance is created with: owner =
-/// the current user, protected DACL granting the current user and nobody else.
+/// the current user, protected DACL granting the current user and nobody else,
+/// and for an elevated deck the label of [`pipe_sddl_for`].
 ///
 /// Returned as an owning handle because `CreateNamedPipeW` reads the descriptor
 /// *during* the call — the caller must keep this alive across it (see
@@ -315,7 +386,7 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
 /// a fallback to the default descriptor (whose DACL grants `Everyone` read access
 /// — the pipe-squat hole this closes).
 pub fn pipe_security_descriptor() -> io::Result<OwnedSecurityDescriptor> {
-    security_descriptor_from_sddl(&pipe_sddl(&current_user_sid()?))
+    security_descriptor_from_sddl(&pipe_sddl_for(&current_user_sid()?, runs_elevated()?))
 }
 
 /// Verify that the kernel object behind `handle` was created by the current user,
@@ -739,7 +810,6 @@ const FILE_PERSISTENT_ACLS: u32 = 8;
 /// them. A FAT or exFAT disk keeps no permissions at all.
 fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Prefix};
 
     let network = matches!(
@@ -803,7 +873,6 @@ fn not_a_judged_disk(root: &Path, opened: &std::fs::File) -> Option<String> {
 pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
-    use std::os::windows::io::AsRawHandle;
     use std::path::{Component, PathBuf};
 
     const MAX_LINKS: usize = 40;
@@ -927,8 +996,6 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
 /// All of it goes through one handle, opened without following a link, so the
 /// directory checked is the one changed.
 pub(crate) fn make_own_dir_private(path: &Path) -> Result<(), String> {
-    use std::os::windows::io::AsRawHandle;
-
     let dir = open_itself(path, WRITE_DAC)
         .map_err(|e| format!("its permissions cannot be changed: {e}"))?;
     let meta = dir
@@ -1388,7 +1455,6 @@ mod tests {
         grant_users(&own, "(M)");
         make_own_dir_private(&own).expect("the user's own folder");
         let handle = open_itself(&own, 0).unwrap();
-        use std::os::windows::io::AsRawHandle;
         verify_dacl_owner_only(handle.as_raw_handle() as HANDLE).expect("now private");
         make_own_dir_private(&own).expect("and again");
 
@@ -1499,8 +1565,6 @@ mod tests {
     /// consistent with a DACL that kept its inherited ACEs, and "inherited ACEs
     /// survived" is precisely the hole this milestone exists to close.
     fn stored_dacl_sddl(file: &std::fs::File) -> String {
-        use std::os::windows::io::AsRawHandle;
-
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
         // SAFETY: the handle is live and owned by `file`; `dacl`/`sd` are valid
@@ -1584,7 +1648,6 @@ mod tests {
 
     /// The accounts `path`'s stored DACL allows anything, whoever may open it.
     fn allowed_on(path: &Path) -> Vec<String> {
-        use std::os::windows::io::AsRawHandle;
         let file = open_itself(path, READ_CONTROL).expect("open to read the permissions");
         let dacl = read_dacl(file.as_raw_handle() as HANDLE).expect("read the DACL");
         assert!(dacl.present, "no DACL, which lets everyone in");
