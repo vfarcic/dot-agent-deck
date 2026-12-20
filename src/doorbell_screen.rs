@@ -254,6 +254,9 @@ pub struct ScreenProfile {
     /// The bytes the agent writes first when it redraws its whole screen
     /// after a resize.
     pub redraw_marker: &'static [u8],
+    /// The bytes another renderer of the same agent writes first instead,
+    /// for a terminal that many rows high (issue #2916), if it has one.
+    pub rows_redraw_marker: Option<fn(u16) -> Vec<u8>>,
     /// Whether a frame, read straight off the parser's screen, ties itself to
     /// the terminal's width, given every width the terminal has had.
     pub width_witness: fn(&vt100::Screen, &WidthsSeen) -> bool,
@@ -762,6 +765,7 @@ pub static CODEX_PROFILE: ScreenProfile = ScreenProfile {
     dialog: codex_dialog,
     transcript_user_line: codex_transcript_user_line,
     redraw_marker: b"\x1b[?2026h\x1b[1;1H\x1b[J",
+    rows_redraw_marker: None,
     width_witness: codex_width_witness,
     pair_witness: codex_logo,
     agreement: true,
@@ -1105,8 +1109,23 @@ fn claude_placeholder(text: &str) -> bool {
     text.starts_with("Try \"") && text.ends_with('"')
 }
 
+/// What Claude Code's classic renderer writes first when it redraws a
+/// terminal `rows` high after a resize (issue #2916, measured on 2.1.353): the
+/// cursor home, each row erased with a step down after it, and home again. It
+/// draws no `ESC[2J ESC[H`, the marker of its full-screen renderer.
+fn claude_classic_redraw_marker(rows: u16) -> Vec<u8> {
+    let mut marker = b"\x1b[H".to_vec();
+    for _ in 0..rows {
+        marker.extend_from_slice(b"\x1b[2K\x1b[1B");
+    }
+    marker.extend_from_slice(b"\x1b[H");
+    marker
+}
+
 /// Claude Code 2.1.310: alternate screen, a full redraw (`ESC[2J ESC[H`)
 /// within 9 ms of each of the 10 resizes and 10 nudges measured.
+/// Its classic renderer, which it also falls back to by itself, uses no
+/// alternate screen and redraws behind [`claude_classic_redraw_marker`].
 pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     id: "claude-code-2026-10",
     composer: claude_composer,
@@ -1115,6 +1134,7 @@ pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     dialog: claude_dialog,
     transcript_user_line: claude_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_marker: Some(claude_classic_redraw_marker),
     width_witness: claude_width_witness,
     pair_witness: no_pair_witness,
     agreement: false,
@@ -1359,6 +1379,7 @@ pub static ANTIGRAVITY_PROFILE: ScreenProfile = ScreenProfile {
     dialog: antigravity_dialog,
     transcript_user_line: antigravity_transcript_user_line,
     redraw_marker: b"\x1b[2J",
+    rows_redraw_marker: None,
     width_witness: claude_width_witness,
     pair_witness: no_pair_witness,
     agreement: false,
@@ -1506,6 +1527,7 @@ pub static STANDIN_PROFILE: ScreenProfile = ScreenProfile {
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_marker: None,
     width_witness: standin_width_witness,
     pair_witness: no_pair_witness,
     agreement: false,
@@ -1536,6 +1558,7 @@ pub static STANDIN_CPR_PROFILE: ScreenProfile = ScreenProfile {
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_marker: None,
     width_witness: standin_width_witness,
     pair_witness: no_pair_witness,
     agreement: false,

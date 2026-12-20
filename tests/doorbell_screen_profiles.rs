@@ -320,6 +320,179 @@ fn latch_of(bytes: &[u8]) -> ScanLatch {
     scanner.latch().clone()
 }
 
+/// The renderer start-ups of `tests/fixtures/claude-inbox/renderer-starts/`
+/// (issue #2916), each as its file stem, with the row its header is drawn on
+/// before anything is typed.
+const RENDERER_STARTS: [(&str, u16); 6] = [
+    ("claude-2.1.353-fullscreen-50x200", 1),
+    ("claude-2.1.353-classic-50x200", 0),
+    ("claude-2.1.353-classic-fallback-24x80", 3),
+    ("claude-2.1.353-classic-fallback-50x145", 2),
+    ("claude-2.1.353-classic-fallback-50x200", 2),
+    ("claude-2.1.353-classic-turned-off-24x80", 3),
+];
+
+/// Claude Code's header text, and the first row of its logo with the header
+/// beside it, as 2.1.353 draws them.
+const CLAUDE_HEADER_TEXT: &str = "Claude Code v";
+const CLAUDE_LOGO_ROW: &str = " ▐▛███▛█   Claude Code v";
+
+fn renderer_start(stem: &str) -> Trace {
+    fixture(&format!("claude-inbox/renderer-starts/{stem}"))
+}
+
+/// Scenario: Replay real start-ups of Claude Code 2.1.353 up to the empty composer, before anything is typed: full screen, the classic renderer the user chose, the one it falls back to for one launch under a notice that pushes its header down, at 24×80, 50×145 and 50×200, and the one it keeps, at 24×80 under the notice that full screen has been turned off here. Each latches 2.1.353 at the PTY reader's recorded split, one byte at a time and as one push, so the deck knows the release and can type into the pane (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_release_latches_under_every_renderer() {
+    let want = Version::new(2, 1, 353);
+    let mut unread = Vec::new();
+    for (stem, row) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        let empty = trace.points["empty"];
+        let parser = trace.parser_upto(empty);
+        let rows: Vec<String> = parser.screen().rows(0, trace.cols).collect();
+        // The premise: which start-up this is and where its header stands.
+        assert!(
+            rows[row as usize].starts_with(CLAUDE_LOGO_ROW),
+            "{stem}: {rows:#?}"
+        );
+        let above = rows[..row as usize].join(" ");
+        assert_eq!(
+            (
+                above.contains("fullscreen renderer didn't finish"),
+                above.contains("fullscreen renderer has repeatedly failed"),
+            ),
+            (stem.contains("fallback"), stem.contains("turned-off")),
+            "{stem}: {rows:#?}"
+        );
+        let scanner = || ReleaseScanner::new(trace.rows, trace.cols, HEADER_RECOGNISERS).unwrap();
+        let mut split = scanner();
+        let mut pos = 0;
+        for len in &trace.read_lens {
+            if pos == empty {
+                break;
+            }
+            split.feed(&trace.bytes[pos..pos + len]);
+            pos += len;
+        }
+        assert_eq!(pos, empty, "{stem}: the point is a read boundary");
+        let mut whole = scanner();
+        whole.feed(&trace.bytes[..empty]);
+        let bytewise = latch_byte_at_a_time(&trace.bytes[..empty], trace.rows, trace.cols).unwrap();
+        for (way, latch) in [
+            ("at the recorded split", split.latch()),
+            ("as one push", whole.latch()),
+            ("one byte at a time", &bytewise),
+        ] {
+            if !matches!(latch, ScanLatch::Latched { agent: AgentType::ClaudeCode, release, .. } if *release == want)
+            {
+                unread.push(format!("{stem} {way}: {latch:?}, header on row {row}"));
+            }
+        }
+    }
+    assert!(
+        unread.is_empty(),
+        "the release is on screen and the deck doesn't read it:\n{}",
+        unread.join("\n")
+    );
+}
+
+/// Scenario: Draw Claude Code's header text where a conversation or a file the agent prints has it, on every row of the screen: in a reply after its bullet, in tool output with the line's own label standing where the logo would, in a user's quoted prompt, alone at the header's own column, and whole with its logo but indented as a transcript indents it. None is read as a release. Drawn the same ways after a real fallback start-up, a quoted other release changes nothing about what was read there (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_quoted_claude_header_is_not_the_header() {
+    let header = format!("{CLAUDE_HEADER_TEXT}2.1.999");
+    let logo_row = format!("{CLAUDE_LOGO_ROW}2.1.999");
+    let quoted = [
+        ("a reply", format!("● {header}")),
+        ("a labelled line of a reply", format!("● version: {header}")),
+        (
+            "a labelled line of tool output",
+            format!("  version: {header}"),
+        ),
+        ("tool output", format!("  ⎿  {header}")),
+        ("a user's prompt", format!("❯ {header}")),
+        ("a quoted column", format!("{:11}{header}", "")),
+        ("a table's row", format!("│ claude  │{header}")),
+        ("the logo row in a reply", format!("  {logo_row}")),
+        ("the logo row after a bullet", format!("● {logo_row}")),
+        ("the logo row in tool output", format!("  ⎿  {logo_row}")),
+        ("the logo row in a listed file", format!("     {logo_row}")),
+    ];
+    let mut latched = Vec::new();
+    for (what, line) in &quoted {
+        // Row 1 is where every full-screen start has the header itself, and
+        // where the column alone has always been enough.
+        for row in (0..24).filter(|row| *row != 1) {
+            let latch = latch_of(format!("\x1b[{};1H{line}\r", row + 1).as_bytes());
+            if latch != ScanLatch::Pending {
+                latched.push(format!("{what}, row {row}: {latch:?}"));
+            }
+        }
+    }
+    assert!(
+        latched.is_empty(),
+        "text that isn't the agent's header was read as its release:\n{}",
+        latched.join("\n")
+    );
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        let empty = &trace.bytes[..trace.points["empty"]];
+        let scan = |bytes: &[&[u8]]| {
+            let mut scanner =
+                ReleaseScanner::new(trace.rows, trace.cols, HEADER_RECOGNISERS).unwrap();
+            for part in bytes {
+                scanner.feed(part);
+            }
+            scanner.latch().clone()
+        };
+        let alone = scan(&[empty]);
+        for (what, line) in &quoted {
+            let turn = format!("\x1b[7;1H{line}\r");
+            assert_eq!(
+                scan(&[empty, turn.as_bytes()]),
+                alone,
+                "{stem}: {what} changed the release read at start-up"
+            );
+        }
+    }
+}
+
+/// Scenario: Read the same five real start-ups of Claude Code 2.1.353 through the screen profile, whichever renderer drew them: in the classic renderer's four the composer is empty and ready before anything is typed, with no dialog; in all five it holds exactly the deck's line once it is typed; and is empty and ready again after it is cleared. So a release read in the classic layout gives the deck a composer it can check (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_composer_is_read_under_every_renderer() {
+    let p = &CLAUDE_PROFILE;
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        // 2.1.353's full screen draws a coloured `/buddy` hint above the box
+        // for a while after it starts, and the profile reads no notice in
+        // it, so that capture is read once it has gone.
+        let points: &[&str] = if stem.contains("fullscreen") {
+            &["cleared"]
+        } else {
+            &["empty", "cleared"]
+        };
+        for &point in points {
+            let grid = trace.grid(point);
+            assert!((p.ready)(&grid), "{stem} {point}: not ready");
+            assert!(p.empty_and_ready(&grid), "{stem} {point}: not empty");
+            assert_eq!((p.dialog)(&grid), None, "{stem} {point}");
+        }
+        let typed = trace.grid("typed");
+        assert_eq!(
+            holds(p, &typed, &trace.lines[0]),
+            Some(ComposerText::Exact),
+            "{stem}: the typed line"
+        );
+        assert!(
+            !p.empty_and_ready(&typed),
+            "{stem}: a typed line is not empty"
+        );
+    }
+}
+
 /// Scenario: Feed header-like text in other shapes and positions: the Codex header one column off, without its `(v`, with a malformed pre-release or build tag, or unterminated, and Claude Code's header at another column or with a malformed tag. None latches; a Claude Code version written in pieces latches once, complete, without a conflict.
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -852,13 +1025,13 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
     }
 }
 
-/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash of that release's executable as the recorders pinned it before the live measurements moved to the installed release, and each of the four recorded releases must be named somewhere.
+/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the five recorded releases must be named somewhere.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
-    // The recorded releases' executables, as the recorders under
-    // `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 4] = [
+    // The recorded releases' executables, the first four as the recorders
+    // under `tests/support/` pinned them until issue #2146.
+    const RECORDED: [(&str, &str); 5] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -874,6 +1047,12 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.318",
             "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd",
+        ),
+        // Recorded after #2146, so never pinned: the recorder's own hash of
+        // the installed executable it ran, which is the native one.
+        (
+            "2.1.353",
+            "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
         ),
     ];
     fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {

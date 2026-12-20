@@ -97,6 +97,17 @@ impl Installed {
     }
 }
 
+/// Writes `installed_program.py` into `dir`, where a recorder that looks the
+/// agent up behind the deck's shims (`from installed_program import installed`)
+/// is about to be written.
+pub fn write_lookup(dir: &Path) {
+    std::fs::write(
+        dir.join("installed_program.py"),
+        include_str!("installed_program.py"),
+    )
+    .unwrap();
+}
+
 /// The installed Claude Code: `claude --version` prints `<release> (Claude Code)`.
 pub fn claude() -> Result<Installed, String> {
     installed("claude")

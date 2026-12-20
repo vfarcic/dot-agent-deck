@@ -29,6 +29,12 @@ What it writes, by kind:
   is the capture's `rendered.txt`, the frames the Rust test replayed through
   vt100, with trailing whitespace trimmed on every line.
 
+- `renderer` (issue #2916's renderer start-ups): as `menus` without
+  `<stem>.frames.txt`, with the run's disposable working directory, the one
+  path of the recording machine a start-up draws, replaced in the trace by a
+  label of the same byte length, so every offset and wrap stays; `sanitization`
+  says so and holds the original trace's hash.
+
 It refuses a capture whose `result.json` records an error, and one whose
 `trace.bin` length differs from the sum of its read lengths. `--check`
 compares instead of writing, and exits non-zero on any difference.
@@ -37,6 +43,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -61,6 +68,21 @@ def build(kind, capture, captured_on):
         out['.json'] = (json.dumps(index, indent=2) + '\n').encode() if kind == 'keys' \
             else (capture / 'index.json').read_bytes()
         return out
+    if kind == 'renderer':
+        workdir = result['workdir'].encode()
+        label = b'/work/'.ljust(len(workdir), b'x')
+        if trace.count(workdir) == 0:
+            raise SystemExit(f'{capture}: the trace does not draw its working directory whole')
+        index['sanitization'] = {
+            'description': 'The disposable working directory replaced by a label of the same byte length.',
+            'original_trace_sha256': hashlib.sha256(trace).hexdigest(),
+            'replaced': trace.count(workdir),
+        }
+        trace = trace.replace(workdir, label)
+        left = re.findall(rb'/(?:home|var|tmp|Users)/[^\x00-\x20]*|[\w.+-]+@[\w-]+\.[\w.]+|sk-ant[\w-]*', trace)
+        if left:
+            raise SystemExit(f'{capture}: a path, address or key is left in the trace: {left}')
+        out['.bin'] = trace
     hooks = capture / 'hook.jsonl'
     index.update({
         'source_capture': capture.parent.name,
@@ -78,6 +100,8 @@ def build(kind, capture, captured_on):
         'events': result['events'],
     })
     out['.json'] = (json.dumps(index, indent=2, ensure_ascii=False) + '\n').encode()
+    if kind == 'renderer':
+        return out
     rendered = (capture / 'rendered.txt').read_text()
     out['.frames.txt'] = ('\n'.join(line.rstrip() for line in rendered.split('\n'))).encode()
     return out
@@ -85,7 +109,7 @@ def build(kind, capture, captured_on):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('kind', choices=['plain', 'keys', 'menus', 'history'])
+    parser.add_argument('kind', choices=['plain', 'keys', 'menus', 'history', 'renderer'])
     parser.add_argument('capture')
     parser.add_argument('stem')
     parser.add_argument('--captured-on', default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())

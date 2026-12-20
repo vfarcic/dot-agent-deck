@@ -23,12 +23,26 @@ import sys
 import termios
 import time
 
+from installed_program import installed
+
 # A run measures whichever Claude Code `claude` resolves to on the pane's
 # PATH (issue #2146): it records the executable's release (`--version`) and
 # SHA-256, and fails if the executable changed during the run. The hashes of
 # the releases the committed captures were recorded on are checked in the
 # fast tier (`doorbell_036_committed_claude_captures_name_their_recorded_executable`).
 H, E, L, R, BS, D, K = '\x1b[H', '\x1b[F', '\x1b[D', '\x1b[C', '\x7f', '\x1b[3~', '\x15'
+# Issue #2916: which of Claude Code's renderers a start-up is drawn by, as
+# its own `tui` setting, and how many earlier full-screen starts are recorded
+# as unfinished: one makes this launch fall back to the classic renderer, two
+# or more make Claude turn full screen off, each with its own notice above the
+# header.
+RENDERERS = {
+    'fullscreen': ('fullscreen', 0),
+    'classic': ('default', 0),
+    'classic-fallback': ('fullscreen', 1),
+    'classic-turned-off': ('fullscreen', 2),
+    'classic-resizes': ('default', 0),
+}
 CASES = [
     ('reviewer', ['ab', '\n', '  ', H, K, H, BS, D, D, K]),
     ('join_text_bs_delete', ['ab', '\n', 'cd', H, K, BS, D]),
@@ -309,6 +323,29 @@ class Recorder:
             self.pump(.5)
             self.snap('end')
             return
+        if kind == 'classic-resizes':
+            self.resizes()
+            return
+        if kind in RENDERERS:
+            # The deck's line shape, echoed and cleared without an Enter,
+            # then one column narrower and back.
+            line = '(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch'
+            self.lines.append(line)
+            self.send(line)
+            self.wait(lambda: 'inbox fetch' in self.text())
+            self.pump(.5)
+            self.snap('typed')
+            self.send(K * 4)
+            # An emptied box may show its placeholder again (2.1.353).
+            self.wait(lambda: 'inbox fetch' not in self.composer(), 5)
+            self.pump(.5)
+            self.snap('cleared')
+            for name, cols in [('nudged', self.cols - 1), ('restored', self.cols)]:
+                self.points[f'mark:{name}'] = len(self.raw)
+                self.size(self.rows, cols)
+                self.pump(1)
+                self.snap(name)
+            return
         if kind == 'startup':
             for sample in range(200):
                 self.pump(.1)
@@ -432,6 +469,56 @@ class Recorder:
                     self.pump(.6)
                     self.snap(f'{kind}-{i:02}')
 
+    def resizes(self):
+        """Size changes while the box is empty, under a transcript taller
+        than the terminal, and while the box holds a draft."""
+        def change(name, rows, cols):
+            self.points[f'mark:{name}'] = len(self.raw)
+            self.size(rows, cols)
+            self.pump(1)
+            self.snap(name)
+
+        def widths(what):
+            change(f'{what}-nudged', self.rows, self.cols - 1)
+            change(f'{what}-restored', self.rows, self.cols)
+            change(f'{what}-narrow', self.rows, self.cols - 20)
+            change(f'{what}-wide', self.rows, self.cols)
+
+        def heights(what):
+            change(f'{what}-shorter', self.rows - 6, self.cols)
+            # Claude may draw nothing for this one.
+            change(f'{what}-taller', self.rows, self.cols)
+            change(f'{what}-after-nudged', self.rows, self.cols - 1)
+            change(f'{what}-after-restored', self.rows, self.cols)
+
+        widths('start')
+        heights('start')
+        for i in range(1, 9):
+            self.send(f'blocked prompt {i}, inbox fetch')
+            self.wait(self.draft_active)
+            self.pump(.3)
+            self.send('\r')
+            self.wait(lambda: not self.draft_active(), 5)
+            self.wait(lambda: (self.out / 'hook.jsonl').exists()
+                      and len((self.out / 'hook.jsonl').read_text().splitlines()) == i)
+            try:
+                self.wait(self.draft_active, 5)
+            except RuntimeError:
+                pass
+            self.pump(.5)
+            self.send(K * 4)
+            self.pump(.4)
+        self.snap('long')
+        widths('long')
+        heights('long')
+        draft = 'a draft the user has not sent'
+        self.lines.append(draft)
+        self.send(draft)
+        self.wait(lambda: draft in self.composer())
+        self.pump(.5)
+        self.snap('draft')
+        widths('draft')
+
     def save(self, pid, error):
         (self.out / 'trace.bin').write_bytes(self.raw)
         index = {'source_run': self.out.name, 'argv0': 'claude', 'rows': self.rows, 'cols': self.cols,
@@ -442,7 +529,7 @@ class Recorder:
                   'executable': self.executable, 'model': 'haiku',
                   'theme': self.theme, 'term': 'xterm-256color', 'colorterm': self.colorterm,
                   'events': self.events, 'modes': self.modes, 'keys': self.keys,
-                  'restores': self.restores}
+                  'restores': self.restores, 'workdir': str(Path.cwd())}
         (self.out / 'result.json').write_text(json.dumps(result, indent=2))
         (self.out / 'frames.json').write_text(json.dumps(self.frames, indent=2, ensure_ascii=False))
 
@@ -458,7 +545,7 @@ def main():
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
     assert Path(os.environ['DOT_AGENT_DECK_ATTACH_SOCKET']).parent == home.parent, 'requires private endpoint'
-    binary = Path(shutil.which('claude')).resolve(strict=True)
+    binary = installed('claude')
     expected = hashlib.sha256(binary.read_bytes()).hexdigest()
     release = subprocess.check_output([str(binary), '--version'], text=True).split()[0]
     recorder = Recorder(out, rows, cols)
@@ -487,6 +574,19 @@ def main():
     if kind.startswith('menus'):
         # User settings override the legacy .claude.json theme preference.
         configuration['theme'] = recorder.theme
+    if kind in RENDERERS:
+        configuration['tui'], unfinished = RENDERERS[kind]
+        if unfinished:
+            # Processes that have ended, as starts killed halfway leave them.
+            ended = [subprocess.Popen(['/bin/true']) for _ in range(unfinished)]
+            for process in ended:
+                process.wait()
+            preferences = home / '.claude.json'
+            preference_data = json.loads(preferences.read_text())
+            preference_data['fullscreenBootPending'] = {str(process.pid): {
+                'startedAt': int(time.time() * 1000) - 60_000 * (i + 1), 'version': release,
+                'host': os.uname().nodename, 'platform': sys.platform} for i, process in enumerate(ended)}
+            preferences.write_text(json.dumps(preference_data))
     configuration['autoUpdates'] = False
     configuration['hooks'] = {'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': hook}]}]}
     settings.write_text(json.dumps(configuration))

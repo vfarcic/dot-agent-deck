@@ -1,0 +1,90 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 50,
+  "cols": 200,
+  "read_lens": [
+    13,
+    40,
+    1786,
+    20,
+    5,
+    16,
+    118,
+    179,
+    175,
+    32,
+    1770,
+    32,
+    1776
+  ],
+  "points": {
+    "empty": 1998,
+    "typed": 2177,
+    "cleared": 2352,
+    "mark:nudged": 2352,
+    "nudged": 4154,
+    "mark:restored": 4154,
+    "restored": 5962
+  },
+  "edges": [
+    {
+      "off": 2352,
+      "rows": 50,
+      "cols": 199
+    },
+    {
+      "off": 4154,
+      "rows": 50,
+      "cols": 200
+    }
+  ],
+  "lines": [
+    "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "original_trace_sha256": "bf32c21a9ba8e1c443c9494cda3a06e767c1bf1faa0dac7b3b3d9fac7b59cfa3",
+    "replaced": 3
+  },
+  "source_capture": "dad-claude-release-measure-HtktS7",
+  "release": "2.1.353",
+  "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "trace_sha256": "25bc9d14a4fcfd15d17e34c53e481e39db6748947eb2de5b7277c30701cd7213",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "6b7cf8b550b8f8a2c955a49abb4c610e3db86ab99c3299c36e965343e2edf40d",
+  "captured_on": "2026-12-19",
+  "blocked_submissions": 0,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 2976877726760157,
+      "send": "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch",
+      "off": 1998
+    },
+    {
+      "t": 2976878255446674,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 2177
+    },
+    {
+      "t": 2976878802470280,
+      "resize": [
+        50,
+        199
+      ],
+      "off": 2352
+    },
+    {
+      "t": 2976879807254145,
+      "resize": [
+        50,
+        200
+      ],
+      "off": 4154
+    }
+  ]
+}
