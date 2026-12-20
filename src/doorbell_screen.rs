@@ -905,11 +905,13 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     } else {
         grid.text_from(last_row, 0).chars().count() as u16
     };
-    let cursor_at_end = if text.is_empty() || (any && dim) {
-        grid.cursor == (prompt_row, CLAUDE_INDENT)
+    let end = if text.is_empty() || (any && dim) {
+        (prompt_row, CLAUDE_INDENT)
     } else {
-        grid.cursor == (last_row, end_col)
+        (last_row, end_col)
     };
+    let cursor_at_end =
+        grid.cursor == end || claude_painted_cursor(grid, prompt_row..close) == Some(end);
     Some(Composer {
         prompt_row,
         last_row,
@@ -918,6 +920,29 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
         cursor_at_end,
         hidden: blank_line,
     })
+}
+
+/// Where Claude Code paints a cursor of its own in the box's rows `rows`,
+/// while it hides the terminal's: 2.1.353 did so in each settled state
+/// recorded in a Windows pane (PRD #2828). It is one blank cell in inverse
+/// video. `None` for anything else: the terminal's cursor is shown, another
+/// cell in the box is inverse too, or the one that is holds a character. No
+/// Claude Code recording made on a Unix PTY holds an inverse cell.
+fn claude_painted_cursor(grid: &Grid, rows: std::ops::Range<u16>) -> Option<(u16, u16)> {
+    if !grid.cursor_hidden {
+        return None;
+    }
+    let mut inverse = rows.flat_map(|r| {
+        let cells = grid.cells.get(r as usize).into_iter().flatten();
+        (0u16..)
+            .zip(cells)
+            .filter(|(_, cell)| cell.inverse)
+            .map(move |(c, cell)| (r, c, cell.text.trim().is_empty()))
+    });
+    match (inverse.next(), inverse.next()) {
+        (Some((row, col, true)), None) => Some((row, col)),
+        _ => None,
+    }
 }
 
 /// What Claude Code 2.1.310 and 2.1.312 draw in the status row under the
@@ -2606,6 +2631,92 @@ pub(crate) mod antigravity_tests {
         assert_eq!(
             paced.composer, read.composer,
             "the frame paced deletes leave"
+        );
+    }
+}
+
+#[cfg(test)]
+mod painted_cursor_tests {
+    //! PRD #2828: Claude Code's own cursor in a Windows pane, one blank cell
+    //! in inverse video while the terminal's is hidden.
+    use super::*;
+
+    const HIDDEN: &str = "\x1b[?25l";
+    const SHOWN: &str = "\x1b[?25h";
+    const PAINTED: &str = "\x1b[7m \x1b[27m";
+
+    /// Claude Code's input box holding `row`, at 80 columns, the terminal's
+    /// cursor parked at the end of the screen.
+    fn boxed(row: &str, visibility: &str) -> Grid {
+        let rule = "─".repeat(80);
+        let bytes = format!(
+            "{visibility}\x1b[7;1H{rule}\x1b[8;1H❯\u{a0}{row}\x1b[9;1H{rule}\x1b[10;3H? for shortcuts\x1b[10;80H"
+        );
+        Grid::parse(bytes.as_bytes(), 10, 80)
+    }
+
+    fn at_end(row: &str, visibility: &str) -> bool {
+        claude_composer(&boxed(row, visibility))
+            .expect("the box is drawn")
+            .cursor_at_end
+    }
+
+    #[test]
+    fn one_painted_blank_after_the_text_is_the_cursor() {
+        assert!(at_end(PAINTED, HIDDEN), "in an empty box");
+        assert!(at_end(&format!("hello there{PAINTED}"), HIDDEN));
+        assert!(CLAUDE_PROFILE.empty_and_ready(&boxed(PAINTED, HIDDEN)));
+    }
+
+    #[test]
+    fn a_painted_blank_is_no_cursor_while_the_terminals_is_shown() {
+        assert!(!at_end(PAINTED, SHOWN));
+        assert!(!at_end(&format!("hello there{PAINTED}"), SHOWN));
+    }
+
+    #[test]
+    fn two_inverse_cells_are_no_cursor() {
+        assert!(
+            !at_end(&format!("{PAINTED}{PAINTED}"), HIDDEN),
+            "side by side"
+        );
+        assert!(
+            !at_end(&format!("{PAINTED}     {PAINTED}"), HIDDEN),
+            "apart"
+        );
+        assert!(!at_end(&format!("\x1b[7mh\x1b[27mello{PAINTED}"), HIDDEN));
+    }
+
+    #[test]
+    fn a_painted_blank_elsewhere_in_the_box_is_no_cursor() {
+        assert!(!at_end(&format!(" {PAINTED}"), HIDDEN), "past the start");
+        assert!(
+            !at_end(&format!("hello{PAINTED}there"), HIDDEN),
+            "inside the text"
+        );
+        assert!(
+            !at_end(&format!("hello there {PAINTED}"), HIDDEN),
+            "after a blank"
+        );
+        // Below the first row of a box two rows high.
+        let rule = "─".repeat(80);
+        let below = format!(
+            "{HIDDEN}\x1b[6;1H{rule}\x1b[7;1H❯\x1b[8;3H{PAINTED}\x1b[9;1H{rule}\x1b[10;3H? for shortcuts"
+        );
+        let composer = claude_composer(&Grid::parse(below.as_bytes(), 10, 80)).unwrap();
+        assert!(!composer.cursor_at_end);
+    }
+
+    #[test]
+    fn inverse_text_the_user_put_there_is_no_cursor() {
+        assert!(!at_end("\x1b[7mx\x1b[27m", HIDDEN), "one character");
+        assert!(
+            !at_end("\x1b[7mhello there\x1b[27m", HIDDEN),
+            "a pasted line"
+        );
+        assert!(
+            !at_end("hello\x1b[7m \x1b[27mthere\x1b[7m \x1b[27m", HIDDEN),
+            "its blanks"
         );
     }
 }

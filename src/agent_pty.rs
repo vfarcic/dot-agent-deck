@@ -3303,7 +3303,7 @@ impl AgentBus {
         let transition = state.evidence.push(&arc, |at| {
             let mut modes = modes_before;
             modes.feed(&arc[..at]);
-            modes.preamble()
+            modes.screen_preamble()
         });
         let evidence_ns = u64::try_from(held.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let release = state.release.push(&arc);
