@@ -353,6 +353,117 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
     }
 }
 
+/// A dispatcher whose daemon logs the doorbell's nudges, in a pane that just
+/// got eight rows taller at the same width with nothing drawn since: `which`
+/// resizes the composer leaves undrawn (`claude_composer.py`).
+fn grown_in_silence(which: &str) -> Fixture {
+    let f = Fixture::dispatcher(
+        "claude",
+        &[
+            ENV[0],
+            (
+                "RUST_LOG",
+                "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug",
+            ),
+        ],
+    );
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains("Try \"fix the bug\"")),
+        "the empty box is drawn: {}",
+        f.screen()
+    );
+    fs::write(f.path("silent-resize"), which).unwrap();
+    let reply = inbox::attach(
+        &f.daemon,
+        json!({"op":"resize", "id":f.agent, "rows":48, "cols":140}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    f
+}
+
+/// How many times the deck nudged the pane to redraw.
+fn nudges(f: &Fixture) -> usize {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains("doorbell evidence-refresh nudge"))
+        .count()
+}
+
+/// Scenario: Make an idle dispatcher's pane taller at the same width while its Claude draws nothing for that, as the classic renderer does, then send a Fleet message. The deck asks the pane for one redraw, as it does for a waiting inbox message, reads the empty box and types the message as its own turn. With no press and no message waiting, the same pane is asked for nothing.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_press_after_the_pane_got_taller_is_typed() {
+    let f = grown_in_silence("taller");
+    common::wait_until(Duration::from_secs(3), || nudges(&f) > 0);
+    assert_eq!(nudges(&f), 0, "nothing waits, so nothing is asked");
+    let shown = "Sent after the pane got taller";
+    let result = accepted(&request(&f, message(&f, shown), "typed-taller"));
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press must be typed; delivery {}; turns {:?}; nudges {}; screen {}; admission decisions {:#?}",
+        delivery(&f, result["delivery_id"].as_str().unwrap()),
+        turns(&f),
+        nudges(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    assert_eq!(nudges(&f), 1, "asked once");
+    wait_state(
+        &f,
+        result["delivery_id"].as_str().unwrap(),
+        "delivered",
+        None,
+    );
+    assert_turns(&f, &[text]);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send two Fleet messages. The deck asks for a redraw once while they wait, not again and again, and types nothing into a box it cannot see.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_pane_that_never_redraws_is_asked_once() {
+    let f = grown_in_silence("any");
+    for n in 1..=2 {
+        let shown = format!("Never typed {n}");
+        accepted(&request(
+            &f,
+            message(&f, &shown),
+            &format!("typed-silent-{n}"),
+        ));
+    }
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the pane is asked for a redraw: {:#?}",
+        decisions(&f)
+    );
+    common::wait_until(Duration::from_secs(6), || nudges(&f) > 1);
+    assert_eq!(nudges(&f), 1, "once while the presses wait");
+    assert_eq!(turns(&f), Vec::<String>::new());
+    assert_eq!(f.input(), b"", "nothing typed into an unread box");
+}
+
+/// Scenario: Send a Fleet message to a dispatcher that is working, in a pane that got taller with nothing drawn since. The deck neither asks for a redraw nor types while the agent works; once it is idle, the deck asks once and types the message.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_working_agents_pane_is_not_asked_to_redraw() {
+    let f = grown_in_silence("taller");
+    f.hook_event("thinking");
+    let shown = "Sent while it works";
+    let result = accepted(&request(&f, message(&f, shown), "typed-taller-busy"));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("agent_busy"));
+    common::wait_until(Duration::from_secs(4), || nudges(&f) > 0);
+    assert_eq!(nudges(&f), 0, "a working agent's pane is left alone");
+    assert_eq!(turns(&f), Vec::<String>::new());
+    f.hook_event("idle");
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert_turns(&f, &[text]);
+    assert_eq!(nudges(&f), 1, "asked once the agent is idle");
+}
+
 /// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message and a status lookup of the press agreeing with that record (issue #2736).
 #[test]
 #[spec("fleet-view/typed/025")]

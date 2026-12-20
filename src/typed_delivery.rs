@@ -1561,6 +1561,34 @@ impl TypedDeliveryStore {
         out
     }
 
+    /// The generations whose next typed press waits and has none being typed
+    /// or posted to the inbox: the ones the doorbell's tick asks a redraw
+    /// for, as it does for queued mail, when their screen went unread after a
+    /// resize ([`crate::doorbell`]). A press of the native route is typed
+    /// into no screen, so it counts for nothing here.
+    pub fn awaiting_screen(&self) -> Vec<(String, String)> {
+        let inner = self.lock();
+        let mut waiting: Vec<(String, String)> = Vec::new();
+        let mut under_way = Vec::new();
+        for id in &inner.order {
+            let Some(d) = inner
+                .deliveries
+                .get(id)
+                .filter(|d| d.route == Route::Typed && !d.ended())
+            else {
+                continue;
+            };
+            let key = (d.pane_id.clone(), d.agent_id.clone());
+            if d.state != TypedState::Waiting {
+                under_way.push(key);
+            } else if !waiting.contains(&key) {
+                waiting.push(key);
+            }
+        }
+        waiting.retain(|key| !under_way.contains(key));
+        waiting
+    }
+
     /// Whether `agent_id`'s generation in `pane_id` has a press the deck
     /// still holds: the doorbell does not ring it meanwhile (typed presses go
     /// first). A native press already handed over is the inbox's message
@@ -2444,6 +2472,33 @@ mod tests {
                 ("p".to_string(), "2".to_string())
             ]
         );
+    }
+
+    /// PR #2918: a generation's screen is asked for only while its next
+    /// typed press waits with none under way: not before a press, not while
+    /// one is typed or posted to the inbox, though a later one waits behind
+    /// it, not for a press handed to an agent's integration, and not for
+    /// another generation in the pane.
+    #[test]
+    fn a_screen_is_awaited_only_by_a_waiting_typed_press() {
+        let store = TypedDeliveryStore::default();
+        let key = |agent: &str| ("p".to_string(), agent.to_string());
+        assert_eq!(store.awaiting_screen(), []);
+        let first = store.enqueue("p", "1", "x".into(), None).unwrap();
+        let second = store.enqueue("p", "1", "y".into(), None).unwrap();
+        assert_eq!(store.awaiting_screen(), [key("1")]);
+        assert!(store.start_typing(&first.id));
+        assert_eq!(store.awaiting_screen(), [], "one is being typed");
+        store.back_to_waiting(&first.id, WaitReason::AgentBusy);
+        assert_eq!(store.awaiting_screen(), [key("1")]);
+        store.finish(&first.id, TypedState::Delivered, None);
+        assert_eq!(store.awaiting_screen(), [key("1")], "the second waits");
+        store.cancel(&second.id).unwrap();
+        assert_eq!(store.awaiting_screen(), []);
+        store
+            .enqueue_native("p", "2", "z".into(), None, post())
+            .unwrap();
+        assert_eq!(store.awaiting_screen(), [], "typed into no screen");
     }
 
     #[test]
