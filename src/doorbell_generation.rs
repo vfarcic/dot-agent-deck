@@ -289,20 +289,15 @@ impl GenerationDoorbell {
 
     /// The input mode for one step that writes: `None` until a reading that
     /// started after the step was first asked for is in
-    /// ([`crate::console_mode::Pane::for_step`]).
+    /// ([`crate::console_mode::Pane::for_step`], which says what `step` is).
     #[cfg(windows)]
-    pub fn mode_for_step(&self) -> Option<Result<(), &'static str>> {
+    pub fn mode_for_step(
+        &self,
+        step: &mut Option<std::time::Instant>,
+    ) -> Option<Result<(), &'static str>> {
         match self.mode_pane.get() {
-            Some(pane) => pane.for_step(),
+            Some(pane) => pane.for_step(step),
             None => Some(Err(crate::input_mode::ModeClause::Unverified.as_str())),
-        }
-    }
-
-    /// No step waits for its reading any more: the next one is a new one.
-    #[cfg(windows)]
-    pub fn forget_mode_step(&self) {
-        if let Some(pane) = self.mode_pane.get() {
-            pane.forget_step();
         }
     }
 

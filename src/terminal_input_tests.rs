@@ -96,7 +96,7 @@ fn several_lines_arrive_as_one_paste_that_ends_without_an_enter() {
     for text in [
         "first\rsecond\rthird",
         "first\rsecond\r",
-        "one line\r",
+        "one whole line\r",
         "\r\rafter blank lines",
         "Grüße, ça va? €\r\t日本語 😀👍🏽\rend",
         "a\rb",
@@ -150,9 +150,92 @@ fn a_held_key_is_never_a_paste() {
         }
         assert_eq!(keyboard.at_rest(), pressed(&held), "{c:?}");
     }
-    // Not even when the machine stood still and they all come at once.
-    let enters = pressed("\r\r\r\r\r\r");
-    assert_eq!(Keyboard::local().batch(enters.clone()).at_rest(), enters);
+    // Not even when the machine stood still and they all come at once, with
+    // what was typed before and after, and whether or not it was let go.
+    for (before, c, after) in [
+        ("", '\r', ""),
+        ("", 'j', ""),
+        ("", 'j', "\r"),
+        ("ls", '\r', ""),
+        ("hm", 'm', "\r"),
+    ] {
+        let held: String = std::iter::repeat_n(c, 12).collect();
+        let mut burst = console_paste(before);
+        burst.extend(pressed(&held));
+        burst.push(key(code(c), RELEASE));
+        burst.extend(console_paste(after));
+        let typed = pressed(&format!("{before}{held}{after}"));
+        assert_eq!(Keyboard::local().batch(burst).at_rest(), typed, "{typed:?}");
+    }
+    for held in ["\r".repeat(6), "j".repeat(40)] {
+        let held = pressed(&held);
+        assert_eq!(Keyboard::local().batch(held.clone()).at_rest(), held);
+    }
+}
+
+/// A console presses a pasted character the keyboard layout lacks and never
+/// releases it, so a double one looks like a held key.
+#[test]
+fn a_paste_the_keyboard_layout_cannot_type_stays_a_paste() {
+    for text in ["hello\rcoffee", "日日日\r本本", "── tree ──\r"] {
+        let got = Keyboard::local().batch(pressed(text)).at_rest();
+        assert_eq!(got, paste(text), "{text:?}");
+    }
+}
+
+/// Typed while the machine stood still, each key let go before the next: the
+/// same events as a paste. A short command must still be sent, and half a
+/// prompt must not.
+#[test]
+fn a_short_line_and_its_enter_are_sent_and_two_lines_are_a_paste() {
+    for typed in ["ls\r", "y\r\r", "npm test\r"] {
+        let got = Keyboard::local().batch(console_paste(typed)).at_rest();
+        assert_eq!(got, pressed(typed), "{typed:?}");
+    }
+    for text in ["ls\rcd", "a\r\rb", "git status\r"] {
+        let got = Keyboard::local().batch(console_paste(text)).at_rest();
+        assert_eq!(got, paste(text), "{text:?}");
+    }
+}
+
+/// Text copied from anywhere can hold control characters, which a console
+/// turns into Escape, Backspace and shortcuts.
+#[test]
+fn control_keys_inside_a_paste_are_dropped() {
+    let controls = || {
+        let with_ctrl = |c, kind| {
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Char(c),
+                KeyModifiers::CONTROL,
+                kind,
+            ))
+        };
+        [
+            key(KeyCode::Esc, PRESS),
+            key(KeyCode::Esc, RELEASE),
+            with_ctrl('w', PRESS),
+            with_ctrl('w', RELEASE),
+            key(KeyCode::Backspace, PRESS),
+            key(KeyCode::Backspace, RELEASE),
+        ]
+    };
+    let mut events = console_paste("one");
+    events.extend(controls());
+    events.extend(console_paste("\rtwo"));
+    events.extend(controls());
+    events.extend(console_paste("q"));
+    assert_eq!(
+        Keyboard::local().batch(events).at_rest(),
+        paste("one\rtwoq")
+    );
+
+    // Pressed by hand after a paste, they count.
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(console_paste("one\rtwo")).wait(20);
+    keyboard.event(key(KeyCode::Esc, PRESS));
+    let mut expected = paste("one\rtwo");
+    expected.push(key(KeyCode::Esc, PRESS));
+    assert_eq!(keyboard.at_rest(), expected);
 }
 
 /// A machine that stood still delivers what was typed meanwhile at once. Keys

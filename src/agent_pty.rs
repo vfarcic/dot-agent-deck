@@ -899,6 +899,12 @@ pub enum AgentPtyError {
     /// every other staleness finding gets.
     #[error("Prepared project directory changed before the spawn: {0}")]
     PreparedDirChanged(&'static str),
+    /// PRD #2828: on Windows, the deck could not keep the project folder in
+    /// place until the started agent was in it, so it ended the agent.
+    #[error(
+        "The deck stopped the agent again: it could not make sure that the agent starts in the right project folder ({0}). Start it again; if that keeps failing, close other programs or restart the computer"
+    )]
+    ProjectDirNotHeld(std::io::Error),
     /// A spawn's working directory is not a directory — it does not exist, or
     /// names something else (issue #1396 item 2). portable-pty would start the
     /// child in `$HOME` instead (`USERPROFILE` on Windows) without a word, while
@@ -2766,7 +2772,8 @@ fn spawn_with_dir(
         // past this block.
         dir.hold_until_entered(unsafe {
             std::os::windows::io::BorrowedHandle::borrow_raw(process)
-        });
+        })
+        .map_err(AgentPtyError::ProjectDirNotHeld)?;
         prepared_spawn_cwd(opts.cwd, dir)?;
     }
 
@@ -30866,6 +30873,9 @@ mod spawn_tests {
         /// Put the pane back to line editing once the composer holds this
         /// many characters, before they are drawn.
         line_editing_at: Option<usize>,
+        /// Run once the composer holds this many characters, before it draws
+        /// them.
+        at_text: Option<(usize, Box<dyn FnOnce() + Send>)>,
         /// The width the agent draws for.
         cols: usize,
     }
@@ -31040,6 +31050,7 @@ mod spawn_tests {
                 recover_empty_input: None,
                 dialog_at: None,
                 line_editing_at: None,
+                at_text: None,
                 cols: EDITOR_COLS as usize,
             }));
             let stop = Arc::new(AtomicBool::new(false));
@@ -31170,6 +31181,14 @@ mod spawn_tests {
                                 .is_some()
                             {
                                 edit_lines(&registry, &id);
+                            }
+                            let due = control
+                                .lock()
+                                .unwrap()
+                                .at_text
+                                .take_if(|(at, _)| held >= *at);
+                            if let Some((_, run)) = due {
+                                run();
                             }
                             if dialog_at.is_some_and(|at| composer.chars().count() >= at) {
                                 drawing = Drawing::Dialog;
@@ -33642,6 +33661,168 @@ mod spawn_tests {
             doorbell_ring::TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::CannotType),
             "the deck typed into a pane that had gone back to line editing"
         );
+        registry.shutdown_all();
+    }
+
+    /// A wrapper's report on agent `id`'s pane, sampled `age` ago.
+    fn report_mode(
+        registry: &AgentPtyRegistry,
+        id: &str,
+        seq: u64,
+        edits_lines: bool,
+        age: Duration,
+    ) {
+        let wrapper = crate::input_mode::Observer { pid: 1, start: 1 };
+        let now = crate::input_mode::monotonic_ns().unwrap();
+        let at = now - age.as_nanos() as u64;
+        let sample = crate::input_mode::ModeSample {
+            seq,
+            icanon: edits_lines,
+            echo: edits_lines,
+            sampled_mono_ns: at.saturating_sub(1),
+            sample_done_mono_ns: at,
+        };
+        let store = Arc::clone(&registry.inner.lock().agents[id].input_mode);
+        let stored = store.lock().unwrap().accept(wrapper, sample, now);
+        assert_eq!(stored, Ok(crate::input_mode::Stored::Newer));
+    }
+
+    /// What a wrapper says after its report turned too old to count.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum NextReport {
+        Late,
+        Never,
+        LateAndEditingLines,
+    }
+
+    /// Make the newest report on agent `id`'s pane too old, and let `next`
+    /// follow 200 ms after the deck's next step needs it.
+    fn report_turns_old(registry: &Arc<AgentPtyRegistry>, id: &str, next: NextReport) {
+        let older =
+            Duration::from_nanos(crate::input_mode::MODE_MAX_AGE_NS) + Duration::from_millis(1);
+        report_mode(registry, id, 2, false, older);
+        if next == NextReport::Never {
+            return;
+        }
+        let (weak, id) = (Arc::downgrade(registry), id.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(crate::doorbell_txn::SUBMIT_DELAY + Duration::from_millis(200));
+            if let Some(registry) = weak.upgrade() {
+                let edits_lines = next == NextReport::LateAndEditingLines;
+                report_mode(&registry, &id, 3, edits_lines, Duration::ZERO);
+            }
+        });
+    }
+
+    /// An editor whose wrapper reports its mode, and whose newest report turns
+    /// too old once the deck's text is in the box.
+    fn editor_reported_late(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        next: NextReport,
+    ) -> ModelEditor {
+        let editor = ModelEditor::spawn(registry, pane, OnEnter::Submit);
+        report_mode(registry, &editor.id, 1, false, Duration::ZERO);
+        let (weak, id) = (Arc::downgrade(registry), editor.id.clone());
+        let turns_old = move || {
+            if let Some(registry) = weak.upgrade() {
+                report_turns_old(&registry, &id, next);
+            }
+        };
+        editor.control.lock().unwrap().at_text = Some((PRESSED.len(), Box::new(turns_old)));
+        editor
+    }
+
+    /// PRD #2828: a wrapper reports the input mode about once a second, so a
+    /// report that is late says nothing about the mode. The Enter waits for the
+    /// next one, and is not pressed without it or against it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_press_waits_for_a_late_mode_report_before_its_enter() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        for (next, expected) in [
+            (NextReport::Late, doorbell_ring::TypeOutcome::Submitted),
+            (NextReport::Never, doorbell_ring::TypeOutcome::LeftInInput),
+            (
+                NextReport::LateAndEditingLines,
+                doorbell_ring::TypeOutcome::LeftInInput,
+            ),
+        ] {
+            let editor = editor_reported_late(&registry, &format!("pane-enter-{next:?}"), next);
+            let outcome = press(&editor, still_admitted()).await;
+            let typed = String::from_utf8_lossy(&editor.typed()).into_owned();
+            assert_eq!(outcome, expected, "{next:?}: {typed:?}");
+            assert!(typed.contains(PRESSED), "{next:?}: {typed:?}");
+            assert_eq!(
+                typed.contains('\r'),
+                next == NextReport::Late,
+                "{next:?}: {typed:?}"
+            );
+        }
+        registry.shutdown_all();
+    }
+
+    /// The same for the text itself: typed once the late report is in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_press_waits_for_a_late_mode_report_before_its_text() {
+        use crate::typed_delivery::WaitReason::CannotType;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        for (next, expected) in [
+            (NextReport::Late, doorbell_ring::TypeOutcome::Submitted),
+            (
+                NextReport::Never,
+                doorbell_ring::TypeOutcome::NotTyped(CannotType),
+            ),
+            (
+                NextReport::LateAndEditingLines,
+                doorbell_ring::TypeOutcome::NotTyped(CannotType),
+            ),
+        ] {
+            let pane = format!("pane-text-{next:?}");
+            let editor = ModelEditor::spawn(&registry, &pane, OnEnter::Submit);
+            report_mode(&registry, &editor.id, 1, false, Duration::ZERO);
+            // The admission is asked after the deck read the mode to admit the
+            // press, and before it types.
+            let once = std::sync::Once::new();
+            let (weak, id) = (Arc::downgrade(&registry), editor.id.clone());
+            let admitted: TypedAdmissionCheck = Arc::new(move || {
+                let registry = weak.upgrade().expect("the registry");
+                once.call_once(|| report_turns_old(&registry, &id, next));
+                TypedAdmission::Holds
+            });
+            assert_eq!(press(&editor, admitted).await, expected, "{next:?}");
+            if next != NextReport::Late {
+                assert_eq!(editor.typed(), b"", "{next:?}");
+            }
+        }
+        registry.shutdown_all();
+    }
+
+    /// The same for the doorbell's own line.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ring_waits_for_a_late_mode_report_before_its_enter() {
+        use crate::doorbell_txn::{Cause, Outcome};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        for (next, expected) in [
+            (NextReport::Late, Outcome::Submitted),
+            (NextReport::Never, Outcome::Unresolved(Cause::ModeChanged)),
+            (
+                NextReport::LateAndEditingLines,
+                Outcome::Unresolved(Cause::ModeChanged),
+            ),
+        ] {
+            let editor = editor_reported_late(&registry, &format!("pane-ring-{next:?}"), next);
+            let report = editor.ring().await;
+            assert_eq!(
+                report.outcome,
+                RingOutcome::Txn(expected),
+                "{next:?}: {report:?}"
+            );
+            assert_eq!(
+                editor.typed().contains(&b'\r'),
+                next == NextReport::Late,
+                "{next:?}"
+            );
+        }
         registry.shutdown_all();
     }
 

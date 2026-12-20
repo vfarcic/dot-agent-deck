@@ -3402,6 +3402,18 @@ pub enum GitExcludeOutcome {
     Added,
 }
 
+/// Whether `path`, as a `.git` file spells it, names no other computer and no
+/// device.
+#[cfg(not(unix))]
+fn is_on_this_computer(path: &str) -> bool {
+    match std::path::Path::new(path).components().next() {
+        Some(std::path::Component::Prefix(prefix)) => {
+            crate::config_write_guard::names_a_local_volume(prefix.kind())
+        }
+        _ => true,
+    }
+}
+
 /// The git directory whose `info/exclude` governs `project_dir`, when there is
 /// one.
 ///
@@ -3451,15 +3463,14 @@ pub enum GitExcludeOutcome {
 /// This is the **non-Unix** arm, and it works by pathname: the walk is over
 /// the path's lexical ancestors. On Unix [`git_common_dir_at`] makes the same
 /// decisions relative to a held project descriptor (issue #1395 item 4).
+///
+/// A `gitdir:` or `commondir` that names a folder on the network is refused:
+/// the text can come with an unpacked archive, and opening such a path makes
+/// Windows sign in to the server it names.
 #[cfg(not(unix))]
 pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let absolute = |raw: &str, base: &std::path::Path| -> std::path::PathBuf {
-        let candidate = std::path::Path::new(raw);
-        if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            base.join(candidate)
-        }
+    let absolute = |raw: &str, base: &std::path::Path| -> Option<std::path::PathBuf> {
+        is_on_this_computer(raw).then(|| base.join(raw))
     };
     // Whether `git_dir` (with `common` as its common directory) has the
     // entries git looks for first: see the Unix arm's `is_git_directory_at`.
@@ -3511,7 +3522,7 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
             if target.is_empty() {
                 return None;
             }
-            absolute(target, dir)
+            absolute(target, dir)?
         } else {
             return None;
         };
@@ -3524,7 +3535,7 @@ pub(crate) fn git_common_dir(project_dir: &std::path::Path) -> Option<std::path:
                 if common.is_empty() {
                     return None;
                 }
-                absolute(common, &git_dir)
+                absolute(common, &git_dir)?
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
             // A `commondir` that is there but cannot be read: guessing that
@@ -4412,8 +4423,8 @@ fn ensure_git_excludes_in(project: &ProjectDirGuard) -> std::io::Result<GitExclu
     Ok(GitExcludeOutcome::Added)
 }
 
-/// The non-Unix arm of [`ensure_git_excludes_in`]: the pre-#1395 pathname
-/// implementation, unchanged.
+/// The non-Unix arm of [`ensure_git_excludes_in`], by path. It refuses a link
+/// at `info` and at `exclude`, as the Unix arm does.
 #[cfg(not(unix))]
 fn ensure_git_excludes_in(project: &ProjectDirGuard) -> std::io::Result<GitExcludeOutcome> {
     let Some(common) = git_common_dir(project.path()) else {
@@ -4421,6 +4432,12 @@ fn ensure_git_excludes_in(project: &ProjectDirGuard) -> std::io::Result<GitExclu
     };
     let info = common.join("info");
     let exclude = info.join("exclude");
+    if std::fs::symlink_metadata(&info).is_ok_and(|found| found.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is a link; refusing to append", info.display()),
+        ));
+    }
 
     let existing = match std::fs::symlink_metadata(&exclude) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -7034,6 +7051,64 @@ mod hygiene_tests {
         );
         assert!(git.join("info/exclude").exists());
         assert!(!tmp.path().join(".git/info").exists());
+    }
+
+    /// PRD #2828: a link at `info` is not followed, so an unpacked archive
+    /// cannot have the rule added to a file elsewhere. On Unix the open refuses
+    /// it.
+    #[cfg(windows)]
+    #[test]
+    fn a_git_info_folder_that_is_a_link_is_refused_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fake_git_dir(&project.join(".git"));
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        crate::project_resolve::folder_links::link_folder(
+            &elsewhere,
+            &project.join(".git").join("info"),
+        );
+
+        ensure_git_excludes_context_dir(&project).expect_err("`info` leads elsewhere");
+        assert!(!elsewhere.join("exclude").exists());
+    }
+
+    /// PRD #2828: a repository named by a path on the network is not opened,
+    /// because Windows would sign in to the server an archive names. The paths
+    /// here lead back to this computer, to a repository that would be taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_git_file_that_names_the_network_is_refused_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let real = root.join("real.git");
+        fake_git_dir(&real);
+        let shown = real.display().to_string();
+        let local = shown.trim_start_matches(r"\\?\").to_string();
+        let (drive, rest) = local.split_once(':').expect("a path with a drive");
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+
+        for network in [
+            format!(r"\\localhost\{drive}${rest}"),
+            format!("//localhost/{drive}${}", rest.replace('\\', "/")),
+            format!(r"\\?\UNC\localhost\{drive}${rest}"),
+            format!(r"\\.\{local}"),
+        ] {
+            std::fs::write(project.join(".git"), format!("gitdir: {network}\n")).unwrap();
+            assert_eq!(git_common_dir(&project), None, "{network}");
+            assert_eq!(
+                ensure_git_excludes_context_dir(&project).unwrap(),
+                GitExcludeOutcome::NotAGitRepo,
+                "the team starts without the rule"
+            );
+        }
+
+        std::fs::write(project.join(".git"), format!("gitdir: {local}\n")).unwrap();
+        assert!(git_common_dir(&project).is_some(), "{local}");
+        let common = format!(r"\\localhost\{drive}${rest}");
+        std::fs::write(real.join("commondir"), common).unwrap();
+        assert_eq!(git_common_dir(&project), None, "commondir");
     }
 
     /// PRD #164 (PR #2908 review, Qodo item 4), off Unix: a `.git` directory

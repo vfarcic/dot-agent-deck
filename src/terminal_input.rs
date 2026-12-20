@@ -75,6 +75,11 @@ mod gather {
     /// keys at once: more than a second of fast typing.
     pub const REMOTE_PASTE_KEYS: usize = 20;
 
+    /// The fewest keys that make a paste of one line and an Enter after it: a
+    /// short command, typed while the machine or the terminal stood still, is
+    /// delivered just so.
+    const PASTED_LINE_KEYS: usize = 10;
+
     /// The text a key press stands for in a paste, or `None` for a key that
     /// types nothing (an arrow, a shortcut, Shift+Enter).
     fn pasted_char(key: &KeyEvent) -> Option<char> {
@@ -95,10 +100,19 @@ mod gather {
     ///
     /// `burst` is a run of keys that followed each other without a pause a
     /// hand would make. It is a paste when it has at least `min_keys` of them,
-    /// is more than line breaks (a held Enter), and does not overlap its keys
-    /// the way fast typing does: a console releases each pasted character
-    /// before it presses the next. One stray release is allowed, that of the
-    /// key that asked for the paste.
+    /// is more than line breaks, holds no key down ([`holds_a_key`]), and does
+    /// not overlap its keys the way fast typing does: a console releases each
+    /// pasted character before it presses the next. One stray release is
+    /// allowed, that of the key that asked for the paste.
+    ///
+    /// **Which mistake is risked.** Keys typed while the machine stood still
+    /// and each released before the next are the same events as a paste, so no
+    /// rule tells `ls` and Enter from a pasted `ls` line for certain. Taken for
+    /// typing, a paste presses Enter; taken for a paste, a typed command waits
+    /// in the box for another Enter. A short burst with a line break only at
+    /// its end is taken for typing: if it was a paste, what it sends is the
+    /// whole line. A line break with more behind it would send half of it, so
+    /// such a burst is a paste however short.
     pub fn pasted_text(burst: &[Event], min_keys: usize) -> Option<String> {
         let mut text = String::new();
         let mut keys = 0;
@@ -115,8 +129,48 @@ mod gather {
                 pressed = Some(key.code);
             }
         }
-        let says_something = text.chars().any(|c| !matches!(c, '\r' | '\n'));
-        (keys >= min_keys && says_something && stray_releases <= 1).then_some(text)
+        let line_break = |c| matches!(c, '\r' | '\n');
+        let says_something = text.chars().any(|c| !line_break(c));
+        let line = text.trim_end_matches(line_break);
+        let one_line = line.len() < text.len() && !line.contains(line_break);
+        let enough = if one_line {
+            min_keys.max(PASTED_LINE_KEYS)
+        } else {
+            min_keys
+        };
+        (keys >= enough && says_something && stray_releases <= 1 && !holds_a_key(burst))
+            .then_some(text)
+    }
+
+    /// Whether a key was held down: pressed again and again with no release
+    /// between.
+    ///
+    /// A console delivers one kind of pasted character without a release too,
+    /// one the keyboard layout lacks, and those can be doubled (`ll` with a
+    /// Russian layout). So the run counts only when the key is let go after it,
+    /// is Enter or Tab, which every layout has, or is the whole burst.
+    fn holds_a_key(burst: &[Event]) -> bool {
+        let mut last = None;
+        let mut repeats = false;
+        let mut only_one = true;
+        for event in burst {
+            let Event::Key(key) = event else { continue };
+            if key.kind == KeyEventKind::Release {
+                if repeats && last == Some(key.code) {
+                    return true;
+                }
+                (last, repeats, only_one) = (None, false, false);
+            } else if last == Some(key.code) {
+                if !matches!(key.code, KeyCode::Char(_)) {
+                    return true;
+                }
+                repeats = true;
+            } else {
+                only_one &= last.is_none();
+                (last, repeats) = (Some(key.code), false);
+            }
+        }
+        repeats && only_one
     }
 
     /// Groups arriving events into bursts and hands them on in order, a paste
@@ -128,6 +182,8 @@ mod gather {
         last: Option<Instant>,
         /// [`pasted_text`]'s answer for `held`, once asked.
         paste: Option<bool>,
+        /// `held` was a paste when a key that types nothing arrived in it.
+        drops_controls: bool,
         ready: VecDeque<Event>,
     }
 
@@ -138,6 +194,7 @@ mod gather {
                 held: Vec::new(),
                 last: None,
                 paste: None,
+                drops_controls: false,
                 ready: VecDeque::new(),
             }
         }
@@ -147,7 +204,7 @@ mod gather {
             self.settle(at);
             match &event {
                 Event::Key(key) if key.kind == KeyEventKind::Release => {
-                    if self.held.is_empty() {
+                    if self.held.is_empty() || pasted_char(key).is_none() {
                         self.ready.push_back(event);
                     } else {
                         self.held.push(event);
@@ -167,11 +224,25 @@ mod gather {
                 Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                     self.ready.push_back(event);
                 }
+                Event::Key(_) if self.is_inside_a_paste(at) => self.last = Some(at),
                 _ => {
                     self.release_held();
                     self.ready.push_back(event);
                 }
             }
+        }
+
+        /// Whether a key that types nothing, arriving at `at`, is a control
+        /// character of the paste being held. Such a key is dropped: text
+        /// copied from anywhere must not press Escape or a shortcut.
+        ///
+        /// Which control characters the terminals pass on has not been
+        /// measured. This is the one place that decides what becomes of them.
+        fn is_inside_a_paste(&mut self, at: Instant) -> bool {
+            let close = |last| at.saturating_duration_since(last) <= KEY_GAP;
+            self.drops_controls = self.last.is_some_and(close)
+                && (self.drops_controls || pasted_text(&self.held, self.min_keys).is_some());
+            self.drops_controls
         }
 
         /// End the burst being held when nothing has joined it for long enough.
@@ -193,6 +264,7 @@ mod gather {
             let held = std::mem::take(&mut self.held);
             self.last = None;
             self.paste = None;
+            self.drops_controls = false;
             match pasted_text(&held, self.min_keys) {
                 Some(text) => self.ready.push_back(Event::Paste(text)),
                 None => self.ready.extend(held),
@@ -222,6 +294,7 @@ mod gather {
             self.held.clear();
             self.last = None;
             self.paste = None;
+            self.drops_controls = false;
         }
     }
 }

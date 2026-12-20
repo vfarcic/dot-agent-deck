@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -173,22 +173,36 @@ const ENTER_LIMIT: Duration = Duration::from_secs(60);
 /// that as its working folder. A new process does that by path, after the call that started
 /// it has returned. From then on the process' own handle keeps the folder where
 /// it is. Past [`ENTER_WAIT`] the holding goes on in the background.
-pub(crate) fn hold_until_entered(process: BorrowedHandle<'_>, held: impl Send + 'static) {
+///
+/// An error means that the folder is no longer held and the process is not
+/// known to be in it, so the caller must end the process.
+pub(crate) fn hold_until_entered(
+    process: BorrowedHandle<'_>,
+    held: impl Send + 'static,
+) -> io::Result<()> {
     if wait_until_entered(process, ENTER_WAIT) {
-        return;
+        return Ok(());
     }
-    let Ok(process) = process.try_clone_to_owned() else {
-        return;
-    };
-    tracing::info!("a role has not opened its project folder yet; the folder stays held");
-    let _ = std::thread::Builder::new()
+    hold_in_the_background(process.try_clone_to_owned(), held).inspect_err(|error| {
+        tracing::warn!(%error, "could not go on holding a role's project folder");
+    })
+}
+
+fn hold_in_the_background(
+    process: io::Result<OwnedHandle>,
+    held: impl Send + 'static,
+) -> io::Result<()> {
+    let process = process?;
+    std::thread::Builder::new()
         .name("hold-project-dir".into())
         .spawn(move || {
             if !wait_until_entered(process.as_handle(), ENTER_LIMIT) {
                 tracing::warn!("a role never opened its project folder; no longer holding it");
             }
             drop(held);
-        });
+        })?;
+    tracing::info!("a role has not opened its project folder yet; the folder stays held");
+    Ok(())
 }
 
 fn wait_until_entered(process: BorrowedHandle<'_>, limit: Duration) -> bool {

@@ -186,7 +186,7 @@ An agent in a deck pane can run `interrupted list` and `interrupted show`, so a 
 | An agent started working on its own right after the restart | A script, a pipe or a full-path launch gave it a task the deck did not see. | Stop it if needed; send tasks as messages instead, or [turn off bringing agents back](#turn-off-bringing-agents-back). |
 | A started-over agent sits at its prompt | It was sent nothing. | Read its branch, then [send its saved task](#send-saved-task) or tell it what to do. |
 | `daemon stop` or **Stop** refuses and names agents | They would start over or not come back. | Close the ones you are done with, or run `dot-agent-deck daemon stop --force`. |
-| `The deck could not check whether a stop is safe, so it stopped nothing.` | The daemon did not answer. | Try again, or use `daemon stop --force`. |
+| `The deck could not check whether a stop is safe, so it stopped nothing.` | The daemon did not answer. | Try again. If it still does not answer, run `dot-agent-deck daemon stop --force`, which then prints the command that ends the daemon, such as `kill 1234`, and run that command. |
 | `The deck could not read its whole work journal, …` | Part of the list's record is unreadable. | Reclaim and dismiss are refused until it reads again; remove a worktree yourself with `git worktree remove <worktree>` if needed, and report it with the [deck log](troubleshooting.md#enabling-debug-logs). |
 | `The list could not be refreshed, so it may be out of date.` | The daemon did not answer. | Open the list again; check `dot-agent-deck daemon status`. |
 | `pull request unknown` | The GitHub CLI is not installed, signed in, or answering. | Check `gh auth status`. Reclaim does not depend on it. |

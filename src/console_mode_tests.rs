@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{Answer, FORMAT, Link, Pane, Reader, Request, Target};
+use super::{ANSWER_WAIT, Answer, FORMAT, Link, Pane, Reader, Request, Target};
 
 /// How a helper behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,9 +162,14 @@ fn pane(helper: &FakeHelper) -> Pane {
 
 /// What one step gets, asked for again and again as the doorbell does.
 fn step(pane: &Pane) -> Result<(), &'static str> {
+    step_from(pane, &mut None)
+}
+
+/// The same for a step whose start is in `step`.
+fn step_from(pane: &Pane, step: &mut Option<Instant>) -> Result<(), &'static str> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(evidence) = pane.for_step() {
+        if let Some(evidence) = pane.for_step(step) {
             return evidence;
         }
         assert!(Instant::now() < deadline, "the step was never answered");
@@ -184,6 +189,43 @@ fn a_step_gets_what_the_console_is_set_to() {
     assert_eq!(step(&pane), Err("input_mode_cooked"));
     helper.now(Does::Raw);
     assert_eq!(step(&pane), Ok(()));
+}
+
+/// Two callers can wait for one pane at once, such as a ring and a button that
+/// types. The one that came later does not take a reading from before it.
+#[test]
+fn a_step_is_not_served_by_a_reading_another_step_waited_for() {
+    let helper = FakeHelper::that(Does::Raw);
+    let pane = pane(&helper);
+    let (mut first, mut second) = (None, None);
+    assert_eq!(pane.for_step(&mut first), None);
+    let read = Instant::now() + Duration::from_secs(10);
+    while pane.newest(Duration::from_secs(60)).is_none() {
+        assert!(Instant::now() < read, "never read");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    helper.now(Does::EditsLines);
+    assert_eq!(pane.for_step(&mut second), None);
+    assert_eq!(pane.for_step(&mut first), Some(Ok(())));
+    assert_eq!(step_from(&pane, &mut second), Err("input_mode_cooked"));
+}
+
+/// A step that was given up leaves its start behind. Whoever goes on from it
+/// later gets a reading of its own, not one from that time.
+#[test]
+fn a_reading_for_a_step_that_was_given_up_does_not_serve_a_later_one() {
+    let helper = FakeHelper::that(Does::Raw);
+    let pane = pane(&helper);
+    let mut given_up = None;
+    assert_eq!(pane.for_step(&mut given_up), None);
+    std::thread::sleep(ANSWER_WAIT + Duration::from_millis(100));
+    helper.now(Does::EditsLines);
+    assert_eq!(
+        pane.newest(Duration::from_secs(60)),
+        Some(Ok(())),
+        "read while the step waited"
+    );
+    assert_eq!(step_from(&pane, &mut given_up), Err("input_mode_cooked"));
 }
 
 #[test]

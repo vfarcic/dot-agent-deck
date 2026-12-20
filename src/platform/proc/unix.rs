@@ -682,6 +682,13 @@ pub fn pin_process(_pid: u32) -> std::io::Result<Option<PinnedProcess>> {
     Ok(Some(PinnedProcess))
 }
 
+/// Why the process at the other end of the daemon's connection is not a deck of
+/// this user. Always `None` here: the kernel names that process, and the
+/// connection was refused already when another user runs it.
+pub fn not_a_deck(_pid: u32) -> Option<String> {
+    None
+}
+
 /// Send `SIGKILL` to `pid` (the daemon-stop `--force` escalation). Same guards
 /// as [`terminate_pid`].
 pub fn force_kill_pid(pid: u32) -> std::io::Result<()> {

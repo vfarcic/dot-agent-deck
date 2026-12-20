@@ -656,6 +656,10 @@ pub struct SeamRead {
 /// `try_lock`s, `None` when any of them is contended.
 pub trait Seam {
     fn read(&mut self) -> Option<SeamRead>;
+
+    /// The next [`Self::read`] is for another step than the one before it:
+    /// evidence that one was waiting for does not count for this one.
+    fn next_step(&mut self) {}
 }
 
 // ------------------------------------------------------------------------
@@ -1048,6 +1052,8 @@ pub struct Txn<'c> {
     j0: u64,
     epoch: u64,
     phase: Phase,
+    /// The phase whose seam is being waited for ([`Seam::next_step`]).
+    waiting: Option<Phase>,
     frame: Frame,
     /// The job the transaction owns, from its enqueue until it ends.
     job: Owned,
@@ -1187,6 +1193,7 @@ pub fn admit<'c>(
         j0: admission.job_mark,
         epoch: admission.frame.epoch,
         phase: Phase::Typing(0),
+        waiting: None,
         frame: admission.frame.clone(),
         job: Owned::Idle,
         claim: None,
@@ -1656,9 +1663,14 @@ impl<'c> Txn<'c> {
     /// can write a byte checks the watermark against `W0`; every later one
     /// checks the job mark against `J0`.
     fn seam(&mut self, seam: &mut dyn Seam, first_byte: bool, now: Instant) -> SeamVerdict {
+        if self.waiting != Some(self.phase) {
+            seam.next_step();
+        }
         let Some(read) = seam.read() else {
+            self.waiting = Some(self.phase);
             return SeamVerdict::Contended((now + SEAM_RETRY).min(self.deadline));
         };
+        self.waiting = None;
         self.frame = read.frame.clone();
         if !read.open {
             return SeamVerdict::Closed;

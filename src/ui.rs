@@ -13526,7 +13526,11 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
         Some(Ok(crate::embedded_pane::GuardedStop::Unchecked(reason))) => {
             tracing::warn!(%reason, "stop not sent: the daemon did not answer the capability query");
             ui.status_message = Some((
-                format!("{} {STOP_ANYWAY_HINT}", crate::daemon_stop::STOP_UNCHECKED),
+                format!(
+                    "{} {}",
+                    crate::daemon_stop::STOP_UNCHECKED,
+                    crate::daemon_stop::STOP_UNCHECKED_HINT
+                ),
                 std::time::Instant::now(),
             ));
             ui.mode = UiMode::Normal;

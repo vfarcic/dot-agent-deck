@@ -823,6 +823,69 @@ pub fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
     (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
 }
 
+/// PRD #2828: why process `pid`, which a pipe named as the deck's daemon, is
+/// not one this user's deck runs, or `None` when it is.
+///
+/// A pipe proves which user made it and nothing about the program, and an
+/// elevated `daemon stop --force` ends with administrator rights whatever it
+/// names. A process that cannot be looked at is refused too. The caller holds
+/// a [`PinnedProcess`] when it goes on to end the process.
+pub fn not_a_deck(pid: u32) -> Option<String> {
+    let Some(program) = executable_of(pid) else {
+        return Some(format!(
+            "Windows does not say which program process {pid} runs"
+        ));
+    };
+    let shown = program.display();
+    let own = crate::platform::paths::current_user_sid();
+    match (user_of(pid), own) {
+        (Ok(user), Ok(own)) if user == own => {}
+        (Ok(_), Ok(_)) => {
+            return Some(format!("process {pid}, {shown}, belongs to another user"));
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            return Some(format!(
+                "Windows does not say who runs process {pid}, {shown} ({error})"
+            ));
+        }
+    }
+    let this_program = std::env::current_exe().ok();
+    (!is_the_decks_program(&program, this_program.as_deref()))
+        .then(|| format!("process {pid} runs {shown}"))
+}
+
+/// Whether `program` is a deck's, by its file name: an installed one, a
+/// downloaded one (`dot-agent-deck-windows-amd64.exe`), one that an upgrade set
+/// aside under its running daemon (`dot-agent-deck.old-<id>.exe`), or whatever
+/// `this_program` is called.
+fn is_the_decks_program(program: &std::path::Path, this_program: Option<&std::path::Path>) -> bool {
+    let name = |path: &std::path::Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+    };
+    let Some(called) = name(program) else {
+        return false;
+    };
+    called.starts_with(crate::platform::paths::DEFAULT_BINARY_NAME)
+        || this_program.and_then(name) == Some(called)
+}
+
+/// The SID of the user process `pid` runs as.
+fn user_of(pid: u32) -> std::io::Result<String> {
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `process` is open with the right the call needs, and `token` is a
+    // stack value the call writes.
+    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let token = OwnedHandle(token);
+    crate::platform::paths::user_sid_in_token(token.0)
+}
+
 /// The running processes `pid` started, each with when it started, or `None`
 /// when no snapshot can be taken. One that merely carries the number of an
 /// earlier process `pid` as its parent's is left out, as in
@@ -1133,6 +1196,38 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn the helper process tree")
+    }
+
+    /// PRD #2828: `daemon stop --force` ends a deck and nothing else, whatever
+    /// process the pipe names.
+    #[test]
+    fn only_a_deck_of_this_user_is_taken_for_one() {
+        assert_eq!(not_a_deck(std::process::id()), None, "this program");
+        let mut child = spawn_helper_tree();
+        let found = not_a_deck(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        let found = found.expect("cmd.exe is no deck");
+        assert!(found.to_lowercase().contains("cmd.exe"), "{found}");
+        // The kernel's own process, which an ordinary user cannot open.
+        assert!(not_a_deck(4).is_some());
+
+        for deck in [
+            r"C:\bin\dot-agent-deck.exe",
+            r"C:\bin\Dot-Agent-Deck-windows-amd64.exe",
+            r"C:\bin\dot-agent-deck.old-12ab.exe",
+            r"C:\bin\renamed.exe",
+        ] {
+            let this_program = std::path::Path::new(r"D:\Renamed.exe");
+            assert!(
+                is_the_decks_program(deck.as_ref(), Some(this_program)),
+                "{deck}"
+            );
+        }
+        assert!(!is_the_decks_program(
+            r"C:\dot-agent-deck\other.exe".as_ref(),
+            None
+        ));
     }
 
     /// PR #1735 review: the inbox's process-tree check reads real ancestry

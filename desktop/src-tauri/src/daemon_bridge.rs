@@ -6764,7 +6764,7 @@ mod tests {
             format!(
                 "{} {}",
                 dot_agent_deck::daemon_stop::STOP_UNCHECKED,
-                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT
             )
         );
         let sent = sent.lock().unwrap();

@@ -233,8 +233,6 @@ struct Readings {
     /// A question waits that has not been started: whatever asks meanwhile
     /// is served by it.
     queued: bool,
-    /// When the step that is waiting was asked for.
-    step: Option<Instant>,
     /// Readings that failed in a row, and when the next may be tried.
     failed: u32,
     not_before: Option<Instant>,
@@ -286,15 +284,23 @@ impl Pane {
 
     /// The evidence for one step, called again and again while the step
     /// waits: `None` until a reading that started after the first of those
-    /// calls is in, and after [`ANSWER_WAIT`] an error. The reading is used
-    /// for this step alone. Does no I/O and never blocks.
+    /// calls is in, and after [`ANSWER_WAIT`] an error. Does no I/O and never
+    /// blocks.
     ///
-    /// A caller that gives a waiting step up for another one without
-    /// [`Self::forget_step`] has the second served by a reading from after the
-    /// first was asked for, at most [`ANSWER_WAIT`] before.
-    pub fn for_step(&self) -> Option<Result<(), &'static str>> {
+    /// `step` is the caller's, one for each step and `None` at its start, so
+    /// that two callers waiting for one pane do not move each other's start. A
+    /// reading older than [`ANSWER_WAIT`] is for a step that was given up, and
+    /// begins a new one.
+    pub fn for_step(&self, step: &mut Option<Instant>) -> Option<Result<(), &'static str>> {
         let mut readings = self.state.lock();
-        let asked = *readings.step.get_or_insert_with(Instant::now);
+        let mut asked = *step.get_or_insert_with(Instant::now);
+        if readings.newest.is_some_and(|reading| {
+            reading.started >= asked
+                && reading.raw.is_some()
+                && reading.started.elapsed() > ANSWER_WAIT
+        }) {
+            asked = *step.insert(Instant::now());
+        }
         let evidence = match readings.newest {
             // One that failed counts too, once there is no time for another:
             // a helper that died with a closing pane costs a retry, not the
@@ -308,14 +314,8 @@ impl Pane {
                 return None;
             }
         };
-        readings.step = None;
+        *step = None;
         Some(evidence)
-    }
-
-    /// The step that was waiting is not asked for any more: the next call of
-    /// [`Self::for_step`] is another step.
-    pub fn forget_step(&self) {
-        self.state.lock().step = None;
     }
 
     /// The newest reading's evidence, however old, and a new reading asked

@@ -233,8 +233,8 @@ pub use unix::LinuxProcView;
 #[cfg(unix)]
 pub use unix::{
     AgentProcessGroup, PinnedProcess, current_ppid, executable_of, force_kill_child_and_wait,
-    force_kill_child_group, force_kill_pid, foreground_pgid, parent_pid_of, pin_process,
-    process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
+    force_kill_child_group, force_kill_pid, foreground_pgid, not_a_deck, parent_pid_of,
+    pin_process, process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
     terminate_child_with_grace_and_wait, terminate_pid,
 };
 #[cfg(unix)]
@@ -249,9 +249,9 @@ pub(crate) use windows::lingering_launcher;
 pub use windows::{
     AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, current_ppid, end_job,
     executable_of, exit_with_ancestors, force_kill_child_and_wait, force_kill_child_group,
-    force_kill_pid, foreground_pgid, job_state, parent_pid_of, pin_process, process_start_of,
-    process_table, process_table_async, send_sigterm_to_child_group, spawn_detached,
-    terminate_child_with_grace_and_wait, terminate_pid,
+    force_kill_pid, foreground_pgid, job_state, not_a_deck, parent_pid_of, pin_process,
+    process_start_of, process_table, process_table_async, send_sigterm_to_child_group,
+    spawn_detached, terminate_child_with_grace_and_wait, terminate_pid,
 };
 
 /// The process that started this one, or `None` when it is gone on a system

@@ -117,6 +117,18 @@ pub(crate) struct Typing {
     pub(crate) release: Option<String>,
 }
 
+/// One step that writes, while it waits for its evidence of the input mode. A
+/// step has its own, so that no other step's wait counts for it.
+#[derive(Debug, Default)]
+struct ModeStep {
+    /// When it was first asked for.
+    #[cfg(windows)]
+    asked: Option<Instant>,
+    /// When it first found the newest report too old (`CLOCK_MONOTONIC`).
+    #[cfg(unix)]
+    late: Option<u64>,
+}
+
 /// A generation's handles, cloned out of the registry under its lock.
 pub(crate) struct Generation {
     pub(crate) agent_id: String,
@@ -151,7 +163,7 @@ impl Generation {
         #[cfg(windows)]
         return self.doorbell.unwrapped_mode();
         #[cfg(unix)]
-        if self.doorbell.wrapped() || store.observer().is_some() || store.sticky().is_some() {
+        if self.mode_is_reported(store) {
             let now = crate::input_mode::monotonic_ns()
                 .ok_or(crate::input_mode::ModeClause::Unverified.as_str())?;
             store
@@ -163,30 +175,45 @@ impl Generation {
         }
     }
 
-    /// The input-mode evidence for one step that writes. On Unix it is there at
-    /// once. On Windows it is `None` until a reading that started after the
-    /// step was asked for is in, and the caller asks again.
+    /// Whether the mode comes from a wrapper's reports.
+    #[cfg(unix)]
+    fn mode_is_reported(&self, store: &crate::input_mode::InputModeStore) -> bool {
+        self.doorbell.wrapped() || store.observer().is_some() || store.sticky().is_some()
+    }
+
+    /// The input-mode evidence for `step`, which writes, or `None` while it has
+    /// to be waited for, and the caller asks again: on Unix a wrapper's report
+    /// that is late ([`crate::input_mode::InputModeStore::for_step`]), on
+    /// Windows a reading that started after the step was asked for.
     fn mode_for_step(
         &self,
         store: &crate::input_mode::InputModeStore,
+        step: &mut ModeStep,
     ) -> Option<Result<(), &'static str>> {
         #[cfg(unix)]
         {
-            Some(self.mode_now(store))
+            match crate::input_mode::monotonic_ns() {
+                Some(now) if self.mode_is_reported(store) => store
+                    .for_step(&mut step.late, now)
+                    .map(|read| read.map_err(crate::input_mode::ModeClause::as_str)),
+                _ => Some(self.mode_now(store)),
+            }
         }
         #[cfg(windows)]
         {
             let _ = store;
-            self.doorbell.mode_for_step()
+            self.doorbell.mode_for_step(&mut step.asked)
         }
     }
 
-    /// Whether a ring goes on between its steps. On Windows a reading that is
-    /// missing stops nothing here: the next step waits for its own.
+    /// Whether a ring goes on between its steps. A reading that is missing or
+    /// late stops nothing here: the next step waits for its own.
     fn mode_holds(&self, store: &crate::input_mode::InputModeStore) -> bool {
         #[cfg(unix)]
         {
-            self.mode_now(store).is_ok()
+            let late = crate::input_mode::ModeClause::Stale.as_str();
+            self.mode_now(store)
+                .map_or_else(|why| why == late, |()| true)
         }
         #[cfg(windows)]
         {
@@ -218,9 +245,9 @@ impl Generation {
     async fn mode_read(&self) -> Result<(), &'static str> {
         #[cfg(windows)]
         {
-            self.doorbell.forget_mode_step();
+            let mut asked = None;
             loop {
-                if let Some(read) = self.doorbell.mode_for_step() {
+                if let Some(read) = self.doorbell.mode_for_step(&mut asked) {
                     return read;
                 }
                 real_sleep(txn::SEAM_RETRY).await;
@@ -257,6 +284,7 @@ fn frame_of(
 /// the transaction decided on it, then dropped.
 struct DaemonSeam<'g> {
     generation: &'g Generation,
+    step: &'g mut ModeStep,
     profile: &'static crate::doorbell_screen::ScreenProfile,
     line: String,
     #[allow(clippy::type_complexity)]
@@ -274,15 +302,18 @@ impl DaemonSeam<'_> {
 }
 
 impl txn::Seam for DaemonSeam<'_> {
+    fn next_step(&mut self) {
+        *self.step = ModeStep::default();
+    }
+
     fn read(&mut self) -> Option<txn::SeamRead> {
         self.held = None;
         let ledger = self.generation.ledger.try_hold()?;
         let bus = self.generation.bus.state.try_lock().ok()?;
         let mode = self.generation.mode.try_lock().ok()?;
-        // Last of what can still be missing: on Windows it is used up by
-        // being read, and `None` lets go of every lock above while it is
-        // waited for.
-        let step = self.generation.mode_for_step(&mode)?;
+        // Last of what can still be missing: it is used up by being read, and
+        // `None` lets go of every lock above while it is waited for.
+        let read = self.generation.mode_for_step(&mode, self.step)?;
         // Q35-21: read inside the ledger's hold, which keeps every person's
         // op out until the job is enqueued, so no person's op moves the epoch
         // under it. An external edit (`GenerationInput::external_edit`) can
@@ -297,7 +328,7 @@ impl txn::Seam for DaemonSeam<'_> {
                 touched,
                 ..frame_of(&bus, self.profile, Some(&self.line))
             },
-            mode: step,
+            mode: read,
             open: self.generation.open(),
         };
         self.held = Some((ledger, bus, mode));
@@ -382,22 +413,23 @@ pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
 }
 
 /// Whether the pane still reads single keys, read for one step of a typed
-/// press (its paste, then its Enter). A contended read is asked again after
-/// a short async sleep, until `deadline` or for [`ADMISSION_CONTENDED_WAIT`],
-/// and still contended then reads as no.
+/// press (its paste, then its Enter). What is not there yet is asked again
+/// after a short async sleep, until `deadline` at the latest, and still missing
+/// then reads as no.
 async fn mode_for_step(generation: &Generation, deadline: Instant) -> bool {
-    // On Windows a reading is under way, which bounds itself.
+    // The evidence bounds its own wait; this one is for a contended store.
     #[cfg(windows)]
-    let contended = crate::console_mode::ANSWER_WAIT + ADMISSION_CONTENDED_WAIT;
+    let evidence = crate::console_mode::ANSWER_WAIT;
     #[cfg(unix)]
-    let contended = ADMISSION_CONTENDED_WAIT;
-    let until = (Instant::now() + contended).min(deadline);
+    let evidence = crate::input_mode::MODE_LATE_WAIT;
+    let until = (Instant::now() + evidence + ADMISSION_CONTENDED_WAIT).min(deadline);
+    let mut step = ModeStep::default();
     loop {
         let read = generation
             .mode
             .try_lock()
             .ok()
-            .and_then(|store| generation.mode_for_step(&store));
+            .and_then(|store| generation.mode_for_step(&store, &mut step));
         match read {
             Some(Ok(())) => return true,
             Some(Err(clause)) => {
@@ -1110,12 +1142,14 @@ impl AgentPtyRegistry {
         let mut lost = false;
         let mut asked_at = Instant::now();
         let mut mode_was_usable = true;
+        let mut mode_step = ModeStep::default();
         let mut next: Option<txn::Event> = None;
         let outcome = loop {
             let (wake, released) = self.ring_step(
                 &mut txn,
                 next.take(),
                 &generation,
+                &mut mode_step,
                 typing.profile,
                 &line,
                 &guard,
@@ -1329,6 +1363,7 @@ impl AgentPtyRegistry {
         txn: &mut txn::Txn<'_>,
         event: Option<txn::Event>,
         generation: &Generation,
+        mode_step: &mut ModeStep,
         profile: &'static crate::doorbell_screen::ScreenProfile,
         line: &str,
         guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
@@ -1337,6 +1372,7 @@ impl AgentPtyRegistry {
     ) -> (Option<Instant>, Option<txn::Outcome>) {
         let mut seam = DaemonSeam {
             generation,
+            step: mode_step,
             profile,
             line: line.to_string(),
             held: None,

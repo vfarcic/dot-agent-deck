@@ -215,6 +215,38 @@ fn a_started_program_keeps_its_folder_where_it_is() {
 }
 
 /// A folder whose path has `length` characters as a program is started in it.
+/// When the deck cannot go on holding the folder, the caller is told, so that
+/// it ends the process.
+#[test]
+fn a_hold_that_cannot_go_on_is_an_error() {
+    let (_scratch, project) = project();
+    let held = HeldDir::open(&project).unwrap();
+    let no_handle = Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    let error = hold_in_the_background(no_handle, held).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    std::fs::rename(&project, aside(&project)).expect("no longer held");
+}
+
+/// `.dot-agent-deck` in the project is held with it, and a project whose own
+/// one cannot be held is refused.
+#[test]
+fn a_project_whose_coordination_folder_cannot_be_held_is_refused() {
+    use crate::project_resolve::VerifiedProjectDir;
+    let (_scratch, project) = project();
+    let inside = project.join(crate::orchestrator_context::CONTEXT_DIR_NAME);
+    VerifiedProjectDir::open(&project).expect("without one there is nothing to hold");
+
+    std::fs::create_dir(&inside).unwrap();
+    let verified = VerifiedProjectDir::open(&project).unwrap();
+    std::fs::rename(&inside, aside(&inside)).expect_err("renamed while held");
+    drop(verified);
+
+    let elsewhere = project.with_file_name("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    become_junction(&inside, &elsewhere).unwrap();
+    VerifiedProjectDir::open(&project).expect_err("it leads to another folder");
+}
+
 fn folder_of_length(root: &Path, length: usize) -> PathBuf {
     let mut path = startable(root).into_os_string().into_string().unwrap();
     while path.len() < length {

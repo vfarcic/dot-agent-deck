@@ -1671,6 +1671,11 @@ fn revalidate_approved_roles(
     if Some(verified_dir.identity()) != binding.project_identity {
         return Err(PreparationStale::ProjectReplaced);
     }
+    // The preparation published into this folder, so it has one to hold.
+    #[cfg(windows)]
+    if verified_dir.inside.is_none() {
+        return Err(PreparationStale::ContextUnreadable);
+    }
 
     let (config, revision) =
         read_project_config_with_revision(&dir).map_err(|_| PreparationStale::ConfigUnreadable)?;
@@ -1813,8 +1818,8 @@ pub struct VerifiedProjectDir {
     #[cfg(windows)]
     held: crate::platform::held_dir::HeldDir,
     /// The folder inside it, which keeps the project from being emptied and
-    /// turned into a junction where it stands. `None` when there is none to
-    /// hold.
+    /// turned into a junction where it stands. `None` only when there is none:
+    /// a prepared start refuses that, an agent that came back does not need one.
     #[cfg(windows)]
     inside: Option<crate::platform::held_dir::HeldDir>,
     identity: crate::prep_token::InodeIdentity,
@@ -1826,7 +1831,7 @@ pub struct VerifiedProjectDir {
 
 impl VerifiedProjectDir {
     /// Hold the folder at `path`, refusing a link, and read its identity from
-    /// the handle.
+    /// the handle. Refused too when the `.dot-agent-deck` in it cannot be held.
     #[cfg(windows)]
     pub fn open(path: &Path) -> std::io::Result<Self> {
         use crate::platform::held_dir::HeldDir;
@@ -1837,8 +1842,16 @@ impl VerifiedProjectDir {
         let inside = held
             .path()
             .join(crate::orchestrator_context::CONTEXT_DIR_NAME);
+        let inside = match HeldDir::open(&inside) {
+            Ok(inside) => Some(inside),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                tracing::warn!(dir = %inside.display(), %error, "cannot hold this folder, so nothing is started in the project");
+                return Err(std::io::Error::other(error));
+            }
+        };
         Ok(Self {
-            inside: HeldDir::open(&inside).ok(),
+            inside,
             held,
             identity: crate::prep_token::InodeIdentity {
                 dev: folder.dev,
@@ -1857,9 +1870,12 @@ impl VerifiedProjectDir {
     /// Keep the folder where it is until `process`, just started in it, has
     /// opened it as its own.
     #[cfg(windows)]
-    pub(crate) fn hold_until_entered(&self, process: std::os::windows::io::BorrowedHandle<'_>) {
+    pub(crate) fn hold_until_entered(
+        &self,
+        process: std::os::windows::io::BorrowedHandle<'_>,
+    ) -> std::io::Result<()> {
         let held = (self.held.clone(), self.inside.clone());
-        crate::platform::held_dir::hold_until_entered(process, held);
+        crate::platform::held_dir::hold_until_entered(process, held)
     }
 
     /// Open `path` as a directory without following a final symlink, and read

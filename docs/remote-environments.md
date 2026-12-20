@@ -155,7 +155,7 @@ The first line is `remote test my-vm: <result>`, followed by what it means, a co
 |---|---|---|
 | `Reachable` | The daemon answered and works with your laptop's deck. The remote is on the desktop app's Dashboard and in **Settings → Daemons**. | Nothing. |
 | `DeckNotAnswering` | ssh works, but no daemon is listening on the host. | Run the daemon there as a service ([Run the Daemon as a Service](daemon-service.md)), or start agents under it with `dot-agent-deck connect my-vm` and detach. Then test again. |
-| `DeckNotAnswering`, saying the daemon `did not answer within 15 seconds` | A daemon is running on the host and is stuck. | On the host, run `dot-agent-deck daemon stop --force`, which also stops its agents, and start the daemon again. Then test again. |
+| `DeckNotAnswering`, saying the daemon `did not answer within 15 seconds` | A daemon is running on the host and is stuck. | On the host, run `dot-agent-deck daemon stop --force`. It does not stop a stuck daemon, but prints the command that does, such as `kill 1234`: run that too. Its agents end with it. Start the daemon again, then test again. |
 | `NoRemoteSocket` | The host did not say where its daemon listens. | Check the deck is installed there (`remote doctor my-vm`), start its daemon, and test again. |
 | `HostKeyUnverified` | Your laptop has not accepted the host's key. | Run the command it prints once in a terminal and accept the key. |
 | `AuthFailed` | ssh reached the host and the login was refused. | Check the user and the key. |
