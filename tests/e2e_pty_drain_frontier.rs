@@ -46,7 +46,7 @@ struct Fixture {
     /// A census can always read them, or find them gone, so none of them is
     /// ever the reason a census was incomplete.
     own: std::cell::RefCell<std::collections::HashSet<u64>>,
-    /// The pids of the daemon's `ps` children, one a line ([`recording_ps`]).
+    /// What each of the daemon's `ps` children recorded ([`recording_ps`]).
     samplers: PathBuf,
     /// Holds `log`'s directory; declared last, so it outlives the daemon.
     _logs: tempfile::TempDir,
@@ -57,32 +57,76 @@ struct Fixture {
 /// `missing` (`src/agent_pty_frontier.rs`, `zero_step`).
 const CENSUS_MISSING: &str = "another process may hold the master; the frontier is missing";
 
-/// Put a `ps` in `dir` that records its pid in the returned file, then runs
-/// the real one. The daemon runs `ps` twice a second while a pane is live
+/// Put a `ps` in `dir` that records itself in the returned file, then runs the
+/// real one. The daemon runs `ps` twice a second while a pane is live
 /// (its shell-activity monitor), and until that child's `exec` it has the
 /// daemon's descriptors, the master among them: a census in that gap finds a
 /// real holder, as it should, and the frontier is `missing`. The pid is the
-/// same on both sides of the `exec`, so the file says which found holders
-/// were that child and not something else with the master.
+/// same on both sides of the `exec`, so the pid on record says which found
+/// holders were that child and not something else with the master. It can't
+/// say that the child let go of the master at its `exec`, so the record also
+/// lists the descriptors the child has after it, which [`sampler_pid`]
+/// refuses when one is a pty master or when the listing isn't whole.
+///
+/// A record is one line, written at once: the pid, `ls`'s exit status, and
+/// `ls -l` of the child's own `/proc/<pid>/fd`, its whitespace folded. `ls`
+/// writes to a file first: inside `$(...)` it would race the shell closing its
+/// end of that pipe, and fail on a descriptor that went away.
 fn recording_ps(dir: &std::path::Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|entry| entry.join("ps"))
         .find(|path| path.is_file())
         .expect("a `ps` on PATH, which the daemon runs");
-    let pids = dir.join("ps-pids");
+    let records = dir.join("ps-records");
     let ps = dir.join("ps");
     std::fs::write(
         &ps,
         format!(
-            "#!/bin/sh\necho $$ >> {}\nexec {} \"$@\"\n",
-            quote(&pids),
+            "#!/bin/sh\nset -f\nrecords={}\nls -l /proc/$$/fd > \"$records.$$\"\nstatus=$?\n\
+             echo $$ $status $(cat \"$records.$$\") >> \"$records\"\nexec {} \"$@\"\n",
+            quote(&records),
             quote(&real)
         ),
     )
     .unwrap();
     std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
-    pids
+    records
+}
+
+/// The pid in a [`recording_ps`] record, or why the record doesn't show that
+/// this `ps` child has no pty master after its `exec`: a descriptor open on a
+/// `ptmx`, or a listing that failed or lacks the standard descriptors every
+/// `ps` child is started with, which is no listing to read as clean.
+fn sampler_pid(record: &str) -> Result<u64, String> {
+    let fields: Vec<_> = record.split_whitespace().collect();
+    let pid = fields.first().and_then(|pid| pid.parse().ok());
+    let pid = pid.ok_or_else(|| format!("a `ps` child's record has no pid: {record:?}"))?;
+    if fields.get(1) != Some(&"0") {
+        return Err(format!(
+            "`ps` child {pid} could not list its descriptors: {record:?}"
+        ));
+    }
+    let open: Vec<_> = fields
+        .windows(3)
+        .filter(|link| link[1] == "->")
+        .map(|link| (link[0], link[2]))
+        .collect();
+    if let Some((fd, _)) = open.iter().find(|(_, target)| target.ends_with("/ptmx")) {
+        return Err(format!(
+            "`ps` child {pid} still has a pty master after its `exec`, on descriptor {fd}: \
+             {record:?}"
+        ));
+    }
+    if let Some(fd) = ["0", "1", "2"]
+        .iter()
+        .find(|fd| !open.iter().any(|(listed, _)| listed == *fd))
+    {
+        return Err(format!(
+            "`ps` child {pid}'s listing lacks descriptor {fd}, so it isn't whole: {record:?}"
+        ));
+    }
+    Ok(pid)
 }
 
 impl Fixture {
@@ -194,8 +238,9 @@ impl Fixture {
     /// holders couldn't complete (more of this user's tasks started since the
     /// spawn than its budget, or one it couldn't read), which the daemon logs
     /// as `Unknown`, or it found the daemon's own `ps` child before its
-    /// `exec` ([`recording_ps`]), logged as `Other`. Then the same frontier is
-    /// asked again, within the same wait. Any other `missing` fails
+    /// `exec` ([`recording_ps`]), logged as `Other`; a `ps` child that still
+    /// has a pty master after its `exec` fails instead ([`sampler_pid`]).
+    /// Then the same frontier is asked again, within the same wait. Any other `missing` fails
     /// ([`census_line_refusal`]): a census that found another holder, or one
     /// that called a gone task (`ENOENT`, `ESRCH`) or this fixture's own agent
     /// or reaped child incomplete, which its contract never does.
@@ -254,10 +299,13 @@ impl Fixture {
         for holder in new.iter().filter_map(|line| census_holder(line)) {
             // Found before its `exec`, so it may not have recorded itself yet.
             if !own.contains(&holder) {
-                common::wait_until(WAIT, || self.sampler_pids().contains(&holder));
+                common::wait_until(WAIT, || {
+                    self.sampler_pids()
+                        .map_or(true, |samplers| samplers.contains(&holder))
+                });
             }
         }
-        let samplers = self.sampler_pids();
+        let samplers = self.sampler_pids()?;
         match new
             .iter()
             .find_map(|line| census_line_refusal(line, &own, &samplers))
@@ -267,13 +315,28 @@ impl Fixture {
         }
     }
 
-    /// The `ps` children the daemon has started, by pid.
-    fn sampler_pids(&self) -> std::collections::HashSet<u64> {
+    /// The `ps` children on record, by pid, or why one of them is not a child
+    /// that let go of the master at its `exec` ([`sampler_pid`]).
+    fn sampler_pids(&self) -> Result<std::collections::HashSet<u64>, String> {
         std::fs::read_to_string(&self.samplers)
             .unwrap_or_default()
             .split_inclusive('\n')
-            .filter_map(|line| line.strip_suffix('\n')?.parse().ok())
+            .filter_map(|line| line.strip_suffix('\n'))
+            .map(sampler_pid)
             .collect()
+    }
+
+    /// Every `ps` child so far, whether or not a census found it, let go of
+    /// the master at its `exec`; and there was one, so the daemon does run the
+    /// `ps` that records itself.
+    fn assert_samplers_let_go(&self) {
+        let recorded = common::wait_until(WAIT, || {
+            self.sampler_pids().map_or(true, |pids| !pids.is_empty())
+        });
+        if let Err(why) = self.sampler_pids() {
+            panic!("{why}");
+        }
+        assert!(recorded, "the daemon ran no `ps` that recorded itself");
     }
 
     fn release(&self, attempt: u64) {
@@ -461,10 +524,11 @@ fn lane_trials(lane: usize, check_frontier: bool) -> usize {
         expected.len(),
         actual.iter().zip(&expected).position(|(a, b)| a != b)
     );
+    fixture.assert_samplers_let_go();
     fixture.census_misses.get()
 }
 
-/// Scenario: Ask eight quiet synthetic panes, each in its own daemon, for their frontiers, then share 1,000 trials between them, each reaping a child that writes more than the line-discipline buffer in three split writes. Each request follows its child's reap and must place every byte its pane captured behind its offset, with an exact raw master-stream comparison per pane after a final capture barrier.
+/// Scenario: Ask eight quiet synthetic panes, each in its own daemon, for their frontiers, then share 1,000 trials between them, each reaping a child that writes more than the line-discipline buffer in three split writes. Each request follows its child's reap and must place every byte its pane captured behind its offset, with an exact raw master-stream comparison per pane after a final capture barrier. Each daemon's own `ps` children list their open descriptors, and the test fails if one still has a pty master or its listing isn't whole.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_reaped_split_bursts_are_behind_the_reader_frontier() {
@@ -510,6 +574,7 @@ fn probe_062_a_backpressured_foreign_writer_delays_the_frontier() {
         fixture.capture.len(),
         "frontier follows every actually written foreign byte"
     );
+    fixture.assert_samplers_let_go();
 }
 
 /// [`census_line_refusal`] on the line the daemon logs, built from the real
@@ -546,5 +611,46 @@ fn census_line_refusal_tells_an_incomplete_census_from_a_misclassified_one() {
             "{line}: {:?}",
             census_line_refusal(&line, &own, &samplers)
         );
+    }
+}
+
+/// [`sampler_pid`] on records in the form [`recording_ps`]'s script writes: it
+/// takes the pid only from a whole listing without a pty master. One with the
+/// master, one that failed, an empty one, one cut short and an empty record
+/// are each refused, so none is read as a `ps` child that let go of it.
+#[test]
+fn sampler_pid_refuses_a_master_after_exec_and_a_listing_that_is_not_whole() {
+    let link = |fd: u8, to: &str| format!(" lrwx------ 1 dev dev 64 Dec 20 09:33 {fd} -> {to}");
+    let stdio = link(0, "/dev/null") + &link(1, "pipe:[71]") + &link(2, "pipe:[72]");
+    let script = link(10, "/var/tmp/logs/ps");
+    assert_eq!(
+        sampler_pid(&format!("5000 0 total 0{stdio}{script}")),
+        Ok(5000)
+    );
+    for (record, why) in [
+        (
+            format!("5000 0 total 0{stdio}{}{script}", link(9, "/dev/ptmx")),
+            "still has a pty master",
+        ),
+        (
+            format!("5000 0 total 0{stdio}{}", link(9, "/dev/pts/ptmx")),
+            "still has a pty master",
+        ),
+        (
+            format!("5000 2 total 0{stdio}"),
+            "could not list its descriptors",
+        ),
+        ("5000 2".into(), "could not list its descriptors"),
+        ("5000".into(), "could not list its descriptors"),
+        ("5000 0".into(), "lacks descriptor 0"),
+        ("5000 0 total 0".into(), "lacks descriptor 0"),
+        (
+            format!("5000 0 total 0{}", link(0, "/dev/null")),
+            "lacks descriptor 1",
+        ),
+        (String::new(), "has no pid"),
+    ] {
+        let refused = sampler_pid(&record).expect_err(&record);
+        assert!(refused.contains(why), "{refused}");
     }
 }
