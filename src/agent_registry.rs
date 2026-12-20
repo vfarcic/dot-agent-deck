@@ -3943,6 +3943,19 @@ mod tests {
         assert_eq!(AGY_LOG_WITNESS.writer_lock(rollout, ID), None);
     }
 
+    /// PRD #2828: Windows normally sets no `HOME`. Codex's home is then
+    /// `.codex` in the user's profile folder, where the deck installs Codex's
+    /// hooks, and `HOME` does not move it when some shell sets one.
+    #[cfg(windows)]
+    #[test]
+    fn codexs_home_on_windows_is_in_the_profile_folder() {
+        let profile = crate::platform::paths::codex_agent_home(|_| None).expect("a profile folder");
+        let home = Some(profile.join(".codex"));
+        assert_eq!(codex_home_in(&HashMap::new()), home);
+        let by_home = HashMap::from([("HOME".to_string(), r"C:\elsewhere".to_string())]);
+        assert_eq!(codex_home_in(&by_home), home);
+    }
+
     /// #2492: Codex's restore witness finds the conversation's rollout file
     /// in the Codex home the environment names (`CODEX_HOME`, else
     /// `~/.codex`), only once, and accepts only a record naming that thread.
