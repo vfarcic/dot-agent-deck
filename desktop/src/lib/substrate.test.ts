@@ -31,6 +31,7 @@ describe("the Substrate fixture (PRD #2662)", () => {
     expect(FIXTURE_CHECK_REPORTS["router-fail"]).toEqual(reports["router-fail"]);
     expect(FIXTURE_CHECK_REPORTS["credentials-granted"]).toEqual(reports["credentials-granted"]);
     expect(FIXTURE_CHECK_REPORTS["credentials-refused"]).toEqual(reports["credentials-refused"]);
+    expect(FIXTURE_CHECK_REPORTS["certificates-allowed"]).toEqual(reports["certificates-allowed"]);
   });
 
   /** Scenario: what the preview answers a refused, unfinished or partly applied allow with, and the note it gives a network it could not update, are the sentences in tests/fixtures/substrate-network-words.json, which the TUI's docs captures wait for from the real daemon (PRD #2662 M5a). */

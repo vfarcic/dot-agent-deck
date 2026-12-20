@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { useDesktopSettings } from "../hooks/useDesktopSettings";
 import type { ConnectionView, DeckRuntimeState } from "../types";
 import { DEFAULT_DESKTOP_SETTINGS, TauriDeckBridge, clusterDecksUpdate, type ClusterDeckDto, type ClusterDecksUpdate, type DesktopSettingsDto } from "./bridge";
+import words from "../../../tests/fixtures/cluster-deck-words.json";
+import { FIXTURE_CLUSTER_PROBLEMS } from "../data/fixture";
 import { deckChoices } from "./endpoints";
 import { stopDaemonOffer } from "./stopDaemon";
 import { tauriSubstrateApi } from "./substrate";
@@ -23,6 +25,13 @@ describe("a deck in a cluster in the desktop app", () => {
     expect(cluster.selection).toEqual({ kind: "one", id: "cluster-abcdefgh" });
     expect(cluster.label).toBe("team");
     expect(cluster.address).toBe("kubectl: kind-deck, namespace decks");
+  });
+
+  /** Scenario: the docs screenshots' preview says why a deck in a cluster is not connected in the sentences of tests/fixtures/cluster-deck-words.json, which the Rust link's own test holds to what it says. */
+  it("says in the docs scenes what the link says", () => {
+    const { _comment, ...said } = words;
+    expect(_comment).toContain("docs screenshots");
+    expect(FIXTURE_CLUSTER_PROBLEMS).toEqual(said);
   });
 
   /** Scenario: a connected deck in a cluster is not offered Stop daemon, since its cluster keeps it running and it refuses a stop; a connected remote deck still is. */

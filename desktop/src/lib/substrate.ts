@@ -296,7 +296,7 @@ type DaemonPiece = { id: string; state: SubstratePieceState; message: string; re
 type DaemonReport = { ok: boolean; atespace: string; pieces: DaemonPiece[] };
 
 /** Names of the check reports the fixture can answer instead of its own (`substrate-check=<name>`). */
-export type FixtureCheckReport = "router-pass" | "router-fail" | "credentials-granted" | "credentials-refused";
+export type FixtureCheckReport = "router-pass" | "router-fail" | "credentials-granted" | "credentials-refused" | "certificates-allowed";
 
 const FIXTURE_ROUTER_IDENTITY = "spiffe://cluster.local/ns/deck-k7m2q4xa/sa/dot-agent-deck";
 const FIXTURE_PRINCIPAL = "system:serviceaccount:deck-k7m2q4xa:dot-agent-deck";
@@ -381,6 +381,22 @@ export const FIXTURE_CHECK_REPORTS: Readonly<Record<FixtureCheckReport, DaemonRe
     ok: false,
     atespace: FIXTURE_ATESPACE,
     pieces: fixtureReached(FIXTURE_CREDENTIALS_REFUSED),
+  },
+  // PRD #2662 M9b: a deck whose account may request certificates, which the check warns of.
+  "certificates-allowed": {
+    ok: true,
+    atespace: FIXTURE_ATESPACE,
+    pieces: [
+      ...FIXTURE_REACHED_ROUTER.slice(0, 3),
+      {
+        id: "certificate_requests",
+        state: "warn",
+        message: "this deck's account may request certificates cluster-wide (CertificateSigningRequests), which lets it pass as any part of Substrate. Ask your cluster's administrator to remove that permission.",
+      },
+      ...FIXTURE_REACHED_ROUTER.slice(3),
+      FIXTURE_ROUTER_PASS,
+      FIXTURE_SCOPE,
+    ],
   },
 };
 

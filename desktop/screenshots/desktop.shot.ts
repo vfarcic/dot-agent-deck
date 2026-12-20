@@ -1788,6 +1788,49 @@ async function setSubstrate(panel: Locator, key: string, value: string): Promise
   await expect(panel.getByText(`Saved ${key}.`)).toBeVisible();
 }
 
+// PRD #2662 M9b — a deck in a cluster in the Daemon selector, and what choosing
+// it shows (`cluster=<scene>`, `fixtureClusterScene` in desktop/src/data/fixture.ts).
+// The deck is the one the TUI captures connect to (`CLUSTER_DECK` in
+// tests/e2e_docs_screenshots.rs).
+async function listClusterDeck(page: Page, scene: string): Promise<Locator> {
+  await page.goto(`/?fixture=1&state=docs&cluster=${scene}`);
+  await page.getByTestId("deck-selector-toggle").click();
+  const deck = page.getByTestId("deck-selector-option-cluster-k7m2q4xa");
+  await expect(deck).toContainText("team-deck");
+  // Its address is the option's tooltip, which no screenshot shows.
+  await expect(deck).toHaveAttribute("title", "kubectl: prod, namespace agent-decks");
+  return deck;
+}
+
+async function chooseClusterDeck(page: Page, scene: string): Promise<void> {
+  await (await listClusterDeck(page, scene)).click();
+  await expect(page.getByTestId("deck-selector-current")).toHaveText("team-deck");
+}
+
+desktopScenario("cluster-deck-list", async (page) => {
+  await (await listClusterDeck(page, "open")).hover();
+});
+
+desktopScenario("cluster-deck-open", async (page) => {
+  await chooseClusterDeck(page, "open");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate");
+});
+
+desktopScenario("cluster-deck-no-kubectl", async (page) => {
+  await chooseClusterDeck(page, "no-kubectl");
+  const note = page.getByTestId("overview-disconnected");
+  await expect(note).toContainText("kubectl was not found");
+  await expect(note.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
+desktopScenario("cluster-deck-forward-lost", async (page) => {
+  await chooseClusterDeck(page, "forward-lost");
+  const note = page.getByTestId("overview-disconnected");
+  await expect(note).toContainText("kubectl said: error: lost connection to pod");
+  await expect(note.getByRole("button", { name: "Reconnect" })).toBeVisible();
+});
+
 desktopScenario("substrate-entry", async (page) => {
   await page.goto("/?fixture=1&state=docs&substrate=1");
   await page.getByTestId("open-settings").click();
@@ -1884,6 +1927,16 @@ desktopScenario("substrate-check-router-fail", async (page) => {
   await expect(report.getByTestId("substrate-piece-router")).toContainText("did not confirm the deck's identity");
   await expect(report).toContainText("The deck cannot use Substrate yet");
   await report.getByTestId("substrate-piece-router").scrollIntoViewIfNeeded();
+});
+
+// PRD #2662 M9b: the check's warning that the deck's account may request
+// certificates, which does not fail the check.
+desktopScenario("substrate-check-certificates", async (page) => {
+  const report = await checkSubstrateAgainst(page, "certificates-allowed");
+  const piece = report.getByTestId("substrate-piece-certificate_requests");
+  await expect(piece).toContainText("may request certificates cluster-wide");
+  await expect(report).toContainText("The deck can reach Substrate.");
+  await piece.scrollIntoViewIfNeeded();
 });
 
 // PRD #2662 M9a — New agent on a deck in a cluster, whose fixture reports an

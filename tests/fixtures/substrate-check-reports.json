@@ -165,5 +165,46 @@
         "message": "A sleeping agent's snapshot holds its conversation, its files and its terminal, but no credential the deck gives through Secrets; whoever can read this cluster's snapshot storage can read it, and Substrate 1.0.1 does not encrypt it per agent. `dot-agent-deck docs substrate-credentials` says more."
       }
     ]
+  },
+  "certificates-allowed": {
+    "ok": true,
+    "atespace": "deck-k7m2q4xa",
+    "pieces": [
+      {
+        "id": "settings",
+        "state": "pass",
+        "message": "Every setting is valid."
+      },
+      {
+        "id": "control_api",
+        "state": "pass",
+        "message": "The control API at api.ate-system.svc:443 answered over verified TLS, authenticating as system:serviceaccount:deck-k7m2q4xa:dot-agent-deck."
+      },
+      {
+        "id": "atespace",
+        "state": "pass",
+        "message": "Atespace deck-k7m2q4xa exists (0 actors now) and system:serviceaccount:deck-k7m2q4xa:dot-agent-deck can create and manage actors in it (editor)."
+      },
+      {
+        "id": "certificate_requests",
+        "state": "warn",
+        "message": "this deck's account may request certificates cluster-wide (CertificateSigningRequests), which lets it pass as any part of Substrate. Ask your cluster's administrator to remove that permission."
+      },
+      {
+        "id": "router_identity",
+        "state": "pass",
+        "message": "The deck has its router certificate."
+      },
+      {
+        "id": "router",
+        "state": "pass",
+        "message": "The router at atenet-router.ate-system.svc:8444 accepted the deck's identity: it answered 200 (OK) to a CONNECT for a test actor that does not exist. That proves the identity and the route to the router, not that any actor is reachable."
+      },
+      {
+        "id": "router_scope",
+        "state": "info",
+        "message": "The router identity (spiffe://cluster.local/ns/deck-k7m2q4xa/sa/dot-agent-deck) reaches every actor in the cluster, in every atespace, not only this deck's (deck-k7m2q4xa): Substrate's router checks the identity, not the atespace. Whoever can read the files of the deck's pod can use it."
+      }
+    ]
   }
 }

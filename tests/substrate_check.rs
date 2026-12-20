@@ -4,9 +4,9 @@
 //! failures are classified. No cluster is involved.
 
 use dot_agent_deck::substrate::check::{
-    AtespaceFinding, CheckPiece, GrantFinding, PieceId, PieceState, SubstrateTestReport,
-    atespace_piece, control_failure, control_pass_message, credentials_piece, identity_piece,
-    router_piece, scope_piece, settings_piece, snapshots_piece,
+    AtespaceFinding, CertificateFinding, CheckPiece, GrantFinding, PieceId, PieceState,
+    SubstrateTestReport, atespace_piece, certificate_piece, control_failure, control_pass_message,
+    credentials_piece, identity_piece, router_piece, scope_piece, settings_piece, snapshots_piece,
 };
 use dot_agent_deck::substrate::control::{ControlError, classify_status};
 use dot_agent_deck::substrate::router::{
@@ -307,8 +307,8 @@ fn check_002_report_order_totals_and_router_classification() {
 
 /// Scenario: read the connection check reports the docs screenshots show
 /// (`tests/fixtures/substrate-check-reports.json`: every piece passing, the
-/// same with an unexpected router answer, and the Credentials line passing and
-/// failing beside the Snapshots note) and rebuild each piece from the daemon's own verdict functions for the same inputs: each sentence, state
+/// same with an unexpected router answer, the Credentials line passing and
+/// failing beside the Snapshots note, and the Certificate requests warning) and rebuild each piece from the daemon's own verdict functions for the same inputs: each sentence, state
 /// and remedy is the one the daemon would answer, so neither client's image
 /// shows wording the daemon never writes.
 #[spec("substrate/check/005")]
@@ -396,6 +396,22 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(got, want, "{name} is not what the daemon answers");
     }
+
+    // PRD #2662 M9b: a deck whose account may request certificates.
+    let mut pieces = common(&complete);
+    pieces.push(router_piece(
+        ROUTER,
+        &classify_response("HTTP/1.1 200 OK\r\n\r\n"),
+        Some(SPIFFE_ID),
+    ));
+    pieces.push(certificate_piece(&CertificateFinding::Checked(vec![
+        "cluster-wide (CertificateSigningRequests)".into(),
+    ])));
+    let want = SubstrateTestReport::from_pieces(atespace.into(), pieces);
+    let name = "certificates-allowed";
+    let got: SubstrateTestReport =
+        serde_json::from_value(fixtures[name].clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(got, want, "{name} is not what the daemon answers");
 }
 
 /// Scenario: run the connection check's Credentials verdict for a deck with no credential Secret named, then with the Anthropic key and the git token named, against a namespace policy that grants the deck's atespace their namespace, one that grants it nothing, one the deck could not read, and a check that never reached the cluster; read the snapshot note; and decode a report holding a piece a later daemon added. The line names each setting, its Secret's place and the agents it serves, never a value; a granted namespace passes, a missing grant fails naming the ConfigMap and the namespace to add, and an unread policy or an unreached cluster is a note saying the deck cannot tell. The snapshot note points at the docs. The later piece decodes as an unknown piece, after the others, and the rest of the report is intact.

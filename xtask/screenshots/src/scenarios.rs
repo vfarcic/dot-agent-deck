@@ -147,6 +147,10 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     // The capture restarts each role's direct host, whose command line it
     // reads from `/proc`.
     "substrate-team-link-lost",
+    // PRD #2662 M9b: each opens a deck through the agent's direct host of a
+    // cluster deck without a cluster, and a stand-in `kubectl`.
+    "cluster-deck-open",
+    "cluster-deck-forward-lost",
 ];
 
 /// Every scenario, in `--list` order.
@@ -392,13 +396,33 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "cluster-deck-list",
+        description: "A registered deck in a cluster beside an ssh one: `dot-agent-deck remote list` in a terminal, with its context and namespace, and the desktop's Daemon selector open on it.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-open",
+        description: "The deck in a cluster opened: `dot-agent-deck connect team-deck` in the TUI, and chosen in the desktop's Daemon selector, each listing its agents.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-no-kubectl",
+        description: "The same deck on a computer without kubectl: what `dot-agent-deck connect` says in the terminal, and the desktop's banner with Reconnect.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-forward-lost",
+        description: "The same deck after its kubectl port-forward failed: the TUI's lines above its button bar, and the desktop's banner with Reconnect, with what kubectl said.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-entry",
         description: "Where the Substrate connection settings open: the TUI help naming `,`, and the desktop Settings with its Substrate section.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "substrate-settings",
-        description: "The Substrate settings of a deck in a cluster: what its installation fixed, and the image still unset.",
+        description: "The Substrate settings of a deck in a cluster: what its installation fixed, and whether each setting was set, has a default or comes with the deck, the agent image among them.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -434,6 +458,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-check-router-fail",
         description: "The Substrate connection check reaching the router and failing it on an unexpected answer, with its remedy.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-check-certificates",
+        description: "The Substrate connection check passing with a warning: the deck's account may request certificates from the cluster.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { clusterDeckFleet, createFixtureCardCatalog, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -3295,7 +3295,15 @@ class FixtureDeckBridge implements DeckBridge {
       stored = undefined;
     }
     this.settings = normalizeDesktopSettings(stored);
+    // PRD #2662 M9b: the `cluster=<scene>` docs scenes list an ssh deck too.
+    if (fixtureClusterScene() && !this.settings.endpoints) this.settings = { ...this.settings, endpoints: { remote: [{ ...FIXTURE_SSH_DECK }], selection: LOCAL_ENDPOINT_SELECTION } };
     return { settings: structuredClone(this.settings) };
+  }
+
+  /** PRD #2662 M9b: the deck in a cluster the `cluster=<scene>` docs scenes list; nothing registers or removes one here. */
+  async subscribeClusterDecks(listener: (update: ClusterDecksUpdate) => void): Promise<Unsubscribe> {
+    if (fixtureClusterScene()) listener({ decks: [{ ...FIXTURE_CLUSTER_DECK }], revision: 1 });
+    return () => undefined;
   }
 
   async saveSettings(settings: DesktopSettingsDto): Promise<DesktopSettingsDto> {
@@ -3305,6 +3313,13 @@ class FixtureDeckBridge implements DeckBridge {
       window.localStorage.setItem(FIXTURE_SETTINGS_KEY, JSON.stringify(this.settings));
     } catch {
       // A preview whose storage is unavailable still behaves for this session.
+    }
+    // PRD #2662 M9b: choosing the deck in a cluster shows it, and any other
+    // selection the scene's own.
+    const cluster = fixtureClusterScene();
+    if (cluster) {
+      this.fleet = this.settings.endpoints?.selection === FIXTURE_CLUSTER_DECK.id ? clusterDeckFleet(cluster) : createFixtureFleet(this.fixtureState);
+      this.emitSnapshot();
     }
     return structuredClone(this.settings);
   }

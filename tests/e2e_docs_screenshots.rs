@@ -21,6 +21,10 @@
 
 dot_agent_deck_test_harness::link!();
 #[cfg(target_os = "linux")]
+#[path = "support/cluster_terminal.rs"]
+#[allow(dead_code)] // The captures read its screen and send it nothing.
+mod cluster_terminal;
+#[cfg(target_os = "linux")]
 #[path = "support/direct_host_restart.rs"]
 #[allow(dead_code)] // The captures find their hosts themselves.
 mod direct_host_restart;
@@ -4129,6 +4133,309 @@ fn capture_substrate(deck: &TuiDeck, scenario: &str, ready: impl Fn(&str) -> boo
     write_page(scenario, &page);
 }
 
+/// The deck in a cluster the `cluster-deck-*` scenes register, the one the
+/// desktop's fixture lists (`FIXTURE_CLUSTER_DECK` in
+/// desktop/src/data/fixture.ts).
+const CLUSTER_DECK: &str = "team-deck";
+const CLUSTER_DECK_ID: &str = "k7m2q4xa";
+
+/// A computer whose deck lists hold an ssh deck and [`CLUSTER_DECK`], with its
+/// own HOME and, when a scene writes one, a stand-in `kubectl`.
+struct ClusterClient {
+    dir: tempfile::TempDir,
+}
+
+impl ClusterClient {
+    fn new() -> Self {
+        use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile};
+        let client = Self {
+            dir: common::race_safe_tempdir(),
+        };
+        std::fs::write(
+            client.path("remotes.toml"),
+            "[[remotes]]\nname = \"build-box\"\ntype = \"ssh\"\nhost = \"dev@build-box.example.com\"\n\
+             port = 22\nversion = \"0.60.0\"\nadded_at = \"2026-12-01T09:00:00Z\"\n",
+        )
+        .expect("write the ssh deck list");
+        let file = ClusterDecksFile {
+            decks: vec![ClusterDeckEntry {
+                name: CLUSTER_DECK.into(),
+                id: CLUSTER_DECK_ID.into(),
+                kubeconfig: None,
+                context: "prod".into(),
+                namespace: "agent-decks".into(),
+            }],
+        };
+        std::fs::write(
+            client.path("cluster-decks.toml"),
+            toml::to_string_pretty(&file).expect("the deck list encodes"),
+        )
+        .expect("write the cluster deck list");
+        client
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Its environment: nothing of this machine's decks, kubeconfig or
+    /// credentials, and `kubectl` only where the scene put it.
+    fn env(&self) -> Vec<(String, String)> {
+        let shown = |name: &str| self.path(name).display().to_string();
+        [
+            ("HOME", shown("")),
+            ("XDG_CONFIG_HOME", shown(".config")),
+            ("XDG_RUNTIME_DIR", shown("")),
+            ("DOT_AGENT_DECK_STATE_DIR", shown("state")),
+            ("DOT_AGENT_DECK_LOG", shown("deck.log")),
+            ("DOT_AGENT_DECK_REMOTES", shown("remotes.toml")),
+            ("DOT_AGENT_DECK_KUBECTL", shown("kubectl")),
+            ("DOT_AGENT_DECK_EXPERIMENTAL", "0".into()),
+            ("KUBECONFIG", shown("no-kubeconfig")),
+            ("PATH", "/usr/bin:/bin".into()),
+            ("TERM", "xterm-256color".into()),
+            ("LANG", "C.UTF-8".into()),
+        ]
+        .into_iter()
+        .chain(common::config_containment_env())
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+    }
+
+    /// Run `args` to their end, and write them with what they print, under a
+    /// prompt, as `scenario`'s image.
+    fn capture_command(&self, scenario: &str, args: &[&str], ok: bool, says: &str) {
+        let output = std::process::Command::new(common::contained_deck_binary())
+            .args(args)
+            .env_clear()
+            .envs(self.env())
+            .current_dir(self.dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the deck's CLI");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), ok, "{args:?}: {text}");
+        assert!(text.contains(says), "{args:?}: {text}");
+        let transcript = format!(
+            "\x1b[32m$\x1b[0m dot-agent-deck {}\n{}\n\x1b[32m$\x1b[0m ",
+            args.join(" "),
+            text.trim_end()
+        )
+        .replace('\n', "\r\n");
+        let axis = |v| std::num::NonZeroU16::new(v).expect("a non-zero terminal size");
+        // As many rows as the text needs: most of a full terminal is empty.
+        let mut parser = vt100::Parser::new(axis(14), axis(120), 0);
+        parser.process(transcript.as_bytes());
+        self.write(
+            scenario,
+            render_page(
+                parser.screen(),
+                &format!("{scenario} (TUI)"),
+                &RenderOptions::default(),
+            ),
+        );
+    }
+
+    /// Write `page`, with no path of the scene's sandboxes in it.
+    fn write(&self, scenario: &str, page: String) {
+        let page = scrub_sandbox_paths(&page);
+        let own = self.dir.path().display().to_string();
+        for leak in [own.as_str(), "/var/tmp", "dad-tests-", "dad-e2e-"] {
+            assert!(!page.contains(leak), "{leak} reaches the {scenario} image");
+        }
+        write_page(scenario, &page);
+    }
+}
+
+/// Scenario: With an ssh deck and a deck in a cluster registered, run
+/// `dot-agent-deck remote list`. Capture both lists: the ssh deck, then the
+/// deck in a cluster with its context, namespace and id.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_list() {
+    html_dir();
+    ClusterClient::new().capture_command(
+        "cluster-deck-list",
+        &["remote", "list"],
+        true,
+        "team-deck  context prod, namespace agent-decks, id k7m2q4xa",
+    );
+}
+
+/// Scenario: On a computer without `kubectl`, run `dot-agent-deck connect
+/// team-deck`. Capture what it says: kubectl was not found, and what to do.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_no_kubectl() {
+    html_dir();
+    ClusterClient::new().capture_command(
+        "cluster-deck-no-kubectl",
+        &["connect", CLUSTER_DECK],
+        false,
+        dot_agent_deck::cluster_link::connection::KUBECTL_MISSING,
+    );
+}
+
+/// A cluster deck without a cluster with one agent at work, its link listener,
+/// and a client's TUI on it through `connect` and a stand-in `kubectl` that
+/// hands out the client's half of the link and "forwards" to the listener
+/// until the file `lost` exists, then fails as kubectl does when the pod goes.
+#[cfg(target_os = "linux")]
+struct ConnectedClusterDeck {
+    tui: cluster_terminal::Terminal,
+    client: ClusterClient,
+    _deck: TuiDeck,
+    _link: tokio::runtime::Runtime,
+    _mounts: tempfile::TempDir,
+}
+
+#[cfg(target_os = "linux")]
+impl ConnectedClusterDeck {
+    fn open() -> Self {
+        use base64::Engine as _;
+        use dot_agent_deck::cluster_deck_cli::{Target, keys::LinkKeys};
+        let deck = substrate_form();
+        substrate_working(&deck);
+
+        // Both halves of the link, as `cluster-deck prepare` makes them.
+        let target = Target {
+            kubeconfig: None,
+            context: "prod".into(),
+            namespace: "agent-decks".into(),
+            name: CLUSTER_DECK.into(),
+        };
+        let keys = LinkKeys::new(CLUSTER_DECK_ID).expect("mint the link's keys");
+        let request: serde_json::Value =
+            serde_json::from_slice(&keys.request(&target, CLUSTER_DECK_ID)).expect("JSON");
+        let half = |n: usize| {
+            request["items"][n]["stringData"]
+                .as_object()
+                .expect("a Secret's data")
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str().expect("text").to_string()))
+                .collect::<Vec<_>>()
+        };
+        let mounts = common::race_safe_tempdir();
+        for (file, text) in half(0) {
+            std::fs::write(mounts.path().join(file), text).expect("write the deck's half");
+        }
+        let link = tokio::runtime::Runtime::new().expect("the listener's runtime");
+        let listener = link
+            .block_on(dot_agent_deck::cluster_link::listener::LinkListener::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                mounts.path(),
+                deck.attach_socket_path().to_path_buf(),
+            ))
+            .expect("the deck's link listens");
+        let port = listener.local_addr().expect("its port").port();
+        link.spawn(listener.serve());
+
+        let client = ClusterClient::new();
+        let data: serde_json::Map<String, serde_json::Value> = half(1)
+            .into_iter()
+            .map(|(key, text)| {
+                let text = base64::engine::general_purpose::STANDARD.encode(text);
+                (key, text.into())
+            })
+            .collect();
+        std::fs::write(
+            client.path("secret.json"),
+            serde_json::json!({"apiVersion": "v1", "kind": "Secret", "data": data}).to_string(),
+        )
+        .expect("write the client's half");
+        let kubectl = client.path("kubectl");
+        let here = client.dir.path().display();
+        std::fs::write(
+            &kubectl,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' get secret '*) cat '{here}/secret.json' ;;\n\
+                 *' port-forward '*)\n\
+                 [ -e '{here}/lost' ] || echo 'Forwarding from 127.0.0.1:{port} -> 7432'\n\
+                 while [ ! -e '{here}/lost' ]; do sleep 0.1; done\n\
+                 echo 'error: lost connection to pod' >&2\nexit 1 ;;\n\
+                 *) exit 2 ;;\nesac\n"
+            ),
+        )
+        .expect("write the stand-in kubectl");
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod the stand-in kubectl");
+
+        let tui = cluster_terminal::Terminal::sized(
+            &["connect", CLUSTER_DECK],
+            &client.env(),
+            client.dir.path(),
+            (ROWS, COLS),
+        );
+        Self {
+            tui,
+            client,
+            _deck: deck,
+            _link: link,
+            _mounts: mounts,
+        }
+    }
+
+    fn capture(&self, scenario: &str, ready: impl Fn(&str) -> bool) {
+        let page = self.tui.read_when(Duration::from_secs(60), |screen| {
+            let grid = screen.contents();
+            (ready(&grid) && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note))).then(
+                || {
+                    render_page(
+                        screen,
+                        &format!("{scenario} (TUI)"),
+                        &RenderOptions::default(),
+                    )
+                },
+            )
+        });
+        let page =
+            page.unwrap_or_else(|| panic!("{scenario} never showed:\n{}", self.tui.screen()));
+        self.client.write(scenario, page);
+    }
+}
+
+/// Scenario: With an agent at work on a deck in a cluster, run
+/// `dot-agent-deck connect team-deck`. Capture the TUI on that deck, its
+/// agent's card wearing the Substrate badge beside its pane.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_open() {
+    html_dir();
+    let connected = ConnectedClusterDeck::open();
+    connected.capture("cluster-deck-open", |grid| {
+        grid.contains("Running cargo test checkout")
+            && grid.contains("Substrate")
+            && !grid.contains("port-forward")
+    });
+}
+
+/// Scenario: As `cluster-deck-open`, then the `kubectl port-forward` under the
+/// TUI fails, and so does each new one. Capture the TUI saying so above its
+/// button bar, with what kubectl said and that it is being started again.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_forward_lost() {
+    html_dir();
+    let connected = ConnectedClusterDeck::open();
+    connected
+        .tui
+        .wait("Running cargo test checkout", Duration::from_secs(60));
+    std::fs::write(connected.client.path("lost"), b"").expect("end the forward");
+    connected.capture("cluster-deck-forward-lost", |grid| {
+        let flat = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        flat.contains("The connection to team-deck through kubectl port-forward ended")
+            && flat.contains("kubectl said: error: lost connection to pod")
+            && flat.contains("DOT Deck is starting it again.")
+    });
+}
+
 /// Scenario: Launch the deck and press `?` on the dashboard. Capture the help,
 /// whose Dashboard keys name `,` for the Substrate connection form.
 #[test]
@@ -4415,6 +4722,20 @@ fn substrate_form() -> TuiDeck {
     deck.send_keys(b"\t\t");
     deck.send_keys(b"sh agent.sh");
     deck
+}
+
+/// Scenario: Launch the deck, press `,`, set an image and press `t` against a
+/// fixture cluster that lets the deck's own account request certificates.
+/// Capture the check passing with that warning and whom to ask.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_check_certificates() {
+    html_dir();
+    let (deck, _scratch) = substrate_checked_against("certificates-allowed");
+    capture_substrate(&deck, "substrate-check-certificates", |grid| {
+        grid.contains("[warn] Certificate requests: this deck's account may request certificates")
+            && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
+    });
 }
 
 /// Scenario: Press Ctrl+N on a deck in a cluster, type a repository, a memory

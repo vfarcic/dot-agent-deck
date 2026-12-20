@@ -609,6 +609,60 @@ export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Part
   return undefined;
 }
 
+/**
+ * PRD #2662 M9b — the `cluster=<scene>` docs scenes: an ssh deck and a deck in
+ * a cluster are listed in the Daemon selector, and choosing the cluster deck
+ * shows it as `open` (it answers), `no-kubectl` (this computer has none) or
+ * `forward-lost` (its `kubectl port-forward` keeps ending).
+ */
+export type FixtureClusterScene = "open" | "no-kubectl" | "forward-lost";
+
+export function fixtureClusterScene(): FixtureClusterScene | undefined {
+  const scene = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("cluster");
+  return scene === "open" || scene === "no-kubectl" || scene === "forward-lost" ? scene : undefined;
+}
+
+/** The deck the cluster scenes list, the one the TUI captures connect to (`CLUSTER_DECK` in tests/e2e_docs_screenshots.rs). */
+export const FIXTURE_CLUSTER_DECK = { id: "cluster-k7m2q4xa", name: "team-deck", context: "prod", namespace: "agent-decks" };
+
+/**
+ * Why it is not connected, in the words `cluster_disconnected_reason`
+ * (desktop/src-tauri/src/daemon_bridge.rs) passes on from the link
+ * (src/cluster_link/connection.rs); `clusterDecks.test.ts` pins this copy to
+ * `tests/fixtures/cluster-deck-words.json`, which that file is checked against.
+ */
+export const FIXTURE_CLUSTER_PROBLEMS: Readonly<Record<Exclude<FixtureClusterScene, "open">, string>> = {
+  "no-kubectl": "cannot open team-deck: kubectl was not found. DOT Deck reaches a deck in a cluster through kubectl, so install kubectl and make sure it is on your PATH, or set DOT_AGENT_DECK_KUBECTL to its path.",
+  "forward-lost": "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: error: lost connection to pod. DOT Deck is starting it again.",
+};
+
+/** The ssh deck those scenes list before it. */
+export const FIXTURE_SSH_DECK = { id: "ssh-build-box", name: "build-box", host: "build-box.example.com", user: "dev", port: 22, socket: "/run/user/1000/dot-agent-deck-attach.sock" };
+
+/** The cluster deck of the `cluster=<scene>` scenes, as the Dashboard holds it once it is chosen. */
+export function clusterDeckFleet(scene: FixtureClusterScene): DeckSnapshot[] {
+  const docs = createFixtureSnapshot("docs");
+  const at = { deckId: "deck-9f2c7a41b0d35e68", socketPath: FIXTURE_CLUSTER_DECK.name, deckKind: "remote" as const, localOnlyReason: "Replace daemon acts on a process on this machine." };
+  if (scene !== "open") {
+    const message = FIXTURE_CLUSTER_PROBLEMS[scene];
+    return [{
+      ...docs,
+      connection: { ...at, status: "disconnected", message, disconnectedReason: { kind: "unknown", failure: "check-failed", action: "reconnect", message, host: FIXTURE_CLUSTER_DECK.name } },
+      health: "idle",
+      agents: [],
+      totalNodes: 0,
+      hostMetrics: undefined,
+    }];
+  }
+  return [{
+    ...docs,
+    connection: { ...at, status: "connected", message: "Daemon responding", clusterDeck: true },
+    hostMetrics: undefined,
+    agents: docs.agents.slice(0, 2).map((agent) => ({ ...agent, daemonId: at.deckId, placement: "Substrate" })),
+    totalNodes: 2,
+  }];
+}
+
 /** Whether the fixture's decks are installed in a cluster: the URL names a Substrate scene (`substrate=…`, or any `substrate-…`). */
 function fixtureClusterDeck(): boolean {
   if (fixtureSubstrateBadge() !== undefined) return true;

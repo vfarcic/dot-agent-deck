@@ -21,7 +21,16 @@ pub struct Terminal {
 impl Terminal {
     /// Start the deck's binary with `args` in a 45×160 PTY, in `env` only.
     pub fn new(args: &[&str], env: &[(String, String)], cwd: &Path) -> Self {
-        let (rows, cols) = (45, 160);
+        Self::sized(args, env, cwd, (45, 160))
+    }
+
+    /// [`Self::new`] in a PTY of `(rows, cols)`.
+    pub fn sized(
+        args: &[&str],
+        env: &[(String, String)],
+        cwd: &Path,
+        (rows, cols): (u16, u16),
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -60,6 +69,19 @@ impl Terminal {
         }
     }
 
+    /// The first answer `read` gives for the screen, within `limit`.
+    pub fn read_when<T>(
+        &self,
+        limit: Duration,
+        read: impl Fn(&vt100::Screen) -> Option<T>,
+    ) -> Option<T> {
+        let found = std::cell::OnceCell::new();
+        common::wait_until(limit, || {
+            read(self.grid.lock().unwrap().screen()).is_some_and(|it| found.set(it).is_ok())
+        });
+        found.into_inner()
+    }
+
     /// The screen as it is now.
     pub fn screen(&self) -> String {
         self.grid.lock().unwrap().screen().contents()
@@ -74,7 +96,11 @@ impl Terminal {
     /// Wait up to `limit` for `needle` on the screen.
     pub fn wait(&self, needle: &str, limit: Duration) {
         assert!(
-            common::wait_until(limit, || self.screen().contains(needle)),
+            self.read_when(limit, |screen| screen
+                .contents()
+                .contains(needle)
+                .then_some(()))
+                .is_some(),
             "the TUI must show {needle:?}; screen:\n{}",
             self.screen()
         );

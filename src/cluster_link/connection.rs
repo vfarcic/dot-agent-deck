@@ -237,6 +237,13 @@ pub(crate) mod tests {
         TestDeck { addr, _dir: dir }
     }
 
+    /// The sentences the docs screenshots show for a deck that cannot be
+    /// reached.
+    fn docs_words() -> serde_json::Value {
+        let words = include_str!("../../tests/fixtures/cluster-deck-words.json");
+        serde_json::from_str(words).unwrap()
+    }
+
     /// How the stand-in `kubectl`'s forward behaves.
     #[derive(Clone, Copy)]
     pub(crate) enum ForwardBehaviour {
@@ -456,6 +463,7 @@ pub(crate) mod tests {
             err.to_string(),
             format!("cannot open team-deck: {KUBECTL_MISSING}")
         );
+        assert_eq!(docs_words()["no-kubectl"], err.to_string());
 
         let pair = pair(ID);
         let deck = test_deck(&pair).await;
@@ -497,6 +505,10 @@ pub(crate) mod tests {
         .await
         .expect("the forward is reported down");
         assert!(down.contains("lost connection to pod"), "{down}");
+        assert_eq!(
+            docs_words()["forward-lost"],
+            forward_down_message("team-deck", &down)
+        );
         assert_eq!(
             forward_down_message("team-deck", &down),
             format!(
