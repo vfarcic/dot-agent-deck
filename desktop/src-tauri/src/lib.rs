@@ -179,16 +179,13 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
 /// `DaemonCapabilities::prepare_orchestration_spelling`'s uniform withhold
 /// sentence.
 ///
-/// The daemon strikes both spellings of the prepare verb (`prepare-orchestration`
+/// A daemon strikes both spellings of the prepare verb (`prepare-orchestration`
 /// and its legacy `prepare-workflow`, issue #1045) from `DAEMON_CAPABILITIES`
-/// where the
-/// publish cannot deliver the owner-only guarantee it documents — the mode
-/// bits, the `O_NOFOLLOW | O_DIRECTORY` open and the group/other-write refusal
-/// are all Unix, and the constant is `#[cfg(not(unix))]`-narrowed to the two
-/// read-only verbs. It also refuses the verb outright there, with
-/// `unsupported-platform`; but a client that gates on the capability never
-/// reaches that refusal, so without this the *only* thing the user would see is
-/// a sentence about capability advertisement.
+/// where the publish cannot deliver the owner-only guarantee it documents. A
+/// Windows daemon from before PRD #2828 does. It also refuses the verb outright
+/// there, with `unsupported-platform`; but a client that gates on the capability
+/// never reaches that refusal, so without this the *only* thing the user would
+/// see is a sentence about capability advertisement.
 ///
 /// The inference is narrow on purpose, and each clause is load-bearing:
 ///
@@ -221,9 +218,8 @@ fn ensure_daemon_can_prepare(
     Err(format!(
         "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon offers the project verbs but cannot \
          prepare an orchestration, which is what a daemon does when its platform cannot give the \
-         published orchestrator context an owner-only guarantee. Nothing was started. Activate this \
-         orchestration from the TUI on that daemon's own host, or point the app at a daemon on a Unix \
-         host."
+         published orchestrator context an owner-only guarantee. Nothing was started. Update the \
+         deck on that machine and restart its daemon, or point the app at another deck."
     ))
 }
 
@@ -7827,7 +7823,8 @@ command = "configured-planner"
             })
         }
 
-        // The platform-narrowed set: exactly what a non-Unix daemon advertises.
+        // The platform-narrowed set: the project verbs a Windows daemon offered
+        // before PRD #2828.
         let error = ensure_daemon_can_prepare(Some(&advertising(&[
             CAP_LIST_PROJECTS,
             CAP_RESOLVE_PROJECT,

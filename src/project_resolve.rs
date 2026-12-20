@@ -2312,9 +2312,15 @@ fn read_published_context(
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .map_err(|_| PreparationStale::ContextUnreadable)?;
+    let file = options.open(path).map_err(|_| {
+        // Windows opens no directory as a file, so the check below never sees
+        // one. Asked only to word the refusal.
+        if cfg!(windows) && std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+            PreparationStale::ContextNotRegularFile
+        } else {
+            PreparationStale::ContextUnreadable
+        }
+    })?;
     let metadata = file
         .metadata()
         .map_err(|_| PreparationStale::ContextUnreadable)?;

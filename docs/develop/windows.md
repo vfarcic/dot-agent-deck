@@ -15,7 +15,7 @@ The command-line deck (the TUI, the daemon and the CLI) builds, runs and is test
 
 ### What has to work first
 
-- **Orchestrations, workflows and restore after a daemon restart** on a Windows daemon: [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828).
+- **Restore after a daemon restart** on a Windows daemon: [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828).
 - **Codex** on a Windows desktop: `dot-agent-deck wrap` runs on Windows and its CI tests pass (`tests/windows_wrap.rs`), with stand-ins for Codex. A real Codex has not been run under it yet; the VM checklist below has what to try.
 - **Remote machines to and from Windows**: `remote add`, `remote test`, `remote doctor` and `connect` with a Windows laptop, and with a Windows machine as the remote, pass their CI tests with stand-ins for `ssh` and for `cmd.exe`. A first run against a real Windows OpenSSH client and server (2026-12-20) found that no deck command started on a Windows remote; that is fixed, and the items it blocked have to be repeated with a build that has the fix.
 - **The VM checklist**, gone through by a person on a real Windows 11 machine and a Windows OpenSSH server. It covers the remote machine items above, `daemon install` and `hooks install` over ssh, Codex under `wrap`, Antigravity's hooks, the measurement Devin's gap waits for, and a deck under a folder with a space in its name. It is in the body of PRD #164's pull request that brought remote machines, Codex and Antigravity to Windows.
@@ -46,6 +46,17 @@ When the logon task starts the daemon, a console window shows for about 0.2 seco
 - **A script that starts the deck hidden** needs `wscript`, which Microsoft is retiring, or PowerShell, which shows a window itself.
 
 The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its window.
+
+## The folder a team starts in
+
+Preparing a team publishes its instructions into the project, and each role starts only in the folder that was prepared. `src/project_resolve.rs` and `src/orchestrator_context.rs` hold that on Unix with operations relative to an open folder, which Windows does not have. There it rests on `src/platform/held_dir.rs`:
+
+- **A folder is held, not only opened.** A handle with `FILE_LIST_DIRECTORY` and no delete sharing keeps the folder from being renamed or deleted and its parents from being renamed (measured, `held_dir_tests.rs`), so its path goes on naming it and operations by path are safe. It shares writing, because Windows opens a folder for writing when a file is renamed into it, which is how git and most editors save. Write sharing leaves one thing open: an empty folder can be turned into a junction where it stands. So the deck holds `.dot-agent-deck` inside the project too, which keeps the project from being emptied.
+- **A started process opens its folder itself, after `CreateProcessW` has returned.** The deck holds the folder until the process has one open and then compares the path again. After two seconds it reports the start and goes on holding in the background, for at most a minute.
+- **A role starts in `C:\…`, while the protocol carries `\\?\C:\…`**, the canonical spelling. `cmd.exe` starts in no folder named the second way, nor in one on the network: it runs in `C:\Windows` instead. That is why a network folder is refused before anything is published.
+- **Permissions are an access list.** `.dot-agent-deck` and the files in it are created with the user's access alone, in the call that creates them. In a folder that exists, other accounts lose what would let them change it and keep reading, as `chmod go-w` does on Unix; `keep_others_from_changing` in `src/platform/fsperm/windows.rs` does it. Administrators, `SYSTEM` and `TrustedInstaller` count as the user does, as root does on Unix.
+
+`FolderIdentity` in `src/launch_records.rs` is the one answer to "is this the same folder": the volume, the file number and the time the folder was made.
 
 ## The user page, for a release that has Windows builds
 
@@ -136,10 +147,18 @@ Give the deck the name you type in a terminal, such as `claude` or `opencode`; t
 
 The deck reads Pi's status through an extension it puts in Pi's folder, `%USERPROFILE%\.pi\agent`, or the folder `PI_CODING_AGENT_DIR` names. There is nothing to set up. If you install Pi while the deck is running, restart the daemon with `dot-agent-deck daemon restart`.
 
+### Teams of agents on native Windows
+
+[Orchestrations](../orchestration.md), teams of agents started together, work as on macOS and Linux: start one from the New Agent form, with `dot-agent-deck dispatch --orchestration` or on a schedule.
+
+- **Write role commands for `cmd.exe`.** `%NAME%` and double quotes work in a role's `command`; `$NAME`, single quotes and `exec` do not. A command that works on every system is the agent's name with its options, such as `claude --model sonnet`.
+- **Keep the project in a folder of this computer, on a disk formatted with NTFS.** A team starts neither in a network folder or a drive connected to one, nor in `\\wsl.localhost`, nor on a FAT or exFAT disk such as many USB sticks, and the path may have at most 258 characters. The deck says which of these it is. For a project inside WSL, run the deck in WSL.
+- **`the deck cannot keep other accounts from changing` the project's `.dot-agent-deck` folder** usually means that another account made it. Delete or rename that folder and start the team again.
+- **`prepare the orchestration again`** means that the project folder or its configuration changed while the team was starting. Start the team again.
+
 ### What native Windows does not do yet
 
-- **Orchestrations and workflows**, a team of agents started together, are not supported. The TUI does not stop you from opening one, but do not rely on it.
-- **Getting agents back after a restart**: when the daemon restarts, its agents are gone. The deck neither brings them back by itself nor restores one you pick, and it cannot send a [saved task](../interrupted-work.md#send-saved-task). Finish your agents' work before you stop or upgrade the deck.
+- **Getting agents back after a restart**: when the daemon restarts, its agents are gone, a team's too. The deck neither brings them back by itself nor restores one you pick, and it cannot send a [saved task](../interrupted-work.md#send-saved-task). Finish your agents' work before you stop or upgrade the deck.
 - **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
 - **Token counts and costs of an agent started inside another agent**: [telemetry](../telemetry.md) has them for the agents the deck starts, but what an agent started by one of those used is not reported on its own.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.

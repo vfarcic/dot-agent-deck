@@ -6390,13 +6390,8 @@ mod hygiene_tests {
     /// …and the quoting is wired into the sentence, proven by handing the
     /// command to a real shell rather than by reading it.
     ///
-    /// Unix-only, and not merely because a `\`-separated path would need a
-    /// different expected string. The remedy is a POSIX command, and off Unix
-    /// the check that produces this variant is a no-op —
-    /// [`ensure_context_dir_owner_writable_only`] has no mode model to inspect
-    /// there, and `PrepareOrchestration` is refused outright with
-    /// `unsupported-platform` — so there is no Windows path on which this
-    /// sentence is generated at all.
+    /// Unix-only: the remedy is a POSIX command, and Windows, which has no mode
+    /// to inspect, refuses with a sentence of its own.
     #[cfg(unix)]
     #[test]
     fn the_remedy_command_survives_being_handed_to_a_shell() {
@@ -6716,7 +6711,9 @@ mod hygiene_tests {
     /// A sweep of a directory that is no longer there is a no-op, not a panic —
     /// the publish that calls it has just succeeded and must not be undone by
     /// housekeeping. Since #1395 the sweep lists the held directory rather than
-    /// a path, so "not there" is a directory removed after it was opened.
+    /// a path, so "not there" is a directory removed after it was opened. Unix
+    /// only: on Windows a held directory cannot be removed.
+    #[cfg(unix)]
     #[test]
     fn a_sweep_of_a_missing_directory_reports_nothing() {
         let tmp = tempfile::tempdir().unwrap();

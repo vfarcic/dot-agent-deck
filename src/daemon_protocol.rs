@@ -741,8 +741,7 @@ pub const CAP_PREPARE_WORKFLOW: &str = "prepare-workflow";
 /// daemon that names this, and keeps waiting an older one out. Nothing on the
 /// wire depends on it, so an older daemon simply does not name it.
 ///
-/// **Unix-only**, beside [`CAP_PREPARE_ORCHESTRATION`]: it qualifies a verb
-/// this build refuses on other platforms.
+/// Advertised beside [`CAP_PREPARE_ORCHESTRATION`], the verb it qualifies.
 pub const CAP_PREPARE_DEADLINE: &str = "prepare-deadline";
 
 /// Capability string for [`AttachRequest::StartPreparedAgent`].
@@ -772,8 +771,7 @@ pub const CAP_STOP_DAEMON: &str = "stop-daemon";
 /// `capabilities` at all, which is every daemon that predates PRD #819.
 ///
 /// Advertised on every platform: recording which client claimed focus touches
-/// no filesystem and no platform-specific surface, so nothing here parallels the
-/// Unix-only carve-out of [`CAP_PREPARE_ORCHESTRATION`].
+/// no filesystem and no platform-specific surface.
 pub const CAP_FOCUS_GAINED: &str = "focus-gained";
 
 /// Capability string for [`AttachRequest::RecordOrchestratorContext`] (issue
@@ -825,8 +823,7 @@ pub const CAP_RESTART_DAEMON: &str = "restart-daemon";
 /// it — [`crate::daemon_client::DaemonClient::list_directories`] holds that
 /// check, so no call site repeats it. Advertised on every platform: the arm is
 /// not `#[cfg]`-gated and the listing reads a directory without writing
-/// anything, so nothing here parallels the Unix-only carve-out of
-/// [`CAP_PREPARE_ORCHESTRATION`].
+/// anything.
 pub const CAP_LIST_DIRECTORIES: &str = "list-directories";
 
 /// Capability string for [`AttachRequest::ListDirectories`]'s
@@ -903,9 +900,7 @@ pub const CAP_AUTHORING_KIND: &str = "authoring-kind";
 /// daemon would answer an opted-in start by spawning its **default shell** for
 /// every role (no `command` is sent) and reporting success. Held by
 /// [`crate::daemon_client::DaemonClient::start_prepared_role`], which decides
-/// from a fresh handshake. **Unix-only**, travelling with
-/// [`CAP_START_PREPARED_AGENT`]: a field on a verb this build refuses on other
-/// platforms is not one it can honour there.
+/// from a fresh handshake. It travels with [`CAP_START_PREPARED_AGENT`].
 pub const CAP_PREPARED_ROLE_COMMAND: &str = "prepared-role-command";
 
 /// Capability string for the deck's shared last command (issue #1540): the
@@ -1527,20 +1522,17 @@ fn invalid_client_id_message() -> String {
 /// build stops accepting it; do not leave a name here that the dispatch no
 /// longer has an arm for.
 ///
-/// **[`CAP_PREPARE_ORCHESTRATION`] (with its legacy spelling
-/// [`CAP_PREPARE_WORKFLOW`]) and [`CAP_START_PREPARED_AGENT`] are Unix-only**,
-/// which is the one place that distinction bites. A non-Unix build refuses those
-/// verbs *unconditionally* with [`PROJECT_ERR_UNSUPPORTED_PLATFORM`] — the
-/// publish cannot deliver the owner-only guarantee there, so no preparation can
-/// exist and nothing can be started against one — and that is not a bounded
-/// refusal of a particular request but the verb being unavailable, which is
-/// exactly the "this build stops accepting it" case above. Advertising either
-/// anyway would reduce the list to "the frame decodes", and the whole point of
-/// PRD #819's capability helper is that a client withholds rather than enables
-/// on absence. The two travel together deliberately: they are one feature split
-/// across two round trips, and a build offering the second without the first
-/// would be advertising a verb that can only ever answer
-/// [`PROJECT_ERR_STALE_TOKEN`].
+/// **The Windows list is the Unix one without the restore group**
+/// ([`CAP_RESTORE_AGENTS`], [`CAP_AUTO_RESTORE`], [`CAP_SEND_SAVED_TASK`],
+/// [`CAP_DISMISS_RESTART_NOTICE`] and [`CAP_RESTORE_TEAMS`]): no agent is
+/// brought back there yet.
+///
+/// [`CAP_PREPARE_ORCHESTRATION`] (with its legacy spelling
+/// [`CAP_PREPARE_WORKFLOW`]), [`CAP_START_PREPARED_AGENT`],
+/// [`CAP_PREPARED_ROLE_COMMAND`] and [`CAP_PREPARE_DEADLINE`] travel together:
+/// they are one feature split across two round trips. A Windows daemon from
+/// before PRD #2828 names none of them and refuses both verbs with
+/// [`PROJECT_ERR_UNSUPPORTED_PLATFORM`].
 ///
 /// [`CAP_STOP_DAEMON`] and [`CAP_FOCUS_GAINED`] are on both lists: neither is a
 /// project verb, and neither [`AttachRequest::StopDaemon`]'s dispatch arm nor
@@ -1550,10 +1542,7 @@ fn invalid_client_id_message() -> String {
 /// same reason: none of their dispatch arms is `#[cfg]`-gated — and so is issue
 /// #1240's [`CAP_LIST_DIRECTORIES_OPTIONS`], a field of the first, and issue
 /// #1540's [`CAP_LAST_COMMAND`].
-/// [`CAP_PREPARED_ROLE_COMMAND`] is on the Unix list only, beside
-/// [`CAP_START_PREPARED_AGENT`] — it names a field of that verb — and so is
-/// issue #1233's [`CAP_PREPARE_DEADLINE`], which qualifies
-/// [`CAP_PREPARE_ORCHESTRATION`]. Issue #1445's
+/// Issue #1445's
 /// [`CAP_RECORD_ORCHESTRATOR_CONTEXT`] is on both lists: its dispatch arm is
 /// not `#[cfg]`-gated, and neither is issue #1555's
 /// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`].
@@ -1621,12 +1610,17 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
     CAP_RESOLVE_PROJECT,
+    CAP_PREPARE_ORCHESTRATION,
+    CAP_PREPARE_WORKFLOW,
+    CAP_START_PREPARED_AGENT,
     CAP_STOP_DAEMON,
     CAP_FOCUS_GAINED,
     CAP_LIST_DIRECTORIES,
     CAP_NEW_AGENT_OPTIONS,
     CAP_AUTHORING_KIND,
+    CAP_PREPARED_ROLE_COMMAND,
     CAP_LIST_DIRECTORIES_OPTIONS,
+    CAP_PREPARE_DEADLINE,
     CAP_LAST_COMMAND,
     CAP_RECORD_ORCHESTRATOR_CONTEXT,
     CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT,
@@ -2370,31 +2364,13 @@ pub const START_ERR_ORCHESTRATION_ID_REQUIRED: &str = "orchestration-id-required
 /// in [`CONTRACT_BREAKS`]): a request an older daemon served is now refused.
 pub const START_ERR_CWD_NOT_A_DIRECTORY: &str = "cwd-not-a-directory";
 
-/// PRD #819 audit fix: [`AttachRequest::PrepareOrchestration`] (in either
-/// spelling) is refused on this platform because the publish cannot deliver the owner-only guarantee it
-/// documents.
+/// [`AttachRequest::PrepareOrchestration`] (in either spelling) and
+/// [`AttachRequest::StartPreparedAgent`] are refused because the daemon's
+/// platform cannot publish a context for its owner alone (PRD #819 audit).
 ///
-/// **The premise this replaces was false.** The publish's mode bits,
-/// `O_NOFOLLOW | O_DIRECTORY` open and group/other-write refusal are all Unix
-/// (`crate::orchestrator_context::open_context_dir`), and the module excused
-/// that by asserting the daemon is Unix-only. It is not — [`bind_attach_listener`]
-/// returns a `crate::platform::ipc::IpcListener`, which on Windows is an active
-/// **named pipe** listener. So a Windows daemon really can be asked to create a
-/// directory and write a file at a path a *peer* named, with no protected DACL
-/// applied and with path lookups rather than a reparse-safe handle.
-///
-/// Two honest options existed: implement the DACL half with the helpers in
-/// `crate::platform::fsperm` (they exist —
-/// `create_owner_only_dir` / `set_file_owner_only` / `ensure_owner_only_dir`),
-/// or refuse the verb where the guarantee cannot be provided and narrow the
-/// documentation to match. The second was taken: Windows desktop is out of PRD
-/// #819's scope, so refusing there is consistent with what shipped, it is far
-/// smaller than a correct DACL implementation, and it turns a false claim into a
-/// true one. Enabling the verb on Windows later means building the DACL path
-/// **and** deleting this code — not deleting this code alone.
-///
-/// The verb is also struck from [`DAEMON_CAPABILITIES`] on such a platform, so a
-/// client learns at the handshake rather than at launch time.
+/// Unix and Windows both can, so this build answers it on neither. **A Windows
+/// daemon from before PRD #2828 does**, and withholds both verbs from its
+/// capabilities, which is why a client still has to know the code.
 pub const PROJECT_ERR_UNSUPPORTED_PLATFORM: &str = "unsupported-platform";
 
 /// PRD #819 M3: the ONE code carried by every refusal that comes from
@@ -8094,15 +8070,10 @@ async fn handle_connection(
             seed,
             use_configured_command,
         } => {
-            // Refused where `PrepareOrchestration` is refused, and for its reason
-            // rather than a reason of its own: no preparation can exist on this
-            // platform, so nothing can be started against one. Saying so beats
-            // the `stale-token` this would otherwise produce — that answer is
-            // true but sends an operator looking for a client bug — and it keeps
-            // `DAEMON_CAPABILITIES`'s promise honest, since the verb is withheld
-            // there and a withheld verb this build still answered would make the
-            // advertised set mean less than it says.
-            if let Err(message) = refuse_prepared_start_where_unsupported() {
+            // Refused where `PrepareOrchestration` is refused, and for its reason:
+            // no preparation can exist there, so `stale-token` would be true and
+            // send an operator looking for a client bug.
+            if let Err(message) = refuse_prepare_where_unsupported() {
                 write_resp(&mut stream, &AttachResponse::start_refused(message)).await?;
                 return Ok(());
             }
@@ -11048,58 +11019,22 @@ async fn project_candidates(
 /// [`AttachResponse::err`], and that message names no path. See
 /// [`PROJECT_ERR_INVALID_PATH`].
 /// PRD #819 audit fix: refuse [`AttachRequest::PrepareOrchestration`] (in either
-/// spelling) outright where
-/// the publish cannot deliver its owner-only, reparse-safe guarantee.
+/// spelling), and [`AttachRequest::StartPreparedAgent`] with it, outright where
+/// the publish cannot deliver its owner-only, reparse-safe guarantee. Unix
+/// delivers it by mode and `openat`, Windows by access lists and held folders
+/// (`crate::platform::held_dir`), so this refuses on neither.
 ///
 /// **First, before the path and the task are even validated.** The refusal is a
 /// property of the build rather than of the request, so it must not depend on
-/// the request being well-formed — and reporting "invalid path" on a platform
-/// where no path would have worked sends the operator after the wrong thing.
-///
-/// See [`PROJECT_ERR_UNSUPPORTED_PLATFORM`] for why this is a refusal rather
-/// than a Windows DACL implementation, and note that the verb is also absent
-/// from [`DAEMON_CAPABILITIES`] there, so a client that negotiates never reaches
-/// this line.
+/// the request being well-formed.
 fn refuse_prepare_where_unsupported() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        Ok(())
+    if cfg!(any(unix, windows)) {
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    {
-        Err(format!(
-            "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot publish an orchestrator \
-             context with owner-only permissions on this platform, so preparing an orchestration \
-             is refused; launch the orchestration from a daemon running on Unix"
-        ))
-    }
-}
-
-/// PRD #819 audit follow-up: the same refusal for
-/// [`AttachRequest::StartPreparedAgent`], for the same reason one hop earlier.
-///
-/// Not a property of the request: [`refuse_prepare_where_unsupported`] refuses
-/// every preparation on such a build, and the `PrepareOrchestration` arm is the only
-/// production path to [`crate::prep_token::issue`] — so this daemon can never
-/// have issued a token, and every prepared start on it is answering for a
-/// preparation that could not have happened. `PROJECT_ERR_STALE_TOKEN` would also be true of that and is
-/// the wrong sentence — it sends an operator after an expiry or a client bug
-/// instead of after the platform. The verb is withheld from
-/// [`DAEMON_CAPABILITIES`] there too, so a client that negotiates never reaches
-/// this line.
-fn refuse_prepared_start_where_unsupported() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        Err(format!(
-            "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot prepare an orchestration on \
-             this platform, so it holds no preparation to start a role against; launch the \
-             orchestration from a daemon running on Unix"
-        ))
-    }
+    Err(format!(
+        "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot publish an orchestrator context \
+         with owner-only permissions on this platform, so preparing an orchestration is refused"
+    ))
 }
 
 /// PRD #1223 audit V6: whether the TARGET platform's environment treats two
@@ -17016,7 +16951,7 @@ mod tests {
     }
 
     /// Issue #1233 item 4 — `prepare-deadline` is advertised exactly where the
-    /// prepare verb it qualifies is (Unix), and nowhere else.
+    /// prepare verb it qualifies is, and nowhere else.
     #[test]
     fn prepare_deadline_is_advertised_exactly_where_the_prepare_verb_is() {
         assert_eq!(CAP_PREPARE_DEADLINE, "prepare-deadline");
@@ -17027,12 +16962,12 @@ mod tests {
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_DEADLINE),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
     }
 
     /// PRD #1223 M6 — `prepared-role-command` is advertised exactly where the
-    /// verb it modifies is (Unix), and `use_configured_command` is OMITTED when
+    /// verb it modifies is, and `use_configured_command` is OMITTED when
     /// false, so every prepared start that does not opt in keeps the exact wire
     /// shape an older daemon already parses; set, it round-trips. A payload
     /// without the key — every sender before M6 — decodes as `false`.
@@ -17046,7 +16981,7 @@ mod tests {
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARED_ROLE_COMMAND),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
 
         let start = |use_configured_command| AttachRequest::StartPreparedAgent {
@@ -17304,11 +17239,11 @@ mod tests {
     fn daemon_capabilities_advertise_both_prepare_spellings() {
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_ORCHESTRATION),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_WORKFLOW),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
         assert_eq!(CAP_PREPARE_ORCHESTRATION, "prepare-orchestration");
         assert_eq!(CAP_PREPARE_WORKFLOW, "prepare-workflow");
