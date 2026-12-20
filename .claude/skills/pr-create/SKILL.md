@@ -16,6 +16,16 @@ Out of scope on purpose:
 
 This file is **project-local and owned by this repository** — it was forked out of the `dot-ai` mirror precisely so corrections survive (CLAUDE.md rule 13). Edit it freely.
 
+## Fix what you found in this PR
+
+**Before you hand the PR off, go through every problem you found while working and every issue you filed, and fix each one in this PR.** Only three exceptions leave one out:
+
+1. the fix needs a decision from the maintainer;
+2. the fix breaks compatibility between versions (CLAUDE.md rule 12);
+3. it is unrelated to the change **and** big enough to need its own review. CLAUDE.md rule 18's out-of-scope daemon change is this exception, not a fourth one.
+
+For each problem you leave out, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
+
 ## 1. Before the PR
 
 - **Run `cargo xtask affected-checks --run`** ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5, which say what it selects) — prefer it to piping the printed plan into a shell, which reports success when the helper itself fails to build or run. Then run the tests covering what you touched and **name them in the PR body** (CLAUDE.md rule 5 says how to find them).
@@ -129,7 +139,7 @@ Push fixes **before** requesting review (step 2). Greptile does not re-review �
 
 ## 5. Hand off
 
-Report and stop: PR URL, check status, each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
+Run [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from this work, and finish what it sends back. Then report and stop: PR URL, check status, what you left out and which exception applies to each ("Fix what you found in this PR", above), each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
 
 When your task says to take the PR to merged, do it through [`/merge-pr`](../merge-pr/SKILL.md) once it is approved, never by arming auto-merge ("Out of scope", above); otherwise stop at the PR.
 
