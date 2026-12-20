@@ -148,6 +148,8 @@ pub enum Start {
 }
 
 pub struct Daemon {
+    /// The deck's program it runs.
+    pub program: PathBuf,
     pub started: Child,
     pub pid: u32,
     pub attach: PathBuf,
@@ -166,8 +168,45 @@ impl Daemon {
     /// [`Self::start`], the daemon's environment holding `more` too.
     pub fn start_with(how: Start, more: &[(&str, &str)]) -> Self {
         let dir = test_temp::tempdir().expect("tempdir");
+        let program = PathBuf::from(env!("CARGO_BIN_EXE_dot-agent-deck"));
+        Self::start_in(dir, program, how, more)
+    }
+
+    /// [`Self::start_with`], the deck an installed one: a copy of it outside
+    /// cargo's build folder, first on `PATH`. The deck writes no path of a
+    /// build folder into an agent's configuration, so a Codex whose hooks it
+    /// is to install needs one. Beside it is a `codex` that runs this test
+    /// binary's [`CODEX_APP_SERVER`], which the deck asks for the hooks to
+    /// trust.
+    pub fn start_installed(how: Start, more: &[(&str, &str)]) -> Self {
+        let dir = test_temp::tempdir().expect("tempdir");
+        let bin = dir.path().join("installed");
+        std::fs::create_dir(&bin).expect("create the install folder");
+        let program = bin.join("dot-agent-deck.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_dot-agent-deck"), &program).expect("install the deck");
+        std::fs::write(
+            bin.join("codex.cmd"),
+            format!(
+                "@set {CODEX_APP_SERVER_ENV}=1\r\n@{}\r\n",
+                stand_in(CODEX_APP_SERVER)
+            ),
+        )
+        .expect("write the codex stand-in");
+        let path = std::env::join_paths([bin, system32()]).expect("a search path");
+        let mut more = more.to_vec();
+        more.push(("PATH", path.to_str().expect("UTF-8 path")));
+        Self::start_in(dir, program, how, &more)
+    }
+
+    /// Start `program` as the daemon whose files are in `dir`.
+    fn start_in(
+        dir: tempfile::TempDir,
+        program: PathBuf,
+        how: Start,
+        more: &[(&str, &str)],
+    ) -> Self {
         let env = isolated(dir.path(), "deck");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
+        let mut command = Command::new(&program);
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("DOT_AGENT_DECK_") {
                 command.env_remove(name);
@@ -197,6 +236,7 @@ impl Daemon {
             pid.is_some()
         });
         let daemon = Self {
+            program,
             started,
             pid: pid.unwrap_or_default(),
             attach,
@@ -396,6 +436,66 @@ pub fn stand_in(name: &str) -> String {
         "\"{}\" --exact {name} --nocapture",
         std::env::current_exe().unwrap().display()
     )
+}
+
+/// The `stand_in_*` test of a file that calls [`Daemon::start_installed`], which
+/// is [`answer_as_codexs_app_server`].
+pub const CODEX_APP_SERVER: &str = "stand_in_codex_app_server";
+
+/// Set for a process that is to be Codex's app server.
+const CODEX_APP_SERVER_ENV: &str = "DAD_TEST_CODEX_APP_SERVER";
+
+/// Be `codex app-server` for one `hooks/list`: list every hook in this Codex
+/// home's `hooks.json`, trusted by nobody yet, in the fields Codex 0.149.0
+/// reports. Does nothing in an ordinary run.
+pub fn answer_as_codexs_app_server() {
+    use serde_json::{Value, json};
+    use std::io::{BufRead as _, Write as _};
+
+    if std::env::var_os(CODEX_APP_SERVER_ENV).is_none() {
+        return;
+    }
+    let file = PathBuf::from(std::env::var_os("CODEX_HOME").expect("a Codex home"));
+    let file = file.join("hooks.json");
+    let say = |answer: Value| {
+        // On a line of its own: the test harness may have begun one.
+        let mut out = std::io::stdout();
+        write!(out, "\n{answer}\n").expect("answer the deck");
+        out.flush().expect("answer the deck");
+    };
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.expect("a request")).expect("JSON");
+        if request["method"] != "hooks/list" {
+            say(json!({"id": request["id"], "result": {"userAgent": "stand-in"}}));
+            continue;
+        }
+        let installed = std::fs::read(&file).expect("the hooks the deck installed");
+        let installed: Value = serde_json::from_slice(&installed).expect("JSON");
+        let mut hooks = Vec::new();
+        for (event, groups) in installed["hooks"].as_object().into_iter().flatten() {
+            let mut snake = String::new();
+            for (i, letter) in event.chars().enumerate() {
+                if i > 0 && letter.is_ascii_uppercase() {
+                    snake.push('_');
+                }
+                snake.push(letter.to_ascii_lowercase());
+            }
+            for (g, group) in groups.as_array().into_iter().flatten().enumerate() {
+                for (h, hook) in group["hooks"].as_array().into_iter().flatten().enumerate() {
+                    hooks.push(json!({
+                        "key": format!("{}:{snake}:{g}:{h}", file.display()),
+                        "eventName": event, "handlerType": "command",
+                        "command": hook["command"], "sourcePath": file, "source": "user",
+                        "enabled": true, "isManaged": false,
+                        "currentHash": format!("sha256:{snake}-{g}-{h}"),
+                        "trustStatus": "untrusted",
+                    }));
+                }
+            }
+        }
+        let listed = json!([{"hooks": hooks, "warnings": [], "errors": []}]);
+        say(json!({"id": request["id"], "result": {"data": listed}}));
+    }
 }
 
 /// What a stand-in wrote to `name` in `dir`, once it has.

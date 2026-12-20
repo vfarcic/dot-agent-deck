@@ -192,11 +192,17 @@ fn a_helper_that_fails_gives_a_step_no_reading_and_a_better_one_after_it_does() 
         let helper = FakeHelper::that(fails);
         let pane = pane(&helper);
         assert_eq!(step(&pane), Err("input_mode_unverified"), "{fails:?}");
-        assert_eq!(
-            pane.newest(Duration::from_secs(60)),
-            Some(Err("input_mode_unverified")),
-            "{fails:?}"
-        );
+        // The step ends when its time is up, which can be just before the
+        // reading that failed is in.
+        let failed = Instant::now() + Duration::from_secs(10);
+        let newest = loop {
+            if let Some(newest) = pane.newest(Duration::from_secs(60)) {
+                break newest;
+            }
+            assert!(Instant::now() < failed, "{fails:?}: no reading");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(newest, Err("input_mode_unverified"), "{fails:?}");
         helper.now(Does::Raw);
         // The reader waits between its tries, at most two seconds.
         let repaired = Instant::now() + Duration::from_secs(10);

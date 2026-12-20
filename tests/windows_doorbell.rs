@@ -54,6 +54,12 @@ fn stand_in_agent() {
     pane_stand_in::be_an_agent();
 }
 
+/// Not a test of its own: the `codex app-server` the deck asks for its hooks.
+#[test]
+fn stand_in_codex_app_server() {
+    answer_as_codexs_app_server();
+}
+
 /// How an agent's console starts and what it does with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -117,7 +123,7 @@ impl<'a> Agent<'a> {
             (pane_stand_in::AGENT.into(), plays.name().into()),
             (
                 pane_stand_in::DECK.into(),
-                env!("CARGO_BIN_EXE_dot-agent-deck").into(),
+                daemon.program.to_str().expect("UTF-8").into(),
             ),
         ];
         (dir, env)
@@ -586,7 +592,7 @@ fn windows_doorbell_006_a_reply_waits_while_the_console_edits_lines() {
 #[spec("inbox/windows-doorbell/007")]
 #[test]
 fn windows_doorbell_007_codex_is_told_of_its_message() {
-    let daemon = Daemon::start_with(Start::Detached, DOORBELL);
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
     let agent = Agent::start(&daemon, "codex-agent", Plays::Codex, Input::Raw);
     let body = "WINDOWS-CODEX-TASK-e6b3";
     let id = agent.post(body);
@@ -598,7 +604,7 @@ fn windows_doorbell_007_codex_is_told_of_its_message() {
 #[spec("inbox/windows-doorbell/008")]
 #[test]
 fn windows_doorbell_008_the_mode_that_counts_is_codexs_own() {
-    let daemon = Daemon::start_with(Start::Detached, DOORBELL);
+    let daemon = Daemon::start_installed(Start::Detached, DOORBELL);
     let agent = Agent::start(&daemon, "codex-agent", Plays::Codex, Input::EditsLines);
     let body = "WINDOWS-CODEX-EDITED-LINE-TASK-2f58";
     let id = agent.post(body);
