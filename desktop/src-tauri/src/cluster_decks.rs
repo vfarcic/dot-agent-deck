@@ -19,23 +19,44 @@
 //! [`ClusterDecksUpdate::revision`], which the window orders snapshots and
 //! change events by.
 //!
-//! A cluster deck's id on the desktop's wire is `cluster-<deck id>`
-//! ([`endpoint_id_beside`]): the deck's own id, which is unique in the file,
-//! under a prefix no ssh row's minted id carries. An ssh row's id can also be
-//! written by hand, as any word, so a row can already have that one. The row
-//! keeps it, since a stored selection may name it, and the cluster deck is
-//! `cluster-<deck id>-2` (or the next free number) beside it.
+//! A selection names a cluster deck by a [`ClusterDeckId`],
+//! `cluster:<deck id>`. An ssh row's id is an [`crate::settings::EndpointId`],
+//! which holds no `:`, so a stored choice of one is never read as a choice of
+//! the other, whatever rows come and go.
 
 use std::sync::RwLock;
 
+use dot_agent_deck::cluster_link::is_deck_id;
 use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile, default_path};
 use dot_agent_deck::daemon_client::Endpoint;
 use serde::Serialize;
 
-use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
+/// What starts a [`ClusterDeckId`]'s token.
+const ID_PREFIX: &str = "cluster:";
 
-/// The prefix of a cluster deck's [`EndpointId`].
-const ID_PREFIX: &str = "cluster-";
+/// What a selection names a deck in a cluster by: `cluster:<deck id>`, the
+/// deck id being the one the file holds it under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterDeckId(String);
+
+impl ClusterDeckId {
+    /// The one `deck` is named by.
+    pub fn of(deck: &ClusterDeckEntry) -> Self {
+        Self(format!("{ID_PREFIX}{}", deck.id))
+    }
+
+    /// `token` as one; `None` when it has another form.
+    pub fn parse(token: &str) -> Option<Self> {
+        token
+            .strip_prefix(ID_PREFIX)
+            .is_some_and(is_deck_id)
+            .then(|| Self(token.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// The event the webview's settings hook takes the cluster decks from when
 /// the file changed while the app is open; its payload is the
@@ -65,7 +86,7 @@ pub struct ClusterDecksUpdate {
 /// webview needs not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClusterDeckDto {
-    /// What a selection names it by, [`endpoint_id_beside`].
+    /// What a selection names it by, its [`ClusterDeckId`].
     pub id: String,
     /// The name it was registered under, which `connect` takes.
     pub name: String,
@@ -73,47 +94,6 @@ pub struct ClusterDeckDto {
     pub context: String,
     /// Its namespace.
     pub namespace: String,
-}
-
-/// `deck`'s id on the desktop's wire beside the ssh rows of `endpoints`: the
-/// one it is selected by, when it is the selected deck, so the selector shows
-/// it as such; else `cluster-<deck id>`, or that with the first number that
-/// leaves every ssh row its own id.
-pub fn endpoint_id_beside(
-    deck: &ClusterDeckEntry,
-    endpoints: &EndpointSettings,
-) -> Option<EndpointId> {
-    if let Selection::One(id) = &endpoints.selection
-        && names(id, deck, &endpoints.remote)
-    {
-        return Some(id.clone());
-    }
-    let base = format!("{ID_PREFIX}{}", deck.id);
-    std::iter::once(base.clone())
-        .chain((2u64..).map(|n| format!("{base}-{n}")))
-        .map_while(|raw| EndpointId::parse(&raw).ok())
-        .find(|id| names(id, deck, &endpoints.remote))
-}
-
-/// Whether `id` means `deck`: one of the forms [`endpoint_id_beside`] gives
-/// it, and no ssh row's own id.
-fn names(id: &EndpointId, deck: &ClusterDeckEntry, rows: &[RemoteEndpointSettings]) -> bool {
-    id.as_str()
-        .strip_prefix(ID_PREFIX)
-        .and_then(|rest| rest.strip_prefix(deck.id.as_str()))
-        .is_some_and(|rest| {
-            rest.is_empty()
-                || rest
-                    .strip_prefix('-')
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
-        && rows.iter().all(|row| row.id != *id)
-}
-
-/// [`endpoint_id_beside`] with no ssh row.
-#[cfg(test)]
-pub fn endpoint_id(deck: &ClusterDeckEntry) -> Option<EndpointId> {
-    endpoint_id_beside(deck, &EndpointSettings::default())
 }
 
 /// Read the registry as the app starts, before its stored selection goes into
@@ -132,64 +112,33 @@ pub fn load_at_start() {
 }
 
 /// Put `decks` into force under the next revision, and answer them as the
-/// webview shows them beside `endpoints`.
-pub fn set_beside(
-    decks: Vec<ClusterDeckEntry>,
-    endpoints: &EndpointSettings,
-) -> ClusterDecksUpdate {
+/// webview shows them.
+pub fn set(decks: Vec<ClusterDeckEntry>) -> ClusterDecksUpdate {
     let mut in_force = DECKS.write().unwrap_or_else(|p| p.into_inner());
     in_force.revision += 1;
     in_force.decks = decks;
-    update_of(&in_force, endpoints)
+    update_of(&in_force)
 }
 
-/// [`set_beside`] with no ssh row, for a caller that shows no window the
-/// answer.
-pub fn set(decks: Vec<ClusterDeckEntry>) -> ClusterDecksUpdate {
-    set_beside(decks, &EndpointSettings::default())
-}
-
-/// The list in force now, as the webview shows it beside `endpoints`.
-pub fn listed_beside(endpoints: &EndpointSettings) -> ClusterDecksUpdate {
-    update_of(&DECKS.read().unwrap_or_else(|p| p.into_inner()), endpoints)
-}
-
-/// [`listed_beside`] with no ssh row.
-#[cfg(test)]
+/// The list in force now, as the webview shows it.
 pub fn listed() -> ClusterDecksUpdate {
-    listed_beside(&EndpointSettings::default())
+    update_of(&DECKS.read().unwrap_or_else(|p| p.into_inner()))
 }
 
-/// The same decks under a later revision, when the ssh rows going from
-/// `before` to `after` changes the id one of them is listed by; `None` when
-/// the window's list still holds.
-pub fn relisted(before: &EndpointSettings, after: &EndpointSettings) -> Option<ClusterDecksUpdate> {
-    let mut in_force = DECKS.write().unwrap_or_else(|p| p.into_inner());
-    if update_of(&in_force, before) == update_of(&in_force, after) {
-        return None;
-    }
-    in_force.revision += 1;
-    Some(update_of(&in_force, after))
-}
-
-fn update_of(in_force: &InForce, endpoints: &EndpointSettings) -> ClusterDecksUpdate {
+fn update_of(in_force: &InForce) -> ClusterDecksUpdate {
     ClusterDecksUpdate {
         revision: in_force.revision,
         decks: in_force
             .decks
             .iter()
-            .filter_map(|deck| dto(deck, endpoints))
+            .map(|deck| ClusterDeckDto {
+                id: ClusterDeckId::of(deck).0,
+                name: deck.name.clone(),
+                context: deck.context.clone(),
+                namespace: deck.namespace.clone(),
+            })
             .collect(),
     }
-}
-
-fn dto(deck: &ClusterDeckEntry, endpoints: &EndpointSettings) -> Option<ClusterDeckDto> {
-    Some(ClusterDeckDto {
-        id: endpoint_id_beside(deck, endpoints)?.as_str().to_string(),
-        name: deck.name.clone(),
-        context: deck.context.clone(),
-        namespace: deck.namespace.clone(),
-    })
 }
 
 /// The list in force now.
@@ -201,23 +150,16 @@ pub fn current() -> Vec<ClusterDeckEntry> {
         .clone()
 }
 
-/// The endpoint of the listed cluster deck `id` names beside the ssh `rows`,
-/// if one does: an id a row has is that row's.
-pub fn find_beside(id: &EndpointId, rows: &[RemoteEndpointSettings]) -> Option<Endpoint> {
+/// The endpoint of the listed cluster deck `id` names, if one does.
+pub fn find(id: &ClusterDeckId) -> Option<Endpoint> {
     DECKS
         .read()
         .unwrap_or_else(|p| p.into_inner())
         .decks
         .iter()
-        .find(|deck| names(id, deck, rows))
+        .find(|deck| ClusterDeckId::of(deck) == *id)
         .cloned()
         .map(Endpoint::Cluster)
-}
-
-/// [`find_beside`] with no ssh row.
-#[cfg(test)]
-pub fn find(id: &EndpointId) -> Option<Endpoint> {
-    find_beside(id, &[])
 }
 
 /// Every listed cluster deck's endpoint, in file order.
@@ -260,70 +202,110 @@ pub(crate) mod tests {
         assert_eq!(listed(), update);
         let rows = update.decks;
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].id, "cluster-abcdefgh");
+        assert_eq!(rows[0].id, "cluster:abcdefgh");
         assert!(!serde_json::to_string(&rows).unwrap().contains(".kube"));
-        let id = EndpointId::parse("cluster-abcdefgh").unwrap();
+        let id = ClusterDeckId::parse("cluster:abcdefgh").unwrap();
         assert_eq!(find(&id), Some(Endpoint::Cluster(with_config)));
-        assert_eq!(find(&EndpointId::parse("abcdefgh").unwrap()), None);
+        for other in [
+            "abcdefgh",
+            "cluster-abcdefgh",
+            "cluster:",
+            "cluster:abcdefgh-2",
+        ] {
+            assert_eq!(ClusterDeckId::parse(other), None, "{other}");
+        }
+        assert!(crate::settings::EndpointId::parse(id.as_str()).is_err());
         assert_eq!(endpoints().len(), 2);
         set(Vec::new());
     }
 
-    /// Scenario: remotes.toml holds an SSH deck whose id was written by hand as the very id the app gives a deck in a cluster. The app lists both, under different ids, and the SSH deck keeps its own id and name. Selecting each one connects to that one, and selecting every deck connects to both. After the SSH deck is removed, the cluster deck chosen meanwhile is still the selected one and is listed under the id it was chosen by.
-    #[spec::spec("cluster/registry/014")]
-    #[test]
-    fn registry_014_an_ssh_deck_and_a_cluster_deck_of_one_id_are_both_reachable() {
-        use crate::settings::{Selection, load_snapshot_at};
-        let _held = LIST.lock().unwrap_or_else(|p| p.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, remotes) = (
-            dir.path().join("desktop.toml"),
-            dir.path().join("remotes.toml"),
-        );
-        std::fs::write(
-            &remotes,
-            "[[remotes]]\nname = \"box\"\nid = \"cluster-abcdefgh\"\ntype = \"ssh\"\nhost = \"box.example\"\nport = 22\nsocket = \"/run/user/1000/dot-agent-deck-attach.sock\"\nversion = \"0.1.0\"\nadded_at = \"2026-01-01T00:00:00Z\"\n",
+    /// `remotes.toml` with one SSH row of that name and id.
+    fn ssh_row(name: &str, id: &str) -> String {
+        format!(
+            "[[remotes]]\nname = \"{name}\"\nid = \"{id}\"\ntype = \"ssh\"\nhost = \"box.example\"\nport = 22\nsocket = \"/run/user/1000/dot-agent-deck-attach.sock\"\nversion = \"0.1.0\"\nadded_at = \"2026-01-01T00:00:00Z\"\n"
         )
-        .unwrap();
-        let cluster = deck("team", "abcdefgh");
-        set(vec![cluster.clone()]);
+    }
 
-        let snapshot = load_snapshot_at(&settings, &remotes);
-        let mut endpoints = snapshot.settings.endpoints.expect("the SSH deck is read");
-        let ssh = endpoints.remote[0].clone();
-        assert_eq!(ssh.id.as_str(), "cluster-abcdefgh", "the SSH id is kept");
-        let listed = snapshot.cluster_decks[0].id.clone();
-        assert_ne!(listed, ssh.id.as_str(), "one id lists two decks");
-
-        endpoints.selection = Selection::One(ssh.id.clone());
-        let opened = endpoints.resolve();
-        assert_eq!(opened.fallback, None);
-        let ssh_endpoint = Endpoint::Remote(ssh.endpoint().expect("it has a socket"));
-        assert_eq!(opened.endpoint, ssh_endpoint, "the SSH deck was selected");
-        endpoints.selection = Selection::One(EndpointId::parse(&listed).unwrap());
-        assert_eq!(
-            endpoints.resolve().endpoint,
-            Endpoint::Cluster(cluster.clone())
-        );
-        let chosen = endpoints.clone();
-        endpoints.selection = Selection::All;
-        let every = endpoints.connectable_endpoints();
-        assert!(every.contains(&ssh_endpoint), "{every:?}");
-        assert!(every.contains(&Endpoint::Cluster(cluster.clone())));
-
-        std::fs::write(&remotes, "").unwrap();
+    /// What the app resolves to when it starts over the two files, with the
+    /// stored selection `token`.
+    fn restarted(
+        dir: &std::path::Path,
+        remotes: &str,
+        token: &str,
+    ) -> (
+        crate::settings::EndpointSettings,
+        crate::settings::ResolvedEndpoint,
+    ) {
+        let (settings, list) = (dir.join("desktop.toml"), dir.join("remotes.toml"));
+        std::fs::write(&list, remotes).unwrap();
         std::fs::write(
             &settings,
-            format!(
-                "version = 1\n[endpoints]\nselection = \"{}\"\n",
-                chosen.selection.as_token()
-            ),
+            format!("version = 1\n[endpoints]\nselection = \"{token}\"\n"),
         )
         .unwrap();
-        let snapshot = load_snapshot_at(&settings, &remotes);
-        let endpoints = snapshot.settings.endpoints.expect("the selection is read");
-        assert_eq!(endpoints.resolve().endpoint, Endpoint::Cluster(cluster));
-        assert_eq!(snapshot.cluster_decks[0].id, listed);
+        let endpoints = crate::settings::load_snapshot_at(&settings, &list)
+            .settings
+            .endpoints
+            .expect("the selection is read");
+        assert_eq!(endpoints.selection.as_token(), token, "the choice is kept");
+        let resolved = endpoints.resolve();
+        (endpoints, resolved)
+    }
+
+    /// Scenario: A deck in a cluster is chosen and saved, and an SSH deck is written into remotes.toml by hand under an id that looks like the cluster deck's, before or after. Whatever order they came in, the app lists both, opens each when it is the one chosen, and connects to both under All daemons; after a restart each saved choice opens its own deck.
+    #[spec::spec("cluster/registry/014")]
+    #[test]
+    fn registry_014_an_ssh_deck_and_a_cluster_deck_are_never_taken_for_each_other() {
+        let _held = LIST.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = deck("team", "abcdefgh");
+        let listed = set(vec![cluster.clone()]).decks[0].id.clone();
+        for ssh_id in ["cluster-abcdefgh", "cluster-abcdefgh-2", "abcdefgh"] {
+            let rows = ssh_row("box", ssh_id);
+            let (endpoints, opened) = restarted(dir.path(), &rows, &listed);
+            assert_eq!(
+                opened.endpoint,
+                Endpoint::Cluster(cluster.clone()),
+                "{ssh_id}"
+            );
+            assert_eq!(opened.fallback, None);
+            let ssh = endpoints.remote[0].clone();
+            assert_eq!(ssh.id.as_str(), ssh_id, "the SSH deck keeps its id");
+            let ssh_endpoint = Endpoint::Remote(ssh.endpoint().expect("it has a socket"));
+            assert_eq!(super::listed().decks[0].id, listed, "and so does the other");
+
+            let (_, opened) = restarted(dir.path(), &rows, ssh_id);
+            assert_eq!(opened.endpoint, ssh_endpoint, "{ssh_id}");
+            let (every, _) = restarted(dir.path(), &rows, "all");
+            let every = every.connectable_endpoints();
+            assert!(every.contains(&ssh_endpoint), "{every:?}");
+            assert!(every.contains(&Endpoint::Cluster(cluster.clone())));
+        }
+        set(Vec::new());
+    }
+
+    /// Scenario: A deck in a cluster is chosen and saved, then removed from the list, and an SSH deck has an id that looks like the removed deck's. The app falls back to the local daemon and says the chosen one is no longer configured, as it does for a removed SSH deck; it opens no other deck. An SSH deck removed beside a cluster deck falls back the same way.
+    #[spec::spec("cluster/registry/015")]
+    #[test]
+    fn registry_015_a_chosen_deck_that_is_gone_never_becomes_another() {
+        let _held = LIST.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let listed = set(vec![deck("team", "abcdefgh")]).decks[0].id.clone();
+        set(Vec::new());
+        for rows in [String::new(), ssh_row("box", "cluster-abcdefgh")] {
+            let (_, opened) = restarted(dir.path(), &rows, &listed);
+            assert_eq!(
+                opened.endpoint,
+                crate::local_deck::local_endpoint(),
+                "{rows}"
+            );
+            let why = opened.fallback.expect("it says so").to_string();
+            assert!(why.contains("is no longer configured"), "{why}");
+        }
+        set(vec![deck("team", "abcdefgh")]);
+        let (_, opened) = restarted(dir.path(), "", "cluster-abcdefgh");
+        assert_eq!(opened.endpoint, crate::local_deck::local_endpoint());
+        assert!(opened.fallback.is_some());
         set(Vec::new());
     }
 }

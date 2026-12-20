@@ -1625,6 +1625,13 @@ export interface AgentSession {
    */
   startFailedLine?: string;
   /**
+   * HONEST. PRD #2662 M9b — the card's line for an agent that ended without
+   * being closed, whose sandbox was kept: `Ended: <why>. Its sandbox was
+   * kept…`, in the crate's words, the same the TUI's card shows. Its terminal
+   * then takes no input and closing the agent deletes the sandbox.
+   */
+  keptLine?: string;
+  /**
    * HONEST. PRD #2662 M9a — the lines for an agent the daemon took back after
    * the deck restarted, in the crate's words, the same the TUI's card shows:
    * that the deck restarted, then the deck messages that may not have reached

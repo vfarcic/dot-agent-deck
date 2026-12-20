@@ -4,7 +4,7 @@
 //! bridge was deleted (M2.7); M2.9 reintroduces `connect` as a thin
 //! `ssh -t` exec wrapper:
 //!
-//! 1. **lookup / picker** — `lookup_remote` / `pick_remote` resolve the
+//! 1. **lookup / picker** — `lookup_remote` / `pick_deck` resolve the
 //!    registry entry. A row of `remotes.toml` that is not an ssh row is
 //!    refused: a deck in a cluster is registered in `cluster-decks.toml` with
 //!    `remote add --kubernetes`, and `main.rs` opens it before reaching this
@@ -33,6 +33,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::build_version_handshake::KEEP_DAEMON_ENV;
+use crate::cluster_link::registry::ClusterDeckEntry;
 use crate::daemon_protocol::AttachResponse;
 use crate::daemon_upgrade::{
     NotRestartedReason, RestartDecider, TtyDecider, UpgradeOutcome, client_is_newer,
@@ -144,7 +145,9 @@ pub enum RemoteConnectError {
         "Remote '{name}' is not an ssh row of remotes.toml, so connect cannot open it. Remove it with `dot-agent-deck remote remove {name}`; a deck in a Kubernetes cluster is registered with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>`."
     )]
     NotAnSshRow { name: String },
-    #[error("No remotes configured. Run `dot-agent-deck remote add <name> <host>` to add one.")]
+    #[error(
+        "No remotes configured. Run `dot-agent-deck remote add <name> <host>` to add one, or `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>` for a deck in a Kubernetes cluster."
+    )]
     NoRemotesConfigured,
     #[error("Invalid selection after {attempts} attempts; aborting.")]
     PickerGaveUp { attempts: usize },
@@ -256,20 +259,51 @@ pub fn lookup_remote(name: &str, path: &Path) -> Result<RemoteEntry, RemoteConne
     Ok(entry)
 }
 
-/// Render one picker row. A row that is not an ssh row is listed but tagged,
-/// so the user knows why picking it fails.
-fn format_picker_row(idx: usize, entry: &RemoteEntry) -> String {
-    if entry.kind != KIND_SSH {
-        format!(
-            "  {idx}) {:<12} (not an ssh row; connect cannot open it)\n",
-            entry.name
-        )
-    } else {
-        format!("  {idx}) {:<12} (ssh, {})\n", entry.name, entry.host)
+/// A deck the picker offers ([`pick_deck`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickedDeck {
+    /// A row of `remotes.toml`.
+    Remote(Box<RemoteEntry>),
+    /// PRD #2662 M9b: a deck in a cluster, from `cluster-decks.toml`.
+    Cluster(ClusterDeckEntry),
+}
+
+impl PickedDeck {
+    fn name(&self) -> &str {
+        match self {
+            Self::Remote(entry) => &entry.name,
+            Self::Cluster(deck) => &deck.name,
+        }
+    }
+
+    /// The deck, unless it is a row `connect` cannot open.
+    fn openable(self) -> Result<Self, RemoteConnectError> {
+        match self {
+            Self::Remote(entry) if entry.kind != KIND_SSH => {
+                Err(RemoteConnectError::NotAnSshRow { name: entry.name })
+            }
+            deck => Ok(deck),
+        }
     }
 }
 
-/// Run the env picker.
+/// Render one picker row. A row that is not an ssh row is listed but tagged,
+/// so the user knows why picking it fails.
+fn format_picker_row(idx: usize, deck: &PickedDeck) -> String {
+    let about = match deck {
+        PickedDeck::Remote(entry) if entry.kind != KIND_SSH => {
+            "not an ssh row; connect cannot open it".to_string()
+        }
+        PickedDeck::Remote(entry) => format!("ssh, {}", entry.host),
+        PickedDeck::Cluster(deck) => format!(
+            "in a cluster, context {}, namespace {}",
+            deck.context, deck.namespace
+        ),
+    };
+    format!("  {idx}) {:<12} ({about})\n", deck.name())
+}
+
+/// Run the env picker, over the registry at `path` and then `cluster_decks`.
 ///
 /// - 0 entries: error with the empty-state hint (this is a hard "can't
 ///   proceed" — distinct from `remote list`'s ambient empty state).
@@ -279,27 +313,30 @@ fn format_picker_row(idx: usize, entry: &RemoteEntry) -> String {
 ///   attempts before giving up.
 ///
 /// Generic over `BufRead` / `Write` so tests can inject fake I/O.
-pub fn pick_remote<R: BufRead, W: Write>(
+pub fn pick_deck<R: BufRead, W: Write>(
     path: &Path,
+    cluster_decks: Vec<ClusterDeckEntry>,
     input: &mut R,
     output: &mut W,
-) -> Result<RemoteEntry, RemoteConnectError> {
-    let registry = RemotesFile::load(path)?;
-    if registry.remotes.is_empty() {
+) -> Result<PickedDeck, RemoteConnectError> {
+    let mut decks: Vec<PickedDeck> = RemotesFile::load(path)?
+        .remotes
+        .into_iter()
+        .map(|entry| PickedDeck::Remote(Box::new(entry)))
+        .chain(cluster_decks.into_iter().map(PickedDeck::Cluster))
+        .collect();
+    if decks.is_empty() {
         return Err(RemoteConnectError::NoRemotesConfigured);
     }
-    if registry.remotes.len() == 1 {
-        let entry = registry.remotes.into_iter().next().expect("len==1");
-        if entry.kind != KIND_SSH {
-            return Err(RemoteConnectError::NotAnSshRow { name: entry.name });
-        }
-        writeln!(output, "Connecting to {}...", entry.name)?;
-        return Ok(entry);
+    if decks.len() == 1 {
+        let deck = decks.remove(0).openable()?;
+        writeln!(output, "Connecting to {}...", deck.name())?;
+        return Ok(deck);
     }
 
     writeln!(output, "Select a remote:")?;
-    for (i, entry) in registry.remotes.iter().enumerate() {
-        write!(output, "{}", format_picker_row(i + 1, entry))?;
+    for (i, deck) in decks.iter().enumerate() {
+        write!(output, "{}", format_picker_row(i + 1, deck))?;
     }
 
     let mut attempts = 0usize;
@@ -317,16 +354,8 @@ pub fn pick_remote<R: BufRead, W: Write>(
         }
         let trimmed = line.trim();
         match trimmed.parse::<usize>() {
-            Ok(n) if (1..=registry.remotes.len()).contains(&n) => {
-                let entry = registry
-                    .remotes
-                    .into_iter()
-                    .nth(n - 1)
-                    .expect("bounds checked");
-                if entry.kind != KIND_SSH {
-                    return Err(RemoteConnectError::NotAnSshRow { name: entry.name });
-                }
-                return Ok(entry);
+            Ok(n) if (1..=decks.len()).contains(&n) => {
+                return decks.remove(n - 1).openable();
             }
             _ => {
                 attempts += 1;
@@ -336,7 +365,7 @@ pub fn pick_remote<R: BufRead, W: Write>(
                 writeln!(
                     output,
                     "Please enter a number between 1 and {}.",
-                    registry.remotes.len()
+                    decks.len()
                 )?;
             }
         }
@@ -1082,7 +1111,7 @@ pub fn print_upgrade_progress(
 /// into the prompt as "(N running agents)" when known.
 ///
 /// Generic over `BufRead` / `Write` so tests inject fake I/O (same seam as
-/// [`pick_remote`]). Returns the upgrade's outcome when one ran.
+/// [`pick_deck`]). Returns the upgrade's outcome when one ran.
 #[allow(clippy::too_many_arguments)]
 fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     upgrader: &dyn RemoteUpgrader,

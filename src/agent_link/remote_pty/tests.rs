@@ -3934,6 +3934,7 @@ fn restart_017_a_host_running_another_generation_is_not_adopted() {
     let (boot_tx, boot) = std::sync::mpsc::channel();
     first.on_first_attach(Box::new(move |id| {
         let _ = boot_tx.send(id.to_string());
+        Ok(())
     }));
     let mut pty = first.start(agent("first")).unwrap();
     let mut seen = String::new();
@@ -4013,6 +4014,7 @@ fn restart_040_an_adoption_is_reported_taken_back_once_registered() {
     let (boot_tx, boot) = std::sync::mpsc::channel();
     first.on_first_attach(Box::new(move |id| {
         let _ = boot_tx.send(id.to_string());
+        Ok(())
     }));
     let mut pty = first
         .start(plain_start("stty -echo; echo ready; exec cat"))
@@ -4068,6 +4070,7 @@ fn restart_058_an_adopted_agent_out_of_reach_is_kept_and_taken_back_later() {
     let (boot_tx, boot) = std::sync::mpsc::channel();
     first.on_first_attach(Box::new(move |id| {
         let _ = boot_tx.send(id.to_string());
+        Ok(())
     }));
     let mut pty = first
         .start(plain_start(
@@ -4143,6 +4146,7 @@ fn restart_018_a_host_older_than_adoption_is_not_adopted() {
     let (boot_tx, boot) = std::sync::mpsc::channel();
     first.on_first_attach(Box::new(move |id| {
         let _ = boot_tx.send(id.to_string());
+        Ok(())
     }));
     let mut pty = first
         .start(plain_start(&format!(
@@ -4213,15 +4217,14 @@ fn restart_019_a_pane_restart_the_map_cannot_keep_fails() {
         .build()
         .unwrap();
     let restarted = runtime.block_on(registry.respawn_agent_for_pane("r019", &command));
-    // Read while the map still refuses writes: the refused restart ends the
-    // session, and its cleanup forgets the entry once a write is taken again.
+    // Read while the map still refuses writes: the restart is refused
+    // before the running agent is stopped (restart_064), so its entry stays.
     let kept = state.agents();
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let error = restarted.expect_err("the restart fails").to_string();
     assert!(error.contains("actor map could not be written"), "{error}");
     assert_eq!(kept, saved);
-    // The ended agent's entry, on its way out of the map, or none: never one
-    // naming the restart.
+    // The running agent's entry, never one naming the restart.
     let after = state.agents();
     assert!(
         after.iter().all(|a| (a.agent_id.as_str(), a.generation)
@@ -4315,10 +4318,10 @@ fn restart_020_a_sandbox_that_could_not_be_deleted_is_kept_and_deleted_again() {
     assert!(ClusterState::open(&state_dir).unwrap().agents().is_empty());
 }
 
-/// Scenario: A cluster deck adopts an agent after a daemon restart and finds that its sandbox restarted meanwhile, so the agent is gone and the session ends on its own while the deck's state directory is read-only. The deck keeps the sandbox rather than deleting it without a record, leaves the saved entry as it was, and its Substrate settings say the sandbox was kept; closing the agent once the directory is writable deletes it.
+/// Scenario: A cluster deck adopts an agent after a daemon restart while its sandbox cannot be reached; the deck's state directory is then made read-only, and only after that does the deck reach the sandbox, which restarted meanwhile and refuses it, so the session ends on its own. The deck deletes nothing, leaves the saved entry as it was, and its Substrate settings say the sandbox was kept; closing the agent once the directory is writable deletes it.
 #[spec("substrate/restart/038")]
 #[test]
-fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() {
+fn restart_038_a_sandbox_that_restarted_is_kept_while_the_state_is_read_only() {
     use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
     use crate::substrate::cluster_state::{ClusterState, SavedHost};
     use std::os::unix::fs::PermissionsExt;
@@ -4360,9 +4363,12 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     drop(first);
     drop(state);
 
-    // The next daemon adopts it over a host that has since restarted, so its
-    // session ends on its own and its cleanup would delete the actor.
+    // The next daemon adopts it over a way to its host that leads nowhere
+    // yet, so the session keeps trying; once the state is read-only, the way
+    // leads to a host that has since restarted, which refuses it, and the
+    // session ends on its own.
     let restarted = serve_host();
+    let way = served.dir.path().join("way-038.sock");
     let deleted = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&deleted);
     let next = Arc::new(AgentPtyRegistry::new());
@@ -4370,7 +4376,7 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     next.set_cluster_state(Arc::clone(&state));
     next.adopt_next_on(
         RemoteLaunch::new_checked(
-            Arc::new(DirectTransport::Unix(restarted.socket.clone())),
+            Arc::new(DirectTransport::Unix(way.clone())),
             false,
             None,
             Box::new(move || {
@@ -4385,6 +4391,7 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     let ids = next.agent_ids();
     assert_eq!(ids.len(), 1, "the agent is adopted");
     std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::os::unix::fs::symlink(&restarted.socket, &way).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(20);
     while state.not_deleted().is_empty() {
@@ -4404,7 +4411,8 @@ fn restart_038_an_automatic_cleanup_that_cannot_be_recorded_keeps_the_sandbox() 
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
         shown[0].contains("deck-1-p-restart-038")
-            && shown[0].contains("could not record that it is closing")
+            && shown[0].contains("was kept")
+            && shown[0].contains("restarted")
             && shown[0].contains("Close the agent"),
         "{}",
         shown[0]
@@ -5359,6 +5367,7 @@ fn restart_048_a_pane_restarted_before_the_adoption_greeting_is_not_reported_tak
         let (boot_tx, boot) = std::sync::mpsc::channel();
         first.on_first_attach(Box::new(move |id| {
             let _ = boot_tx.send(id.to_string());
+            Ok(())
         }));
         let mut pty = first
             .start(plain_start("stty -echo; echo GEN-ONE; exec cat"))
@@ -5567,4 +5576,434 @@ fn restart_051_the_listing_and_its_readers_keep_the_newest_sixteen() {
             id(6)
         )
     );
+}
+
+/// A launch on `socket` whose sandbox is `name`, kept in the deck's actor map
+/// under `key`, and whose deletions `deleted` counts.
+fn kept_launch(
+    socket: &std::path::Path,
+    key: &str,
+    name: &str,
+    deleted: &Arc<std::sync::atomic::AtomicUsize>,
+) -> RemoteLaunch {
+    let deleted = Arc::clone(deleted);
+    RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(socket.to_path_buf())),
+        false,
+        None,
+        Box::new(move || {
+            deleted.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .with_session_key(key.to_string())
+    .with_saved_host(crate::substrate::cluster_state::SavedHost::Actor { name: name.into() })
+}
+
+/// A daemon of a cluster deck whose state is in `state_dir`.
+fn cluster_daemon(
+    state_dir: &std::path::Path,
+) -> (
+    Arc<crate::agent_pty::AgentPtyRegistry>,
+    Arc<crate::substrate::cluster_state::ClusterState>,
+) {
+    // A daemon before it in the same test lets the state go once its last
+    // thread does, as a daemon process does when it exits.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let state = loop {
+        match crate::substrate::cluster_state::ClusterState::open(state_dir) {
+            Ok(state) => break state,
+            Err(e) if Instant::now() < deadline && e.contains("Another DOT Deck process") => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("the deck's state: {e}"),
+        }
+    };
+    let registry = Arc::new(crate::agent_pty::AgentPtyRegistry::new());
+    registry.set_cluster_state(Arc::clone(&state));
+    (registry, state)
+}
+
+/// An agent that answers each line it is typed with `got:<line>`.
+const ANSWERS: &str = "stty -echo; echo ready; while read l; do echo \"got:$l\"; done";
+
+/// Type `text` into `pane`, as a person would.
+fn typed(registry: &crate::agent_pty::AgentPtyRegistry, pane: &str, id: &str, text: &str) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(registry.write_user_bytes(pane, id, text.as_bytes()))
+        .expect("typed");
+}
+
+/// What `id`'s pane shows.
+fn shown_in(registry: &crate::agent_pty::AgentPtyRegistry, id: &str) -> String {
+    String::from_utf8_lossy(&registry.snapshot(id).unwrap_or_default()).into_owned()
+}
+
+/// Scenario: A cluster deck's agent runs in its sandbox when the deck is upgraded, and the new version cannot take it back: the agent's image speaks another version of the link, or refuses this one, or is too old, or runs another start of the agent, or its sandbox restarted. Each time the sandbox is not deleted. The agent stays listed with its pane saying why and that the sandbox was kept, the deck's settings say so too, a restart of the pane is refused and leaves it listed, and the deck's saved record is left as it was. Going back to the version before takes the running agent back, which answers what is typed; closing it then deletes the sandbox.
+#[spec("substrate/restart/061")]
+#[test]
+fn restart_061_an_agent_an_upgrade_cannot_take_back_keeps_its_sandbox() {
+    use crate::agent_link::frame::{Frame, HostState, LINK_VERSION, LinkError};
+    use crate::agent_pty::LinkView;
+
+    let hello = |change: fn(&mut crate::agent_link::frame::Hello)| {
+        let Frame::Hello(mut hello) = scripted_hello(Some(true)) else {
+            unreachable!()
+        };
+        change(&mut hello);
+        Frame::Hello(hello)
+    };
+    let refused = |code: &str, message: &str| {
+        Frame::Error(LinkError {
+            code: code.into(),
+            message: message.into(),
+        })
+    };
+    let cases: Vec<(&str, Frame, &str)> = vec![
+        (
+            "a newer link",
+            hello(|h| h.link = LINK_VERSION + 1),
+            "version of DOT Deck that started it",
+        ),
+        (
+            "a host that refuses this link",
+            refused(LinkError::INCOMPATIBLE, "this agent host speaks link 0"),
+            "version of DOT Deck that started it",
+        ),
+        (
+            "an image from before adoption",
+            hello(|h| h.input = None),
+            "too old",
+        ),
+        (
+            "another start of the agent",
+            hello(|h| h.generation = 7),
+            "did not save which start",
+        ),
+        (
+            "a restarted sandbox",
+            hello(|h| {
+                h.generation = 0;
+                h.state = HostState::Empty;
+            }),
+            "restarted",
+        ),
+        (
+            "a host that refuses the deck's key",
+            refused(LinkError::UNAUTHORIZED, "another session key claimed it"),
+            "refused this deck",
+        ),
+    ];
+    for (n, (what, answer, why)) in cases.into_iter().enumerate() {
+        let served = serve_host();
+        let state_dir = served.dir.path().join("deck-state");
+        let key = "61".repeat(32);
+        let sandbox = format!("deck-1-p-restart-061-{n}");
+        let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (first, state) = cluster_daemon(&state_dir);
+        let id = opened(
+            &first,
+            kept_launch(&served.socket, &key, &sandbox, &deleted),
+            "r061",
+            ANSWERS,
+        );
+        wait_for("the agent runs", || {
+            state.agents().iter().all(|a| a.started) && shown_in(&first, &id).contains("ready")
+        });
+        first.shutdown_all();
+        drop(first);
+        drop(state);
+        let on_disk = || std::fs::read_to_string(state_dir.join("actor-map.json")).unwrap();
+        let record = || {
+            let map: serde_json::Value = serde_json::from_str(&on_disk()).unwrap();
+            map["agents"][0].clone()
+        };
+        let saved = record();
+
+        let (_dir, newer) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) => vec![answer.clone()],
+            _ => Vec::new(),
+        });
+        let (next, state) = cluster_daemon(&state_dir);
+        next.adopt_next_on(kept_launch(&newer, &key, &sandbox, &deleted));
+        next.adopt_saved_agents();
+        wait_for(&format!("{what}: the kept sandbox is a problem"), || {
+            assert_eq!(
+                deleted.load(Ordering::SeqCst),
+                0,
+                "{what}: the sandbox was deleted"
+            );
+            !state.not_deleted().is_empty()
+        });
+        let problem = state.not_deleted().remove(0);
+        for words in [sandbox.as_str(), "was kept", why, "Close the agent"] {
+            assert!(problem.contains(words), "{what}: no {words:?} in {problem}");
+        }
+        let listed = next.failed_start_records();
+        assert_eq!(listed.len(), 1, "{what}: it stays listed");
+        assert_eq!(listed[0].id, id, "{what}");
+        assert_eq!(
+            listed[0].placement.as_ref().map(|p| p.link),
+            Some(LinkView::Failed),
+            "{what}"
+        );
+        let shown = shown_in(&next, &id);
+        for words in [why, "sandbox was kept", "Close the agent"] {
+            assert!(shown.contains(words), "{what}: no {words:?} in {shown:?}");
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(next.respawn_agent_for_pane("r061", ANSWERS))
+            .expect_err("an agent out of reach is not restarted");
+        assert_eq!(next.failed_start_records().len(), 1, "{what}: still listed");
+        assert_eq!(deleted.load(Ordering::SeqCst), 0, "{what}");
+        assert_eq!(record(), saved, "{what}: the saved record changed");
+        next.shutdown_all();
+        drop(next);
+        drop(state);
+        assert_eq!(record(), saved, "{what}: the saved record changed");
+
+        let (back, state) = cluster_daemon(&state_dir);
+        back.adopt_next_on(kept_launch(&served.socket, &key, &sandbox, &deleted));
+        back.adopt_saved_agents();
+        typed(&back, "r061", &id, "typed-after-going-back\r");
+        wait_for(&format!("{what}: the version before has it back"), || {
+            shown_in(&back, &id).contains("got:typed-after-going-back")
+        });
+        assert!(state.not_deleted().is_empty(), "{what}");
+        assert_eq!(deleted.load(Ordering::SeqCst), 0, "{what}");
+        back.close_agent(&id).expect("closed");
+        wait_for(&format!("{what}: a close deletes the sandbox"), || {
+            deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
+        });
+        back.shutdown_all();
+    }
+}
+
+/// Scenario: An agent in Substrate works, and its host is another one when the deck reconnects: the sandbox restarted under it. The agent is gone, but Substrate can bring a sandbox back with its files, so it is kept: the agent stays listed, its pane says the sandbox restarted and was kept, and closing the agent deletes it.
+#[spec("substrate/restart/062")]
+#[test]
+fn restart_062_a_sandbox_that_restarted_under_its_agent_is_kept() {
+    let served = serve_host();
+    let restarted = serve_host();
+    let way = served.dir.path().join("way.sock");
+    std::os::unix::fs::symlink(&served.socket, &way).unwrap();
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, state) = cluster_daemon(&served.dir.path().join("deck-state"));
+    let id = opened(
+        &registry,
+        kept_launch(&way, &"62".repeat(32), "deck-1-p-restart-062", &deleted),
+        "r062",
+        ANSWERS,
+    );
+    wait_for("the agent runs", || {
+        shown_in(&registry, &id).contains("ready")
+    });
+    std::fs::remove_file(&way).unwrap();
+    std::os::unix::fs::symlink(&restarted.socket, &way).unwrap();
+    // The host serves one link at a time: this one ends the deck's, which
+    // then reaches the restarted sandbox.
+    let saved = state.agents().remove(0);
+    let other = kept_launch(
+        &served.socket,
+        &saved.session_key,
+        "deck-1-p-restart-062",
+        &Arc::default(),
+    );
+    let pty = other
+        .adopt(1, saved.boot_id.expect("saved"), plain_start("exec cat"))
+        .unwrap();
+    wait_for("the kept sandbox is a problem", || {
+        assert_eq!(deleted.load(Ordering::SeqCst), 0, "the sandbox was deleted");
+        !state.not_deleted().is_empty()
+    });
+    let shown = shown_in(&registry, &id);
+    assert!(
+        shown.contains("restarted") && shown.contains("sandbox was kept"),
+        "{shown:?}"
+    );
+    assert_eq!(registry.failed_start_records().len(), 1);
+    registry.close_agent(&id).expect("closed");
+    wait_for("a close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
+    });
+    assert!(state.not_deleted().is_empty());
+    other.leave();
+    drop(pty);
+    registry.shutdown_all();
+}
+
+/// Scenario: An agent in Substrate ends by itself, as when a person types exit in it. Its sandbox is not deleted: the agent stays listed, ended, so a client that attaches later can still find and close it. A new daemon lists it as ended too, not as running. Closing it deletes the sandbox.
+#[spec("substrate/restart/063")]
+#[test]
+fn restart_063_an_agent_that_ends_by_itself_stays_until_it_is_closed() {
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let key = "63".repeat(32);
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let launch = || kept_launch(&served.socket, &key, "deck-1-p-restart-063", &deleted);
+    let (first, state) = cluster_daemon(&state_dir);
+    let id = opened(&first, launch(), "r063", "echo ready; read l; exit 0");
+    wait_for("the agent runs", || {
+        state.agents().iter().all(|a| a.started) && shown_in(&first, &id).contains("ready")
+    });
+    typed(&first, "r063", &id, "exit\r");
+    wait_for("the agent ends", || first.agent_records().is_empty());
+    assert_eq!(
+        first
+            .failed_start_records()
+            .iter()
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&id),
+        "the ended agent stays listed"
+    );
+    // Its end has been taken from the host, which does not say it again.
+    std::thread::sleep(Duration::from_millis(300));
+    first.shutdown_all();
+    drop(first);
+    drop(state);
+
+    let (next, state) = cluster_daemon(&state_dir);
+    next.adopt_next_on(launch());
+    next.adopt_saved_agents();
+    wait_for("the new daemon knows it ended", || {
+        next.agent_records().is_empty()
+    });
+    assert_eq!(next.failed_start_records().len(), 1);
+    assert_eq!(deleted.load(Ordering::SeqCst), 0);
+    next.close_agent(&id).expect("closed");
+    wait_for("a close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
+    });
+    next.shutdown_all();
+}
+
+/// Scenario: A person restarts an agent's pane while the deck's state volume takes no writes. The restart is refused before anything is stopped: the agent goes on running and answers what is typed, and its sandbox is not deleted.
+#[spec("substrate/restart/064")]
+#[test]
+fn restart_064_a_pane_restart_the_map_cannot_keep_leaves_the_agent_running() {
+    use std::os::unix::fs::PermissionsExt;
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &registry,
+        kept_launch(
+            &served.socket,
+            &"64".repeat(32),
+            "deck-1-p-restart-064",
+            &deleted,
+        ),
+        "r064",
+        ANSWERS,
+    );
+    wait_for("the agent runs", || {
+        state.agents().iter().all(|a| a.started) && shown_in(&registry, &id).contains("ready")
+    });
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let refused = runtime.block_on(registry.respawn_agent_for_pane("r064", ANSWERS));
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refused = refused.expect_err("the restart is refused").to_string();
+    assert!(refused.contains("was not restarted"), "{refused}");
+    assert_eq!(
+        registry.agent_ids(),
+        std::slice::from_ref(&id),
+        "the same agent"
+    );
+    typed(&registry, "r064", &id, "typed-after-refusal\r");
+    wait_for("the same agent answers", || {
+        shown_in(&registry, &id).contains("got:typed-after-refusal")
+    });
+    assert_eq!(deleted.load(Ordering::SeqCst), 0);
+    registry.shutdown_all();
+}
+
+/// Scenario: A person restarts an agent's pane, and the deck's state volume stops taking writes once the old agent is already stopped, so the new one cannot start. The sandbox with the clone is not deleted: the agent stays listed as ended, and closing it deletes the sandbox.
+#[spec("substrate/restart/065")]
+#[test]
+fn restart_065_a_pane_restart_that_fails_halfway_keeps_the_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let key = "65".repeat(32);
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let launch = || kept_launch(&served.socket, &key, "deck-1-p-restart-065", &deleted);
+    let (registry, state) = cluster_daemon(&state_dir);
+    let id = opened(&registry, launch(), "r065", ANSWERS);
+    wait_for("the agent runs", || {
+        state.agents().iter().all(|a| a.started) && shown_in(&registry, &id).contains("ready")
+    });
+    let frozen = state_dir.clone();
+    registry.once_respawn_is_written(move |_| {
+        std::fs::set_permissions(&frozen, std::fs::Permissions::from_mode(0o500)).unwrap();
+    });
+    registry.adopt_next_on(launch());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let failed = runtime.block_on(registry.respawn_agent_for_pane("r065", ANSWERS));
+    failed.expect_err("the new agent cannot start");
+    wait_for("the agent stays listed, ended", || {
+        registry.failed_start_records().len() == 1
+    });
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(deleted.load(Ordering::SeqCst), 0, "the sandbox was deleted");
+    let listed = registry.failed_start_records().remove(0).id;
+    registry.close_agent(&listed).expect("closed");
+    wait_for("a close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
+    });
+    registry.shutdown_all();
+}
+
+/// Scenario: An agent's sandbox is up, but the deck's state volume takes no writes when the deck would save that the agent started. A deck restart would then take it for one that never started and delete its work, so it is not started: its pane says the deck could not save it, and the host never runs its command.
+#[spec("substrate/restart/066")]
+#[test]
+fn restart_066_an_agent_the_map_cannot_keep_is_not_started() {
+    use crate::agent_pty::LinkView;
+    use std::os::unix::fs::PermissionsExt;
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let way = served.dir.path().join("way.sock");
+    let ran = served.dir.path().join("ran");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, _state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &registry,
+        kept_launch(&way, &"66".repeat(32), "deck-1-p-restart-066", &deleted),
+        "r066",
+        &format!("echo x >> {}; exec cat", ran.display()),
+    );
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::os::unix::fs::symlink(&served.socket, &way).unwrap();
+    wait_for("the start fails, or the agent runs", || {
+        ran.exists() || !registry.failed_start_records().is_empty()
+    });
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        !ran.exists(),
+        "an agent the deck could not save was started"
+    );
+    let record = registry.failed_start_records().remove(0);
+    let placement = record.placement.expect("its placement");
+    assert_eq!(placement.link, LinkView::StartFailed);
+    let why = placement.start_error.expect("its reason");
+    assert!(why.contains("could not save"), "{why}");
+    registry.close_agent(&id).expect("closed");
+    wait_for("a close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1
+    });
+    registry.shutdown_all();
 }

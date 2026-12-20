@@ -474,6 +474,8 @@ export interface DesktopAgentDto {
   networkNote?: string | null;
   /** PRD #2662 M9a — the card's line for a start that failed for good, in the crate's words. */
   startFailedLine?: string | null;
+  /** PRD #2662 M9b — the card's line for an agent that ended with its sandbox kept, in the crate's words. */
+  keptLine?: string | null;
   /** PRD #2662 M9a — the lines for an agent taken back after the deck restarted, in the crate's words. */
   restartLines?: unknown;
   /**
@@ -973,7 +975,7 @@ export interface DesktopSettingsSnapshotDto {
 
 /** PRD #2662 M9b: a deck in a Kubernetes cluster, as the selector lists it. */
 export interface ClusterDeckDto {
-  /** What a selection names it by: `cluster-<deck id>`. */
+  /** What a selection names it by: `cluster:<deck id>`. */
   id: string;
   name: string;
   context: string;
@@ -2293,6 +2295,10 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
       ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
       : {}),
+    // PRD #2662 M9b — ended with its sandbox kept, the TUI card's line.
+    ...(typeof agent.keptLine === "string" && agent.keptLine.trim() !== ""
+      ? { keptLine: displayText(agent.keptLine, DISPLAY_LIMITS.prompt) }
+      : {}),
     // PRD #2662 M9a — taken back after the deck restarted, the TUI card's lines.
     ...restartLinesFromDto(agent.restartLines),
     ...(background ? { background } : {}),
@@ -2596,11 +2602,12 @@ const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "discon
  * `substrate-problem=<scene>`, in the daemon's words (`not_deleted` in
  * `src/substrate/cluster_state.rs`): `kept` is the sandbox the TUI's
  * `substrate-kept-sandbox` capture stages on the direct test host, which the
- * daemon calls "the host", and `not-deleted` a closed agent's sandbox whose
+ * daemon calls "the host", ended because its image is too old to be taken
+ * back after a restart, and `not-deleted` a closed agent's sandbox whose
  * deletion the cluster never confirmed.
  */
 const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
-  kept: ["agent 1 ended, but the host was kept: the deck could not record that it is closing (Permission denied (os error 13)). Close the agent to delete it."],
+  kept: ["agent 1 ended, but the host was kept: the agent image's dot-agent-deck is too old to be taken back after DOT Deck restarts, so the agent cannot be taken back; rebuild the image to keep agents across restarts. Close the agent to delete it."],
   "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again each time it starts."],
 };
 
@@ -4733,10 +4740,13 @@ export class TauriDeckBridge implements DeckBridge {
     this.pendingTerminal.set(key, pending);
   }
 
-  /** PRD #2662 M9a — whether `target`'s agent, as last listed, never started. */
+  /**
+   * PRD #2662 M9a, M9b — whether `target`'s agent, as last listed, is over
+   * until it is closed: it never started, or it ended with its sandbox kept.
+   */
   private startFailed(target: AgentTarget): boolean {
     const agent = this.fleet.get(target.deckId)?.agents.find((one) => one.id === target.agentId && one.incarnation === target.incarnation);
-    return Boolean(agent?.startFailedLine);
+    return Boolean(agent?.startFailedLine || agent?.keptLine);
   }
 
   /**

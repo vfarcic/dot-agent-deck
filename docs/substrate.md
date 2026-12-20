@@ -118,24 +118,28 @@ The deck creates a sandbox for the agent in its atespace, from `image` when it i
 
 **The agent has to be able to reach the repository's host.** It reaches the hosts in `git_hosts` (`github.com` by default), in `network.allow` and the other hosts listed in [Credentials and Network for Agents in Substrate](substrate-credentials.md); a start from a host it cannot reach is refused with a message that names it. `git_hosts` also says where the deck's git credential goes, so add a host there only when the agent should sign in to it, such as for a private repository, which needs `git_token_secret` too. A public repository on a host that `network.allow` already lets the agent reach needs neither. Do not put a user name, a password or a token in the URL, Branch or Subdirectory: the deck refuses it without repeating it.
 
-Restarting the agent in its pane (`dot-agent-deck pane restart`) keeps its sandbox, its clone and whatever the previous agent left there, including any program it started that outlived it. For a clean start, close the agent and start a new one.
+Restarting the agent in its pane (`dot-agent-deck pane restart`) keeps its sandbox, its clone and whatever the previous agent left there, including any program it started that outlived it. For a clean start, close the agent and start a new one. If the deck cannot save the restart, for example because its state volume is full, it refuses it and the agent keeps running.
 
 ## Keep the agent's work
 
 The agent's commits and files are in its sandbox and nowhere else until it pushes them, so have it push often. With a `git_token_secret` set ([Credentials and Network for Agents in Substrate](substrate-credentials.md)), it can push its branch and open a pull request from its sandbox as it would on your machine. Ask it to, for example "commit everything, push the branch and open a pull request", and check the branch on your git host before you close the agent.
 
-After any of these, expect the agent's sandbox to be gone, with everything in it that was not pushed:
+**Closing the agent** or its pane, from either client or with `dot-agent-deck close`, deletes its sandbox and everything in it that was not pushed. The TUI and the desktop app ask first and say so: `The agent's sandbox and everything in it will be deleted.` The deck does not check for work that was not pushed.
 
-- **Closing the agent** or its pane, from either client or with `dot-agent-deck close`. The TUI and the desktop app ask first and say so: `The agent's sandbox and everything in it will be deleted.` The deck does not check for work that was not pushed.
-- **Losing the sandbox**: the agent's pane then ends at `Substrate · link lost`, for example because the cluster removed the sandbox.
+Nothing else you do deletes a sandbox once its agent has started. Restarting or upgrading the deck leaves the agents running ([When the deck restarts](#when-the-deck-restarts)). An agent that ends without being closed keeps its sandbox until you close it, whatever ended it: the agent exited by itself, its sandbox restarted, or the deck lost it and cannot take it back, for example after an upgrade to a DOT Deck that cannot talk to the agent's image. Such an agent stays on the deck, in the TUI and in the desktop app:
 
-Restarting or upgrading the deck does not delete them: the agents keep running ([When the deck restarts](#when-the-deck-restarts)).
+- Its badge reads `Substrate · ended`, or `Substrate · link lost` when the deck lost it, and its card reads Error with `Ended:`, why, and `Its sandbox was kept, with its clone and files. Close the agent to delete it.`
+- Its pane takes no input: typing says `The agent ended and its sandbox was kept — pane is disconnected. Close it to delete the sandbox.`
+- When the deck lost it, its Substrate settings list a problem naming the agent, its sandbox and why.
+- Its sandbox holds its share of the cluster until you close the agent.
+
+Neither DOT Deck nor `kubectl ate` can open a kept sandbox to read its files, so pushing often stays the way to keep the work. After an upgrade to a DOT Deck that cannot talk to the agent's image, going back to the version that started the agent takes it back with its work, unless that version refuses the deck's state as written by a newer DOT Deck.
+
+An agent that never started has no work, so closing it, or the deck when its start fails, deletes its sandbox. The deck also starts no agent whose start it cannot save, for example because its state volume is full: a deck restart would take such an agent for one that never started and delete its sandbox. Its card then says `Did not start: the deck could not save that the agent started`, with the reason.
 
 The deletion can fail, for example while the cluster cannot be reached. The deck then lists it as a problem in its Substrate settings, naming the agent, its sandbox and the cluster's reason: on a `Problem:` line in the desktop app (**Settings**, **Substrate**) and in the TUI's **Substrate connection** form, and on a `problem:` line of `dot-agent-deck substrate show`. The deck tries again each time it starts, and the line goes once the sandbox is deleted. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
 
 A close can also be refused before anything is deleted: when the deck cannot save, in its own state, that the agent is closing, for example because that storage is full or read-only. Either client then says `The agent was not closed: the deck could not record that it is closing`, with the reason, and the agent keeps running as it was. Fix what the reason names and close it again.
-
-The same applies when an agent ends without being closed, for example because its sandbox restarted: if the deck cannot record that, it keeps the sandbox instead of deleting it. The agent stays on the deck, its pane ended, and its Substrate settings list a problem saying the agent ended, the sandbox was kept and why, and to close the agent to delete it. Close it once the reason is fixed; if the deck restarts first, it tries to take the agent back, as it does any running agent.
 
 ## What an agent's badge says
 
@@ -151,7 +155,8 @@ The agent's card, its row in the desktop app's Table view and its pane carry a b
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
 | `Substrate · start failed` | The agent never started, for example because the cluster has no room for it or its repository could not be cloned. The card says `Did not start:` and why ([When an agent does not start](#when-an-agent-does-not-start)). Close it and start a new one. |
-| `Substrate · link lost` | The deck cannot reach the agent again after it started, for example because its sandbox restarted. The agent ends, the deck asks the cluster to delete the sandbox, and the pane's last line says why. When the agent is an orchestration role, its ended card in the TUI and its row in the desktop app say **Exited** and `its Substrate link was lost`. Start a new agent to carry on. |
+| `Substrate · link lost` | The deck cannot reach the agent again after it started, for example because its sandbox restarted or the deck was upgraded to a DOT Deck that cannot talk to the agent's image. The agent ends and the deck keeps its sandbox: the card says `Ended:` and why, and the pane's last line says the same ([Keep the agent's work](#keep-the-agents-work)). Close the agent to delete the sandbox, and start a new one to carry on. When the agent is an orchestration role, its ended card in the TUI and its row in the desktop app say **Exited** and `its Substrate link was lost`. |
+| `Substrate · ended` | The agent ended by itself and was not closed. The deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). |
 
 ### When an agent does not start
 
@@ -185,7 +190,7 @@ A sleeping agent is kept as a snapshot in the cluster; what it holds and who can
 **What happens to the agent when a client or the deck goes away:**
 
 - Closing the desktop app or the TUI, or detaching from the deck, leaves the agent running; attach again to find it.
-- Stopping the agent, or closing its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Keep the agent's work](#keep-the-agents-work)). When the cluster refuses the deletion or cannot be reached, the sandbox stays and the deck lists it as a problem in its Substrate settings ([Keep the agent's work](#keep-the-agents-work)).
+- Closing the agent, or its pane, deletes its sandbox and everything in it, so have the agent push its work first ([Keep the agent's work](#keep-the-agents-work)). An agent that ends without being closed keeps its sandbox until you close it. When the cluster refuses the deletion or cannot be reached, the sandbox stays and the deck lists it as a problem in its Substrate settings ([Keep the agent's work](#keep-the-agents-work)).
 - Stopping, restarting or upgrading the deck's daemon, even killing it, leaves its Substrate agents running in their sandboxes, and the deck takes them back when it starts again ([When the deck restarts](#when-the-deck-restarts)). While the deck is stopped they keep running, and the ones that are awake keep their CPU and memory: close the agents you no longer need before you stop the deck for good.
 
 To find sandboxes that stayed, list them with `kubectl ate get actors -a <atespace>`, and delete one with `kubectl ate delete actor <name> -a <atespace>`.
@@ -205,7 +210,8 @@ What you see, in the TUI and in the desktop app alike:
 - The sites you allowed for the agent alone stay allowed. If the deck could not save an allow, for example because its state volume was full, the allow said so when you gave it: that site is allowed only until the deck restarts, so allow it again afterwards. Restarting the agent's pane starts it again in the same folder of its clone, with what it left there.
 - A `dot-agent-deck` command the agent was running against the deck can fail. Its message says that the deck may already have done it, so the agent should check before it runs it again. A command the agent starts while the deck is coming back waits a few seconds for it.
 - Statuses the agent reported while the deck was away reach the deck when it is back. After a long time away, only the latest ones do.
-- An agent whose sandbox restarted while the deck was away cannot be taken back: its pane ends at `Substrate · link lost` and the deck deletes the sandbox. The same goes for an agent whose pane was being restarted as the deck went, and for one whose sandbox runs an agent image too old to be taken back. Its pane says why; start it again.
+- An agent whose sandbox restarted while the deck was away cannot be taken back. The same goes for an agent whose pane was being restarted as the deck went, for one whose sandbox runs an agent image too old to be taken back, and for one whose image the new DOT Deck cannot talk to. Its pane ends at `Substrate · link lost` and says why, and the deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)).
+- An agent that had ended by itself before the deck restarted is listed again as ended, with its sandbox kept.
 
 The deck keeps what it needs for this in its state directory, on the deck's volume. If it finds state written by a newer DOT Deck, it does not start and says `This deck's saved state was written by a newer DOT Deck. Upgrade the deck again.`; if the list of its agents cannot be read, it does not start and names the file. Moving that file away lets the deck start without those agents, whose sandboxes you then delete with `kubectl`, as above.
 

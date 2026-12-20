@@ -553,7 +553,8 @@ enum Commands {
         cmd: RemoteCmd,
     },
     /// Attach a local TUI to a remote daemon (PRD #76, M2.4). With no
-    /// argument, runs an interactive picker over the configured remotes.
+    /// argument, runs an interactive picker over the configured remotes and
+    /// the decks in clusters.
     Connect {
         /// Friendly name from `dot-agent-deck remote list`. If omitted, the
         /// picker runs.
@@ -4981,19 +4982,21 @@ fn run_remote_test(name: &str) -> ExitCode {
 /// mode. The laptop process blocks until ssh exits and propagates the
 /// exit code.
 fn run_connect(name: Option<String>) -> ExitCode {
+    use dot_agent_deck::connect::PickedDeck;
     let registry_path = dot_agent_deck::remote::default_remotes_path();
     // PRD #2662 M9b: a deck in a cluster is opened here, through this
     // computer's `kubectl port-forward`, and this computer's TUI runs on it.
-    if let Some(n) = &name {
-        let cluster = dot_agent_deck::cluster_link::registry::default_path();
+    let cluster = dot_agent_deck::cluster_link::registry::default_path();
+    let cluster_decks =
         match dot_agent_deck::cluster_link::registry::ClusterDecksFile::load(&cluster) {
-            Ok(file) => {
-                if let Some(deck) = file.find(n) {
-                    return run_connect_cluster(deck.clone());
-                }
+            Ok(file) => file,
+            Err(e) => {
+                eprintln!("warning: {e}");
+                Default::default()
             }
-            Err(e) => eprintln!("warning: {e}"),
-        }
+        };
+    if let Some(deck) = name.as_deref().and_then(|n| cluster_decks.find(n)) {
+        return run_connect_cluster(deck.clone());
     }
 
     let entry = match name {
@@ -5009,8 +5012,21 @@ fn run_connect(name: Option<String>) -> ExitCode {
             let mut input = stdin.lock();
             let stdout = std::io::stdout();
             let mut output = stdout.lock();
-            match dot_agent_deck::connect::pick_remote(&registry_path, &mut input, &mut output) {
-                Ok(e) => e,
+            let picked = dot_agent_deck::connect::pick_deck(
+                &registry_path,
+                cluster_decks.decks,
+                &mut input,
+                &mut output,
+            );
+            match picked {
+                Ok(PickedDeck::Remote(e)) => *e,
+                Ok(PickedDeck::Cluster(deck)) => {
+                    let _ = output.flush();
+                    // The TUI reads the keyboard from here on.
+                    drop(input);
+                    drop(output);
+                    return run_connect_cluster(deck);
+                }
                 Err(e) => {
                     let _ = output.flush();
                     eprintln!("{e}");
@@ -5093,6 +5109,24 @@ async fn run_remote_add_cluster(
         eprintln!("remote add: {e}");
         return ExitCode::FAILURE;
     }
+    // A name already taken, or a deck list that cannot be read, is said
+    // before the cluster is asked anything; `registry::add` checks again
+    // under the list's lock.
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    match registry::name_holder(&remotes, &entry.name) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            eprintln!(
+                "remote add: a deck is already named {}: names are unique across remote decks and decks in clusters",
+                entry.name
+            );
+            return ExitCode::FAILURE;
+        }
+        Err(e) => {
+            eprintln!("remote add: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     if id.is_none() {
         match Kubectl::for_deck(&entry).deck_id_named(&entry.name).await {
             Ok(found) => entry.id = found,
@@ -5128,10 +5162,7 @@ async fn run_remote_add_cluster(
         }
     }
     drop(connection);
-    match registry::add(
-        &dot_agent_deck::remote::default_remotes_path(),
-        entry.clone(),
-    ) {
+    match registry::add(&remotes, entry.clone()) {
         Ok(()) => {
             println!(
                 "Added {} (deck {}, context {}, namespace {}). Open it with `dot-agent-deck connect {}`.",

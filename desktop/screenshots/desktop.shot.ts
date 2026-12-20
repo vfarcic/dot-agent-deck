@@ -1795,7 +1795,7 @@ async function setSubstrate(panel: Locator, key: string, value: string): Promise
 async function listClusterDeck(page: Page, scene: string): Promise<Locator> {
   await page.goto(`/?fixture=1&state=docs&cluster=${scene}`);
   await page.getByTestId("deck-selector-toggle").click();
-  const deck = page.getByTestId("deck-selector-option-cluster-k7m2q4xa");
+  const deck = page.getByTestId("deck-selector-option-cluster:k7m2q4xa");
   await expect(deck).toContainText("team-deck");
   // Its address is the option's tooltip, which no screenshot shows.
   await expect(deck).toHaveAttribute("title", "kubectl: prod, namespace agent-decks");
@@ -1990,6 +1990,19 @@ desktopScenario("substrate-start-failed", async (page) => {
   await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
 });
 
+// PRD #2662 M9b — an agent that exited by itself, whose sandbox the deck
+// kept: the tile wears `Substrate · ended`, says `Ended:`, why and that a
+// close deletes the sandbox, and its terminal takes no input.
+desktopScenario("substrate-ended", async (page) => {
+  await useDomTerminal(page);
+  await repositoryInNewAgent(page, "ended");
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · ended");
+  await expect(page.locator("[data-testid^='kept-line-']").first()).toContainText("Ended: the agent exited by itself. Its sandbox was kept");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Pushed agent/widgets-fix. Done.");
+});
+
 // PRD #2662 M9a — the agent taken back after the deck restarted: its pane
 // header says so and names the message it had not confirmed, while its
 // terminal shows only what the full-screen agent drew again.
@@ -2008,7 +2021,7 @@ desktopScenario("substrate-restart-unconfirmed", async (page) => {
 // its agent ended, and one a close could not delete.
 desktopScenario("substrate-kept-sandbox", async (page) => {
   const panel = await openSubstrateSettings(page, "&substrate-problem=kept");
-  await expect(panel).toContainText("was kept: the deck could not record that it is closing");
+  await expect(panel).toContainText("was kept: the agent image's dot-agent-deck is too old to be taken back");
   await panel.getByText(/^Problem:/).first().scrollIntoViewIfNeeded();
 });
 

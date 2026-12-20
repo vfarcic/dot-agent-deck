@@ -881,7 +881,9 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
                 | crate::substrate::check::PieceState::Unknown => {
                     Style::default().fg(Color::Yellow)
                 }
-                crate::substrate::check::PieceState::Warn => Style::default().fg(Color::Magenta),
+                crate::substrate::check::PieceState::Warn => {
+                    Style::default().fg(crate::palette::HEALTH_WARN)
+                }
             };
             let first = format!("  [{mark}] {}: ", piece.id.label());
             for line in wrapped(&first, "         ", &piece.message, width) {
@@ -1528,6 +1530,31 @@ mod tests {
         let text: String = lines.iter().map(|line| line.to_string() + "\n").collect();
         assert!(!text.contains('\u{1b}'), "{text:?}");
         assert!(text.contains("the daemon said \\u{1b}[2J"), "{text}");
+    }
+
+    /// PRD #2662 M9b: a warning in the check's report, such as the cluster's
+    /// certificate, is drawn in the TUI's warning colour, as the desktop
+    /// draws it in its own.
+    #[test]
+    fn a_warning_in_the_check_s_report_uses_the_warning_colour() {
+        use crate::substrate::check::{CheckPiece, PieceId, PieceState};
+        let mut form = ready_form();
+        form.report = Some(SubstrateTestReport::from_pieces(
+            "a".into(),
+            vec![CheckPiece {
+                id: PieceId::ControlApi,
+                state: PieceState::Warn,
+                message: "the certificate expires soon".into(),
+                remedy: None,
+            }],
+        ));
+        let (lines, _) = body_lines_with_rows(&form, 400);
+        let warned: Vec<_> = lines
+            .iter()
+            .filter(|line| line.to_string().contains("the certificate expires soon"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{lines:?}");
+        assert_eq!(warned[0].style.fg, Some(crate::palette::HEALTH_WARN));
     }
 
     fn tested(ok: bool) -> SubstrateTestReport {

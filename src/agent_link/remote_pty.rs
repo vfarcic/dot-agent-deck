@@ -308,9 +308,64 @@ pub struct RemoteLaunch {
     start_steps: Option<StartSteps>,
     /// PRD #2662 M9a (final audit, F1): the cleanup a session that ended on
     /// its own did not run, because what [`Self::before_cleanup`] added
-    /// refused it; [`Self::end_withheld`] runs it once the agent is closed.
+    /// refused it or [`Self::keep_unless_closed`] kept the host;
+    /// [`Self::end_withheld`] runs it once the agent is closed.
     withheld: Arc<Mutex<Option<Cleanup>>>,
+    /// PRD #2662 M9b: what decides whether the host is kept when the session
+    /// ends ([`Fate`]); shared with the session.
+    fate: Arc<Fate>,
 }
+
+/// PRD #2662 M9b: what decides whether an agent's host, which holds its work,
+/// is kept when its session ends. Only a close deletes work: the host goes
+/// when the agent was closed, or when it never ran. Whatever else ended the
+/// session keeps it, until the agent is closed
+/// ([`RemoteLaunch::keep_unless_closed`]).
+#[derive(Debug, Default)]
+struct Fate {
+    /// The launch keeps its host ([`RemoteLaunch::keep_unless_closed`]): a
+    /// host outside a cluster deck's actor map goes with its session.
+    keeps: AtomicBool,
+    /// A close of the agent was recorded ([`RemoteLaunch::may_close`]).
+    closed: AtomicBool,
+    /// The agent may have run: it was adopted, or its host greeted the deck,
+    /// after which the host is sent its start.
+    may_have_run: AtomicBool,
+    /// Why the session ended for good, once it did.
+    why: Mutex<Option<String>>,
+}
+
+impl Fate {
+    /// Why the host is kept, when it is.
+    fn kept(&self) -> Option<String> {
+        if !self.would_keep() || self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(
+            self.lock_why()
+                .clone()
+                .unwrap_or_else(|| "its connection to the deck ended".to_string()),
+        )
+    }
+
+    fn lock_why(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.why.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the host outlives a session that ends with no close.
+    fn would_keep(&self) -> bool {
+        self.keeps.load(Ordering::SeqCst) && self.may_have_run.load(Ordering::SeqCst)
+    }
+}
+
+/// PRD #2662 M9b: why an agent ended whose newest generation exited with no
+/// close and no restart ([`RemoteLaunch::kept`]).
+const ENDED_BY_ITSELF: &str = "the agent exited by itself";
+
+/// PRD #2662 M9b: what a pane whose host is kept says after why its agent
+/// ended ([`Fate`]).
+const HOST_KEPT: &str = ". Its sandbox was kept, with its clone and files. Close the agent to \
+     delete it.";
 
 /// PRD #2662 M9a: where a session records why its agent never started
 /// ([`RemoteLaunch::start_error`]).
@@ -438,6 +493,7 @@ impl RemoteLaunch {
             #[cfg(test)]
             start_steps: None,
             withheld: Arc::default(),
+            fate: Arc::default(),
         }
     }
 
@@ -578,10 +634,73 @@ impl RemoteLaunch {
     /// not, and the close is then refused with the agent left as it was.
     /// `Ok` for a launch with no gate.
     pub fn may_close(&self) -> Result<(), String> {
-        match &*self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(gate) => gate(),
-            None => Ok(()),
+        if let Some(gate) = &*self.close_gate.lock().unwrap_or_else(|e| e.into_inner()) {
+            gate()?;
         }
+        // Read by a session that is ending ([`Self::keep_unless_closed`]): it
+        // either finds this and runs its cleanup, or has put the cleanup
+        // where [`Self::end_withheld`], called next, finds it.
+        self.fate.closed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// PRD #2662 M9b: keep the host when the session ends without a close of
+    /// its agent, unless the agent never ran ([`Fate`]): `kept` is told why
+    /// the session ended, and a close then ends the host
+    /// ([`Self::end_withheld`]).
+    pub fn keep_unless_closed(&self, kept: Box<dyn FnOnce(&str) + Send>) {
+        let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(then) = cleanup.take() {
+            self.fate.keeps.store(true, Ordering::SeqCst);
+            let withheld = Arc::clone(&self.withheld);
+            let fate = Arc::clone(&self.fate);
+            *cleanup = Some(Box::new(move || {
+                let mut slot = withheld.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(why) = fate.kept() else {
+                    drop(slot);
+                    return then();
+                };
+                tracing::warn!(
+                    why,
+                    "agent link: the agent ended without a close; its host is kept"
+                );
+                kept(&why);
+                *slot = Some(then);
+                Err(why)
+            }));
+        }
+    }
+
+    /// PRD #2662 M9b: whether the host is kept until the agent is closed,
+    /// now that its agent ended ([`Fate`]).
+    pub fn keeps_host(&self) -> bool {
+        self.kept().is_some()
+    }
+
+    /// PRD #2662 M9b: why the agent ended without being closed, while its
+    /// host is kept for a close to end ([`Fate`]): the deck lost it for good,
+    /// or its newest generation ended by itself, with no restart holding the
+    /// session. `None` while it runs, and for an agent that never started.
+    pub fn kept(&self) -> Option<String> {
+        if self.start_error().is_some() {
+            return None;
+        }
+        let why = self.fate.kept()?;
+        if self.fate.lock_why().is_some() {
+            return Some(why);
+        }
+        let Some(session) = self
+            .session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+        else {
+            return Some(why);
+        };
+        let core = &session.core;
+        let newest = core.next_generation().checked_sub(1)?;
+        (core.holds.load(Ordering::SeqCst) == 0 && core.exit_status(newest).is_some())
+            .then(|| ENDED_BY_ITSELF.to_string())
     }
 
     /// PRD #2662 M9a (re-audit R2): run `first` before the cleanup, whatever
@@ -595,8 +714,16 @@ impl RemoteLaunch {
     pub fn before_cleanup(&self, first: BeforeCleanup) {
         let mut cleanup = self.cleanup.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(then) = cleanup.take() {
-            let withheld = Arc::clone(&self.withheld);
+            // Weak (PRD #2662 M9b): [`Self::keep_unless_closed`] keeps this
+            // closure in the slot itself, which a strong handle would keep
+            // alive, with the deck's state, after the launch is gone.
+            let withheld = Arc::downgrade(&self.withheld);
             *cleanup = Some(Box::new(move || {
+                let Some(withheld) = withheld.upgrade() else {
+                    // The launch is gone, so no close can come to end the
+                    // host: it is ended only when `first` lets it be.
+                    return first().and_then(|()| then());
+                };
                 let mut slot = withheld.lock().unwrap_or_else(|e| e.into_inner());
                 match first() {
                     Ok(()) => {
@@ -723,6 +850,7 @@ impl RemoteLaunch {
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
             },
@@ -1091,10 +1219,18 @@ impl RemoteLaunch {
 
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
     pub fn view(&self) -> crate::agent_pty::PlacementView {
+        use crate::agent_pty::LinkView;
+        let kept = self.kept();
+        let link = match (&kept, self.link_state().view()) {
+            (Some(_), _) if self.fate.lock_why().is_some() => LinkView::Failed,
+            (Some(_), _) => LinkView::Ended,
+            (None, link) => link,
+        };
         crate::agent_pty::PlacementView {
-            link: self.link_state().view(),
+            link,
             wake_error: self.wake_error(),
             start_error: self.start_error(),
+            kept,
             blocked: self.blocked(),
             network_note: self.network_note(),
             restarted: self.restarted(),
@@ -1115,13 +1251,18 @@ impl RemoteLaunch {
     /// Keep this launch's session (and so its host, or its actor) alive while
     /// a restart replaces the agent on it: dropping the outgoing generation's
     /// child would otherwise end the session ([`RemoteChild`]). `None` when
-    /// the session has already ended, or was never started.
+    /// the session has already ended, or was never started. Also (PRD #2662
+    /// M9b) when its link was lost for good: no next generation could start,
+    /// and the pane is what a person closes to delete the kept host.
     pub fn hold(&self) -> Option<SessionHold> {
         let session = self
             .session
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .upgrade()?;
+        if session.core.link_state() == LinkState::Failed {
+            return None;
+        }
         session.core.keep()?;
         session.core.holds.fetch_add(1, Ordering::SeqCst);
         Some(SessionHold { session })
@@ -1177,6 +1318,7 @@ impl RemoteLaunch {
                 adopt_unconfirmed: Vec::new(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                fate: Arc::clone(&self.fate),
                 #[cfg(test)]
                 start_steps: self.start_steps.clone(),
             },
@@ -1417,6 +1559,8 @@ struct Core {
     /// ([`RemoteLaunch::start_error`]). Set and cleared under [`Self::gens`]'s
     /// lock, so it speaks of the newest generation.
     start_failure: StartFailure,
+    /// PRD #2662 M9b: its launch's ([`Fate`]).
+    fate: Arc<Fate>,
     /// Test seam ([`StartStep`]).
     #[cfg(test)]
     start_steps: Option<StartSteps>,
@@ -1442,15 +1586,28 @@ pub type CloseGate = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// the deck saved is not adopted.
 const ADOPTED_ANOTHER_GENERATION: &str = "the agent was restarted in its pane while DOT Deck \
      restarted, and DOT Deck did not save which start of it runs there, so it cannot be taken \
-     back: start it again";
+     back";
 
 /// PRD #2662 M9a: why a host from before adoption is not adopted.
 const HOST_BEFORE_ADOPTION: &str = "the agent image's dot-agent-deck is too old to be taken \
-     back after DOT Deck restarts, so the agent cannot be taken back: start it again, and \
-     rebuild the image to keep agents across restarts";
+     back after DOT Deck restarts, so the agent cannot be taken back; rebuild the image to keep \
+     agents across restarts";
 
-/// PRD #2662 M9a: told the host's boot id at a session's first attach.
-type OnAttached = Box<dyn FnOnce(&str) + Send>;
+/// PRD #2662 M9b: why an agent that runs in an image of another link version
+/// cannot be reached, as after an upgrade of the deck across such a change.
+/// The deck's saved record of it stays as it was, so the version before can
+/// adopt it again.
+fn cannot_talk_to_a_running_agent(detail: &str) -> String {
+    format!(
+        "this version of DOT Deck cannot talk to the dot-agent-deck in the agent's image \
+         ({detail}). Going back to the version of DOT Deck that started it can take the agent back"
+    )
+}
+
+/// PRD #2662 M9a: told the host's boot id at a session's first attach,
+/// before the host is sent the agent's start. `Err` says why the agent must
+/// not be started (PRD #2662 M9b): its start then fails.
+type OnAttached = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 
 /// PRD #2662 M9a: told how the agent's card stands each time the deck applies
 /// a report of it (review of M9a part 2, findings 7 and re-review 1).
@@ -1478,6 +1635,8 @@ struct OpenExtras {
     restarted: Restarted,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
+    /// What decides whether the host is kept ([`Fate`]).
+    fate: Arc<Fate>,
     #[cfg(test)]
     start_steps: Option<StartSteps>,
 }
@@ -1755,6 +1914,9 @@ impl LinkSession {
         extras: OpenExtras,
     ) -> std::io::Result<Arc<Self>> {
         let adopting = extras.adopt_boot_id.is_some();
+        if adopting {
+            extras.fate.may_have_run.store(true, Ordering::SeqCst);
+        }
         let session_key = match session_key {
             Some(key) => key,
             None => super::random_hex(32)?,
@@ -1809,6 +1971,7 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
+            fate: extras.fate,
             #[cfg(test)]
             start_steps: extras.start_steps,
             adopt_unconfirmed: extras.adopt_unconfirmed,
@@ -2694,6 +2857,14 @@ impl Core {
         self.close_conns_of(number);
         self.exited.notify_all();
         self.end.wake_input_waiters();
+        // PRD #2662 M9b: the newest agent ended, with no close and no
+        // restart: the clients are told it ended and its host was kept.
+        if self.fate.kept().is_some()
+            && self.holds.load(Ordering::SeqCst) == 0
+            && self.next_generation().checked_sub(1) == Some(number)
+        {
+            self.poke_watcher();
+        }
     }
 
     /// End every generation still running with `why`.
@@ -2764,7 +2935,23 @@ impl Core {
             }
         }
         self.poke_watcher();
-        if ran && self.exit_status(hello.generation).is_none() {
+        // PRD #2662 M9b: an agent that had ended, whose end the daemon before
+        // this one took, so the host does not say it again: its log is empty.
+        // With anything in it, the end is taken from there.
+        if hello.state == super::frame::HostState::Exited && hello.out_head == 0 {
+            let why = Reason::of("it had ended before DOT Deck restarted");
+            self.did_not_start(hello.generation, &why);
+            let lead = if ran {
+                "the agent is not running: "
+            } else {
+                "the agent did not start: "
+            };
+            self.finish(
+                hello.generation,
+                ExitStatus::with_exit_code(1),
+                Some(why.last_line(lead)),
+            );
+        } else if ran && self.exit_status(hello.generation).is_none() {
             let _ = self.end.push(Sequenced::Signal {
                 generation: hello.generation,
                 signo: libc::SIGWINCH,
@@ -2816,6 +3003,12 @@ impl Core {
         // generation for this failure does so with its start marked failed.
         let never_ran =
             !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst);
+        let why = if self.fate.would_keep() {
+            *self.fate.why.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.0.clone());
+            Reason(format!("{}{HOST_KEPT}", why.0.trim_end_matches('.')))
+        } else {
+            why
+        };
         {
             let _gens = self.lock_gens();
             if never_ran {
@@ -3102,10 +3295,17 @@ impl Core {
         match session::recv(&mut ws).await {
             Ok(Frame::Hello(hello)) => {
                 if hello.link != LINK_VERSION {
-                    return Err(ConnectError::Fatal(incompatible(hello.link)));
+                    return Err(ConnectError::Fatal(
+                        if self.fate.may_have_run.load(Ordering::SeqCst) {
+                            cannot_talk_to_a_running_agent(&format!(
+                                "it speaks link protocol {}, and this daemon {LINK_VERSION}",
+                                hello.link
+                            ))
+                        } else {
+                            incompatible(hello.link)
+                        },
+                    ));
                 }
-                self.greeted.store(true, Ordering::SeqCst);
-                self.end.wake_input_waiters();
                 let adopting = self.adopting.load(Ordering::SeqCst);
                 {
                     let mut boot = self.boot_id.lock().unwrap_or_else(|e| e.into_inner());
@@ -3152,17 +3352,22 @@ impl Core {
                         None => *boot = Some(hello.boot_id.clone()),
                     }
                 }
-                let ran = self.note_ran(&hello, adopting);
-                if adopting {
-                    self.continue_from(&hello, ran);
-                }
                 let told = self
                     .on_attached
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take();
                 if let Some(told) = told {
-                    told(&hello.boot_id);
+                    told(&hello.boot_id).map_err(ConnectError::Fatal)?;
+                }
+                // From here the host is sent the agent's start, so the agent
+                // may run.
+                self.fate.may_have_run.store(true, Ordering::SeqCst);
+                self.greeted.store(true, Ordering::SeqCst);
+                self.end.wake_input_waiters();
+                let ran = self.note_ran(&hello, adopting);
+                if adopting {
+                    self.continue_from(&hello, ran);
                 }
                 Ok((ws, hello.in_applied))
             }
@@ -3172,12 +3377,16 @@ impl Core {
                     error.message
                 )))
             }
-            Ok(Frame::Error(error)) if error.code == LinkError::INCOMPATIBLE => {
-                Err(ConnectError::Fatal(format!(
-                    "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
-                    error.message
-                )))
-            }
+            Ok(Frame::Error(error)) if error.code == LinkError::INCOMPATIBLE => Err(
+                ConnectError::Fatal(if self.fate.may_have_run.load(Ordering::SeqCst) {
+                    cannot_talk_to_a_running_agent(&error.message)
+                } else {
+                    format!(
+                        "the agent image's dot-agent-deck cannot talk to this daemon ({}): rebuild the image",
+                        error.message
+                    )
+                }),
+            ),
             Ok(Frame::Error(error)) => Err(ConnectError::Retry(format!(
                 "the host refused the attach: {}: {}",
                 error.code, error.message

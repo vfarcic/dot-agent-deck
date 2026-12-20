@@ -80,10 +80,56 @@ pub const MAX_REGISTRY_BYTES: u64 = 1024 * 1024;
 pub fn read_registry(path: &Path) -> Result<Option<String>, RemoteConfigError> {
     crate::bounded_read::read_config_file(path, MAX_REGISTRY_BYTES).map_err(|source| {
         RemoteConfigError::Io {
-            path: path.display().to_string(),
+            path: shown_path(path),
             source,
         }
     })
+}
+
+/// What is wrong in a registry that does not parse, without its text (PRD
+/// #2662 M9b audit B2): the line and column, and which of a few kinds of
+/// mistake it is. `toml`'s own message quotes the line and the value, which
+/// may be a secret pasted there by mistake, so it reaches no message and no
+/// log.
+pub fn describe_parse_error(contents: &str, error: &toml::de::Error) -> String {
+    let message = error.message();
+    let kind = if message.starts_with("missing field") {
+        "a required key is missing"
+    } else if message.starts_with("duplicate key") {
+        "a key is there twice"
+    } else if message.starts_with("invalid type") {
+        "a value has the wrong type"
+    } else if contents.parse::<toml::Table>().is_ok() {
+        "a value is not one its key takes"
+    } else {
+        "it is not valid TOML"
+    };
+    let Some(before) = error
+        .span()
+        .and_then(|span| contents.as_bytes().get(..span.start))
+    else {
+        return kind.to_string();
+    };
+    let line = before
+        .split(|byte| *byte == b'\n')
+        .next_back()
+        .unwrap_or(before);
+    format!(
+        "line {}, column {}: {kind}",
+        before.iter().filter(|byte| **byte == b'\n').count() + 1,
+        String::from_utf8_lossy(line).chars().count() + 1
+    )
+}
+
+/// `path` as a registry error shows it: control and bidi characters escaped,
+/// and its start left out when it is very long.
+pub fn shown_path(path: &Path) -> String {
+    const MAX_CHARS: usize = 300;
+    let shown = crate::untrusted_text::escape_control_and_bidi(&path.display().to_string());
+    match shown.chars().count().checked_sub(MAX_CHARS) {
+        None | Some(0) => shown,
+        Some(over) => format!("…{}", shown.chars().skip(over).collect::<String>()),
+    }
 }
 
 /// The longest deck name [`validate_deck_name`] accepts.
@@ -868,20 +914,20 @@ pub struct DeckDocument {
 
 impl DeckDocument {
     fn open(path: &Path, contents: Option<&str>) -> Result<Self, RemoteConfigError> {
-        let display = path.display().to_string();
+        let display = shown_path(path);
         let mut doc = match contents {
             Some(contents) => {
                 // The strict read first: an edit never lands on a file this
                 // build cannot load, since the load would then have refused it.
-                toml::from_str::<RemotesFile>(contents).map_err(|source| {
+                toml::from_str::<RemotesFile>(contents).map_err(|error| {
                     RemoteConfigError::Parse {
                         path: display.clone(),
-                        source,
+                        reason: describe_parse_error(contents, &error),
                     }
                 })?;
                 contents
                     .parse::<toml_edit::DocumentMut>()
-                    .map_err(|error| unwritable(&display, &error.to_string()))?
+                    .map_err(|_| unwritable(&display, "it is not TOML this version can edit"))?
             }
             None => toml_edit::DocumentMut::new(),
         };
@@ -921,11 +967,12 @@ impl DeckDocument {
 
     /// Every row, as this build reads it, in file order.
     pub fn entries(&self) -> Result<Vec<RemoteEntry>, RemoteConfigError> {
-        toml::from_str::<RemotesFile>(&self.doc.to_string())
+        let contents = self.doc.to_string();
+        toml::from_str::<RemotesFile>(&contents)
             .map(|file| file.remotes)
-            .map_err(|source| RemoteConfigError::Parse {
+            .map_err(|error| RemoteConfigError::Parse {
                 path: self.path.clone(),
-                source,
+                reason: describe_parse_error(&contents, &error),
             })
     }
 
@@ -1501,6 +1548,38 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scenario: Break remotes.toml by hand on a line that holds a secret, control characters and a very long value, then list the remotes, add one and read the list for an edit. Each refusal names the file, the line and column and the kind of mistake, and repeats nothing the file says.
+    #[spec::spec("cluster/registry/016")]
+    #[test]
+    fn registry_016_a_broken_remotes_file_is_reported_without_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.toml");
+        let secret = format!("fabricated-secret {}", "long ".repeat(2000));
+        for (text, at) in [
+            (
+                format!("[[remotes]]\nname = \"{secret}\u{1b}[2J\u{202e}\n"),
+                "line 2, column ",
+            ),
+            (
+                format!("[[remotes]]\nname = \"box\"\nport = \"{secret}\"\n"),
+                "line 3, column 8",
+            ),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let loaded = crate::remote::RemotesFile::load(&path).unwrap_err();
+            let removed = remove(&path, DeckRef::Name("box")).unwrap_err();
+            for error in [loaded, removed] {
+                for shown in [error.to_string(), format!("{error:?}")] {
+                    assert!(shown.contains("remotes.toml"), "{shown}");
+                    assert!(shown.contains(at), "{at}: {shown}");
+                    assert!(!shown.contains("fabricated-secret"), "{shown}");
+                    assert!(!shown.chars().any(char::is_control), "{shown}");
+                    assert!(shown.len() < 1000, "{} bytes", shown.len());
+                }
+            }
+        }
+    }
 
     fn entry(name: &str, host: &str) -> RemoteEntry {
         RemoteEntry {

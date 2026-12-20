@@ -142,6 +142,7 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     // PRD #2662 M9a: staged with the agent-host processes and the daemon
     // replacement the Linux-only Substrate restart tests use.
     "substrate-start-failed",
+    "substrate-ended",
     "substrate-restart-unconfirmed",
     "substrate-kept-sandbox",
     // The capture restarts each role's direct host, whose command line it
@@ -613,6 +614,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-start-failed",
         description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-ended",
+        description: "An agent in Substrate that exited by itself: its card and pane read `Substrate · ended`, with `Ended:`, why, and that its sandbox was kept until the agent is closed.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

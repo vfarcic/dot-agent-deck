@@ -1590,7 +1590,7 @@ fn project_entry(
     let start_failed = record
         .placement
         .as_ref()
-        .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed);
+        .is_some_and(crate::agent_pty::PlacementView::is_over);
     let status = if start_failed {
         "error".to_string()
     } else if facts.stopped {

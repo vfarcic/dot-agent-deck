@@ -450,6 +450,10 @@ pub enum PaneLostReason {
     /// still, with its start failed ([`crate::agent_pty::LinkView::StartFailed`]),
     /// until the pane is closed. Nothing will come back to attach to.
     StartFailed,
+    /// PRD #2662 M9b: the pane's agent ended without being closed, and its
+    /// sandbox was kept: the daemon lists it until the pane is closed, which
+    /// deletes the sandbox ([`crate::agent_pty::PlacementView::kept`]).
+    SandboxKept,
 }
 
 impl PaneLostReason {
@@ -473,6 +477,7 @@ impl PaneLostReason {
                 "The deck did not identify itself, so this pane was not reconnected — pane is disconnected. Close it to start over."
             }
             Self::StartFailed => START_FAILED_MESSAGE,
+            Self::SandboxKept => SANDBOX_KEPT_MESSAGE,
         }
     }
 
@@ -487,6 +492,11 @@ impl PaneLostReason {
 /// `terminalInput.ts`, CLAUDE.md rule 22).
 pub const START_FAILED_MESSAGE: &str =
     "The agent did not start — pane is disconnected. Close it to start over.";
+
+/// PRD #2662 M9b: what typing into the pane of an agent that ended with its
+/// sandbox kept says; the desktop's terminal says the same
+/// (`SANDBOX_KEPT_NOTICE` in its `terminalInput.ts`, CLAUDE.md rule 22).
+pub const SANDBOX_KEPT_MESSAGE: &str = "The agent ended and its sandbox was kept — pane is disconnected. Close it to delete the sandbox.";
 
 /// The error every pane-input path returns when its send finds no receiver.
 ///
@@ -4597,13 +4607,13 @@ async fn run_pane_io_task(
                 });
                 break 'outer;
             }
-            Err(ReattachEnd::StartFailed) => {
+            Err(ReattachEnd::Over(reason)) => {
                 tracing::info!(
                     pane_id = %pane_id,
-                    reason = "start-failed",
-                    "auto-reattach: the pane's agent never started; not reattaching"
+                    reason = ?reason,
+                    "auto-reattach: the pane's agent is over until it is closed; not reattaching"
                 );
-                *lost.lock().unwrap() = Some(PaneLostReason::StartFailed);
+                *lost.lock().unwrap() = Some(reason);
                 break 'outer;
             }
             Err(ReattachEnd::GaveUp(gave_up)) => {
@@ -4647,9 +4657,10 @@ async fn run_pane_io_task(
 
 /// How a [`resolve_and_reattach`] lookup ended without an attach.
 enum ReattachEnd {
-    /// PRD #2662 M9a: the daemon lists the pane's agent with its start
-    /// failed: it never ran, and nothing will take its place.
-    StartFailed,
+    /// PRD #2662 M9a, M9b: the daemon lists the pane's agent with its start
+    /// failed, or ended with its sandbox kept: nothing will take its place
+    /// until the pane is closed. Carries what the pane then says.
+    Over(PaneLostReason),
     /// It ran out its budget; the struct says why.
     GaveUp(ReattachGiveUp),
     /// PRD #1666 part 2 (G-fix5): a check on the lookup's bound handle refused
@@ -4909,15 +4920,21 @@ async fn resolve_and_reattach(
                 let listed = records
                     .into_iter()
                     .find(|r| r.pane_id_env.as_deref() == Some(pane_id_env));
-                // PRD #2662 M9a: an agent whose start failed stays listed until
-                // its pane is closed, and attaching to it again would only end
-                // again.
-                if listed.as_ref().is_some_and(|r| {
-                    r.placement
-                        .as_ref()
-                        .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed)
-                }) {
-                    return Err(ReattachEnd::StartFailed);
+                // PRD #2662 M9a, M9b: an agent whose start failed, or that
+                // ended with its sandbox kept, stays listed until its pane is
+                // closed, and attaching to it again would only end again.
+                if let Some(placement) = listed
+                    .as_ref()
+                    .and_then(|r| r.placement.as_ref())
+                    .filter(|p| p.is_over())
+                {
+                    return Err(ReattachEnd::Over(
+                        if placement.link == crate::agent_pty::LinkView::StartFailed {
+                            PaneLostReason::StartFailed
+                        } else {
+                            PaneLostReason::SandboxKept
+                        },
+                    ));
                 }
                 let new_id_opt = listed.map(|r| r.id);
                 match new_id_opt {
@@ -6713,6 +6730,7 @@ mod tests {
             PaneLostReason::DeckRestarted,
             PaneLostReason::DeckUnidentified,
             PaneLostReason::StartFailed,
+            PaneLostReason::SandboxKept,
         ] {
             let msg = reason.user_message();
             assert!(

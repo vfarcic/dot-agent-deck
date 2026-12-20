@@ -43,6 +43,10 @@ pub enum Press {
     Close,
 }
 
+/// What an allow says, and the list shows, when the window is too short to
+/// show the chosen host (PRD #2662 M9b review).
+pub const TOO_SHORT: &str = "Make the window taller to see the chosen site.";
+
 /// The list's state while it is open.
 pub(super) struct BlockedDialog {
     pub(super) pane_id: String,
@@ -59,6 +63,10 @@ pub(super) struct BlockedDialog {
     /// for a failure.
     pub(super) status: Option<(String, bool)>,
     pub(super) busy: bool,
+    /// Whether the last frame showed the chosen host's row: a window too
+    /// short for any row shows none, and an allow then asks for a taller one
+    /// rather than allowing a host nobody can see (PRD #2662 M9b review).
+    pub(super) chosen_shown: std::cell::Cell<bool>,
     pub(super) link: Option<crate::embedded_pane::DaemonLink>,
     tx: mpsc::Sender<(String, AllowScope, Result<(), String>)>,
     rx: mpsc::Receiver<(String, AllowScope, Result<(), String>)>,
@@ -95,6 +103,7 @@ pub(super) fn open(ui: &mut UiState, snapshot: &AppState, pane_id: &str) -> bool
         note: note_of(placement),
         status: None,
         busy: false,
+        chosen_shown: std::cell::Cell::new(true),
         link: ui.substrate.link.clone(),
         tx,
         rx,
@@ -223,6 +232,10 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
     if dialog.busy {
         return;
     }
+    if dialog.row().is_some() && !dialog.chosen_shown.get() {
+        dialog.status = Some((TOO_SHORT.to_string(), true));
+        return;
+    }
     let Some(host) = dialog.row().map(|row| dialog.hosts[row].host.clone()) else {
         if !dialog.hosts.is_empty() {
             dialog.status = Some((CHOOSE_FIRST.to_string(), true));
@@ -328,7 +341,8 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
         .collect();
     // Between the borders, over a blank row and the buttons. The answer to an
     // allow keeps its rows there and the list scrolls in the rest, which is
-    // never less than the chosen host's row.
+    // the chosen host's row at least whenever the window has a row to spare
+    // (more than 6 rows); a shorter one shows no host, and says so.
     let room = usize::from(area.height.saturating_sub(2)).saturating_sub(4);
     let blank = usize::from(status.len() > room.saturating_sub(1));
     let status: Vec<(String, bool)> = status
@@ -340,6 +354,9 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
     let chosen = body.iter().position(|(_, selected)| *selected);
     let above = chosen.map_or(0, |row| (row + 1).saturating_sub(rows));
     let below = body.len() - rows - above;
+    dialog
+        .chosen_shown
+        .set(chosen.is_some_and(|row| (above..above + rows).contains(&row)));
     let popup_height = (rows + status.len() + 4).min(usize::from(area.height)) as u16;
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
@@ -387,11 +404,27 @@ pub(super) fn render(frame: &mut Frame, area: Rect, dialog: &BlockedDialog) -> V
         ));
     }
     let body_height = inner.height.saturating_sub(2);
+    if room == 0 && inner.height >= 2 {
+        // The blank row over the buttons is all there is.
+        lines = vec![Line::styled(
+            truncate_with_ellipsis(&format!(" {TOO_SHORT}"), width + 1),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        )];
+    }
     frame.render_widget(
         Paragraph::new(lines),
-        Rect::new(inner.x, inner.y, inner.width, body_height),
+        Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            if room == 0 {
+                inner.height.saturating_sub(1)
+            } else {
+                body_height
+            },
+        ),
     );
-    let can_allow = dialog.row().is_some() && !dialog.busy;
+    let can_allow = dialog.row().is_some() && !dialog.busy && dialog.chosen_shown.get();
     let buttons = [
         Button::new(
             ALLOW_AGENT,
@@ -437,6 +470,7 @@ mod tests {
             ),
             network_note: None,
             restarted: None,
+            kept: None,
         }
     }
 
@@ -786,6 +820,39 @@ mod tests {
             press(&mut ui, Press::Up);
             in_view(&ui, (80, 24), n);
         }
+    }
+
+    /// Scenario: the Blocked hosts list is open with a site chosen in a window 6 rows high, too short to show any site. It says the window is too small, its allow buttons are dimmed, and pressing a or d allows nothing and says the same; in a window one row taller the chosen site is shown and a allows it.
+    #[spec::spec("substrate/net/004")]
+    #[test]
+    fn net_004_a_window_too_short_to_show_the_chosen_site_allows_nothing() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut app = AppState::default();
+        app.pane_placements.insert(
+            "p".into(),
+            ("1".into(), placement(&["pypi.org", "crates.io"])),
+        );
+        assert!(open(&mut ui, &app, "p"));
+        press(&mut ui, Press::Down);
+        for height in [5, 6] {
+            let screen = shown_rows(&ui, (80, height)).join("\n");
+            assert!(screen.contains(TOO_SHORT), "{height}: {screen}");
+            assert!(!screen.contains("pypi.org"), "{screen}");
+            for allow in [Press::AllowAgent, Press::AllowDeck] {
+                press(&mut ui, allow);
+                let dialog = ui.blocked.as_ref().unwrap();
+                assert!(!dialog.busy, "nothing was asked of the deck");
+                assert_eq!(dialog.status, Some((TOO_SHORT.to_string(), true)));
+            }
+        }
+        let screen = shown_rows(&ui, (80, 7)).join("\n");
+        assert!(
+            screen.contains("> pypi.org") || screen.contains("> crates.io"),
+            "{screen}"
+        );
+        press(&mut ui, Press::AllowAgent);
+        let dialog = ui.blocked.as_ref().unwrap();
+        assert_ne!(dialog.status, Some((TOO_SHORT.to_string(), true)));
     }
 
     fn placed_at(hosts: &[(&str, u64)]) -> crate::agent_pty::PlacementView {

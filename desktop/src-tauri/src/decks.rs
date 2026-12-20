@@ -675,7 +675,11 @@ mod tests {
             .replace("\"prod\"", "\"bench\"")
             .replace("build.example.com", "bench.example.com");
         let (_dir, path) = registry(&format!("{CLI_ROW}\n{second}"));
-        std::fs::write(path_beside(&path), "this is = = not toml\n").unwrap();
+        std::fs::write(
+            path_beside(&path),
+            "context = \"fabricated-secret \u{1b}[2J\n",
+        )
+        .unwrap();
         let rows = load_rows(&path).unwrap();
         assert_eq!(rows.len(), 2);
 
@@ -711,6 +715,11 @@ mod tests {
                 "{}",
                 error.detail()
             );
+            // Both are shown or logged.
+            for text in [error.public(), error.detail()] {
+                assert!(!text.contains("fabricated-secret"), "{text}");
+                assert!(!text.contains('\u{1b}'), "{text}");
+            }
         };
         match apply(
             &path,

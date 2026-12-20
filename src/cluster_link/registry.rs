@@ -193,7 +193,7 @@ impl ClusterDecksFile {
     /// reports it names this file rather than `remotes.toml`.
     pub fn load(path: &Path) -> Result<Self, RemoteConfigError> {
         let failed = |reason: String| RemoteConfigError::ClusterDecks {
-            path: path.display().to_string(),
+            path: crate::deck_list::shown_path(path),
             reason,
         };
         let contents = crate::deck_list::read_registry(path).map_err(|error| {
@@ -205,7 +205,8 @@ impl ClusterDecksFile {
         let Some(contents) = contents else {
             return Ok(Self::default());
         };
-        let file: Self = toml::from_str(&contents).map_err(|source| failed(source.to_string()))?;
+        let file: Self = toml::from_str(&contents)
+            .map_err(|error| failed(crate::deck_list::describe_parse_error(&contents, &error)))?;
         for (row, deck) in file.decks.iter().enumerate() {
             let refused = |reason: String| failed(format!("row {}: {reason}", row + 1));
             deck.validate().map_err(refused)?;
@@ -395,6 +396,53 @@ mod tests {
         }
         written(&[first, other]);
         assert_eq!(ClusterDecksFile::load(&path).unwrap().decks.len(), 2);
+    }
+
+    /// Scenario: Break cluster-decks.toml by hand in the ways a person does: a line that is not TOML, a key twice, a value of the wrong type, a missing key. Reading the list names the file, the line and column and the kind of mistake each time, and repeats nothing the file says, also when the line holds a secret, control characters or a very long value.
+    #[spec("cluster/registry/016")]
+    #[test]
+    fn registry_016_a_broken_file_is_reported_without_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_beside(&dir.path().join("remotes.toml"));
+        let secret = format!("fabricated-secret {}", "long ".repeat(2000));
+        for (text, at, kind) in [
+            (
+                format!("[[deck]]\nname = \"{secret}\u{1b}[2J\u{202e}\n"),
+                "line 2, column ",
+                "not valid TOML",
+            ),
+            (
+                format!("[[deck]]\nname = \"team\"\nname = \"{secret}\"\n"),
+                "line 3, column 1",
+                "a key is there twice",
+            ),
+            (
+                format!("[[deck]]\nname = [\"{secret}\"]\n"),
+                "line 2, column 8",
+                "a value has the wrong type",
+            ),
+            (
+                format!("deck = \"{secret}\"\n"),
+                "line 1, column 8",
+                "a value has the wrong type",
+            ),
+            (
+                format!("[[deck]]\nname = \"team\"\ncontext = \"{secret}\"\n"),
+                "line 1, column 1",
+                "a required key is missing",
+            ),
+        ] {
+            std::fs::write(&path, &text).unwrap();
+            let error = ClusterDecksFile::load(&path).unwrap_err();
+            for shown in [error.to_string(), format!("{error:?}")] {
+                assert!(shown.contains(FILE_NAME), "{shown}");
+                assert!(shown.contains(at), "{at}: {shown}");
+                assert!(shown.contains(kind), "{kind}: {shown}");
+                assert!(!shown.contains("fabricated-secret"), "{shown}");
+                assert!(!shown.chars().any(char::is_control), "{shown}");
+                assert!(shown.len() < 1000, "{} bytes", shown.len());
+            }
+        }
     }
 
     /// Scenario: Two writers race to give the name team to a deck: one adds a remote deck named team through the shared deck-list writer while the other registers a deck in a cluster named team, beside a long list of other cluster decks. Exactly one of them succeeds, the other is refused for the name, and only one of the two lists holds team; repeated many times.

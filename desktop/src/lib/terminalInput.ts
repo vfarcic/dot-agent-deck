@@ -65,11 +65,19 @@ function leaseState(agent: AgentSession): SendResult | undefined {
  */
 export const START_FAILED_NOTICE = "The agent did not start — pane is disconnected. Close it to start over.";
 
+/**
+ * PRD #2662 M9b — what typing into the terminal of an agent that ended with
+ * its sandbox kept says: the TUI's words for the same pane
+ * (`embedded_pane::SANDBOX_KEPT_MESSAGE`, CLAUDE.md rule 22).
+ */
+export const SANDBOX_KEPT_NOTICE = "The agent ended and its sandbox was kept — pane is disconnected. Close it to delete the sandbox.";
+
 /** Resolve one agent's terminal-input state. */
 export function terminalInputState(agent: AgentSession): TerminalInputState {
   // Before the lease: the agent never ran, so nothing about its pane is
   // being claimed, and this is the sentence that says what to do.
   if (agent.startFailedLine) return { state: undefined, readOnly: true, tone: "blocked", notice: START_FAILED_NOTICE };
+  if (agent.keptLine) return { state: undefined, readOnly: true, tone: "blocked", notice: SANDBOX_KEPT_NOTICE };
   const lease = leaseState(agent);
   if (lease) {
     return {

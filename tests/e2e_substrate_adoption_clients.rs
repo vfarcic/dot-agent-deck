@@ -595,7 +595,7 @@ fn screen_words(deck: &common::TuiDeck) -> String {
         .join(" ")
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, so its session ends while the deck cannot record that it is closing. The deck keeps the sandbox and the agent listed, and the TUI's Substrate connection form shows a problem saying the sandbox was kept and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, as an image too old to be taken back does, so its session ends. The deck keeps the sandbox and the agent listed as lost, with why, for the desktop's tile, and the TUI's Substrate connection form shows a problem saying the sandbox was kept, why, and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
 #[spec("substrate/restart/043")]
 #[test]
 fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_deleted_by_a_close() {
@@ -643,10 +643,19 @@ fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_delet
         "the deck lists the kept sandbox as a problem: {}",
         problems()
     );
+    let rows = listed(deck.attach_socket_path());
     assert_eq!(
-        listed(deck.attach_socket_path()).len(),
+        rows.len(),
         1,
         "the ended agent stays listed, for a client to close"
+    );
+    // What the desktop's tile reads: the lost link, and why it was kept.
+    let row = request(deck.attach_socket_path(), json!({"op":"list-agents"}))["agent_records"][0]
+        ["placement"]
+        .to_string();
+    assert!(
+        row.contains("\"failed\"") && row.contains("too old to be taken back"),
+        "{row}"
     );
     deck.send_keys(b"\x04"); // out of the pane, to command mode
     deck.send_keys(b",");
@@ -654,7 +663,7 @@ fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_delet
     deck.wait_until_grid("the kept sandbox's problem line", |grid| {
         let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
         words.contains("was kept")
-            && words.contains("could not record that it is closing")
+            && words.contains("too old to be taken back")
             && words.contains("Close the agent to delete it")
     });
     assert!(

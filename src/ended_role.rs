@@ -86,6 +86,7 @@ pub fn placement_at_end(
         start_error: view
             .start_error
             .filter(|_| view.link == LinkView::StartFailed),
+        kept: None,
         wake_error: None,
         blocked: None,
         network_note: None,
@@ -326,6 +327,7 @@ mod tests {
             blocked: None,
             network_note: None,
             restarted: None,
+            kept: None,
         };
         let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
         assert_eq!(

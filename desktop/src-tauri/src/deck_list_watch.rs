@@ -174,8 +174,7 @@ impl ClusterDecksPoll {
                 return Tick::Failed;
             }
         };
-        let endpoints = disk.endpoints.clone().unwrap_or_default();
-        let update = crate::cluster_decks::set_beside(decks, &endpoints);
+        let update = crate::cluster_decks::set(decks);
         io.publish(order, disk).await;
         io.cluster_decks_changed(&update);
         self.acknowledged = Some(now);
@@ -247,21 +246,10 @@ impl DeckListPoll {
             }
         };
         self.acknowledged = Some(now);
-        let in_force = io.in_force();
-        if !deck_rows_changed(&in_force, &rows_of(&disk)) {
+        if !deck_rows_changed(&io.in_force(), &rows_of(&disk)) {
             return Tick::Unchanged;
         }
-        // PRD #2662 M9b: an ssh row that took, or gave up, the id a cluster
-        // deck was listed by changes what the window lists that deck by.
-        let after = disk.endpoints.clone().unwrap_or_default();
-        let before = crate::settings::EndpointSettings {
-            remote: in_force,
-            selection: after.selection.clone(),
-        };
         io.publish(order, disk).await;
-        if let Some(update) = crate::cluster_decks::relisted(&before, &after) {
-            io.cluster_decks_changed(&update);
-        }
         Tick::Published
     }
 }
@@ -720,41 +708,65 @@ mode = ",
         }
     }
 
-    /// Scenario: With the app open and a deck in a cluster listed, an ssh deck is written into remotes.toml under that deck's id, then taken out again. Each time the window is told the cluster deck's new id, which no ssh deck has, so both stay in the Daemon selector; a change that leaves the ids alone tells it nothing.
+    /// Scenario: With the app open and a deck in a cluster chosen, an ssh deck is written into remotes.toml under an id that looks like that deck's: the app lists it, still has the cluster deck open, and lists that one as before. The other way round, with an ssh deck chosen, registering a cluster deck whose id looks like the ssh deck's leaves the ssh deck open.
     #[spec::spec("cluster/registry/014")]
     #[tokio::test]
     #[allow(
         clippy::await_holding_lock,
         reason = "the cluster-deck list's test lock only keeps tests in one process from sharing the list; nothing this test awaits takes it"
     )]
-    async fn registry_014_an_ssh_deck_that_takes_a_cluster_decks_id_relists_it() {
+    async fn registry_014_a_deck_added_while_the_app_is_open_takes_no_other_decks_place() {
+        use dot_agent_deck::daemon_client::Endpoint;
         let _held = crate::cluster_decks::tests::LIST
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let first = crate::cluster_decks::set(vec![cluster_deck("team", "abcdefgh")]);
+        let team = cluster_deck("team", "abcdefgh");
         let mut twin = row("box", "box.example");
         twin.id = crate::settings::EndpointId::parse("cluster-abcdefgh").unwrap();
+        twin.socket = Some(
+            dot_agent_deck::remote_tunnel::RemoteSocketPath::parse("/run/user/1000/deck.sock")
+                .unwrap(),
+        );
+        let choosing = |rows: Vec<RemoteEndpointSettings>, token: &str| DesktopSettings {
+            endpoints: Some(crate::settings::EndpointSettings {
+                remote: rows,
+                selection: serde_json::from_value(serde_json::json!(token)).unwrap(),
+            }),
+            ..DesktopSettings::default()
+        };
+        let opened = |io: &Scripted| {
+            let settings = io.published().last().cloned().expect("published");
+            settings.endpoints.expect("decks").resolve()
+        };
+
+        let listed = crate::cluster_decks::set(vec![team.clone()]);
         let io = Scripted::starting_with(Vec::new());
-        let mut poll = DeckListPoll::default();
-        for (at, rows, id) in [
-            (1, vec![twin], "cluster-abcdefgh-2"),
-            (2, Vec::new(), "cluster-abcdefgh"),
-        ] {
-            io.stat_then(Some((at, None)))
-                .rows_then(Ok(rows.clone()))
-                .snapshot_then(Ok(settings_with(rows)));
-            assert_eq!(poll.tick(&io).await, Tick::Published);
-            let told = io.cluster_events.borrow().last().cloned().expect("told");
-            assert_eq!(told.decks[0].id, id);
-            assert!(told.revision > first.revision, "a later list");
-        }
-        let told = io.cluster_events.borrow().len();
-        let other = vec![row("vm", "vm.example")];
-        io.stat_then(Some((3, None)))
-            .rows_then(Ok(other.clone()))
-            .snapshot_then(Ok(settings_with(other)));
-        assert_eq!(poll.tick(&io).await, Tick::Published);
-        assert_eq!(io.cluster_events.borrow().len(), told);
+        io.stat_then(Some((1, None)))
+            .rows_then(Ok(vec![twin.clone()]))
+            .snapshot_then(Ok(choosing(vec![twin.clone()], &listed.decks[0].id)));
+        assert_eq!(DeckListPoll::default().tick(&io).await, Tick::Published);
+        assert_eq!(opened(&io).endpoint, Endpoint::Cluster(team.clone()));
+        assert_eq!(opened(&io).fallback, None);
+        assert_eq!(crate::cluster_decks::listed().decks, listed.decks);
+
+        crate::cluster_decks::set(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cluster-decks.toml");
+        let mut file = dot_agent_deck::cluster_link::registry::ClusterDecksFile::default();
+        file.decks.push(team);
+        file.save(&path).unwrap();
+        let io = Scripted::starting_with(vec![twin.clone()]);
+        io.snapshot_then(Ok(choosing(vec![twin.clone()], twin.id.as_str())));
+        assert_eq!(
+            ClusterDecksPoll::default().tick(&io, &path).await,
+            Tick::Published
+        );
+        assert_eq!(
+            opened(&io).endpoint,
+            Endpoint::Remote(twin.endpoint().expect("it has a socket"))
+        );
+        let told = io.cluster_events.borrow().last().cloned().expect("told");
+        assert_eq!(told.decks, listed.decks);
         crate::cluster_decks::set(Vec::new());
     }
 
@@ -904,7 +916,7 @@ mode = ",
         let io = Scripted::starting_with(Vec::new());
         let mut poll = ClusterDecksPoll::default();
         assert_eq!(poll.tick(&io, &path).await, Tick::Unchanged);
-        let id = crate::cluster_decks::endpoint_id(&old).unwrap();
+        let id = crate::cluster_decks::ClusterDeckId::of(&old);
 
         let mut corrected = old.clone();
         corrected.context = "kind-deck-corrected".into();

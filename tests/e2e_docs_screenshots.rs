@@ -6333,6 +6333,35 @@ fn docs_screenshot_substrate_start_failed() {
     });
 }
 
+/// Scenario: On a deck in a cluster, start an agent from a repository in New
+/// agent whose command prints a line and exits. Capture its card reading
+/// `Substrate · ended`, with `Ended:`, why, and that its sandbox was kept, then
+/// close it, which deletes the sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_ended() {
+    html_dir();
+    let (_fixture, deck) = substrate_repository_agent(
+        &[],
+        "#!/bin/sh
+echo 'Pushed agent/widgets-fix. Done.'
+sleep 1
+",
+    );
+    capture(&deck, "substrate-ended", |grid| {
+        let words = words(grid);
+        words.contains("Substrate · ended")
+            && words.contains("Ended: the agent exited by itself")
+            && words.contains("Pushed agent/widgets-fix. Done.")
+    });
+    deck.send_keys(b"\x04");
+    deck.send_keys(b"\x17");
+    deck.wait_for_string("Close selected agent?");
+    deck.send_keys(b"\x1b[B\r");
+    deck.wait_for_string("No active agents");
+}
+
 /// Scenario: Start a full-screen agent in Substrate from a repository and post
 /// it a deck message it never fetches, then replace the deck's daemon while the
 /// TUI stays open. Capture its card saying DOT Deck restarted and naming the

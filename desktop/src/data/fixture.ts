@@ -563,6 +563,7 @@ export function fixtureSubstrateBadge(): string | undefined {
   if (requested === null || requested.trim() === "" || requested === "0") return undefined;
   const state = requested.trim().toLowerCase();
   if (state === "start-failed") return "Substrate · start failed";
+  if (state === "ended") return "Substrate · ended";
   return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
 }
 
@@ -588,13 +589,24 @@ export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
  * drew, a full-screen repaint. The words are the crate's (`START_FAILED_LEAD`,
  * `RESTARTED_LINE` and `UNCONFIRMED_LEAD` in `src/agent_pty.rs`).
  */
-export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "keptLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
   if (requested === "start-failed") {
     // The daemon's status for a start that failed for good (`map_agent` in
     // `desktop/src-tauri/src/dto.rs`): Error, as the TUI's card reads it.
     return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, status: "failed", daemonStatus: "error" };
+  }
+  if (requested === "ended") {
+    // PRD #2662 M9b: an agent that exited by itself, its sandbox kept until
+    // it is closed (`KEPT_LEAD`, `KEPT_TAIL` in `src/agent_pty.rs`); Error,
+    // as the TUI's card reads it.
+    return {
+      transcript: "Pushed agent/widgets-fix. Done.\r\n",
+      keptLine: "Ended: the agent exited by itself. Its sandbox was kept, with its clone and files. Close the agent to delete it.",
+      status: "failed",
+      daemonStatus: "error",
+    };
   }
   if (requested === "restarted") {
     return {
@@ -623,7 +635,7 @@ export function fixtureClusterScene(): FixtureClusterScene | undefined {
 }
 
 /** The deck the cluster scenes list, the one the TUI captures connect to (`CLUSTER_DECK` in tests/e2e_docs_screenshots.rs). */
-export const FIXTURE_CLUSTER_DECK = { id: "cluster-k7m2q4xa", name: "team-deck", context: "prod", namespace: "agent-decks" };
+export const FIXTURE_CLUSTER_DECK = { id: "cluster:k7m2q4xa", name: "team-deck", context: "prod", namespace: "agent-decks" };
 
 /**
  * Why it is not connected, in the words `cluster_disconnected_reason`

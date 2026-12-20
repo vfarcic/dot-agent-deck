@@ -2251,8 +2251,8 @@ fn linux_fd_cwd(
 }
 
 /// PRD #2662 M2: why an agent in Substrate is not restarted in place.
-pub const REMOTE_RESPAWN_REFUSED: &str = "the agent host this agent ran on in Substrate has \
-     already stopped, so it cannot be restarted there; close it and start a new one";
+pub const REMOTE_RESPAWN_REFUSED: &str = "DOT Deck can no longer reach the sandbox this agent ran \
+     in, so it cannot be restarted there; close it, which deletes the sandbox, and start a new one";
 
 /// PRD #2662 M9a: what a remote start keeps in the actor map
 /// ([`AgentPtyRegistry::start_saved`]).
@@ -2344,10 +2344,14 @@ fn keep_in_map(
 /// PRD #2662 M9a: how the actor map follows the end of `launch`'s agent of
 /// `key`: marked closing before the agent is closed (re-audit of M9a part 2,
 /// R2), its close refused when that mark cannot be written, then forgotten,
-/// or kept with why its actor could not be deleted. A session that ends some
-/// other way is marked before its host is ended too; when that mark cannot be
-/// written (final audit of M9a, F1), the host is kept, the map on disk left as
-/// it was, and the Substrate settings say so until the agent is closed.
+/// or kept with why its actor could not be deleted.
+///
+/// PRD #2662 M9b: only a close deletes an agent's work. A session that ends
+/// some other way keeps its host once the agent may have run, with the map on
+/// disk left as it was, so a daemon that can reach the agent adopts it; the
+/// Substrate settings say so until the agent is closed. A start that never
+/// ran its agent has no work: its host is ended, marked closing first, and
+/// kept too when that mark cannot be written (final audit of M9a, F1).
 #[cfg(unix)]
 fn settle_in_map(
     launch: &crate::agent_link::remote_pty::RemoteLaunch,
@@ -2373,16 +2377,21 @@ fn settle_in_map(
             why
         })
     }));
+    let kept = Arc::clone(state);
+    let kept_key = key.to_string();
+    launch.keep_unless_closed(Box::new(move |why| kept.kept(&kept_key, why.to_string())));
 }
 
-/// PRD #2662 M9a (recheck R1): whether `placement`'s host was kept when its
-/// session ended, for a close to end ([`crate::agent_link::remote_pty::RemoteLaunch::holds_back`]).
+/// PRD #2662 M9a (recheck R1), M9b: whether the host of `placement`'s agent,
+/// which ended, is kept for a close to end
+/// ([`crate::agent_link::remote_pty::RemoteLaunch::holds_back`],
+/// [`crate::agent_link::remote_pty::RemoteLaunch::keeps_host`]).
 fn holds_back_host(placement: &Arc<dyn PlacementSource>) -> bool {
     #[cfg(unix)]
     {
         Arc::clone(placement)
             .remote_launch()
-            .is_some_and(|launch| launch.holds_back())
+            .is_some_and(|launch| launch.holds_back() || launch.keeps_host())
     }
     #[cfg(not(unix))]
     {
@@ -4621,11 +4630,12 @@ fn pump_reader(
     });
     exited.store(true, Ordering::SeqCst);
     change_notify.notify_one();
-    // PRD #2662 M9a: a pane whose agent never started stays, for its clients
-    // to show and close, so its streams end here rather than with its entry.
+    // PRD #2662 M9a, M9b: a pane whose agent never started, or ended with
+    // its sandbox kept, stays, for its clients to show and close, so its
+    // streams end here rather than with its entry.
     if registry
         .upgrade()
-        .is_some_and(|registry| registry.start_failed(&agent_id))
+        .is_some_and(|registry| registry.is_over(&agent_id))
     {
         bus.end_streams();
     }
@@ -5548,6 +5558,12 @@ pub struct PlacementView {
     /// without the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_error: Option<String>,
+    /// PRD #2662 M9b: why the agent ended without being closed, while its
+    /// sandbox is kept for a close to delete; with [`LinkView::Failed`] when
+    /// the deck lost it, [`LinkView::Ended`] when it ended by itself. Like
+    /// [`Self::wake_error`], it can quote Substrate, framed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most
     /// recent first; `None` when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5686,6 +5702,25 @@ impl PlacementView {
         self.start_failed_text()
     }
 
+    /// PRD #2662 M9b: the line both clients show on the card of an agent
+    /// that ended without being closed, whose sandbox was kept:
+    /// [`KEPT_LEAD`], why it ended, and that closing it deletes the sandbox;
+    /// `None` for any other agent.
+    pub fn kept_line(&self) -> Option<String> {
+        let why = self.kept.as_deref()?;
+        Some(format!(
+            "{KEPT_LEAD}{}. {KEPT_TAIL}",
+            crate::untrusted_text::without_substrate_frame(why).trim_end_matches('.')
+        ))
+    }
+
+    /// PRD #2662 M9a, M9b: whether the agent is over until a person closes
+    /// it: its start failed, or it ended and its sandbox was kept. Its card
+    /// reads Error, and its pane takes no input.
+    pub fn is_over(&self) -> bool {
+        self.link == LinkView::StartFailed || self.kept.is_some()
+    }
+
     /// PRD #2662 M9a: the lines both clients show, on the agent's card and
     /// in its pane's header, for an agent this daemon process took back
     /// after the deck restarted: [`RESTARTED_LINE`], then, when the agent
@@ -5773,6 +5808,13 @@ impl PlacementView {
 /// PRD #2662 M9a: how [`PlacementView::start_failed_line`] begins.
 pub const START_FAILED_LEAD: &str = "Did not start: ";
 
+/// PRD #2662 M9b: how [`PlacementView::kept_line`] begins.
+pub const KEPT_LEAD: &str = "Ended: ";
+
+/// PRD #2662 M9b: how [`PlacementView::kept_line`] ends.
+pub const KEPT_TAIL: &str =
+    "Its sandbox was kept, with its clone and files. Close the agent to delete it.";
+
 /// PRD #2662 M2: the state of a remote agent's link, as the clients show it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -5799,6 +5841,9 @@ pub enum LinkView {
     /// ([`PlacementView::start_error`] says why, in the words its pane's
     /// last line says). Its pane stays until it is closed.
     StartFailed,
+    /// PRD #2662 M9b: the agent ended by itself, and its host was kept, with
+    /// its work, until it is closed ([`PlacementView::kept`]).
+    Ended,
     /// A state a later daemon names that this build does not know.
     #[serde(other)]
     Unknown,
@@ -5816,6 +5861,7 @@ impl LinkView {
             LinkView::Reconnecting => Some("reconnecting"),
             LinkView::Failed => Some("link lost"),
             LinkView::StartFailed => Some("start failed"),
+            LinkView::Ended => Some("ended"),
         }
     }
 }
@@ -16157,14 +16203,19 @@ impl AgentPtyRegistry {
         let told = Arc::clone(&state);
         let told_key = key.clone();
         launch.on_first_attach(Box::new(move |boot_id| {
-            // Unsaved, the next daemon process finds the agent unstarted and
-            // removes its actor rather than adopting it: safe, if a loss.
-            if let Err(e) = told.update(&told_key, |kept| {
+            // Unsaved, the next daemon process would find the agent unstarted
+            // and delete its actor, with its work, rather than adopt it. So
+            // an agent that cannot be saved is not started (PRD #2662 M9b).
+            told.update(&told_key, |kept| {
                 kept.started = true;
                 kept.boot_id = Some(boot_id.to_string());
-            }) {
+            })
+            .map_err(|e| {
                 tracing::warn!(error = %e, "cluster state: the actor map could not be written");
-            }
+                format!(
+                    "the deck could not save that the agent started ({e}), so it was not started"
+                )
+            })
         }));
         settle_in_map(launch, &state, &key);
         keep_in_map(launch, &state, &key);
@@ -16399,6 +16450,16 @@ impl AgentPtyRegistry {
     #[cfg(all(test, unix))]
     pub(crate) fn adopt_next_on(&self, launch: crate::agent_link::remote_pty::RemoteLaunch) {
         *self.next_adoption.lock().unwrap() = Some(launch);
+    }
+
+    /// TEST: run `hook` in the next pane restart of an agent on a host, once
+    /// its network is written and before the old agent is stopped.
+    #[cfg(all(test, unix))]
+    pub(crate) fn once_respawn_is_written(
+        &self,
+        hook: impl FnOnce(&AgentPtyRegistry) + Send + 'static,
+    ) {
+        *self.respawn_written.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// TEST: the next fresh spawn runs its agent on `launch`'s host.
@@ -19057,6 +19118,18 @@ impl AgentPtyRegistry {
         )> = None;
         #[cfg(unix)]
         if let Some((launch, session)) = checked {
+            // PRD #2662 M9b: a restart the actor map cannot keep starts no
+            // agent ([`Self::start_saved`]), so whether the map takes writes
+            // is asked while the running agent is still there to leave alone.
+            if let Some(state) = self.cluster_state()
+                && launch.saved_host().is_some()
+            {
+                state.check_writable().map_err(|e| {
+                    AgentPtyError::Spawn(format!(
+                        "the deck's actor map could not be written: {e}. The agent was not restarted."
+                    ))
+                })?;
+            }
             let (running_env, running_kind) = self.started_as(pane_id_env);
             let revision = self.deck_network().revision();
             let path = self.deck_network().settings_path();
@@ -19549,6 +19622,12 @@ impl AgentPtyRegistry {
                 if let Some(ticket) = replacement {
                     self.abort_replacement(ticket);
                 }
+                #[cfg(unix)]
+                if let Some((launch, _hold)) = remote {
+                    // The pane's directories and membership are let go first.
+                    drop(in_flight);
+                    self.list_the_stopped_agent(launch).await;
+                }
                 Err(error)
             }
             Err(payload) => {
@@ -19557,6 +19636,49 @@ impl AgentPtyRegistry {
                 }
                 std::panic::resume_unwind(payload)
             }
+        }
+    }
+
+    /// PRD #2662 M9b: a pane restart stopped the agent on `launch`'s host and
+    /// could not start the next one. The host is kept, with the agent's work
+    /// ([`settle_in_map`]), but the pane has no record for a person to close.
+    /// So the agent is adopted again as a new daemon process would: its host
+    /// says it ended, and it stays listed as ended until it is closed. When
+    /// that fails too, the settings name the host, and the next daemon
+    /// process adopts it.
+    #[cfg(unix)]
+    async fn list_the_stopped_agent(
+        self: &Arc<Self>,
+        launch: Arc<crate::agent_link::remote_pty::RemoteLaunch>,
+    ) {
+        let registry = Arc::clone(self);
+        let listed = tokio::task::spawn_blocking(move || {
+            let Some(state) = registry.cluster_state() else {
+                return;
+            };
+            let Some(saved) = launch.saved_host().and_then(|(_, key)| {
+                state
+                    .agents()
+                    .into_iter()
+                    .find(|agent| agent.session_key == key)
+            }) else {
+                return;
+            };
+            if registry.is_shutting_down() {
+                return;
+            }
+            launch.leave();
+            if let Err(why) = registry.adopt_one(&saved) {
+                tracing::warn!(agent_id = %saved.agent_id, why, "respawn: the stopped agent could not be listed again");
+                state.kept(
+                    &saved.session_key,
+                    format!("its pane could not be restarted, nor listed again before DOT Deck restarts ({why})"),
+                );
+            }
+        })
+        .await;
+        if let Err(e) = listed {
+            tracing::warn!(error = %e, "respawn: listing the stopped agent again did not finish");
         }
     }
 
@@ -21853,6 +21975,13 @@ impl AgentPtyRegistry {
             // PRD #2662 M5a: the blocked hosts, and what the deck could not
             // put in force, as they stand now.
             let launch = weak.upgrade();
+            // PRD #2662 M9b: ended, its sandbox kept.
+            let kept = launch.as_ref().and_then(|launch| launch.kept());
+            let link = match (&kept, link.view()) {
+                (Some(_), LinkView::Failed) => LinkView::Failed,
+                (Some(_), _) => LinkView::Ended,
+                (None, link) => link,
+            };
             let blocked = launch.as_ref().and_then(|launch| launch.blocked());
             let network_note = launch.as_ref().and_then(|launch| launch.network_note());
             // PRD #2662 M9a: taken back after the deck restarted.
@@ -21861,9 +21990,10 @@ impl AgentPtyRegistry {
                 agent_id: agent_id.clone(),
                 pane_id: pane_id.clone(),
                 placement: PlacementView {
-                    link: link.view(),
+                    link,
                     wake_error,
                     start_error,
+                    kept,
                     blocked,
                     network_note,
                     restarted,
@@ -22433,15 +22563,15 @@ impl AgentPtyRegistry {
             Some(Box::new(move || hook(&weak.upgrade().expect("its bus"))));
     }
 
-    /// PRD #2662 M9a: whether `agent_id`'s agent never started
-    /// ([`LinkView::StartFailed`]).
-    fn start_failed(&self, agent_id: &str) -> bool {
+    /// PRD #2662 M9a, M9b: whether `agent_id`'s agent is over until it is
+    /// closed ([`PlacementView::is_over`]).
+    fn is_over(&self, agent_id: &str) -> bool {
         self.inner
             .lock()
             .agents
             .get(agent_id)
             .and_then(|agent| agent.placement.as_ref())
-            .is_some_and(|placement| placement.view().link == LinkView::StartFailed)
+            .is_some_and(|placement| placement.view().is_over())
     }
 
     /// PRD #2662 M9a: the agents whose start failed for good, with their
@@ -22451,9 +22581,9 @@ impl AgentPtyRegistry {
     /// rather than losing it. Not a role's, which is an ended role
     /// ([`Self::ended_roles`]), nor one whose pane holds a live agent again.
     ///
-    /// Also an agent that ended on its own whose host was kept because the
-    /// deck could not record its end (recheck of M9a, R1): closing it is
-    /// what ends the host, so its clients must still find it.
+    /// Also an agent in Substrate that ended without being closed, by itself
+    /// or because the deck lost it (PRD #2662 M9b): its host is kept, and
+    /// closing it is what ends the host, so its clients must still find it.
     pub fn failed_start_records(&self) -> Vec<AgentRecord> {
         let inner = self.inner.lock();
         let live_panes: std::collections::HashSet<&str> = inner

@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
 import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
@@ -113,6 +115,15 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(within(report).getByTestId("substrate-piece-router")).toHaveTextContent("→ Check that the address the deck was installed with");
     expect(within(report).getByTestId("substrate-piece-router_scope")).toHaveTextContent("[note] Router identity's reach:");
     expect(report).toHaveTextContent("The deck cannot use Substrate yet: fix what failed above, then test again.");
+  });
+
+  /** Scenario: a check whose report carries a `[warn]` piece, such as the cluster's certificate, draws its mark in amber, the colour the app's other warnings use, and not in the red of a piece that failed (PRD #2662 M9b), as the TUI draws it in its warning yellow. */
+  it("draws a warning's mark in the app's warning colour", () => {
+    const css = readFileSync(resolve("src/styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const rules = css.split("}").filter((rule) => rule.includes(".substrate-report") && rule.includes(".is-warn"));
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatch(/\.substrate-mark\s*\{\s*color:\s*var\(--amber-ink\)/);
+    expect(css).toMatch(/\.host-button-warn\s*\{[^}]*color:\s*var\(--amber-ink\)/);
   });
 
   /** Scenario: the user presses Test connection on the fixture deck, where every piece passes, and reads that the deck can reach Substrate. */

@@ -24810,7 +24810,11 @@ fn render_card_grid(
                     .pane_id
                     .as_deref()
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
-                    .and_then(crate::agent_pty::PlacementView::start_failed_line)
+                    .and_then(|placement| {
+                        placement
+                            .start_failed_line()
+                            .or_else(|| placement.kept_line())
+                    })
                     .as_deref(),
                 &session
                     .pane_id
@@ -32035,8 +32039,10 @@ fn render_session_card(
     // line the desktop's tile shows. Only the live card grid sets it.
     blocked: Option<&str>,
     // PRD #2662 M9a: `Did not start: <why>` for an agent whose start failed
-    // ([`crate::agent_pty::PlacementView::start_failed_line`]), the line the
-    // desktop's tile shows. Only the live card grid sets it.
+    // ([`crate::agent_pty::PlacementView::start_failed_line`]), or (M9b)
+    // `Ended: <why>. Its sandbox was kept…` for one that ended with its
+    // sandbox kept ([`crate::agent_pty::PlacementView::kept_line`]), the line
+    // the desktop's tile shows. Only the live card grid sets it.
     start_failed: Option<&str>,
     // PRD #2662 M9a: the agent was taken back after the deck restarted
     // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
@@ -48382,6 +48388,62 @@ mod tests {
             title.contains("No agent") && title.contains("Error"),
             "{grid}"
         );
+        assert!(stats.contains("1 error"), "{stats}");
+    }
+
+    /// PRD #2662 M9b (rule 22): the card of an agent that ended with its
+    /// sandbox kept reads Error with `Ended:`, why, and that closing the
+    /// agent deletes the sandbox, as the desktop's tile does, and the stats
+    /// bar counts it under error.
+    #[test]
+    fn a_card_whose_sandbox_was_kept_reads_error_with_its_line() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let mut state = AppState::default();
+        let mut session = make_session(SessionStatus::Idle);
+        session.agent_type = AgentType::ClaudeCode;
+        session.session_id = "s-7".into();
+        session.pane_id = Some("7".into());
+        state.sessions.insert(session.session_id.clone(), session);
+        state.set_pane_placement(
+            "7",
+            "1",
+            PlacementView {
+                link: LinkView::Ended,
+                kept: Some("the agent exited by itself".into()),
+                ..PlacementView::default()
+            },
+        );
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.display_names.insert("s-7".into(), "widgets".into());
+        let sessions: Vec<&SessionState> = state.sessions.values().collect();
+        let id = "s-7".to_string();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 14)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &sessions,
+                    &[&id],
+                    1,
+                    0,
+                    Utc::now(),
+                    None,
+                    Some(&state),
+                );
+            })
+            .unwrap();
+        let grid = buffer_to_string(terminal.backend().buffer());
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Substrate · ended"), "{grid}");
+        assert!(words.contains("Error"), "{grid}");
+        assert!(
+            words.contains("Ended: the agent exited by itself. Its sandbox"),
+            "{grid}"
+        );
+        let stats = buffer_to_string(&render_stats_bar_to_buffer(&state.aggregate_stats(), 80, 1));
         assert!(stats.contains("1 error"), "{stats}");
     }
 

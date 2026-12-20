@@ -103,7 +103,7 @@ Keep the CLI and the desktop app on the same release on each machine ([Keep the 
 dot-agent-deck connect my-vm
 ```
 
-With no name, `connect` uses the only registered remote, or lists them and reads a number. It first checks the host over ssh (`Connecting to 'my-vm'… checking the remote deck`, then `… waiting for the handshake`): the binary must answer `--version` and the attach handshake. Then it runs `ssh -t` with the host's binary, so the TUI you see is the host's, attached to the host's daemon (starting one if none runs). It stays in the foreground and exits with the remote TUI's exit code.
+With no name, `connect` uses the only registered remote, or lists them and reads a number; [decks in a Kubernetes cluster](remote-kubernetes.md) are offered too. It first checks the host over ssh (`Connecting to 'my-vm'… checking the remote deck`, then `… waiting for the handshake`): the binary must answer `--version` and the attach handshake. Then it runs `ssh -t` with the host's binary, so the TUI you see is the host's, attached to the host's daemon (starting one if none runs). It stays in the foreground and exits with the remote TUI's exit code.
 
 `connect` reads your `~/.ssh/config` (`Host` blocks, `ProxyJump`, forwards) but sets `ConnectTimeout`, `ServerAliveInterval=15` and `ServerAliveCountMax=3` itself. The checks use `BatchMode`, so a passphrase prompt or an untrusted host key fails the connect.
 

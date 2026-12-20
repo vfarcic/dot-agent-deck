@@ -18,11 +18,11 @@ describe("a deck in a cluster in the desktop app", () => {
   it("is listed in the Daemon selector after the ssh rows", () => {
     const choices = deckChoices(
       { remote: [], selection: "local" },
-      [{ id: "cluster-abcdefgh", name: "team", context: "kind-deck", namespace: "decks" }],
+      [{ id: "cluster:abcdefgh", name: "team", context: "kind-deck", namespace: "decks" }],
     );
     const cluster = choices.at(-1)!;
-    expect(cluster.token).toBe("cluster-abcdefgh");
-    expect(cluster.selection).toEqual({ kind: "one", id: "cluster-abcdefgh" });
+    expect(cluster.token).toBe("cluster:abcdefgh");
+    expect(cluster.selection).toEqual({ kind: "one", id: "cluster:abcdefgh" });
     expect(cluster.label).toBe("team");
     expect(cluster.address).toBe("kubectl: kind-deck, namespace decks");
   });
@@ -68,14 +68,14 @@ describe("a deck in a cluster in the desktop app", () => {
     const { result } = renderHook(() => useDesktopSettings(runtime));
     await waitFor(() => expect(result.current.loaded).toBe(true));
     await waitFor(() => expect(listeners).toHaveLength(1));
-    const payload = [{ id: "cluster-abcdefgh", name: "team", context: "kind-deck", namespace: "decks" }, { id: 7 }];
+    const payload = [{ id: "cluster:abcdefgh", name: "team", context: "kind-deck", namespace: "decks" }, { id: 7 }];
     act(() => listeners[0](clusterDecksUpdate({ revision: 1, decks: payload })));
     expect(result.current.clusterDecks).toEqual([payload[0]]);
   });
 
   /** Scenario: cluster/registry/007 — both of the window's first settings reads are still out when a deck-list event and a cluster-deck event announce the deck `team`; the old reads then answer with no cluster decks. The Daemon selector keeps `team`, because the event is newer than every read sent before it. */
   it("keeps a cluster-deck event newer than the settings reads sent before it", async () => {
-    const decks: ClusterDeckDto[] = [{ id: "cluster-abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
+    const decks: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
     let answer!: (snapshot: unknown) => void;
     const read = new Promise((resolve) => { answer = resolve; });
     let cluster!: (update: ClusterDecksUpdate) => void;
@@ -101,7 +101,7 @@ describe("a deck in a cluster in the desktop app", () => {
 
   /** Scenario: cluster/registry/007 — the window has read its settings, with no cluster decks, when a deck is registered from a terminal before the window's cluster-deck listener is in place. Once the listener is installed the window reads the list again, and the Daemon selector shows the deck. */
   it("reads the cluster decks again once a late listener is installed", async () => {
-    const decks: ClusterDeckDto[] = [{ id: "cluster-abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
+    const decks: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
     let installed!: (unsubscribe: () => void) => void;
     const registration = new Promise<() => void>((resolve) => { installed = resolve; });
     let current: ClusterDeckDto[] = [];
@@ -122,7 +122,7 @@ describe("a deck in a cluster in the desktop app", () => {
 
   /** Scenario: cluster/registry/007 — three of the window's settings reads are out; the first one sent is answered last, by a backend that had put the deck `team` into force by then, while the later-sent reads answer older lists. The Daemon selector keeps `team`: it orders the lists by the revision the backend put them into force at, not by when the window asked. */
   it("orders cluster-deck lists by the backend's revision, not by when they were asked for", async () => {
-    const team: ClusterDeckDto[] = [{ id: "cluster-abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
+    const team: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
     const replies: ((snapshot: unknown) => void)[] = [];
     const runtime = {
       getSettings: vi.fn(() => new Promise((resolve) => { replies.push(resolve); })),
@@ -142,7 +142,7 @@ describe("a deck in a cluster in the desktop app", () => {
 
   /** Scenario: cluster/registry/007 — the window shows a list read at revision 3, naming the deck's context `ctx-new`, when a cluster-deck event the backend sent earlier, at revision 2 with `ctx-old`, arrives late. The Daemon selector keeps `ctx-new`. */
   it("does not replace a newer list with an older event that arrived late", async () => {
-    const team: ClusterDeckDto[] = [{ id: "cluster-abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
+    const team: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
     let emit!: (update: ClusterDecksUpdate) => void;
     const runtime = {
       getSettings: vi.fn(async () => ({ settings: { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), revision: 3 }, path: "/fixture/desktop.toml", clusterDecks: team, clusterDecksRevision: 3 })),
@@ -197,7 +197,7 @@ describe("a deck in a cluster in the desktop app", () => {
 
   /** Scenario: cluster/registry/007 — the app's settings read answers the decks in clusters and the revision they were put into force at, and a change event carries the same; the bridge hands both to the window, an empty list included, rather than dropping them. */
   it("passes the cluster decks and their revision through the bridge", async () => {
-    const team = { id: "cluster-abcdefgh", name: "team", context: "kind-deck", namespace: "decks" };
+    const team = { id: "cluster:abcdefgh", name: "team", context: "kind-deck", namespace: "decks" };
     const invoke = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/fixture/desktop.toml", clusterDecks: [team], clusterDecksRevision: 4 }));
     const bridge = new TauriDeckBridge();
     (bridge as unknown as { getInvoke: () => Promise<typeof invoke> }).getInvoke = async () => invoke;

@@ -31,6 +31,8 @@ DOT Deck finds the deck installed under that name in the namespace, opens a conn
 dot-agent-deck connect team-deck
 ```
 
+`dot-agent-deck connect` with no name opens the only deck you registered, or lists your ssh remotes and your decks in clusters and reads a number.
+
 The TUI opens on the deck in the cluster, with its agents, as it does on a deck on your computer. It stays connected for as long as it runs; quitting the TUI closes the connection and leaves the deck and its agents running.
 
 **Ctrl+C offers Detach and Cancel, and no Stop.** The cluster keeps the deck running, so no client stops or restarts it: Detach closes the TUI and leaves the deck and its agents running in the cluster.

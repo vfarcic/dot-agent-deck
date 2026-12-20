@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
 import { AgentTile } from "./AgentTile";
-import { START_FAILED_NOTICE } from "../lib/terminalInput";
+import { SANDBOX_KEPT_NOTICE, START_FAILED_NOTICE } from "../lib/terminalInput";
 import { statusFromDaemon } from "../lib/bridge";
 import { statusWord } from "../lib/statusWords";
 
@@ -35,6 +35,21 @@ it("substrate/pane: an agent whose start failed reads start failed, with its rea
   expect(screen.getByTestId("start-failed-line-9")).toHaveTextContent(line);
   expect(screen.getByText(START_FAILED_NOTICE)).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("link lost");
+});
+
+/// Scenario: An agent on a cluster deck that ended by itself, whose sandbox was kept, is shown as the TUI's card shows it: the badge reads `Substrate · ended`, the tile carries `Ended:` with why and that closing the agent deletes the sandbox, its status reads error, and its terminal takes no input and says the sandbox was kept (PRD #2662 M9b, CLAUDE.md rule 22).
+it("substrate/pane: an agent that ended with its sandbox kept says so, reads error, and its terminal takes no input", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const line = "Ended: the agent exited by itself. Its sandbox was kept, with its clone and files. Close the agent to delete it.";
+  const ended = { ...original, status: statusFromDaemon("error"), daemonStatus: "error" as const, placement: "Substrate · ended", keptLine: line };
+  expect(statusWord(ended)).toBe("error");
+  const { container } = render(<AgentTile agent={ended} mode="live"
+    tab="terminal" onTabChange={vi.fn()}
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
+  expect(screen.getByTestId("placement-badge-9")).toHaveTextContent("Substrate · ended");
+  expect(screen.getByTestId("kept-line-9")).toHaveTextContent(line);
+  expect(screen.getByText(SANDBOX_KEPT_NOTICE)).toBeInTheDocument();
+  expect(container.querySelector(".status-label")).toHaveTextContent(/^error$/);
 });
 
 /// Scenario: An agent the daemon took back after DOT Deck restarted shows, in its pane header, the TUI card's two lines: that the deck restarted, and the message that may not have arrived. Its terminal clears the screen and redraws, and its pane is resized; the header still shows both lines, and the terminal never carries them (PRD #2662 M9a, CLAUDE.md rule 22).

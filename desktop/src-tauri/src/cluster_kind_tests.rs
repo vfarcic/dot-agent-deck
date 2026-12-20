@@ -222,11 +222,11 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
         .find(|deck| deck.name == install.name)
         .expect("the desktop lists the registered deck");
     assert_eq!(deck.id, install.id);
-    let id = crate::cluster_decks::endpoint_id(&deck).expect("a deck id is an endpoint id");
+    let id = crate::cluster_decks::ClusterDeckId::of(&deck);
     crate::dto::apply_settings_selection(&crate::settings::DesktopSettings {
         endpoints: Some(crate::settings::EndpointSettings {
             remote: Vec::new(),
-            selection: crate::settings::Selection::One(id),
+            selection: crate::settings::Selection::Cluster(id),
         }),
         ..crate::settings::DesktopSettings::default()
     });

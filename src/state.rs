@@ -10665,10 +10665,12 @@ impl AppState {
         self.pane_placements.get(pane_id).map(|(_, p)| p)
     }
 
-    /// PRD #2662 M9a: whether `pane_id`'s agent's start failed for good.
+    /// PRD #2662 M9a, M9b: whether `pane_id`'s agent is over until it is
+    /// closed: its start failed for good, or it ended with its sandbox kept
+    /// ([`crate::agent_pty::PlacementView::is_over`]). Its card reads Error.
     pub fn pane_start_failed(&self, pane_id: &str) -> bool {
         self.pane_placement(pane_id)
-            .is_some_and(|p| p.link == crate::agent_pty::LinkView::StartFailed)
+            .is_some_and(crate::agent_pty::PlacementView::is_over)
     }
 
     /// PRD #2662 M9a: record the agent type the New agent form started

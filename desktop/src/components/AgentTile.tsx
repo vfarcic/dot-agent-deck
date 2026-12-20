@@ -530,6 +530,11 @@ export function AgentTile({
             {agent.startFailedLine && (
               <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
             )}
+            {/* PRD #2662 M9b: the agent ended and its sandbox was kept, in the
+                TUI card's words. Display only; closing the agent deletes it. */}
+            {agent.keptLine && (
+              <p className="agent-delivery-notice" role="status" data-testid={`kept-line-${agent.id}`}>{agent.keptLine}</p>
+            )}
             {/* PRD #2662 M9a: the deck restarted and took the agent back, in
                 the TUI card's words; drawn here, outside the terminal, so
                 nothing the agent draws hides them. Display only. */}

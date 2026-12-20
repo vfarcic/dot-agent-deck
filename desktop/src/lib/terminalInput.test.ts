@@ -4,7 +4,7 @@ import words from "../../../tests/fixtures/inbox-display.json";
 import type { AgentSession, SendResult } from "../types";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { agentStatusInputReason, START_FAILED_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
+import { agentStatusInputReason, SANDBOX_KEPT_NOTICE, START_FAILED_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
 import { displayActivity } from "./displayText";
 
 /** A real fixture agent with only the two fields this derivation reads moved. */
@@ -24,6 +24,19 @@ describe("terminalInputState", () => {
     expect(terminalInputState(agent)).toEqual({ state: undefined, readOnly: true, tone: "blocked", notice: START_FAILED_NOTICE });
     const tui = readFileSync(resolve("../src/embedded_pane.rs"), "utf8");
     expect(tui.replace(/\s+/g, " ")).toContain(`pub const START_FAILED_MESSAGE: &str = ${JSON.stringify(START_FAILED_NOTICE)};`);
+  });
+
+  /**
+   * Scenario: an agent on a cluster deck ended without being closed and its
+   * sandbox was kept (PRD #2662 M9b), though its lease still reads live. Its
+   * terminal takes no input and says, in the TUI pane's own words, that the
+   * agent ended, its sandbox was kept, and closing it deletes the sandbox.
+   */
+  it("reads an agent that ended with its sandbox kept as over, in the TUI's words", () => {
+    const agent = { ...pane("write"), keptLine: "Ended: the agent exited by itself. Its sandbox was kept, with its clone and files. Close the agent to delete it." };
+    expect(terminalInputState(agent)).toEqual({ state: undefined, readOnly: true, tone: "blocked", notice: SANDBOX_KEPT_NOTICE });
+    const tui = readFileSync(resolve("../src/embedded_pane.rs"), "utf8");
+    expect(tui.replace(/\s+/g, " ")).toContain(`pub const SANDBOX_KEPT_MESSAGE: &str = ${JSON.stringify(SANDBOX_KEPT_NOTICE)};`);
   });
 
   /**

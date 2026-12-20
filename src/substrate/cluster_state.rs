@@ -617,9 +617,18 @@ impl ClusterState {
         Ok(())
     }
 
-    /// `session_key`'s agent ended on its own, and its host was kept rather
-    /// than ended because [`Self::closing`] failed with `why` (final audit of
-    /// M9a, F1): shown by [`Self::not_deleted`] until a close records it.
+    /// Whether the map can be written now: written again as it is (PRD #2662
+    /// M9b).
+    pub fn check_writable(&self) -> std::io::Result<()> {
+        self.write(&self.lock_agents())
+    }
+
+    /// `session_key`'s agent ended without being closed, and its host, which
+    /// may hold its work, was kept (PRD #2662 M9b), or [`Self::closing`]
+    /// failed (final audit of M9a, F1), with `why`: shown by
+    /// [`Self::not_deleted`] until a close records it. Not on disk: the entry
+    /// there is a running agent's, so the next daemon process, of this
+    /// version or an earlier one, adopts the agent if it can reach it.
     pub fn kept(&self, session_key: &str, why: String) {
         self.lock_kept().insert(session_key.to_string(), why);
     }
@@ -649,6 +658,8 @@ impl ClusterState {
             }
         };
         self.lock_deleting().remove(session_key);
+        // Kept at first, then closed: what is shown is how the close went.
+        self.lock_kept().remove(session_key);
         if let Err(e) = kept {
             tracing::warn!(error = %e, "cluster state: the actor map could not be written");
         }

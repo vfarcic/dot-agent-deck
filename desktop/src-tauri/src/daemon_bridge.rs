@@ -4223,11 +4223,11 @@ mod tests {
         unsafe { std::env::set_var(KUBECTL_ENV, "/nonexistent/dot-agent-deck-test/kubectl") };
         let deck = crate::cluster_decks::tests::deck("team", "abcdefgh");
         crate::cluster_decks::set(vec![deck.clone()]);
-        let id = crate::cluster_decks::endpoint_id(&deck).expect("a deck id is an endpoint id");
+        let id = crate::cluster_decks::ClusterDeckId::of(&deck);
         crate::dto::apply_settings_selection(&crate::settings::DesktopSettings {
             endpoints: Some(crate::settings::EndpointSettings {
                 remote: Vec::new(),
-                selection: crate::settings::Selection::One(id),
+                selection: crate::settings::Selection::Cluster(id),
             }),
             ..crate::settings::DesktopSettings::default()
         });

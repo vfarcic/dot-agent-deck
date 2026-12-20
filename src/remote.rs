@@ -2224,12 +2224,10 @@ pub enum RemoteConfigError {
         #[source]
         source: std::io::Error,
     },
-    #[error("Failed to parse remotes file at {path}: {source}")]
-    Parse {
-        path: String,
-        #[source]
-        source: toml::de::Error,
-    },
+    /// `reason` is [`crate::deck_list::describe_parse_error`]'s: the parser's
+    /// own error quotes the file.
+    #[error("Failed to parse remotes file at {path}: {reason}")]
+    Parse { path: String, reason: String },
     #[error("Failed to serialize remotes file: {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("Cannot edit remotes file at {path}: {reason}")]
@@ -2251,7 +2249,8 @@ pub enum RemoteConfigError {
     /// PRD #2662 M9b: the list of decks in clusters
     /// (`crate::cluster_link::registry::ClusterDecksFile`) could not be read
     /// or does not validate, so nothing that needed it was done. `reason` is
-    /// the read's, parse's or row's own error.
+    /// the read's or row's own error, or
+    /// [`crate::deck_list::describe_parse_error`]'s.
     #[error("Cannot read the cluster decks file at {path}: {reason}")]
     ClusterDecks { path: String, reason: String },
 }
@@ -2262,12 +2261,10 @@ impl RemotesFile {
     /// [`crate::deck_list::MAX_REGISTRY_BYTES`], is a read error (issue #1350).
     pub fn load(path: &Path) -> Result<Self, RemoteConfigError> {
         match crate::deck_list::read_registry(path)? {
-            Some(contents) => {
-                toml::from_str(&contents).map_err(|source| RemoteConfigError::Parse {
-                    path: path.display().to_string(),
-                    source,
-                })
-            }
+            Some(contents) => toml::from_str(&contents).map_err(|error| RemoteConfigError::Parse {
+                path: crate::deck_list::shown_path(path),
+                reason: crate::deck_list::describe_parse_error(&contents, &error),
+            }),
             None => Ok(Self::default()),
         }
     }

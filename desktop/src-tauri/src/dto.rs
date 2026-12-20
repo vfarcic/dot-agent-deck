@@ -1084,6 +1084,12 @@ pub struct DesktopAgent {
     /// absent otherwise, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_failed_line: Option<String>,
+    /// PRD #2662 M9b: the card's line for an agent that ended without being
+    /// closed, whose sandbox was kept, in the TUI card's words
+    /// ([`dot_agent_deck::agent_pty::PlacementView::kept_line`]); absent
+    /// otherwise, and from a daemon predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_line: Option<String>,
     /// PRD #2662 M9a: the lines for an agent this daemon process took back
     /// after the deck restarted, in the TUI card's words
     /// ([`dot_agent_deck::agent_pty::PlacementView::restart_lines`]): the
@@ -2399,7 +2405,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
     let start_failed = record
         .placement
         .as_ref()
-        .is_some_and(|p| p.link == dot_agent_deck::agent_pty::LinkView::StartFailed);
+        .is_some_and(dot_agent_deck::agent_pty::PlacementView::is_over);
     let status = if start_failed {
         "error"
     } else {
@@ -2634,6 +2640,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .placement
             .as_ref()
             .and_then(|p| p.start_failed_line())
+            .map(safe_message),
+        kept_line: record
+            .placement
+            .as_ref()
+            .and_then(|p| p.kept_line())
             .map(safe_message),
         restart_lines: record
             .placement
@@ -5742,6 +5753,39 @@ mod tests {
         assert_eq!(placed(LinkView::StartFailed, false), "error");
         assert_eq!(placed(LinkView::StartFailed, true), "error");
         assert_eq!(placed(LinkView::Connected, false), "running");
+    }
+
+    /// PRD #2662 M9b (rule 22): an agent that ended with its sandbox kept
+    /// reads `error`, with the TUI card's `Ended:` line, and its badge says
+    /// how it ended; a running agent carries no such line.
+    #[test]
+    fn record_whose_sandbox_was_kept_reads_error_with_its_line() {
+        use dot_agent_deck::agent_pty::{KEPT_LEAD, KEPT_TAIL, LinkView, PlacementView};
+        for (link, badge) in [
+            (LinkView::Ended, "Substrate · ended"),
+            (LinkView::Failed, "Substrate · link lost"),
+        ] {
+            let mut record = fixture_record();
+            record.placement = Some(PlacementView {
+                link,
+                kept: Some("the agent exited by itself".into()),
+                ..PlacementView::default()
+            });
+            let mapped = map_agent(record);
+            assert_eq!(mapped.status, "error");
+            assert_eq!(mapped.placement.as_deref(), Some(badge));
+            assert_eq!(
+                mapped.kept_line.as_deref(),
+                Some(format!("{KEPT_LEAD}the agent exited by itself. {KEPT_TAIL}").as_str())
+            );
+            assert_eq!(mapped.start_failed_line, None);
+        }
+        let mut running = fixture_record();
+        running.placement = Some(PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::default()
+        });
+        assert_eq!(map_agent(running).kept_line, None);
     }
 
     /// PRD #2662 M9a (rule 22): an agent the daemon took back after the deck
