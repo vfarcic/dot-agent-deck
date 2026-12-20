@@ -1730,6 +1730,18 @@ impl AgentEvent {
             .is_some_and(|v| v == STATUS_SIGNAL_METADATA_VALUE)
     }
 
+    /// PRD #2905: whether this is the agent's terminal reporting the question
+    /// it asks before its session starts, or that question's end
+    /// ([`crate::agent_registry::StatusOsc7501::startup_only`]). It moves the
+    /// card and is evidence of nothing else: not that the agent's hooks
+    /// report, nor that it is ready for input.
+    pub fn is_startup_question(&self) -> bool {
+        self.is_status_signal()
+            && crate::agent_registry::spec(&self.agent_type)
+                .status_osc7501
+                .is_some_and(|osc| osc.startup_only)
+    }
+
     pub fn is_quota_block_lift(&self) -> bool {
         self.event_type == EventType::Idle
             && self

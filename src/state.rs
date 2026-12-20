@@ -540,6 +540,7 @@ fn is_genuine_turn_report(event: &AgentEvent) -> bool {
         && !event.is_daemon_synthetic()
         && !event.is_wrapper_session_start()
         && !event.is_wrapper_output_classified()
+        && !event.is_startup_question()
         && !event.is_quota_block_lift()
 }
 
@@ -1634,6 +1635,27 @@ impl SessionState {
             .and_then(|event| event.metadata.get(crate::event::STATUS_REASON_METADATA_KEY))
             .map(|reason| crate::status_osc::clean_message(reason))
             .filter(|reason| !reason.is_empty())
+    }
+
+    /// PRD #2905: whether this card is on Needs Input for the question
+    /// generation `agent_id` asks before its session starts
+    /// ([`AgentEvent::is_startup_question`]).
+    fn at_startup_question(&self, agent_id: Option<&str>) -> bool {
+        self.status == SessionStatus::WaitingForInput
+            && agent_id.is_some()
+            && self
+                .recent_events
+                .iter()
+                .rev()
+                .find(|event| {
+                    matches!(
+                        event.event_type,
+                        EventType::PermissionRequest | EventType::WaitingForInput
+                    )
+                })
+                .is_some_and(|asked| {
+                    asked.is_startup_question() && asked.agent_id.as_deref() == agent_id
+                })
     }
 
     /// Issue #1678: the background work this card shows — the daemon's
@@ -2870,6 +2892,7 @@ fn readiness_report(event: &AgentEvent) -> Option<ReadinessReport> {
     if event.is_wrapper_session_start()
         || event.is_wrapper_output_classified()
         || event.is_daemon_synthetic()
+        || event.is_startup_question()
     {
         return None;
     }
@@ -17237,6 +17260,7 @@ impl AppState {
         if !event.is_wrapper_session_start()
             && !event.is_wrapper_output_classified()
             && !event.is_daemon_synthetic()
+            && !event.is_startup_question()
         {
             session.native_hooks_reported = true;
             session.last_native_hook_at = Some(std::time::Instant::now());
@@ -17314,6 +17338,7 @@ impl AppState {
             q
         });
 
+        let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -17436,6 +17461,9 @@ impl AppState {
             // moved past, and asserts nothing. Codex's native `SessionStart`
             // carries no wrapper origin and is not affected.
             //
+            // Nor while that same Codex waits at its folder-trust question
+            // (PRD #2905): what settled is the question, which it reported and
+            // whose end it reports too.            //
             // Nor, whatever its stamp, once Codex's own hooks have reported on
             // this card: the wrapper only noticed the interface late (a loaded
             // machine was measured stamping it after the prompt hook's
@@ -17448,7 +17476,9 @@ impl AppState {
             EventType::SessionStart
                 if event.agent_type == AgentType::Codex
                     && event.is_wrapper_session_start()
-                    && (event.timestamp < newest_before || session.native_hooks_reported) =>
+                    && (event.timestamp < newest_before
+                        || session.native_hooks_reported
+                        || at_startup_question) =>
             {
                 false
             }
@@ -27510,6 +27540,64 @@ mod tests {
         // An Error reported without a reason explains nothing.
         state.apply_event(quota_event(EventType::Error, 5));
         assert_eq!(state.sessions["gen-q"].status_reason(), None);
+    }
+
+    /// PRD #2905: the question Claude Code and Codex ask before their session
+    /// starts, and its end, say nothing of their session: neither is a report
+    /// of readiness for input, nor of the agent's own turns. Antigravity's
+    /// signals, which are its status, still are.
+    #[test]
+    fn a_startup_question_is_no_evidence_of_the_session() {
+        let signal = |agent: AgentType, event_type| {
+            let mut event = quota_event(event_type, 1);
+            event.agent_type = agent;
+            event.metadata.insert(
+                crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+            );
+            event
+        };
+        for agent in [AgentType::ClaudeCode, AgentType::Codex] {
+            for event_type in [EventType::PermissionRequest, EventType::Idle] {
+                let event = signal(agent.clone(), event_type);
+                assert!(event.is_startup_question(), "{event:?}");
+                assert!(readiness_report(&event).is_none(), "{event:?}");
+                assert!(!is_genuine_turn_report(&event), "{event:?}");
+            }
+        }
+        // What the Codex wrapper reads as settled is the question itself; a
+        // start of the pane's next generation is not held by it.
+        let mut state = AppState::default();
+        state.register_pane("pane-q".to_string());
+        state.apply_event(signal(AgentType::Codex, EventType::PermissionRequest));
+        let asked = state.sessions["gen-q"].recent_events[0].agent_id.clone();
+        assert!(asked.is_some());
+        let settled = |agent_id: Option<String>| {
+            let mut event = quota_event(EventType::SessionStart, 2);
+            event.agent_type = AgentType::Codex;
+            event.agent_id = agent_id;
+            event.metadata.insert(
+                crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+                crate::event::WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN.to_string(),
+            );
+            assert!(event.is_wrapper_session_start());
+            event
+        };
+        state.apply_event(settled(asked));
+        assert_eq!(
+            state.sessions["gen-q"].status,
+            SessionStatus::WaitingForInput
+        );
+        let mut next = state.sessions["gen-q"].clone();
+        let event = settled(Some("next-generation".to_string()));
+        let before = next.last_activity;
+        AppState::apply_status_transition(&mut next, &event, before, false);
+        assert_eq!(next.status, SessionStatus::Idle);
+
+        let antigravity = signal(AgentType::Antigravity, EventType::Idle);
+        assert!(!antigravity.is_startup_question());
+        assert!(readiness_report(&antigravity).is_some());
+        assert!(is_genuine_turn_report(&antigravity));
     }
 
     /// PRD #211: Antigravity's model calls read as Thinking, as every agent's

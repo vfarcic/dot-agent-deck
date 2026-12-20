@@ -11721,6 +11721,52 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** a genuinely displaced generation's issued capability (`state::tests::antigravity_call_survives_a_displaced_generations_events` covers generation retirement) or a real model.
 - **Platform coverage:** mac+linux (unix-only file).
 
+#### startup-trust/card
+
+##### startup-trust/card/001 — Claude Code waiting at its folder-trust question shows Needs Input until the user answers.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** `claude` stand-in replaying the OSC 7501 bytes measured on Claude Code 2.1.353: it asks its terminal whether it reads them, reports nothing without an answer within a second, and sends its `SessionStart` through the real hook CLI once trusted.
+- **Asserts:** the daemon answers the query; the card shows Needs Input with `Trust this folder?`; nothing but the user's own key reaches the question; the card leaves Needs Input on the answer, before the session starts; the started session is the same one card, Idle.
+- **Does not assert:** a real Claude Code (`startup-trust/live/001`); its Bypass Permissions warning or its MCP server question, which it does not report; a `claude` typed into a shell, whose question the deck does not see.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/002 — Declining the folder-trust question leaves no card waiting for an answer.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in of `startup-trust/card/001`, which clears its question and exits when it is declined, as measured.
+- **Asserts:** Needs Input and the question are gone from the dashboard after the user declines.
+- **Does not assert:** what the ended agent's pane shows.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/003 — Codex waiting at its folder-trust question shows Needs Input until the user answers.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** `codex` stand-in, started through the deck's Codex wrapper, replaying the OSC 7501 bytes measured on Codex 0.178.0, which it writes without a query.
+- **Asserts:** the card shows Needs Input with `Trust this folder?`, nothing but the user's own key reaches the question, and the answer clears it.
+- **Does not assert:** a real Codex (`startup-trust/live/002`).
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/card/004 — An agent started in a folder it trusts never shows Needs Input.
+- **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_startup_trust.rs`).
+- **Agent:** the `claude` stand-in, started as one whose folder is trusted.
+- **Asserts:** the card reads Idle once the session started, with no Needs Input or trust question in the second after it.
+- **Does not assert:** a status shown for less than the harness's sampling interval.
+- **Platform coverage:** mac+linux (unix-only file).
+
+#### startup-trust/live
+
+##### startup-trust/live/001 — A real Claude Code waiting at its folder-trust question shows Needs Input until the user trusts the folder.
+- **Layer:** L2 lane 2 (`tests/e2e_startup_trust_live.rs`), attached PTY, `claude --model claude-haiku-4-5-20251001` in a folder nothing has trusted.
+- **Agent:** real interactive Claude Code; no prompt is sent.
+- **Asserts:** Claude Code draws its trust question and the card shows Needs Input with `Trust this folder?` while the pane shows the question; choosing Yes clears it and the card becomes Idle.
+- **Does not assert:** that the model answers anything.
+- **Platform coverage:** mac+linux (unix-only file).
+
+##### startup-trust/live/002 — A real Codex waiting at its folder-trust question shows Needs Input until the user trusts the folder.
+- **Layer:** L2 lane 2 (`tests/e2e_startup_trust_live.rs`), attached PTY, `codex -C <folder>` with a git repository nothing has trusted (Codex 0.178.0 asks in a git repository only).
+- **Agent:** real interactive Codex; no prompt is sent.
+- **Asserts:** the card shows Needs Input with `Trust this folder?` at Codex's own question, and trusting the folder clears it.
+- **Does not assert:** that the model answers anything.
+- **Platform coverage:** mac+linux (unix-only file).
+
 #### antigravity/shell
 
 ##### antigravity/shell/001 — Antigravity started from a shell in a pane shows Needs Input and an interrupted turn once its hooks name it.

@@ -2868,6 +2868,9 @@ struct PushCost {
     /// PRD #211: the push completed OSC 7501 status sequences, which
     /// [`AgentBus::take_status_signals`] hands over.
     status_signals: bool,
+    /// PRD #2905: the push completed the agent's OSC 7501 support query,
+    /// which the daemon answers ([`answer_status_query`]).
+    status_query: bool,
 }
 
 struct AgentBusState {
@@ -3057,7 +3060,7 @@ impl AgentBus {
                 .map(|osc| {
                     (
                         agent.clone(),
-                        crate::status_osc::Osc7501Scanner::new(osc.app),
+                        crate::status_osc::Osc7501Scanner::for_agent(&osc),
                     )
                 })
         });
@@ -3103,7 +3106,11 @@ impl AgentBus {
         ends: bool,
         starts: bool,
     ) -> Option<ShellReaderChange> {
-        let osc = crate::agent_registry::spec(agent).status_osc7501;
+        // PRD #2905: an agent read for its startup question alone has started
+        // its session once a hook of its own names it.
+        let osc = crate::agent_registry::spec(agent)
+            .status_osc7501
+            .filter(|osc| !osc.startup_only);
         let mut state = self.state.lock().unwrap();
         let state = &mut *state;
         let mut same = state
@@ -3313,15 +3320,16 @@ impl AgentBus {
         state.output_hook.on_output(&arc);
         // PRD #211: off for every agent that does not report through OSC
         // 7501, so this is one branch for them.
-        let status_signals = match state.status_osc.as_mut() {
+        let (status_signals, status_query) = match state.status_osc.as_mut() {
             Some((_, reader)) => {
                 let mut found = Vec::new();
                 reader.scan(&arc, &mut found);
+                let asked = reader.take_query();
                 let any = !found.is_empty();
                 state.status_signals.extend(found);
-                any
+                (any, asked)
             }
-            None => false,
+            None => (false, false),
         };
         state.output_total += arc.len() as u64;
         for &b in arc.iter() {
@@ -3364,6 +3372,7 @@ impl AgentBus {
             scanner,
             latch_changed,
             status_signals,
+            status_query,
         }
     }
 
@@ -4169,6 +4178,28 @@ fn read_plain(
     }
 }
 
+/// PRD #2905: answer generation `agent_id`'s OSC 7501 support query as a
+/// terminal does, with [`crate::status_osc::QUERY_REPLY`]. The daemon answers
+/// rather than a client, since an agent can start with none attached. Best
+/// effort: an agent that gets no answer reports nothing, as before.
+async fn answer_status_query(registry: Weak<AgentPtyRegistry>, agent_id: String) {
+    let writer = {
+        let Some(registry) = registry.upgrade() else {
+            return;
+        };
+        let inner = registry.inner.lock();
+        inner.agents.get(&agent_id).map(|a| Arc::clone(&a.writer))
+    };
+    let Some(writer) = writer else {
+        return;
+    };
+    let job = writer.lock().await.queue_terminal_reply();
+    if let Some(mut job) = job {
+        let written = job.done().await.is_some_and(|(_, ok)| ok);
+        tracing::debug!(agent_id, written, "status osc: answered the agent's query");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pump_reader(
     reader: Box<dyn std::io::Read + Send>,
@@ -4190,6 +4221,12 @@ fn pump_reader(
             && let (Some(registry), Some(pane)) = (registry.upgrade(), pane_id_env.as_deref())
         {
             registry.request_reprojection(pane, &agent_id);
+        }
+        // PRD #2905: the agent asked whether its terminal reads its status.
+        if cost.status_query
+            && let Some(runtime) = &runtime_handle
+        {
+            runtime.spawn(answer_status_query(registry.clone(), agent_id.clone()));
         }
         // PRD #211: the agent's own status reports, handed to the daemon in
         // the order they were written.
@@ -6700,6 +6737,18 @@ impl PaneWriter {
         self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), Some(admitted))
     }
 
+    /// PRD #2905: queue the deck's answer to the agent's OSC 7501 support
+    /// query. It starts under a deck line's conditions, and is not typing: it
+    /// moves neither the input epoch nor the pane's input record.
+    fn queue_terminal_reply(&self) -> Option<DeckJob> {
+        self.queue_deck_job_as(
+            crate::status_osc::QUERY_REPLY.to_vec(),
+            Arc::default(),
+            ByteSource::TerminalReply,
+            None,
+        )
+    }
+
     fn queue_deck_job_as(
         &self,
         bytes: Vec<u8>,
@@ -6877,6 +6926,10 @@ enum ByteSource {
     /// ([`crate::composer_probe::epoch::DeckJobId::ring`]), so the ring's
     /// `Submitted` reconcile can find its own line the last thing in.
     Ring(crate::composer_probe::epoch::DeckJobId),
+    /// PRD #2905: the deck's answer, as the pane's terminal, to a query the
+    /// agent wrote ([`PaneWriter::queue_terminal_reply`]): no input of
+    /// anyone's.
+    TerminalReply,
     User,
 }
 
@@ -6888,7 +6941,7 @@ impl ByteSource {
             ByteSource::Deck => true,
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => true,
-            ByteSource::Ring(_) => true,
+            ByteSource::Ring(_) | ByteSource::TerminalReply => true,
             ByteSource::User => false,
         }
     }
@@ -6916,6 +6969,9 @@ impl InputRecorder {
         let Some(pane_id) = self.pane_id_env.as_deref() else {
             return;
         };
+        if matches!(source, ByteSource::TerminalReply) {
+            return;
+        }
         let mut state = self.state.lock().unwrap();
         // Issue #542: checked under `state`'s lock — see [`PaneWriter::retired`].
         if self.retired.load(Ordering::SeqCst) {
@@ -6927,7 +6983,9 @@ impl InputRecorder {
             ByteSource::Deck => state.note_deck_bytes(pane_id, accepted),
             #[cfg(target_os = "linux")]
             ByteSource::Probe(_) => state.note_deck_bytes(pane_id, accepted),
-            ByteSource::Ring(_) => state.note_deck_bytes(pane_id, accepted),
+            ByteSource::Ring(_) | ByteSource::TerminalReply => {
+                state.note_deck_bytes(pane_id, accepted)
+            }
             ByteSource::User => state.note_user_bytes(pane_id, accepted),
         }
         // PRD #1666 part 3 (Q35-21, OQ2): the user's own submit or clear, in
@@ -7304,6 +7362,7 @@ impl PtyOp {
             #[cfg(target_os = "linux")]
             ByteSource::Probe(job) => Writer::Deck(job),
             ByteSource::Ring(job) => Writer::Deck(job),
+            ByteSource::TerminalReply => Writer::TerminalReply,
             ByteSource::User => Writer::Human,
         };
         match self {
@@ -15763,11 +15822,10 @@ impl AgentPtyRegistry {
         // own opt-in (`AGY_CLI_OSC7501`), and the sequences a pane carries
         // that the deck does not read are an OSC that vt100 and the deck's
         // clients ignore.
-        for osc in crate::agent_registry::ALL
+        for (name, value) in crate::agent_registry::ALL
             .iter()
-            .filter_map(|spec| spec.status_osc7501)
+            .filter_map(|spec| spec.status_osc7501?.enable_env)
         {
-            let (name, value) = osc.enable_env;
             opts.env.retain(|(k, _)| k != name);
             opts.env.push((name.to_string(), value.to_string()));
         }

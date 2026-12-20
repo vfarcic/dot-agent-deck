@@ -41,7 +41,7 @@ Starting it (**Create agent** in the desktop app; `Enter` or **[Submit]** in the
 
 **The agent may ask you something before it explains anything**, and waits until you answer. Claude Code can ask two questions:
 
-1. **Whether to trust its folder**, the first time only. **No, exit** is selected, and pressing `Enter` on it ends the agent, so choose **Yes, I trust this folder**. The folder is the empty one above.
+1. **Whether to trust its folder**, the first time only. **No, exit** is selected, and pressing `Enter` on it ends the agent, so choose **Yes, I trust this folder**. The folder is the empty one above. Until you answer, the agent's card shows **Needs Input** with `Trust this folder?`.
 2. **Whether it may run `dot-agent-deck docs`**, which only prints DOT Deck's documentation. Choose **Yes, and don't ask again for: dot-agent-deck docs \***, which covers the other pages too.
 
 Cancelling the form (**Cancel** or `Esc`) starts nothing. The list stays dismissed either way: open it again with **Show what's new** in the desktop app's **Settings → What's new**, or `W` in the TUI.
