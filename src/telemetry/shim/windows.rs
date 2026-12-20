@@ -76,7 +76,7 @@ pub fn install(config_dir: &Path, deck: &str) -> io::Result<PathBuf> {
             source = shim;
             continue;
         }
-        let staged = dir.join(format!(".{name}.{}", std::process::id()));
+        let staged = dir.join(staged_name(name, std::process::id()));
         if std::fs::hard_link(&source, &staged).is_err() {
             std::fs::copy(&source, &staged)?;
         }
@@ -114,24 +114,44 @@ fn replace(staged: &Path, shim: &Path) -> io::Result<()> {
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).map_err(io::Error::other)?;
         let nonce = u64::from_ne_bytes(nonce);
-        std::fs::rename(
-            shim,
-            shim.with_extension(format!("{nonce:016x}{OLD_SUFFIX}")),
-        )?;
+        let aside = shim.with_extension(format!("{nonce:016x}{OLD_SUFFIX}"));
+        match std::fs::rename(shim, aside) {
+            // Another deck that starts now was first.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            moved => moved?,
+        }
         std::fs::rename(staged, shim)
     })
 }
 
-/// Delete what [`install`] put aside or did not finish. One that still runs
-/// cannot be deleted, and is left for the next time.
+/// Delete what [`install`] put aside or did not finish. An old shim that still
+/// runs cannot be deleted, and is left for the next time, and so is what another
+/// deck is putting there at this moment ([`staged_name`]).
 fn remove_leftovers(dir: &Path) {
+    let unfinished = |name: &str| {
+        let Some((_, pid)) = name
+            .strip_prefix('.')
+            .and_then(|name| name.rsplit_once('.'))
+        else {
+            return false;
+        };
+        pid.parse().is_ok_and(|pid: u32| {
+            pid == std::process::id() || proc::process_start_of(pid).is_none()
+        })
+    };
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.ends_with(OLD_SUFFIX) || name.starts_with('.') {
+        if name.ends_with(OLD_SUFFIX) || unfinished(&name) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// What the shim `name` is called until it is whole, with the process that makes
+/// it.
+fn staged_name(name: &str, pid: u32) -> String {
+    format!(".{name}.{pid}")
 }
 
 /// The agent this process was started as and the shim directory it is in, when
@@ -388,6 +408,35 @@ mod tests {
         installed(root.path(), &deck);
         installed(root.path(), &deck);
         assert_eq!(rights(), before);
+    }
+
+    /// Two decks start at once on one state folder: what the other one is
+    /// putting there stays, and what one that is gone left does not.
+    #[test]
+    fn another_decks_unfinished_shim_stays_while_that_deck_runs() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let deck = deck_in(root.path());
+        let dir = installed(root.path(), &deck);
+        let mut other = Command::new(system_program("ping.exe").unwrap())
+            .args(["-n", "31", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let theirs = dir.join(staged_name("claude", other.id()));
+        // Left by an earlier process that had this one's number.
+        let ours = dir.join(staged_name("claude", std::process::id()));
+        for staged in [&theirs, &ours] {
+            std::fs::write(staged, "half of it").unwrap();
+        }
+        installed(root.path(), &deck);
+        assert!(theirs.is_file(), "the other deck lost its file");
+        assert!(!ours.exists());
+        let pid = other.id();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        drop(other);
+        installed(root.path(), &deck);
+        assert!(!theirs.exists(), "process {pid} is gone");
     }
 
     #[test]

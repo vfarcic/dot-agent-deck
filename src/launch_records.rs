@@ -183,6 +183,17 @@ pub struct LaunchRecord {
     /// schema v1: an older reader ignores it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<String>,
+    /// PRD #2828: on Windows, the start of the computer the agent was launched
+    /// in ([`crate::auto_restore::boot_id`]): none of its processes is left
+    /// after another one. Absent on Unix, and from every record written before
+    /// it existed (still schema v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+    /// PRD #2828: on Windows, whether the deck that launched it ran as
+    /// administrator, and the agent with it ([`deck_is_elevated`]). Absent as
+    /// `boot` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevated: Option<bool>,
     /// PRD #1790 round 7: the launch nonce a restore drew for this start and
     /// handed the spawn as [`ENV_LAUNCH_NONCE`], so the fence it placed
     /// before the spawn can find this record, rather than an older launch's
@@ -586,21 +597,55 @@ impl std::fmt::Display for ProcessNotGone {
 /// whole tree, through the job the record names ([`LaunchRecord::job`]), and
 /// can wait there for processes that are ending: blocking.
 pub fn process_gone(record: &LaunchRecord) -> Result<(), ProcessNotGone> {
-    process_gone_with(record, crate::platform::proc::probe_process)
+    process_gone_within(record, ENDING_FOR)
 }
 
-/// How long [`process_gone`] waits on Windows for processes that were told to
-/// end, before it calls them running.
-#[cfg(windows)]
-const ENDING_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a restore waits on Windows for processes that were told to end,
+/// before it calls them running. For an agent that does run, that is how long
+/// the answer takes, so whoever only asks in passing does not wait
+/// ([`process_gone_within`]).
+pub(crate) const ENDING_FOR: Duration = Duration::from_secs(3);
+
+/// [`process_gone`], waiting for at most `wait`.
+pub(crate) fn process_gone_within(
+    record: &LaunchRecord,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
+    process_gone_by(record, crate::platform::proc::probe_process, wait)
+}
+
+/// What a launch record's `boot` is now.
+pub(crate) fn this_boot() -> Option<String> {
+    cfg!(windows).then(crate::auto_restore::boot_id).flatten()
+}
+
+/// Whether the computer was started again since `boot`
+/// ([`LaunchRecord::boot`]). `false` when that cannot be told.
+pub(crate) fn started_again_since(boot: Option<&str>) -> bool {
+    boot.zip(this_boot()).is_some_and(|(then, now)| then != now)
+}
+
+/// Whether this deck runs as administrator, `None` where the deck does not ask
+/// (off Windows) or Windows does not say.
+pub(crate) fn deck_is_elevated() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        crate::platform::fsperm::runs_elevated().ok()
+    }
+    #[cfg(not(windows))]
+    None
+}
 
 /// Whether nothing is left of the agent whose job is `job` and whose first
-/// process is `first`, its pid and start time. Blocks for up to
-/// [`ENDING_FOR`].
+/// process is `first`, its pid and start time. Blocks for up to `wait`.
 #[cfg(windows)]
-pub(crate) fn job_gone(job: &str, first: Option<(u32, u64)>) -> Result<(), ProcessNotGone> {
+pub(crate) fn job_gone(
+    job: &str,
+    first: Option<(u32, u64)>,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
     use crate::platform::proc::{JobState, job_state};
-    match job_state(job, first, ENDING_FOR) {
+    match job_state(job, first, wait) {
         JobState::Gone => Ok(()),
         JobState::Running => Err(ProcessNotGone::StillRunning),
         JobState::Unknown => Err(ProcessNotGone::OldProcessUnknown),
@@ -612,13 +657,27 @@ pub fn process_gone_with(
     record: &LaunchRecord,
     probe: impl Fn(u32) -> crate::platform::proc::ProcessProbe,
 ) -> Result<(), ProcessNotGone> {
+    process_gone_by(record, probe, ENDING_FOR)
+}
+
+fn process_gone_by(
+    record: &LaunchRecord,
+    probe: impl Fn(u32) -> crate::platform::proc::ProcessProbe,
+    wait: Duration,
+) -> Result<(), ProcessNotGone> {
     use crate::platform::proc::ProcessProbe;
+    #[cfg(not(windows))]
+    let _ = wait;
+    // The job says more: it counts what runs now.
+    if record.job.is_none() && started_again_since(record.boot.as_deref()) {
+        return Ok(());
+    }
     let (Some(pid), Some(started)) = (record.pid, record.pid_start) else {
         return Err(ProcessNotGone::OldProcessUnknown);
     };
     #[cfg(windows)]
     if let Some(job) = &record.job {
-        return job_gone(job, Some((pid, started)));
+        return job_gone(job, Some((pid, started)), wait);
     }
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(ProcessNotGone::OldProcessUnknown);
@@ -1143,6 +1202,8 @@ mod tests {
             pid: None,
             pid_start: None,
             job: None,
+            boot: None,
+            elevated: None,
             launch_nonce: None,
             outside_launcher: false,
             seat: None,
@@ -1171,6 +1232,20 @@ mod tests {
         let read = read_to_restore(state.path()).unwrap().records;
         assert_eq!((read[0].pid, read[0].pid_start), (None, None));
         assert_eq!(process_gone(&read[0]), unknown);
+    }
+
+    /// After the computer was started again nothing of the agent is left, with or
+    /// without a job. Only Windows' records say which start it was.
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_from_before_the_computer_restarted_is_gone() {
+        let mut earlier = record(&work(), 1, 1);
+        earlier.boot = this_boot();
+        assert!(earlier.boot.is_some());
+        let unknown = Err(ProcessNotGone::OldProcessUnknown);
+        assert_eq!(process_gone(&earlier), unknown);
+        earlier.boot = Some("an earlier start".into());
+        assert_eq!(process_gone(&earlier), Ok(()));
     }
 
     /// PR #2660 fix20: the folder's identity is an additive field. It is

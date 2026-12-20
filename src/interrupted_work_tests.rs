@@ -824,6 +824,8 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         pid: None,
         pid_start: None,
         job: None,
+        boot: None,
+        elevated: None,
         launch_nonce: None,
         outside_launcher: false,
         seat: None,
@@ -2390,4 +2392,31 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
     // The task was sent (the unit closed): the agent is ordinary work.
     let list = build(LIVE, Some(EndHow::Interrupted), false, true);
     assert_eq!(ids(&list), vec![successor_work.clone()]);
+}
+
+/// PRD #2828: why the deck left an agent in an open folder is told in the
+/// daemon's words, which name the folder and what to do about it.
+#[test]
+fn an_agent_left_in_an_open_folder_is_told_with_the_folder() {
+    let message = folder_open_sentence(r"`C:\shop` can be changed by Authenticated Users");
+    let mut outcome = AutoRestoreOutcome {
+        attempt: "r/coder".into(),
+        name: Some("coder".into()),
+        outcome: AutoRestoreOutcomeKind::NotRestored,
+        reason: Some(AUTO_RESTORE_REASON_FOLDER_OPEN.into()),
+        message: Some(message.clone()),
+        successor_agent: None,
+        saved_task_held: false,
+    };
+    let said = auto_outcome_reason(&outcome).unwrap();
+    assert_eq!(said, message);
+    assert!(
+        said.contains(r"C:\shop") && said.contains("Security"),
+        "{said}"
+    );
+    outcome.message = None;
+    assert_eq!(
+        auto_outcome_reason(&outcome).as_deref(),
+        Some(AUTO_RESTORE_FOLDER_OPEN)
+    );
 }

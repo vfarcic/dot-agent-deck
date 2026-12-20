@@ -3050,14 +3050,10 @@ mod tests {
         let _guard = AllowanceGuard::acquire();
         // Built from `DESKTOP_PROJECT_CAPABILITIES` — the set this gate reads —
         // rather than from `AttachResponse::with_capabilities()`, which
-        // advertises whatever the LOCAL platform's daemon can do.
-        // `DAEMON_CAPABILITIES` is deliberately shorter on Windows (PRD #819
-        // strikes `prepare-orchestration` and `start-prepared-agent` there, for want
-        // of a DACL implementation), so "the full set" and "everything the
-        // desktop needs" are the same list on Unix and different lists on
-        // Windows — and this test is about the second one. It failed on
-        // `build-windows` for exactly that reason, and only became visible once
-        // the crate compiled there again.
+        // advertises whatever the LOCAL daemon can do. "The full set" and
+        // "everything the desktop needs" are different questions, and this test
+        // is about the second one. They were different lists on Windows until PRD
+        // #2828, and this test failed on `build-windows` for exactly that reason.
         let mut full = AttachResponse::hello(PROTOCOL_VERSION);
         full.capabilities = Some(
             DESKTOP_PROJECT_CAPABILITIES

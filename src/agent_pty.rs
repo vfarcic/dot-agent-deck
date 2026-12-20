@@ -2711,10 +2711,21 @@ fn spawn_with_dir(
     if let Some(hook) = BEFORE_SPAWN_COMMAND.with(|hook| hook.borrow_mut().take()) {
         hook();
     }
+    // PRD #163 M3: the OS grouping the child's teardown will use, made before the
+    // child and joined right after it was started. This is a no-op on Unix
+    // (`portable-pty` already `setsid`'d the child into its own process group,
+    // which `killpg` addresses by pid) and the agent's Job Object on Windows. It
+    // cannot wait until the teardown: job membership is inherited forward only, so
+    // a job joined later would not contain what the child had already started.
+    // Infallible by contract — a Windows job quirk degrades teardown to a
+    // single-process kill (logged) instead of failing an otherwise-healthy spawn.
+    let process_group = crate::platform::proc::AgentProcessGroup::ready();
     let child = pair
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    let child_pid = child.process_id();
+    let process_group = process_group.adopting(child_pid);
     if let Some(forked) = forked {
         forked.set(true);
     }
@@ -2746,16 +2757,6 @@ fn spawn_with_dir(
         (launch_dir, launch_dir_moved_from, prepared_identity)
     };
 
-    // PRD #163 M3: adopt the child into the OS grouping its teardown will use, as
-    // early as possible. This is a no-op on Unix (`portable-pty` already `setsid`'d
-    // the child into its own process group, which `killpg` addresses by pid) and
-    // creates + populates the agent's Job Object on Windows. It has to happen here
-    // rather than at teardown because job membership is inherited forward only: a
-    // job joined later would not contain the descendants the child had already
-    // spawned. Infallible by contract — a Windows job quirk degrades teardown to a
-    // single-process kill (logged) instead of failing an otherwise-healthy spawn.
-    let child_pid = child.process_id();
-    let process_group = crate::platform::proc::AgentProcessGroup::adopt(child_pid);
     #[cfg(windows)]
     ForkWatch::note_job(process_group.held_by());
     // Issue #1897: and into its own cgroup, where the daemon has a delegated
@@ -5451,16 +5452,15 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
     /// PRD #1790 PR C: why this running agent will not come back after a
-    /// restart, when the deck can tell from its launch — today only "it was
-    /// started outside the deck's launcher."
-    /// ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]). The reason alone:
+    /// restart, when the deck can tell from its launch:
+    /// [`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`] or
+    /// [`crate::launch_mark::LAUNCHER_MISSING_REASON`]. The reason alone:
     /// both clients put [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front
     /// of it. Copied from [`RunningAgent::launch_check`].
     ///
     /// `None` for an agent the deck saw come through its launcher, one it
     /// has not decided about yet or cannot judge (a restore, a Start over, an
-    /// older hook binary, Windows, a
-    /// failed shim install, an agent it cannot resume), and from a daemon
+    /// older hook binary, an agent it cannot resume), and from a daemon
     /// predating the field. Additive and optional, so no `PROTOCOL_VERSION`
     /// bump: an older client ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

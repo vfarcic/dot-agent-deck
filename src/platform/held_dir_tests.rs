@@ -214,7 +214,6 @@ fn a_started_program_keeps_its_folder_where_it_is() {
     child.wait().unwrap();
 }
 
-/// A folder whose path has `length` characters as a program is started in it.
 /// When the deck cannot go on holding the folder, the caller is told, so that
 /// it ends the process.
 #[test]
@@ -247,6 +246,7 @@ fn a_project_whose_coordination_folder_cannot_be_held_is_refused() {
     VerifiedProjectDir::open(&project).expect_err("it leads to another folder");
 }
 
+/// A folder whose path has `length` characters as a program is started in it.
 fn folder_of_length(root: &Path, length: usize) -> PathBuf {
     let mut path = startable(root).into_os_string().into_string().unwrap();
     while path.len() < length {

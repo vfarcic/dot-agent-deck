@@ -313,6 +313,15 @@ pub enum RestoreReason {
     /// ([`crate::launch_mark`]). A forecast reason only. Additive: an older
     /// client reads it as [`Self::Unknown`].
     OutsideLauncher,
+    /// PRD #2828: on Windows, another account of the computer can change the
+    /// folder it runs in, so the deck does not bring it back on its own. A
+    /// person still can. Additive: an older client reads it as
+    /// [`Self::Unknown`].
+    FolderOpen,
+    /// PRD #2828: the deck runs as administrator and the agent did not, or its
+    /// launch record does not say, so the deck does not bring it back on its
+    /// own. A person still can. Additive, as [`Self::FolderOpen`] is.
+    AutoElevated,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1390,7 +1399,7 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
             "The deck tried to restore the agent's conversation and could not."
         }
         RestoreReason::OldProcessUnknown => {
-            "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."
+            "The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it."
         }
         RestoreReason::Restored => "The deck already brought this agent back.",
         RestoreReason::AutoHeld => AUTO_RESTORE_HELD,
@@ -1403,6 +1412,8 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
+        RestoreReason::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
+        RestoreReason::AutoElevated => AUTO_RESTORE_ELEVATED,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1544,6 +1555,10 @@ pub enum RestoreRefusal {
     FolderMissing,
     /// The folder, or its path, is one another account can change.
     FolderUnsafe,
+    /// PRD #2828: on Windows, the folder, or its path, is one another account
+    /// of the computer can change, which keeps the deck's own restore out. A
+    /// person's is not refused for it.
+    FolderOpen,
     /// The deck holds no conversation id for it.
     NoSessionId,
     /// The conversation id is not of the agent's own syntax.
@@ -1652,6 +1667,7 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         RestoreRefusal::FolderUnsafe => {
             "Refused: another account could change the agent's folder, or the path to it."
         }
+        RestoreRefusal::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
         RestoreRefusal::NoSessionId => {
             "Refused: the deck does not know which conversation the agent was in."
         }
@@ -2050,6 +2066,23 @@ pub const FORECAST_SESSION_IN_USE: &str =
 /// launcher: the reason its card gives ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]),
 /// as a sentence.
 pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck's launcher.";
+/// PRD #2828: the outcome code of an agent whose folder another account can
+/// change. Its outcome's message names the folder ([`folder_open_sentence`]).
+pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "folder-open";
+/// PRD #2828: why such an agent is not brought back on its own.
+pub const AUTO_RESTORE_FOLDER_OPEN: &str = "Another account on this computer can change the agent's folder, so the deck does not bring the agent back on its own. Restore it yourself, or close the folder to other accounts first.";
+/// PRD #2828: why an agent that did not run as administrator is not brought
+/// back by a deck that does.
+pub const AUTO_RESTORE_ELEVATED: &str = "The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too. Restore it yourself if you want that.";
+
+/// [`AUTO_RESTORE_FOLDER_OPEN`] for one folder: `who` says which one another
+/// account can change, and which account.
+pub fn folder_open_sentence(who: &str) -> String {
+    format!(
+        "{who}, so the deck did not bring this agent back on its own. Restore it yourself, or first close the folder to others: in its Properties, under Security and Advanced, disable inheritance and remove that account."
+    )
+}
+
 /// Audit A4: the outcome code of an agent the automatic restore did not
 /// start over because it could not prove the old process gone.
 pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
@@ -2279,6 +2312,12 @@ pub fn auto_outcome_sentence(code: &str) -> String {
 pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
     if outcome.outcome == AutoRestoreOutcomeKind::Restored {
         return None;
+    }
+    // PRD #2828: the daemon's own words name the folder.
+    if outcome.reason.as_deref() == Some(AUTO_RESTORE_REASON_FOLDER_OPEN)
+        && let Some(message) = &outcome.message
+    {
+        return Some(display_value(message));
     }
     let known = outcome.reason.as_deref().and_then(|code| {
         if let Some(sentence) = auto_code_sentence(code) {

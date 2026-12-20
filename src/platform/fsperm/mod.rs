@@ -66,8 +66,13 @@ pub(crate) use windows::{
 };
 // Windows-only (PRD #2828): whether this process runs as administrator, which
 // decides the label on its pipes.
+#[cfg(all(windows, test))]
+pub(crate) use windows::object_label;
 #[cfg(windows)]
 pub(crate) use windows::runs_elevated;
+// What an agent's job is made and checked with (PRD #2828).
+#[cfg(windows)]
+pub(crate) use windows::{object_owner_sid, own_sddl};
 // Windows-only, for the usage records the deck reads (PRD #2828). Its Unix
 // counterpart is the reader's own `metadata.uid()` comparison.
 #[cfg(all(windows, test))]
@@ -82,7 +87,8 @@ pub(crate) use windows::verify_owner_is_user_or_administrators;
 // own `metadata.uid()` comparison.
 #[cfg(windows)]
 pub(crate) use windows::{
-    make_own_dir_private, task_descriptor_untrusted_writer, untrusted_path_writer,
+    make_own_dir_private, task_descriptor_untrusted_writer, untrusted_folder_writer,
+    untrusted_path_writer,
 };
 
 /// An access-allowed ACE (`ACCESS_ALLOWED_ACE_TYPE`).

@@ -1974,6 +1974,8 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     pid: None,
                     pid_start: None,
                     job: None,
+                    boot: None,
+                    elevated: None,
                     launch_nonce: None,
                     outside_launcher: false,
                     seat: None,

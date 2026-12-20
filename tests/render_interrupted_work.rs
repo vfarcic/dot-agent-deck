@@ -2721,7 +2721,7 @@ fn journal_restore_007_the_question_offers_only_the_selected_agents_choices() {
         at(question, &start_over_question("restore-legacy"));
         // The sentence wraps at the dialog's width; both halves are shown.
         let sentence = restore_reason_sentence(RestoreReason::OldProcessUnknown);
-        let (head, tail) = sentence.split_at(sentence.find(" process is gone").unwrap());
+        let (head, tail) = sentence.split_at(sentence.find(" version of the deck").unwrap());
         at(question, head);
         at(question, tail.trim_start());
         at(question, START_OVER);

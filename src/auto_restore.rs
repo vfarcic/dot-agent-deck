@@ -78,7 +78,7 @@ use crate::interrupted_work::{
     AUTO_RESTORE_HELD_CONFIG, AUTO_RESTORE_HELD_CRASH, AUTO_RESTORE_HELD_STORE,
     AUTO_RESTORE_REASON_COMPUTER_RESTARTED, AutoRestoreHeld, AutoRestoreOutcome,
     AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus, ComesBack, ItemKind,
-    RestoreReason, RestoreRefusal, RestoreVerdict,
+    RestoreReason, RestoreRefusal, RestoreRefused, RestoreVerdict,
 };
 use crate::launch_records::{LaunchRead, LaunchRecord};
 use crate::platform::trusted_dir::{TrustedDir, valid_component};
@@ -2421,7 +2421,8 @@ async fn run(
             if free {
                 ready.push(agent);
             } else {
-                let left = not_restored(&agent, Some(RestoreRefusal::DirectoryInUse));
+                let in_use = RestoreRefused::new(None, RestoreRefusal::DirectoryInUse);
+                let left = not_restored(&agent, Some(&in_use));
                 auto.update_status(|status| status.outcomes.push(left));
             }
         }
@@ -2459,8 +2460,7 @@ async fn run(
                         .refused
                         .iter()
                         .find(|r| r.attempt.as_ref() == Some(&agent.attempt))
-                        .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()))
-                        .map(|r| r.reason);
+                        .or_else(|| outcome.refused.iter().find(|r| r.attempt.is_none()));
                     // Not begun when the stop was recorded, whatever a retry
                     // after it answered: the next start brings it back, so
                     // this run names no outcome for it.
@@ -2524,7 +2524,7 @@ async fn run(
                     result.saved_task_held = held;
                     result
                 }
-                None => not_restored(agent, outcome.refused.map(|r| r.reason)),
+                None => not_restored(agent, outcome.refused.as_ref()),
             };
             auto.update_status(|status| status.outcomes.push(result));
             auto.end_starts(&attempts);
@@ -2587,28 +2587,30 @@ fn restored(agent: &Planned, successor: String) -> AutoRestoreOutcome {
     }
 }
 
-fn not_restored(agent: &Planned, refusal: Option<RestoreRefusal>) -> AutoRestoreOutcome {
-    let refusal = refusal.unwrap_or(RestoreRefusal::Unknown);
+fn not_restored(agent: &Planned, refused: Option<&RestoreRefused>) -> AutoRestoreOutcome {
+    let refusal = refused.map_or(RestoreRefusal::Unknown, |refused| refused.reason);
     // Issue #2780: `not-listed` answers a person's restore that named no
     // listed item; for the deck's own restore it means the item left the
     // list after the plan claimed it, which its own code says.
     let (reason, message) = if refusal == RestoreRefusal::NotListed {
         (
             crate::interrupted_work::AUTO_RESTORE_REASON_NO_LONGER_LISTED.to_string(),
-            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED,
+            crate::interrupted_work::AUTO_RESTORE_NO_LONGER_LISTED.to_string(),
         )
     } else {
-        (
-            code(refusal),
-            crate::interrupted_work::restore_refusal_sentence(refusal),
-        )
+        // As refused: it can name the folder.
+        let message = refused.map_or_else(
+            || crate::interrupted_work::restore_refusal_sentence(refusal).to_string(),
+            |refused| refused.message.clone(),
+        );
+        (code(refusal), message)
     };
     AutoRestoreOutcome {
         attempt: agent.attempt.to_string(),
         name: agent.name.clone(),
         outcome: AutoRestoreOutcomeKind::NotRestored,
         reason: Some(reason),
-        message: Some(message.to_string()),
+        message: Some(message),
         successor_agent: None,
         saved_task_held: false,
     }
@@ -2711,6 +2713,9 @@ pub fn forecast(
     // Review N3/K1: the same check the plan makes.
     if crate::agent_registry::command_prompts(agent, record.command.as_deref()) {
         return ComesBack::none(RestoreReason::CommandPrompt);
+    }
+    if would_be_raised(record, this_deck_is_elevated()) {
+        return ComesBack::none(RestoreReason::AutoElevated);
     }
     match crate::agent_registry::spec(agent).resume {
         Some(resume) => match session {
@@ -3030,6 +3035,8 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
 /// would otherwise restore it, or `None`:
 /// - review N3/K1: its command gives it a task, the same check the forecast
 ///   makes;
+/// - PRD #2828: it would run as administrator and did not
+///   ([`would_be_raised`]);
 /// - PRD #1790 PR C (decisions S4, D3): it was started outside the deck's
 ///   launcher, so its recorded command would run past the shim and start it
 ///   blank rather than in its conversation. It stays listed, as its card and
@@ -3046,8 +3053,30 @@ fn left_out_of_plan(
     }) {
         return Some(RestoreReason::CommandPrompt);
     }
+    if would_be_raised(record, this_deck_is_elevated()) {
+        return Some(RestoreReason::AutoElevated);
+    }
     (record.outside_launcher && agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
         .then_some(RestoreReason::OutsideLauncher)
+}
+
+/// Whether a deck that is `elevated` would bring the agent of `record` back with
+/// rights it is not known to have had: the two decks of one user share their
+/// records, and a deck started over ssh by an administrator is an elevated one.
+/// The other way round an agent comes back with fewer rights, which takes
+/// nothing from anybody.
+fn would_be_raised(record: &LaunchRecord, elevated: Option<bool>) -> bool {
+    elevated == Some(true) && record.elevated != Some(true)
+}
+
+/// [`crate::launch_records::deck_is_elevated`]. A forecast takes the next deck to
+/// run as this one does. Unit tests plan from records that name no deck, and
+/// run elevated on the build machines.
+fn this_deck_is_elevated() -> Option<bool> {
+    if cfg!(test) {
+        return None;
+    }
+    crate::launch_records::deck_is_elevated()
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
@@ -3341,6 +3370,33 @@ mod tests {
             reason: None,
             decided_runs: None,
             dismissed: false,
+        }
+    }
+
+    /// PRD #2828: a deck that runs as administrator brings back by itself what ran
+    /// as administrator, and says why it leaves the others. An ordinary one
+    /// brings back both.
+    #[test]
+    fn only_an_agent_that_ran_as_administrator_comes_back_as_one() {
+        let record = |elevated: Option<bool>| -> LaunchRecord {
+            let mut record = serde_json::json!({
+                "v": crate::launch_records::SCHEMA_VERSION,
+                "work": "w-abcdefgh-0000000000000001",
+                "attempt": "r-raised/1",
+                "command": "claude", "shell": null, "agent_type": null,
+                "cwd": "/w", "name": null, "role": null,
+                "orchestration": null, "orchestration_id": null, "ts_ms": 1,
+            });
+            if let Some(elevated) = elevated {
+                record["elevated"] = elevated.into();
+            }
+            serde_json::from_value(record).unwrap()
+        };
+        for (elevated, raised) in [(Some(true), false), (Some(false), true), (None, true)] {
+            let record = record(elevated);
+            assert_eq!(would_be_raised(&record, Some(true)), raised, "{elevated:?}");
+            assert!(!would_be_raised(&record, Some(false)), "{elevated:?}");
+            assert!(!would_be_raised(&record, None), "{elevated:?}");
         }
     }
 
@@ -3907,6 +3963,8 @@ mod tests {
                     pid: Some(1),
                     pid_start: Some(1),
                     job: None,
+                    boot: None,
+                    elevated: None,
                     launch_nonce: None,
                     outside_launcher: false,
                     seat: None,

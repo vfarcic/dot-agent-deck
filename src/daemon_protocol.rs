@@ -1405,10 +1405,10 @@ pub const CAP_INTERRUPTED_WORK: &str = "interrupted-work";
 /// [`AttachRequest::StartOverInterrupted`]. Each is withheld by
 /// [`crate::daemon_client::DaemonClient`] unless a fresh `Hello` on the
 /// connection that carries it named this and [`CAP_INTERRUPTED_WORK`], so no
-/// [`PROTOCOL_VERSION`] bump. Advertised on Unix only: a restore resumes an
-/// agent through the launch shim, which has no Windows form. Advertised
-/// whatever the experimental flag says: restore is not behind the flag in any
-/// client (issue #2494), and nothing in the daemon reads it.
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform (a Windows daemon
+/// from before PRD #2828 does not), and whatever the experimental flag says:
+/// restore is not behind the flag in any client (issue #2494), and nothing in
+/// the daemon reads it.
 pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 
 /// Capability string for PRD #1790's automatic restore: after its start the
@@ -1416,22 +1416,21 @@ pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 /// ([`crate::auto_restore`]), and its [`crate::interrupted_work::InterruptedList`]
 /// carries `auto_restore`. A TUI that sees it applies its saved workspace per
 /// pane rather than all or nothing, and builds its after-restart notice from
-/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump. Advertised
-/// on Unix only, like [`CAP_RESTORE_AGENTS`].
+/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump.
 pub const CAP_AUTO_RESTORE: &str = "auto-restore";
 
 /// Capability string for [`AttachRequest::SendSavedTask`] (PRD #1790
 /// decision D4): send an automatically started-over unit its saved task,
 /// once. Withheld by [`crate::daemon_client::DaemonClient::send_saved_task`]
-/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
+/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump.
 pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
 
 /// Capability string for [`AttachRequest::DismissRestartNotice`] (issue
 /// #2862): the daemon remembers that the person closed its after-restart
 /// notice. Withheld by
 /// [`crate::daemon_client::DaemonClient::dismiss_restart_notice`] unless the
-/// daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only, like
-/// [`CAP_AUTO_RESTORE`], whose notice it is about.
+/// daemon names it, so no [`PROTOCOL_VERSION`] bump. The notice is
+/// [`CAP_AUTO_RESTORE`]'s.
 pub const CAP_DISMISS_RESTART_NOTICE: &str = "dismiss-restart-notice";
 
 /// Capability string for PRD #1790 Stage 4: the daemon's restore, automatic
@@ -1441,7 +1440,7 @@ pub const CAP_DISMISS_RESTART_NOTICE: &str = "dismiss-restart-notice";
 /// no longer refused for roles that come back with their conversation. No
 /// request depends on it and nothing in the daemon reads it; it tells a client
 /// which of the two it is talking to. Additive: no [`PROTOCOL_VERSION`]
-/// bump. Unix only, like [`CAP_AUTO_RESTORE`].
+/// bump.
 pub const CAP_RESTORE_TEAMS: &str = "restore-teams";
 
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
@@ -10931,25 +10930,6 @@ async fn project_candidates(
     )
 }
 
-/// PRD #819 M2/A5: the wire-boundary check every caller-supplied project path
-/// passes **before** any filesystem access.
-///
-/// It reuses [`crate::agent_pty::is_valid_orchestration_cwd`] rather than
-/// spelling a second validator, because that predicate is already exactly this
-/// shape — non-empty, at most [`crate::agent_pty::CWD_MAX_LEN`] (4096) bytes,
-/// free of ASCII control characters, and absolute for this platform — and it is
-/// already the rule applied to the `orchestration_cwd` these paths become. A
-/// path that survives here and a path the daemon will later accept as an
-/// orchestration identity are then the same set by construction.
-///
-/// Non-UTF-8 needs no check here and is not lossily converted: the frame is
-/// JSON and `path` is a `String`, so a non-UTF-8 byte sequence fails the frame
-/// decode and never reaches this function. That is a refusal, which is the
-/// intended outcome.
-///
-/// On refusal it returns the message the caller wraps in an
-/// [`AttachResponse::err`], and that message names no path. See
-/// [`PROJECT_ERR_INVALID_PATH`].
 /// PRD #819 audit fix: refuse [`AttachRequest::PrepareOrchestration`] (in either
 /// spelling), and [`AttachRequest::StartPreparedAgent`] with it, outright where
 /// the publish cannot deliver its owner-only, reparse-safe guarantee. Unix
@@ -11190,6 +11170,25 @@ fn project_trust_reply(
     }
 }
 
+/// PRD #819 M2/A5: the wire-boundary check every caller-supplied project path
+/// passes **before** any filesystem access.
+///
+/// It reuses [`crate::agent_pty::is_valid_orchestration_cwd`] rather than
+/// spelling a second validator, because that predicate is already exactly this
+/// shape — non-empty, at most [`crate::agent_pty::CWD_MAX_LEN`] (4096) bytes,
+/// free of ASCII control characters, and absolute for this platform — and it is
+/// already the rule applied to the `orchestration_cwd` these paths become. A
+/// path that survives here and a path the daemon will later accept as an
+/// orchestration identity are then the same set by construction.
+///
+/// Non-UTF-8 needs no check here and is not lossily converted: the frame is
+/// JSON and `path` is a `String`, so a non-UTF-8 byte sequence fails the frame
+/// decode and never reaches this function. That is a refusal, which is the
+/// intended outcome.
+///
+/// On refusal it returns the message the caller wraps in an
+/// [`AttachResponse::err`], and that message names no path. See
+/// [`PROJECT_ERR_INVALID_PATH`].
 fn validate_project_path(path: &str) -> Result<(), String> {
     if crate::agent_pty::is_valid_orchestration_cwd(path) {
         return Ok(());

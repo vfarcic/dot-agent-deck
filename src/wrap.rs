@@ -26,9 +26,8 @@
 //!
 //! PRD #42 M8 (merge with #20): the wrapper RUNTIME (inner PTY via `openpty`,
 //! raw-mode termios, POSIX signal forwarding, `killpg`, `setsid`/`TIOCSCTTY`
-//! pre-exec) is Unix-only and carries a per-item `#[cfg(unix)]` gate; on Windows
-//! `run_wrap` is a compiling stub (a ConPTY port is #163/#164, matching the
-//! daemon/attach story). The PURE detection layer ([`classify_line`],
+//! pre-exec) is Unix-only and carries a per-item `#[cfg(unix)]` gate; Windows has
+//! a runtime of its own over ConPTY ([`windows`], PRD #164). The PURE detection layer ([`classify_line`],
 //! [`Detector`], [`RuleSet`], [`CODEX`]) and the pure command rewrite
 //! ([`wrap_launch_command`], called by the cross-platform `agent_pty` spawn
 //! seam) stay cross-platform. On non-Unix the Unix-only helpers compile out, so
