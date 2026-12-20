@@ -2,6 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { freshPress, unavailableUntil } from "../hooks/useReminderKeys";
 import {
   APPROVAL_IN_FLIGHT_NOTE,
   APPROVE,
@@ -49,9 +50,14 @@ import {
  * the TUI's sentence saying why it is open and what asked, and its buttons are
  * **Deny** and **Approve**: approving starts nothing here, and Deny — like
  * `Esc` — declines the request. It opens on its own, so
- * `Esc` does nothing for {@link REQUEST_KEYS_ARM_MS} after it is drawn, and a
- * held key's repeats never answer it: a key typed into whatever was open
- * before cannot decline it by accident (the star reminder's guard).
+ * `Esc`, Approve and Deny do nothing for {@link REQUEST_KEYS_ARM_MS} after it
+ * is drawn, and again after its text changes, and a held key's repeats never
+ * answer it: a key or a click meant for whatever was open before cannot
+ * approve or decline it unread (the star reminder's guard).
+ *
+ * **A click counted as the second of a double click does not approve**, in a
+ * review the user opened too: the first may have been what drew this text
+ * (`freshPress`).
  *
  * **A review after a save** (issue #824, `review.approveOnly`) is the one the
  * role-commands editor offers for the commands it just wrote: its approve
@@ -66,20 +72,25 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   /* On the overlay stack, so the rest of the window is fenced and `Escape` is Cancel. */
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
-  /* A review the deck opened on its own answers no key until it has been on
-     screen a moment (`data-keys-ready`), so a key already being typed
-     elsewhere cannot decline it. One the user opened answers at once. */
-  const [keysReady, setKeysReady] = useState(asked === undefined);
+  /* A review the deck opened on its own takes no answer until its text has
+     been on screen a moment (`data-keys-ready`), so a key or a click already
+     under way elsewhere cannot answer it. One the user opened answers at once. */
+  const waits = asked !== undefined;
+  const [armedFor, setArmedFor] = useState<string>();
+  const keysReady = !waits || armedFor === token;
   useEffect(() => {
-    if (asked === undefined) return;
-    const timer = window.setTimeout(() => setKeysReady(true), REQUEST_KEYS_ARM_MS);
+    if (!waits) return;
+    const timer = window.setTimeout(() => setArmedFor(token), REQUEST_KEYS_ARM_MS);
     return () => window.clearTimeout(timer);
-  }, [asked]);
+  }, [token, waits]);
 
-  /* The button's own press: never refused, since the button is disabled while an approval is under way. */
-  const approveHere = () => {
-    onApprove(token);
-    return undefined;
+  /* The button is disabled while an approval is under way. */
+  const approveHere = (event: { detail: number }) => {
+    if (freshPress(keysReady, event)) onApprove(token);
+  };
+  /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing. */
+  const cancelHere = (event: { detail: number }) => {
+    if (!waits || freshPress(keysReady, event)) onCancel();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -147,8 +158,8 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
       {review.notice && <p className="trust-notice" role="status" data-testid="project-trust-notice">{review.notice}</p>}
       {review.error && <p className="trust-error" role="alert" data-testid="project-trust-error">{review.error}</p>}
       <div>
-        <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => onCancel()}>{asked === undefined ? CANCEL : DENY}</button>
-        <button className="button danger" disabled={review.busy} onClick={() => approveHere()}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
+        <button className="button secondary" disabled={asked !== undefined && review.busy} {...unavailableUntil(keysReady)} onClick={cancelHere}>{asked === undefined ? CANCEL : DENY}</button>
+        <button className="button danger" disabled={review.busy} {...unavailableUntil(keysReady)} onClick={approveHere}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
       </div>
     </section>
   </div>;

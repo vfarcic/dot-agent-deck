@@ -54,7 +54,7 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
      closing gives it back. */
   const keys = useReminderKeys(ref, KEYS, NOTICE_KEYS_ARM_MS, onChoose);
 
-  /** A button's choice; a click a key made before the keys arm chooses nothing. */
+  /** A button's choice; a click before the dialog is armed, or carried over from the one before it, chooses nothing. */
   const here = (choice: NoticeChoice, event: { detail: number }) => () => {
     if (keys.pressed(event)) onChoose(choice);
     return undefined;
@@ -78,9 +78,9 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
       <p id="antigravity-notice-body">{NOTICE_BODY}</p>
       <p className="star-repo">{NOTICE_ISSUES_DISPLAY}</p>
       <div>
-        <button className="button secondary" onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_SHOW_AGAIN}</button>
-        <button className="button secondary" onClick={(event) => here("later", event)()}><kbd>l</kbd> {NOTICE_LATER}</button>
-        <button className="button primary" onClick={(event) => here("open", event)()}><kbd>o</kbd> {OPEN_ISSUES}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_SHOW_AGAIN}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("later", event)()}><kbd>l</kbd> {NOTICE_LATER}</button>
+        <button className="button primary" {...keys.button} onClick={(event) => here("open", event)()}><kbd>o</kbd> {OPEN_ISSUES}</button>
       </div>
     </section>
   </div>;

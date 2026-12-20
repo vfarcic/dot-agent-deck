@@ -52,7 +52,7 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
      closing gives it back (PRD #211). */
   const keys = useReminderKeys(ref, KEYS, STAR_KEYS_ARM_MS, onChoose);
 
-  /** A button's choice; a click a key made before the keys arm chooses nothing. */
+  /** A button's choice; a click before the dialog is armed, or carried over from the one before it, chooses nothing. */
   const here = (choice: StarChoice, event: { detail: number }) => () => {
     if (keys.pressed(event)) onChoose(choice);
     return undefined;
@@ -76,9 +76,9 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
       <p id="star-body">{STAR_BODY_FIRST}<br />{STAR_BODY_SECOND}</p>
       <p className="star-repo">{STAR_REPO_DISPLAY}</p>
       <div>
-        <button className="button secondary" onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
-        <button className="button secondary" onClick={(event) => here("later", event)()}><kbd>l</kbd> {LATER}</button>
-        <button className="button primary" onClick={(event) => here("star", event)()}><kbd>s</kbd> {STAR}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("later", event)()}><kbd>l</kbd> {LATER}</button>
+        <button className="button primary" {...keys.button} onClick={(event) => here("star", event)()}><kbd>s</kbd> {STAR}</button>
       </div>
     </section>
   </div>;

@@ -90,7 +90,7 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
   const keys = useReminderKeys(ref, KEYS, WHATS_NEW_KEYS_ARM_MS, onDismiss);
   const list = useMoreBelow(notes);
 
-  /** A click a key made before the keys arm does nothing; a pointer's always acts. */
+  /** A click before the dialog is armed, or carried over from the one before it, does nothing. */
   const pressed = (event: { detail: number }, act: () => void) => {
     if (keys.pressed(event)) act();
   };
@@ -143,12 +143,12 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
       </div>
       <div className="whats-new-actions">
         {onAsk && hasEntries(notes) && (
-          <button type="button" className="button secondary" onClick={(event) => pressed(event, onAsk)}>
+          <button type="button" className="button secondary" {...keys.button} onClick={(event) => pressed(event, onAsk)}>
             <MessageSquare size={14} aria-hidden="true" /> {WHATS_NEW_ASK_LABEL}
           </button>
         )}
         {/* The TUI's word too: `dot_agent_deck::whats_new::DISMISS_LABEL`, its twin, which a desktop-crate test reads this file against. */}
-        <button type="button" className="button primary" onClick={(event) => pressed(event, onDismiss)}>Dismiss</button>
+        <button type="button" className="button primary" {...keys.button} onClick={(event) => pressed(event, onDismiss)}>Dismiss</button>
       </div>
     </section>
   </div>;

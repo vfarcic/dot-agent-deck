@@ -2576,6 +2576,20 @@ describe("New agent dialog — reviewing project commands (PRD #1885)", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   });
 
+  /** Scenario: the user double-clicks Start, and the review it opens is drawn under the pointer. The second click lands on Approve and start and approves nothing; a click of its own does at once, since the user opened this review. */
+  it("does not approve on the second click of the double click that opened it", async () => {
+    const runtime = reviewRuntime();
+    renderDialog(runtime);
+    await chooseLoop();
+    fireEvent.click(screen.getByTestId("new-agent-start"), { detail: 1 });
+    const approve = within(await review()).getByRole("button", { name: APPROVE_AND_START });
+    fireEvent.click(approve, { detail: 2 });
+    expect(runtime.approveProjectTrust).not.toHaveBeenCalled();
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(approve, { detail: 1 });
+    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledOnce());
+  });
+
   /**
    * Scenario: Approve and start sends the digest of the text that was shown,
    * and only once the deck recorded it does the orchestration start, exactly

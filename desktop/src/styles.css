@@ -1064,6 +1064,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    project's commands and prompts in a scrolling body that is read as text. */
 .trust-dialog { width: min(620px, 100%); max-height: calc(100vh - 11vh - 40px); display: flex; flex-direction: column; }
 .trust-dialog > * { flex-shrink: 0; }
+.trust-dialog .button[aria-disabled="true"] { cursor: not-allowed; opacity: .46; }
 .confirm-dialog.trust-dialog .trust-body { min-height: 0; flex-shrink: 1; margin: 10px 0 12px; padding: 9px 11px; overflow: auto; text-align: left; font-size: var(--text-base); line-height: 1.5; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); }
 .trust-body .trust-field { overflow-wrap: anywhere; }
 .trust-body .trust-label { color: var(--muted); }

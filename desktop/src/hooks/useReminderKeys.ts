@@ -26,7 +26,12 @@ import { overlayAbove } from "./useInertBackground";
  * `Enter` or `Space` on a focused button still presses it — once the keys are
  * armed. Before that, and for a held key's repeats, those two are
  * default-prevented, and {@link ReminderKeys.pressed} refuses the click a
- * keyboard activation makes (`detail` 0) while a mouse click still chooses.
+ * keyboard activation makes.
+ *
+ * A pointer waits too ({@link freshPress}): one of these dialogs can be drawn
+ * under it, as when the first click of a double click closes the prompt
+ * before it, and that click must not choose. The buttons say they are
+ * unavailable meanwhile ({@link ReminderKeys.button}).
  *
  * Left alone: every key while another overlay is drawn over the dialog,
  * which owns them then.
@@ -38,10 +43,12 @@ import { overlayAbove } from "./useInertBackground";
  * `armMs`. That covers the keyboard's button presses (`Enter`, `Space`) too.
  */
 export type ReminderKeys = {
-  /** Whether the keys choose yet. */
+  /** Whether the dialog takes an answer yet. */
   ready: boolean;
-  /** Whether a button's `click` may choose: always once armed, and before that only from a pointer. */
+  /** Whether a button's `click` may choose: {@link freshPress}, once armed. */
   pressed: (event: { detail: number }) => boolean;
+  /** Props for each of the dialog's buttons: {@link unavailableUntil} it is armed. */
+  button: { "aria-disabled"?: true };
   /**
    * Take the keys back to unarmed and start the wait again, as when the
    * dialog opened (PR #2733 audit P2: a dialog whose question was not all in
@@ -50,6 +57,26 @@ export type ReminderKeys = {
    */
   rearm: () => void;
 };
+
+/**
+ * Whether a click on a button of a dialog that opened by itself is meant for
+ * it: the dialog is `armed` (it has been on screen a moment), and the click is
+ * not a later one of a double click. Both, because either alone can miss: a
+ * slow double click outlasts the wait, and `detail` depends on the engine
+ * going on counting when the element under the pointer is a new one.
+ */
+export function freshPress(armed: boolean, event: { detail: number }): boolean {
+  return armed && event.detail <= 1;
+}
+
+/**
+ * Props that say a button is unavailable until `armed`. `aria-disabled` rather
+ * than `disabled`, so a keyboard user can reach the button meanwhile and keeps
+ * focus on it when it becomes available.
+ */
+export function unavailableUntil(armed: boolean): { "aria-disabled"?: true } {
+  return armed ? {} : { "aria-disabled": true };
+}
 
 export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void, options: { quiet?: boolean } = {}): ReminderKeys {
   const [ready, setReady] = useState(false);
@@ -116,5 +143,5 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     startWait.current();
   }, []);
 
-  return { ready, pressed: (event) => armed.current || event.detail > 0, rearm };
+  return { ready, pressed: (event) => freshPress(armed.current, event), button: unavailableUntil(ready), rearm };
 }

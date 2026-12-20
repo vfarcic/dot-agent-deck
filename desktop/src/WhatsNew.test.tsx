@@ -6,6 +6,7 @@ import { announceNewAgentStart, NOTICE_KEYS_ARM_MS } from "./lib/antigravityNoti
 import { type ProjectTrust, type ProjectTrustTarget } from "./lib/projectTrust";
 import { STAR_KEYS_ARM_MS } from "./lib/starPrompt";
 import { WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WHATS_NEW_TITLE, type WhatsNewAsk, type WhatsNewEntry, type WhatsNewLaunch, type WhatsNewNotes } from "./lib/whatsNew";
+import { clickArmed } from "./test/clickArmed";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions, NewAgentOrchestrations } from "./types";
 
@@ -112,9 +113,9 @@ function heldCall<T>(): { call: ReturnType<typeof vi.fn<() => Promise<T>>>; answ
   return { call, answer: (value: T) => answer(value) };
 }
 
-/** One click on the dialog's Dismiss button, as a mouse makes it. */
-function dismiss(dialog: HTMLElement): void {
-  fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }), { detail: 1 });
+/** One click on the dialog's Dismiss button, as a mouse makes it once the dialog takes an answer. */
+async function dismiss(dialog: HTMLElement): Promise<void> {
+  await clickArmed(within(dialog).getByRole("button", { name: "Dismiss" }));
 }
 
 describe("the What's new dialog", () => {
@@ -143,17 +144,17 @@ describe("the What's new dialog", () => {
   });
 
   /** Scenario: the user clicks Dismiss once. The dialog reports the dismissal once and asks no agent anything. */
-  it("is dismissed in one click", () => {
+  it("is dismissed in one click", async () => {
     const onDismiss = vi.fn();
     const onAsk = vi.fn();
     render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={onDismiss} onAsk={onAsk} />);
-    dismiss(screen.getByTestId("whats-new-dialog"));
+    await dismiss(screen.getByTestId("whats-new-dialog"));
     expect(onDismiss).toHaveBeenCalledOnce();
     expect(onAsk).not.toHaveBeenCalled();
   });
 
   /** Scenario: the dialog opens on two releases. There is one Ask your agent, in the footer beside Dismiss, and no item has a button of its own; clicking it hands the whole list on (the shell dismisses it), without the dialog calling Dismiss itself. */
-  it("offers one Ask your agent for the whole list, and none per item", () => {
+  it("offers one Ask your agent for the whole list, and none per item", async () => {
     const onAsk = vi.fn();
     const onDismiss = vi.fn();
     render(<WhatsNewDialog notes={structuredClone(NOTES)} onDismiss={onDismiss} onAsk={onAsk} />);
@@ -162,7 +163,7 @@ describe("the What's new dialog", () => {
     const asks = within(dialog).getAllByRole("button", { name: "Ask your agent" });
     expect(asks).toHaveLength(1);
     expect(asks[0].parentElement).toBe(within(dialog).getByRole("button", { name: "Dismiss" }).parentElement);
-    fireEvent.click(asks[0], { detail: 1 });
+    await clickArmed(asks[0]);
     expect(onAsk).toHaveBeenCalledExactlyOnceWith();
     expect(onDismiss).not.toHaveBeenCalled();
   });
@@ -225,7 +226,7 @@ describe("What's new in the app", () => {
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch, whatsNewDismiss })} initialView={{ kind: "overview" }} />);
     const dialog = await screen.findByTestId("whats-new-dialog");
     expect(dialog).toHaveTextContent(CLASSIC.text);
-    dismiss(dialog);
+    await dismiss(dialog);
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
     expect(whatsNewDismiss).toHaveBeenCalledOnce();
     await act(async () => { await Promise.resolve(); });
@@ -255,7 +256,7 @@ describe("What's new in the app", () => {
   it("says why a dismissal could not be saved", async () => {
     const why = "Failed to write the What's new state: disk full";
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss: vi.fn(async () => { throw new Error(why); }) })} initialView={{ kind: "overview" }} />);
-    dismiss(await screen.findByTestId("whats-new-dialog"));
+    await dismiss(await screen.findByTestId("whats-new-dialog"));
     expect(await screen.findByText(why)).toBeVisible();
   });
 
@@ -263,7 +264,7 @@ describe("What's new in the app", () => {
   it("dismisses the list and opens the New agent form showing only Command", async () => {
     const current = askRuntime();
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     expect(form).toHaveAttribute("data-variant", "whats-new");
     expect(within(form).getByTestId("new-agent-intro")).toHaveTextContent("Starts an agent to explain the list. Let it run dot-agent-deck docs.");
@@ -286,7 +287,7 @@ describe("What's new in the app", () => {
   it("starts one agent with the whole list and opens it", async () => {
     const current = askRuntime({ runAction: vi.fn(async () => ({ ok: true, agentId: "9" })) });
     const { rerender } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
     fireEvent.change(within(form).getByTestId("new-agent-command"), { target: { value: "claude" } });
@@ -314,7 +315,7 @@ describe("What's new in the app", () => {
     ]) {
       const current = askRuntime({ listDirectories, runAction: vi.fn(async () => ({ ok: true, agentId: "9" })) });
       const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
       const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
       await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
       expect(within(form).queryByRole("alert")).toBeNull();
@@ -328,7 +329,7 @@ describe("What's new in the app", () => {
   it("starts nothing on Cancel, and the list stays dismissed", async () => {
     const current = askRuntime();
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
     fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
@@ -348,7 +349,7 @@ describe("What's new in the app", () => {
     ]) {
       const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", agents: [], authoringKinds: ["dispatcher", "schedule"], ...answer })) });
       const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
       const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
       const command = within(form).getByTestId("new-agent-command");
       await waitFor(() => expect(command).toHaveValue(answer.askCommand));
@@ -366,7 +367,7 @@ describe("What's new in the app", () => {
     const [local, remote] = createFixtureFleet("fleet");
     const current = askRuntime({ fleet: [remote, local], snapshot: remote });
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
     expect(within(form).queryByTestId("new-agent-deck-field")).toBeNull();
@@ -384,7 +385,7 @@ describe("What's new in the app", () => {
     for (const fleet of [[disconnected, remote], [remote]]) {
       const current = askRuntime({ fleet, snapshot: remote });
       const { unmount } = render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-      fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
       const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
       expect(await within(form).findByTestId("new-agent-no-deck")).toHaveTextContent("Ask your agent starts its agent on the daemon on this machine, which cannot take a new agent now.");
       expect(within(form).getByTestId("new-agent-start")).toBeDisabled();
@@ -401,7 +402,7 @@ describe("What's new in the app", () => {
     const noFolder = "Ask your agent did not start: DOT Deck could not create or use the folder it starts the agent in.";
     const current = askRuntime({ whatsNewAsk: vi.fn(async (): Promise<WhatsNewAsk> => ({ ...ASK, directory: null, problem: noFolder })) });
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     expect(await within(form).findByTestId("new-agent-no-directory")).toHaveTextContent(noFolder);
     expect(within(form).getByTestId("new-agent-intro")).toBeVisible();
@@ -449,7 +450,7 @@ describe("What's new among the startup dialogs", () => {
     const dialog = await screen.findByTestId("whats-new-dialog");
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, STAR_KEYS_ARM_MS)); });
     expect(screen.queryByTestId("star-prompt-dialog")).toBeNull();
-    dismiss(dialog);
+    await dismiss(dialog);
     expect(await screen.findByTestId("star-prompt-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
@@ -464,7 +465,7 @@ describe("What's new among the startup dialogs", () => {
     const answer = await asking.projectTrustState!({ deckId: FIXTURE_DAEMON_ID, path: "/srv/demo", orchestration: "team" });
     await act(async () => { launch.answer(due()); review.answer(answer); });
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
-    dismiss(screen.getByTestId("whats-new-dialog"));
+    await dismiss(screen.getByTestId("whats-new-dialog"));
     expect(await screen.findByTestId("project-trust-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
@@ -485,7 +486,7 @@ describe("What's new among the startup dialogs", () => {
       if (raise) await act(async () => { raise(); await Promise.resolve(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(find(), `${name} behind the list`).toBeNull();
-      fireEvent.click(within(list).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+      await clickArmed(within(list).getByRole("button", { name: "Ask your agent" }));
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
       expect(find(), `${name} before the form`).toBeNull();
@@ -540,7 +541,7 @@ describe("What's new among the startup dialogs", () => {
     const dialog = await screen.findByTestId("whats-new-dialog");
     await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
     expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
-    dismiss(dialog);
+    await dismiss(dialog);
     expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
@@ -550,7 +551,7 @@ describe("What's new among the startup dialogs", () => {
     const antigravityNoticeStart = vi.fn(async (command: string | undefined) => ({ show: command === "agy" }));
     const current = askRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ kind: "deck", defaultCommand: "agy", askCommand: "agy", agents: [], authoringKinds: [] })), antigravityNoticeStart, antigravityNoticeChoose: vi.fn(async () => undefined) });
     render(<DeckShell runtime={current} initialView={{ kind: "overview" }} />);
-    fireEvent.click(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("whats-new-dialog")).getByRole("button", { name: "Ask your agent" }));
     const form = await screen.findByRole("dialog", { name: WHATS_NEW_ASK_TITLE });
     await waitFor(() => expect(within(form).getByTestId("new-agent-command")).toHaveValue("agy"));
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
@@ -590,7 +591,7 @@ describe("What's new in Settings", () => {
     const whatsNewNotes = vi.fn(async () => structuredClone(NOTES));
     const whatsNewDismiss = vi.fn(async () => undefined);
     render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: vi.fn(async () => due()), whatsNewDismiss, whatsNewNotes })} initialView={{ kind: "overview" }} />);
-    dismiss(await screen.findByTestId("whats-new-dialog"));
+    await dismiss(await screen.findByTestId("whats-new-dialog"));
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
     await reopenFromSettings();
     const dialog = await screen.findByTestId("whats-new-dialog");
@@ -598,7 +599,7 @@ describe("What's new in Settings", () => {
     expect(dialog).toHaveTextContent(CLASSIC.text);
     expect(within(dialog).getAllByTestId("whats-new-release")).toHaveLength(2);
     expect(whatsNewDismiss).toHaveBeenCalledOnce();
-    dismiss(dialog);
+    await dismiss(dialog);
     await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
     expect(whatsNewDismiss).toHaveBeenCalledTimes(2);
   });
@@ -639,7 +640,7 @@ describe("What's new in Settings", () => {
       expect(dialogs).toHaveLength(1);
       expect(dialogs[0]).toHaveTextContent(SCHEDULES.text);
       expect(dialogs[0]).not.toHaveTextContent(FILTERS.text);
-      dismiss(dialogs[0]);
+      await dismiss(dialogs[0]);
       await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
@@ -669,7 +670,7 @@ describe("What's new in Settings", () => {
     expect(dialogs).toHaveLength(1);
     expect(within(dialogs[0]).getAllByTestId("whats-new-release")).toHaveLength(2);
     expect(dialogs[0]).toHaveTextContent(FILTERS.text);
-    dismiss(dialogs[0]);
+    await dismiss(dialogs[0]);
     await waitFor(() => expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(screen.queryAllByTestId("whats-new-dialog")).toHaveLength(0);
@@ -686,7 +687,7 @@ describe("What's new in Settings", () => {
     await act(async () => { notes.answer(structuredClone(REOPENED)); });
     const dialog = await screen.findByTestId("whats-new-dialog");
     expect(screen.queryByTestId("antigravity-notice-dialog")).toBeNull();
-    dismiss(dialog);
+    await dismiss(dialog);
     expect(await screen.findByTestId("antigravity-notice-dialog")).toBeVisible();
     expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
   });
