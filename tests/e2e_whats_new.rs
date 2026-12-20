@@ -419,7 +419,7 @@ fn open_ask_form(deck: &TuiDeck) -> String {
 /// the stand-in in the empty `whats-new-agent` folder beside the What's new
 /// state, private to the user; its first inbox message names every entry of
 /// 2.0.0 and 1.5.0 and each page's `dot-agent-deck docs` command, the list is
-/// recorded seen, and the next launch shows no hint.
+/// recorded seen, and the next launch brings the agent back and shows no hint.
 #[spec("whats-new/ask/001")]
 #[test]
 fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent() {
@@ -509,8 +509,14 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
     wait_for_seen_through_running(&state);
     drop(deck);
 
+    // The folder outlives the deck, so the next launch restores the agent and
+    // focuses it: not `first_frame`'s empty dashboard. The footer draws a due
+    // hint in this mode too.
     let deck = tui(dir.path(), &state, &extra);
-    let frame = first_frame(&deck);
+    deck.wait_until_grid("the restored agent and the footer", |grid| {
+        grid.contains("· whats-new") && grid.contains("[Command Mode")
+    });
+    let frame = deck.snapshot_grid();
     assert!(
         !frame.contains(HINT),
         "the list came back after it was asked about:\n{frame}"
