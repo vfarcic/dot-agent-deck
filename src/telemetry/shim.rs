@@ -788,6 +788,23 @@ fn fresh_refusal(
     }
 }
 
+/// Whether a call with `args` starts no conversation, so it leaves the
+/// fresh-start `request` for a later one: the daemon's automatic request
+/// believes that only of a first argument that says so
+/// ([`crate::agent_registry::FreshSpec::opens_inspecting`]).
+#[cfg(unix)]
+fn fresh_inspects(
+    spec: &crate::agent_registry::FreshSpec,
+    request: &ResumeRequest,
+    args: &[OsString],
+) -> bool {
+    if request.automatic {
+        spec.opens_inspecting(args)
+    } else {
+        spec.inspects(args)
+    }
+}
+
 /// Whether `token`'s request was applied already.
 #[cfg(unix)]
 fn was_applied(acks: &crate::platform::trusted_dir::TrustedDir, token: &str) -> bool {
@@ -835,11 +852,7 @@ fn fresh_args(
             Ok(Vec::new())
         };
     };
-    let inspects = if request.automatic {
-        spec.opens_inspecting(args)
-    } else {
-        spec.inspects(args)
-    };
+    let inspects = fresh_inspects(spec, request, args);
     let selects = spec.selects(args);
     let prompts = named && spec.prompts(args);
     // B4-N1: as for a resume, an inspection answer never exempts an automatic
@@ -1552,7 +1565,8 @@ impl LaunchRequests {
             (false, true) => {
                 let spec = fresh_spec(name)?;
                 let refused = fresh_refusal(spec, &self.fresh, spec.prompts(args), args).is_some();
-                (!refused && !spec.inspects(args)).then(|| spec.args(self.fresh.session()))
+                let inspects = fresh_inspects(spec, &self.fresh, args);
+                (!refused && !inspects).then(|| spec.args(self.fresh.session()))
             }
             _ => None,
         }
@@ -3386,18 +3400,25 @@ mod tests {
 
     /// Issue #2915: what [`LaunchRequests::args`] says a request adds is what
     /// the shim puts in front of the arguments when it applies that request,
-    /// for a resume and a start over, with arguments that allow it and
-    /// arguments that don't; and a request it has spent adds nothing.
+    /// for a resume and a start over, a person's and the daemon's automatic
+    /// one, with arguments that allow it and arguments that don't; and a
+    /// request it has spent adds nothing. Where the shim runs nothing at all,
+    /// which only an automatic request makes it do, nothing is said to be
+    /// added.
     #[test]
     fn launch_requests_say_what_the_shim_adds() {
         let f = fixture();
         let other = "fedcba98-7654-4321-8fed-cba987654321";
         let mut seen = Vec::new();
-        for (n, (keys, session)) in [
-            (RESUME_ENV_KEYS, RESUME_ID),
-            (super::FRESH_ENV_KEYS, RESUME_ID),
-            (RESUME_ENV_KEYS, "latest"),
-            (super::FRESH_ENV_KEYS, "latest"),
+        for (n, (automatic, keys, session)) in [
+            (false, RESUME_ENV_KEYS, RESUME_ID),
+            (false, super::FRESH_ENV_KEYS, RESUME_ID),
+            (false, RESUME_ENV_KEYS, "latest"),
+            (false, super::FRESH_ENV_KEYS, "latest"),
+            (true, RESUME_ENV_KEYS, RESUME_ID),
+            (true, super::FRESH_ENV_KEYS, RESUME_ID),
+            (true, RESUME_ENV_KEYS, "latest"),
+            (true, super::FRESH_ENV_KEYS, "latest"),
         ]
         .into_iter()
         .enumerate()
@@ -3408,6 +3429,11 @@ mod tests {
                 vec!["--continue"],
                 vec!["--resume", other],
                 vec!["--version"],
+                // An inspection, but not by its first argument: an automatic
+                // start over does not take it for one.
+                vec!["--model", "haiku", "--version"],
+                vec!["--some-new-option", "mcp"],
+                vec!["a task"],
             ]
             .into_iter()
             .enumerate()
@@ -3416,6 +3442,7 @@ mod tests {
                 let vars: Vec<(String, String)> = keys
                     .into_iter()
                     .zip(["claude", session, &token])
+                    .chain(automatic.then_some((RESUME_AUTOMATIC_ENV, "1")))
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect();
                 let requests = LaunchRequests::of(&vars);
@@ -3434,18 +3461,35 @@ mod tests {
                         Some(&env),
                         1,
                     )
-                    .unwrap()
-                    .args
+                    .map(|plan| plan.args)
                 };
-                let mut want = said.clone().unwrap_or_default();
-                want.extend(args.iter().cloned());
-                assert_eq!(plan(), want, "{keys:?} {session} {args:?}");
-                assert_eq!(plan(), args, "spent: {keys:?} {session} {args:?}");
-                seen.push(said.is_some());
+                let what = format!("automatic {automatic} {keys:?} {session} {args:?}");
+                let withheld = |got: &Result<Vec<OsString>, Refused>| {
+                    automatic && *got == Err(Refused::Withheld)
+                };
+                let first = plan();
+                if withheld(&first) {
+                    assert_eq!(said, None, "{what}: nothing runs");
+                } else {
+                    let mut want = said.clone().unwrap_or_default();
+                    want.extend(args.iter().cloned());
+                    assert_eq!(first, Ok(want), "{what}");
+                }
+                let spent = plan();
+                assert!(
+                    spent == Ok(args.clone()) || withheld(&spent),
+                    "spent: {what}: {spent:?}"
+                );
+                if said.is_some() {
+                    seen.push(what);
+                }
                 assert_eq!(requests.args("codex", &args), None);
             }
         }
-        assert_eq!(seen.iter().filter(|s| **s).count(), 4, "{seen:?}");
+        // With no argument and with `--model haiku`, each of the four; with a
+        // task, a person's two; with the late `--version` and the unknown
+        // option, the automatic start over.
+        assert_eq!(seen.len(), 12, "{seen:#?}");
         assert!(!LaunchRequests::of(&[]).any());
         let both: Vec<(String, String)> = RESUME_ENV_KEYS
             .into_iter()
