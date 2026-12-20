@@ -34,7 +34,11 @@
 //! once [`SURFACE_PER_FAILURE`] of them come in a row ([`Schedule::surface`],
 //! #2147): the agent is usually still drawing after a person's key, and a
 //! full backoff step there delayed the check by 30 s and made a later lapse
-//! the second failure. A refusal when scheduled only because the
+//! the second failure. The wait such a failure starts ends early once the
+//! screen shows the composer again ([`Schedule::screen_returned`], PRD
+//! #2737), at most [`EARLY_PER_PAUSE`] times a wait: a press or a message
+//! waiting on the check then waits for the screen, not for the rest of the
+//! step. A refusal when scheduled only because the
 //! agent's query waits may not have run out (admission's O5 `Estimate`,
 //! every other conjunct having passed, the screen included) makes the next
 //! attempt due when the estimate says they have, and counts as a failure
@@ -125,6 +129,14 @@ pub const SURFACE_RECHECK: Duration = Duration::from_secs(2);
 /// after `SURFACE_PER_FAILURE - 1` rechecks that write nothing.
 pub const SURFACE_PER_FAILURE: u32 = 4;
 
+/// How many checks one wait after [`SURFACE_PER_FAILURE`] screen refusals may
+/// make early, because the screen shows the composer again
+/// ([`Schedule::screen_returned`]), each at least [`SURFACE_RECHECK`] after
+/// the last check. This bounds what a screen that keeps changing costs: the
+/// wait keeps its end whatever the early checks meet, so each step of
+/// [`BACKOFF`] adds at most this many, and the steps still grow.
+pub const EARLY_PER_PAUSE: u32 = 4;
+
 /// How many refusals in a row when scheduled for the query-wait estimate
 /// alone count as one failure ([`Schedule::estimate`], #2129): the last of
 /// them backs the schedule off as any failure does, so an agent whose
@@ -140,10 +152,24 @@ enum Wait {
     None,
     /// Not before this instant.
     Until(Instant),
+    /// Not before `until`, unless the screen shows the composer again: the
+    /// wait after a failure for the screen alone.
+    Screen { until: Instant, early: Early },
     /// Until the epoch moves from this value, or this instant.
     Epoch { from: u64, until: Instant },
     /// Never by itself: an instant past the clock's range.
     Never,
+}
+
+/// The early checks of one [`Wait::Screen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Early {
+    /// The screen showed the composer, so a check is due now.
+    due: bool,
+    /// No early check before this instant.
+    from: Instant,
+    /// How many more this wait may make.
+    left: u32,
 }
 
 /// One generation's probe schedule. See the module documentation.
@@ -182,9 +208,47 @@ impl Schedule {
         match self.wait {
             Wait::None => true,
             Wait::Until(at) => now >= at,
+            Wait::Screen { until, early } => early.due || now >= until,
             Wait::Epoch { from, until } => epoch != from || now >= until,
             Wait::Never => false,
         }
+    }
+
+    /// Whether the attempt is waiting out a failure for the screen alone and
+    /// may be made early at `now`, if the screen shows the composer: what its
+    /// caller asks before it reads the screen.
+    pub fn waits_for_screen(&self, now: Instant) -> bool {
+        matches!(self.wait, Wait::Screen { until, early }
+            if !early.due && early.left > 0 && now >= early.from && now < until)
+    }
+
+    /// The screen shows the composer again at `now`: the attempt is due at
+    /// once, if this wait may still make one early
+    /// ([`Self::waits_for_screen`]). It is asked of admission as any other.
+    pub fn screen_returned(&mut self, now: Instant) {
+        if self.waits_for_screen(now)
+            && let Wait::Screen { early, .. } = &mut self.wait
+        {
+            early.due = true;
+            early.left -= 1;
+        }
+    }
+
+    /// An attempt made early ([`Self::screen_returned`]) was refused at `now`
+    /// for something that says nothing about the box: the wait it cut short
+    /// goes on to the end it had, with the next early attempt no sooner than
+    /// `from`, and nothing counts. Whether it was one.
+    fn early_refused(&mut self, now: Instant, from: Option<Instant>) -> bool {
+        let Wait::Screen { until, early } = &mut self.wait else {
+            return false;
+        };
+        if !early.due || now >= *until {
+            return false;
+        }
+        early.due = false;
+        let soonest = now.checked_add(SURFACE_RECHECK).unwrap_or(*until);
+        early.from = from.map_or(soonest, |at| at.max(soonest));
+        true
     }
 
     /// Whether the observer is broken.
@@ -215,7 +279,12 @@ impl Schedule {
     /// `until` (an estimate can run up to its profile's cap ahead, past the
     /// first step). Whether it counted. Only the wait moves: the attempt it
     /// makes due is asked of admission again, every conjunct included.
+    ///
+    /// An early attempt's ([`Self::screen_returned`]) counts nothing.
     pub fn estimate(&mut self, now: Instant, until: Instant) -> bool {
+        if self.early_refused(now, Some(until)) {
+            return false;
+        }
         self.estimate = self.estimate.saturating_add(1);
         if self.estimate >= ESTIMATE_PER_FAILURE {
             self.failed(now);
@@ -234,11 +303,26 @@ impl Schedule {
     /// [`SURFACE_PER_FAILURE`]th such refusal since the last failure or
     /// read, which counts as one ([`Self::failed`]). Whether it counted.
     /// Only the wait moves: the attempt it makes due is asked of admission
-    /// again, screen included.
+    /// again, screen included. The wait after one that counted ends early
+    /// once the screen shows the composer ([`Self::screen_returned`]); an
+    /// early attempt refused here counts nothing.
     pub fn surface(&mut self, now: Instant) -> bool {
+        if self.early_refused(now, None) {
+            return false;
+        }
         self.surface = self.surface.saturating_add(1);
         if self.surface >= SURFACE_PER_FAILURE {
             self.failed(now);
+            if let Wait::Until(until) = self.wait {
+                self.wait = Wait::Screen {
+                    until,
+                    early: Early {
+                        due: false,
+                        from: now.checked_add(SURFACE_RECHECK).unwrap_or(until),
+                        left: EARLY_PER_PAUSE,
+                    },
+                };
+            }
             return true;
         }
         self.wait = now
@@ -251,8 +335,12 @@ impl Schedule {
     /// since its scheduling (A-20d-11): nothing counts, and the schedule
     /// stays as it was, unless it is the [`MOVED_PER_FAILURE`]th such
     /// refusal since the last failure or read, which counts as one
-    /// ([`Self::failed`]). Whether it counted.
+    /// ([`Self::failed`]). Whether it counted. An early attempt's
+    /// ([`Self::screen_returned`]) counts nothing.
     pub fn moved(&mut self, now: Instant) -> bool {
+        if self.early_refused(now, None) {
+            return false;
+        }
         self.moved = self.moved.saturating_add(1);
         if self.moved < MOVED_PER_FAILURE {
             return false;
@@ -303,6 +391,13 @@ impl Schedule {
         let earlier = |at: Instant| at.checked_sub(by).unwrap_or_else(Instant::now);
         self.wait = match self.wait {
             Wait::Until(at) => Wait::Until(earlier(at)),
+            Wait::Screen { until, early } => Wait::Screen {
+                until: earlier(until),
+                early: Early {
+                    from: earlier(early.from),
+                    ..early
+                },
+            },
             Wait::Epoch { from, until } => Wait::Epoch {
                 from,
                 until: earlier(until),
@@ -779,6 +874,125 @@ mod tests {
         s.empty();
         assert!(!s.failing());
         assert_eq!(s, Schedule::default());
+    }
+
+    /// A schedule whose attempts at `t` were refused for the screen until one
+    /// counted, so it waits its first backoff step.
+    fn waiting_for_the_screen(t: Instant) -> Schedule {
+        let mut s = Schedule::default();
+        for _ in 0..SURFACE_PER_FAILURE {
+            s.surface(t);
+        }
+        assert_eq!((s.failures(), s.due(t, 0)), (1, false));
+        s
+    }
+
+    /// Scenario: Four refusals for the screen put a schedule into its first backoff step, and the screen then shows the composer again. The next check is due at once rather than after the step, though never within two seconds of the last one; a check that reads the box then clears everything. While a schedule waits after a failure of another kind, or after a read, the screen makes nothing due (PRD #2737).
+    #[spec("inbox/probe/101")]
+    #[test]
+    fn probe_101_a_screen_that_shows_the_box_again_ends_the_wait() {
+        let ms = Duration::from_millis;
+        let t = Instant::now();
+        let mut s = waiting_for_the_screen(t);
+        let soon = t + SURFACE_RECHECK;
+        assert!(!s.waits_for_screen(soon - ms(1)), "too soon after the last");
+        s.screen_returned(soon - ms(1));
+        assert!(!s.due(soon - ms(1), 0));
+        assert!(s.waits_for_screen(soon));
+        s.screen_returned(soon);
+        assert!(s.due(soon, 0), "the check is due once the box shows");
+        s.empty();
+        assert_eq!(s, Schedule::default());
+
+        let mut failed = Schedule::default();
+        failed.failed(t);
+        let mut read = Schedule::default();
+        read.non_empty(t, 0);
+        for s in [&mut failed, &mut read] {
+            s.screen_returned(soon);
+            assert!(!s.waits_for_screen(soon) && !s.due(soon, 0), "{s:?}");
+        }
+
+        // An early check that was written and lapsed is a failure like any
+        // other: the next step, with nothing early in it.
+        let mut s = waiting_for_the_screen(t);
+        s.screen_returned(soon);
+        s.failed(soon);
+        assert_eq!(s.failures(), 2);
+        assert!(!s.waits_for_screen(soon + SURFACE_RECHECK));
+        assert!(!s.due(soon + BACKOFF[1] - ms(1), 0));
+    }
+
+    /// Scenario: A screen keeps changing between showing the input box and not, so every early check is refused: when scheduled, at the writer, or for the query-wait estimate. Over two hours no two checks come closer than two seconds, each wait makes at most four early ones and still ends when it would have, and the waits grow as they do for a screen that never recovers (PRD #2737).
+    #[spec("inbox/probe/101")]
+    #[test]
+    fn probe_101_a_screen_that_keeps_changing_is_checked_a_bounded_number_of_times() {
+        let tick = Duration::from_millis(200);
+        let horizon = Duration::from_secs(2 * 60 * 60);
+        let t = Instant::now();
+        // Every check's instant, with the screen showing the box on every
+        // tick (`flickers`) and the check refused all the same, or never.
+        let run = |flickers: bool, refuse: &dyn Fn(&mut Schedule, Instant)| {
+            let mut s = Schedule::default();
+            let mut asks: Vec<(Instant, bool)> = Vec::new();
+            let mut at = t;
+            while at < t + horizon {
+                let by_itself = s.due(at, 0);
+                if flickers && !by_itself {
+                    s.screen_returned(at);
+                }
+                if s.due(at, 0) {
+                    if by_itself {
+                        s.surface(at);
+                    } else {
+                        refuse(&mut s, at);
+                    }
+                    asks.push((at, by_itself));
+                }
+                at += tick;
+            }
+            assert!(s.broken(), "the failures still count");
+            asks
+        };
+        let by_themselves = |asks: &[(Instant, bool)]| -> Vec<Instant> {
+            asks.iter()
+                .filter(|(_, own)| *own)
+                .map(|(at, _)| *at)
+                .collect()
+        };
+        let steady = by_themselves(&run(false, &|_, _| {}));
+        for (name, refuse) in [
+            (
+                "when scheduled",
+                &(|s: &mut Schedule, at| assert!(!s.surface(at)))
+                    as &dyn Fn(&mut Schedule, Instant),
+            ),
+            ("at the writer", &|s, at| assert!(!s.moved(at))),
+            ("for the estimate", &|s, at| {
+                assert!(!s.estimate(at, at + Duration::from_secs(3)));
+            }),
+        ] {
+            let asks = run(true, refuse);
+            assert_eq!(
+                by_themselves(&asks),
+                steady,
+                "{name}: each wait keeps its end"
+            );
+            assert!(
+                asks.windows(2).all(|w| w[1].0 - w[0].0 >= SURFACE_RECHECK),
+                "{name}: checks no closer than two seconds"
+            );
+            let early: Vec<usize> = asks
+                .split(|(_, own)| *own)
+                .map(<[_]>::len)
+                .filter(|n| *n > 0)
+                .collect();
+            assert!(
+                early.iter().all(|n| *n == EARLY_PER_PAUSE as usize),
+                "{name}: {early:?}"
+            );
+            assert!(early.len() >= BACKOFF.len(), "{name}: {early:?}");
+        }
     }
 
     /// Scenario: Refuse a schedule's attempts for the query-wait estimate alone, the estimate moving later each time, as after a few quick resizes of a Codex pane. The first three make the next attempt due exactly when the estimate it was refused for runs out, never sooner than the refusal itself, count no failure and leave the card saying the box can't be checked; the fourth counts one failure with the first backoff step, or with the estimate when that is further off. A failure of another kind clears the run, and so does a read, which also stops the card saying the box can't be checked (#2129).

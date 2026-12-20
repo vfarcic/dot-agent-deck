@@ -432,3 +432,235 @@ fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
         }
     }
 }
+
+/// `/buddy` as Claude Code 2.1.353 draws it above the box for its first
+/// seconds, a colour for each letter (recorded at 145 columns, 2026-12-19).
+const BUDDY: [(char, [u8; 3]); 6] = [
+    ('/', [255, 107, 128]),
+    ('b', [215, 119, 87]),
+    ('u', [255, 193, 7]),
+    ('d', [78, 186, 101]),
+    ('d', [177, 185, 249]),
+    ('y', [175, 135, 255]),
+];
+
+/// The tip Claude Code 2.1.353 keeps above the box of an idle agent: its
+/// words in grey, the command it names in lavender (recorded with
+/// [`BUDDY`]). The command's word is another of the same length.
+const IDLE_TIP: [(&str, [u8; 3]); 2] = [
+    ("talk with Claude out loud · ", [168, 168, 168]),
+    ("/speak live", [177, 185, 249]),
+];
+
+/// `cells` drawn on `row` of `grid` from column `start`, the row cleared.
+fn draw_coloured(grid: &mut Grid, row: u16, start: usize, cells: &[(char, [u8; 3])]) {
+    let text: String = cells.iter().map(|(ch, _)| *ch).collect();
+    draw(grid, row, start, &text, &blank());
+    for (i, (_, [r, g, b])) in cells.iter().enumerate() {
+        grid.cells[row as usize][start + i].fg = vt100::Color::Rgb(*r, *g, *b);
+    }
+}
+
+/// Scenario: Take four recorded Claude releases' empty boxes and draw above them the two coloured notices Claude Code 2.1.353 shows there, its start-up `/buddy` hint and the tip an idle agent keeps: the box reads empty and ready under each. With the user's text in the box it never reads empty, whichever notice is above it, and a notice with a list row above it, a column gap, a background, or a bold or inverse letter, or drawn at a list's indent, is still refused.
+#[spec("inbox/doorbell/068")]
+#[test]
+fn doorbell_068_a_coloured_notice_leaves_an_empty_box_empty_and_no_other() {
+    let buddy = BUDDY.to_vec();
+    let tip: Vec<(char, [u8; 3])> = IDLE_TIP
+        .iter()
+        .flat_map(|(text, colour)| text.chars().map(|ch| (ch, *colour)))
+        .collect();
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312", "2.1.317", "2.1.318"] {
+        // At 80 columns the tip would start left of the midpoint, and it was
+        // not recorded there.
+        for (size, notices) in [
+            ("24x80", vec![("the /buddy hint", &buddy)]),
+            (
+                "40x120",
+                vec![("the /buddy hint", &buddy), ("the idle tip", &tip)],
+            ),
+            (
+                "50x200",
+                vec![("the /buddy hint", &buddy), ("the idle tip", &tip)],
+            ),
+        ] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let empty = frame(&stem, "empty");
+            let slash = frame(&stem, "slash");
+            let list_row = slash.cells[upper_rule(&slash) as usize - 1].clone();
+            let upper = upper_rule(&empty);
+            let (notice_row, box_row) = (upper - 1, upper + 1);
+            assert_eq!(empty.row_extent(notice_row - 1), 0, "{stem}: a blank row");
+            for (name, cells) in notices {
+                let start = usize::from(empty.cols) - 2 - cells.len();
+                let mut shown = empty.clone();
+                draw_coloured(&mut shown, notice_row, start, cells);
+                let mut check = |case: &str, expected: bool, grid: &Grid| {
+                    let read = CLAUDE_PROFILE.empty_and_ready(grid);
+                    if read != expected {
+                        wrong.push(format!(
+                            "Claude {release} {size} {name}{case}: reads empty={read}, expected {expected}"
+                        ));
+                    }
+                };
+                check(" over an empty box", true, &shown);
+
+                for text in ["x", "the user is still writing this", "/buddy"] {
+                    let mut g = shown.clone();
+                    let width = usize::from(g.cols);
+                    for cell in &mut g.cells[box_row as usize][2..width] {
+                        *cell = blank();
+                    }
+                    for (i, ch) in text.chars().enumerate() {
+                        if ch != ' ' {
+                            g.cells[box_row as usize][2 + i].text = ch.to_string();
+                        }
+                    }
+                    g.cursor = (box_row, 2 + text.len() as u16);
+                    let read = (CLAUDE_PROFILE.composer)(&g).expect("the main composer");
+                    assert_eq!(read.text, text, "{stem} {name}: the box's own text");
+                    check(&format!(" over the user's {text:?}"), false, &g);
+                }
+
+                let mut g = shown.clone();
+                g.cells[notice_row as usize - 1] = list_row.clone();
+                check(" under a list row", false, &g);
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, 4, cells);
+                check(" at the list indent", false, &g);
+                let mut g = empty.clone();
+                let mut gapped = cells.clone();
+                let at = cells.len() - 4;
+                gapped.splice(at..at, [(' ', [0; 3]), (' ', [0; 3])]);
+                draw_coloured(&mut g, notice_row, start - 2, &gapped);
+                check(" with a column gap", false, &g);
+                for (case, change) in [
+                    (
+                        " with a background",
+                        (|c: &mut GridCell| c.bg = vt100::Color::Idx(237)) as fn(&mut GridCell),
+                    ),
+                    (" with a bold letter", |c| c.bold = true),
+                    (" with an inverse letter", |c| c.inverse = true),
+                ] {
+                    let mut g = shown.clone();
+                    change(&mut g.cells[notice_row as usize][start + 1]);
+                    check(case, false, &g);
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a coloured notice must leave an empty box empty, and only an empty one:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Take four recorded Claude releases' empty boxes at 120 and 200 columns and draw above them notices whose colour changes at another place than where a command begins, or that stand elsewhere than the recorded ones: a word that isn't a command in a second colour, the colour changing back after the command, a lone or numbered slash, one of two words coloured per letter, the notice one cell off the edge or starting in the left half, and text right above it. Each is refused, and the recorded tip with another command is accepted.
+#[spec("inbox/doorbell/068")]
+#[test]
+fn doorbell_068_a_notice_changes_colour_only_where_a_command_begins() {
+    const GREY: [u8; 3] = [168, 168, 168];
+    const LAVENDER: [u8; 3] = [177, 185, 249];
+    let runs = |parts: &[(&str, [u8; 3])]| -> Vec<(char, [u8; 3])> {
+        parts
+            .iter()
+            .flat_map(|(text, colour)| text.chars().map(|ch| (ch, *colour)))
+            .collect()
+    };
+    let recorded = runs(&[("plan first · ", GREY), ("/plan", LAVENDER)]);
+    let shapes = [
+        ("a command", true, recorded.clone()),
+        (
+            "a second colour on an ordinary word",
+            false,
+            runs(&[("talk with Claude ", GREY), ("out loud", LAVENDER)]),
+        ),
+        (
+            "a second colour inside the command",
+            false,
+            runs(&[("try /pl", GREY), ("an", LAVENDER)]),
+        ),
+        (
+            "the colour changing back after the command",
+            false,
+            runs(&[("try ", GREY), ("/plan", LAVENDER), (" first", GREY)]),
+        ),
+        (
+            "a slash inside a word",
+            false,
+            runs(&[("src", GREY), ("/plan", LAVENDER)]),
+        ),
+        (
+            "a lone slash",
+            false,
+            runs(&[("type ", GREY), ("/ now", LAVENDER)]),
+        ),
+        (
+            "a slash before a number",
+            false,
+            runs(&[("3 ", GREY), ("/4", LAVENDER)]),
+        ),
+        (
+            "a command coloured per letter among other words",
+            false,
+            runs(&[
+                ("try ", GREY),
+                ("/", LAVENDER),
+                ("b", GREY),
+                ("u", LAVENDER),
+            ]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312", "2.1.317", "2.1.318"] {
+        for size in ["40x120", "50x200"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let empty = frame(&stem, "empty");
+            let notice_row = upper_rule(&empty) - 1;
+            let edge = usize::from(empty.cols) - 2;
+            let mut check = |case: &str, expected: bool, grid: &Grid| {
+                let read = CLAUDE_PROFILE.empty_and_ready(grid);
+                if read != expected {
+                    wrong.push(format!(
+                        "Claude {release} {size} {case}: reads empty={read}, expected {expected}"
+                    ));
+                }
+            };
+            for (case, expected, cells) in &shapes {
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, edge - cells.len(), cells);
+                check(case, *expected, &g);
+            }
+            for (case, start) in [
+                (
+                    "one cell short of the notice's column",
+                    edge - recorded.len() - 1,
+                ),
+                (
+                    "one cell past the notice's column",
+                    edge - recorded.len() + 1,
+                ),
+            ] {
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, start, &recorded);
+                check(case, false, &g);
+            }
+            let long = "w".repeat(usize::from(empty.cols) / 2);
+            let left = runs(&[(&long, GREY), (" ", GREY), ("/plan", LAVENDER)]);
+            let mut g = empty.clone();
+            draw_coloured(&mut g, notice_row, edge - left.len(), &left);
+            check("starting in the left half", false, &g);
+            let mut g = empty.clone();
+            draw_coloured(&mut g, notice_row, edge - recorded.len(), &recorded);
+            draw(&mut g, notice_row - 1, 0, "● Done.", &blank());
+            check("right under other text", false, &g);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a coloured notice is told by where its colour changes and where it stands:\n{}",
+        wrong.join("\n")
+    );
+}

@@ -994,24 +994,79 @@ struct Decision {
     wait: Option<WaitReason>,
 }
 
+/// What the driver logged for a generation's oldest waiting press.
+#[derive(Debug, Clone)]
+struct Noted {
+    delivery_id: String,
+    decision: Decision,
+    /// Why a check of its box was refused, each reason once. The reasons are
+    /// fixed words, so there are only as many as the code has.
+    refusals: Vec<&'static str>,
+}
+
 /// Issue #2620: the last admission decision the driver logged for each
 /// generation's oldest waiting press, so a decision is logged at INFO once
 /// when it changes, not on every tick: a press that waits says why in the
 /// log the deck keeps by default. No text of the box is logged.
 #[derive(Default)]
-struct Decisions(Mutex<std::collections::HashMap<(String, String), (String, Decision)>>);
+struct Decisions(Mutex<std::collections::HashMap<(String, String), Noted>>);
 
 impl Decisions {
+    /// PRD #2737: log why a check of the press's box was refused, once for
+    /// each reason a press meets. [`Self::note`] named the press before.
+    fn note_refusal(&self, delivery_id: &str, pane: &str, agent: &str, why: &'static str) {
+        if !self.refusal_is_new(delivery_id, pane, agent, why) {
+            return;
+        }
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            delivery_id = %delivery_id,
+            why,
+            "typed press: the check of its input box was refused"
+        );
+    }
+
+    fn refusal_is_new(
+        &self,
+        delivery_id: &str,
+        pane: &str,
+        agent: &str,
+        why: &'static str,
+    ) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(noted) = last
+            .get_mut(&(pane.to_string(), agent.to_string()))
+            .filter(|noted| noted.delivery_id == delivery_id && !noted.refusals.contains(&why))
+        else {
+            return false;
+        };
+        noted.refusals.push(why);
+        true
+    }
+
     fn note(&self, delivery_id: &str, pane: &str, agent: &str, decision: Decision) {
         let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let key = (pane.to_string(), agent.to_string());
-        if last
-            .get(&key)
-            .is_some_and(|(id, seen)| id == delivery_id && *seen == decision)
+        let same = last
+            .get_mut(&key)
+            .filter(|noted| noted.delivery_id == delivery_id);
+        if same
+            .as_ref()
+            .is_some_and(|noted| noted.decision == decision)
         {
             return;
         }
-        last.insert(key, (delivery_id.to_string(), decision));
+        let refusals = same.map(|noted| std::mem::take(&mut noted.refusals));
+        last.insert(
+            key,
+            Noted {
+                delivery_id: delivery_id.to_string(),
+                decision,
+                refusals: refusals.unwrap_or_default(),
+            },
+        );
         drop(last);
         tracing::info!(
             target: "doorbell",
@@ -1182,6 +1237,11 @@ async fn drive_one(
             // (#2736): the schedule decides when its retry is due, so this
             // asks no more often than the doorbell's tick would.
             registry.composer_probe_typed_check(&pane, &agent);
+            if reason == WaitReason::CannotCheckInput
+                && let Some(why) = registry.composer_probe_refused_why(&agent)
+            {
+                decisions.note_refusal(&first.id, &pane, &agent, why);
+            }
         }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
@@ -1933,6 +1993,31 @@ mod tests {
     }
 
     /// Scenario: The user cancels a typed press that has waited past the inbox bound, first before the handoff starts and then, for a second press, while the handoff is under way: it has prepared the post and is held before it claims the press. Either way the cancel wins, the press stays cancelled, and the agent's live inbox, which would take a post, took none (issue #2736, second review: auditor B1, reviewer B2.2; third review: auditor S1, reviewer S2).
+    /// PRD #2737: a press held by a refused check says each reason once,
+    /// whatever the decision does in between, and the next press says its
+    /// own.
+    #[test]
+    fn a_held_press_logs_each_reason_its_check_was_refused_once() {
+        use super::*;
+        let decisions = Decisions::default();
+        let held = |composer| Decision {
+            source: ComposerSource::Probe,
+            composer,
+            status: StatusClass::Idle,
+            wait: Some(WaitReason::CannotCheckInput),
+        };
+        let new = |id: &str, why| decisions.refusal_is_new(id, "pane", "agent", why);
+        assert!(!new("t-1", "a dialog is open"), "no press was noted yet");
+        decisions.note("t-1", "pane", "agent", held(ComposerReading::CannotCheck));
+        assert!(new("t-1", "a dialog is open"));
+        assert!(!new("t-1", "a dialog is open"));
+        assert!(new("t-1", "the pane is too narrow"));
+        decisions.note("t-1", "pane", "agent", held(ComposerReading::NotEmpty));
+        assert!(!new("t-1", "a dialog is open"), "the decision changed");
+        decisions.note("t-2", "pane", "agent", held(ComposerReading::CannotCheck));
+        assert!(new("t-2", "a dialog is open"), "another press");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_delivery_a_press_cancelled_before_the_inbox_handoff_is_not_posted() {
         use crate::typed_delivery::TypedState;

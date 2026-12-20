@@ -913,6 +913,10 @@ const CLAUDE_LIST_INDENT: usize = 4;
 ///   in the recorded menus has that shape: accepting it changes no decision
 ///   in the recorded corpus's ledger (`inbox/doorbell/036`).
 ///
+/// One more shape is clear though its colour changes: a notice naming a
+/// command, which Claude Code 2.1.353 draws in colours of its own
+/// ([`claude_command_notice`]).
+///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
 /// And the notice's words are not read, so a transcript quoting them, or a
@@ -927,24 +931,61 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         .windows(2)
         .any(|pair| pair[0].blank() && pair[1].blank());
     let style = &cells[first];
-    let one_style = cells[first..=last].iter().filter(|c| !c.blank()).all(|c| {
-        c.fg == style.fg
-            && c.bg == vt100::Color::Default
-            && c.bold == style.bold
-            && c.dim == style.dim
-            && !c.inverse
+    let one_weight = cells[first..=last].iter().filter(|c| !c.blank()).all(|c| {
+        c.bg == vt100::Color::Default && c.bold == style.bold && c.dim == style.dim && !c.inverse
     });
-    if !(one_run && one_style) {
+    if !(one_run && one_weight) {
         return false;
     }
-    if first >= usize::from(grid.cols / 2) {
+    let one_colour = cells[first..=last]
+        .iter()
+        .filter(|c| !c.blank())
+        .all(|c| c.fg == style.fg);
+    let right_half = first >= usize::from(grid.cols / 2);
+    if one_colour && right_half {
         return true;
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
     let alone = row
         .checked_sub(1)
         .is_some_and(|above| grid.row_extent(above) == 0);
+    if !one_colour {
+        return right_half && inset && alone && claude_command_notice(&cells[first..=last]);
+    }
     alone && ((inset && first > CLAUDE_LIST_INDENT) || first == 0)
+}
+
+/// Whether `notice`, one run of text in more than one colour, changes its
+/// colour only as a notice naming a command does (recorded on Claude Code
+/// 2.1.353 at 145 columns, 2026-12-19): where a word starting with `/`
+/// begins (the idle tip, its words grey and the command after them lavender),
+/// or anywhere when such a word is the whole notice (the start-up `/buddy`,
+/// a colour for each letter). A change at any other place, the one back
+/// after the command's words included, was not recorded and is refused.
+///
+/// Only [`claude_clear_above_frame`] asks this, of a run that starts in the
+/// right half, ends at the notice's column and stands alone. The left half,
+/// where the tip would start at 80 columns, was not recorded either, and a
+/// suggestion list draws its rows there.
+fn claude_command_notice(notice: &[GridCell]) -> bool {
+    let command_at = |i: usize| {
+        (i == 0 || notice[i - 1].blank())
+            && notice[i].text == "/"
+            && notice
+                .get(i + 1)
+                .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+    };
+    if command_at(0) && notice.iter().all(|c| !c.blank()) {
+        return true;
+    }
+    let mut colour = notice[0].fg;
+    notice.iter().enumerate().all(|(i, c)| {
+        if c.blank() || c.fg == colour {
+            return true;
+        }
+        colour = c.fg;
+        command_at(i)
+    })
 }
 
 /// The ready screen: the composer framed by two full-width rules with a

@@ -632,6 +632,9 @@ struct Live {
     /// When the deck may try a probe again (R2 §6.8, R5's continuing
     /// retries). Its `broken` bit is presentation only (O-20.6).
     schedule: Schedule,
+    /// Why the last attempt was refused
+    /// ([`GenerationInput::note_probe_refused`]).
+    refused: Option<&'static str>,
     /// The epoch the last op entering the input other than a deck job's
     /// moved it to (a person's key, an unnamed deck write): not
     /// an inferred edit (an unexplained pair or an external one), which can
@@ -1893,6 +1896,7 @@ impl GenerationInput {
             unexplained: std::collections::VecDeque::new(),
             forgotten: None,
             schedule: Schedule::default(),
+            refused: None,
             last_foreign_op: 0,
             probes: Vec::new(),
             reads: std::collections::VecDeque::new(),
@@ -2144,6 +2148,43 @@ impl GenerationInput {
         }
     }
 
+    /// Whether the next attempt waits out a failure for the screen alone and
+    /// may be made early at `now`, if the screen shows the composer
+    /// ([`super::probe::Schedule::waits_for_screen`]).
+    pub fn probe_waits_for_screen(&self, now: Instant) -> bool {
+        self.state
+            .lock_recovering()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.parked.is_empty() && live.schedule.waits_for_screen(now))
+    }
+
+    /// The screen shows the composer again at `now`
+    /// ([`super::probe::Schedule::screen_returned`]).
+    pub fn probe_screen_returned(&self, now: Instant) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.schedule.screen_returned(now);
+        }
+    }
+
+    /// Keep `why` the last attempt was refused, for a typed press waiting on
+    /// the check to say in the log.
+    pub fn note_probe_refused(&self, why: &'static str) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.refused = Some(why);
+        }
+    }
+
+    /// Why the last attempt was refused; `None` once a later one was
+    /// admitted when it was scheduled.
+    pub fn probe_refused_why(&self) -> Option<&'static str> {
+        self.state
+            .lock_recovering()
+            .live
+            .as_ref()
+            .and_then(|live| live.refused)
+    }
+
     /// Admission refused a due attempt at `now` only because the query-wait
     /// estimate `until` is still ahead
     /// ([`super::probe::Schedule::estimate`], #2129): the next is due at
@@ -2297,6 +2338,7 @@ impl GenerationInput {
             _ => return Err(segments::Refusal::Retired),
         };
         let number = live.segments.open_probe(held, now)?;
+        live.refused = None;
         let job = DeckJobId(number);
         live.probes.push(Probe {
             number,
