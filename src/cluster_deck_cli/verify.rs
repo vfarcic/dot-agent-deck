@@ -581,6 +581,9 @@ fn mounts(spec: &Spec, id: &str) -> Vec<String> {
     found
 }
 
+/// A Service's name and the labels it selects pods by.
+type Service = (String, BTreeMap<String, String>);
+
 /// Whether a Service selects the pod, and which Ingresses lead to those.
 /// Endpoints somebody wrote by hand are not looked at.
 fn network_line(kubectl: &Kubectl, namespace: &str, labels: &[&Value]) -> Line {
@@ -593,7 +596,7 @@ fn network_line(kubectl: &Kubectl, namespace: &str, labels: &[&Value]) -> Line {
         "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\t\"}{.spec.selector}{\"\\n\"}{end}",
     ]
     .map(String::from);
-    let services: Result<Vec<(String, BTreeMap<String, String>)>, String> = kubectl
+    let services: Result<Vec<Service>, String> = kubectl
         .run(&args, None)
         .map_err(|e| e.to_string())
         .and_then(|said| {
