@@ -167,6 +167,8 @@ mod windows {
     pub const DIR: &str = "DAD_TEST_AGENT_DIR";
     /// The agent it plays, by [`Plays::name`].
     pub const AGENT: &str = "DAD_TEST_AGENT_PLAYS";
+    /// The deck's program, whose hooks it runs; without it, it runs none.
+    pub const DECK: &str = "DAD_TEST_AGENT_DECK";
     /// Set when it starts with line editing on.
     pub const EDITS_LINES: &str = "DAD_TEST_AGENT_EDITS_LINES";
     /// What its input box has to end on for it to turn line editing on,
@@ -299,6 +301,9 @@ mod windows {
     /// Run the deck's hook for `event` as the agent does, and answer what it
     /// printed. How it went is in `hooks`.
     fn hook(dir: &Path, plays: Plays, event: &str, more: Value) -> Value {
+        let Some(deck) = std::env::var_os(DECK) else {
+            return Value::Null;
+        };
         let mut payload = json!({
             "session_id": format!("{}-session", plays.name()),
             "hook_event_name": event,
@@ -310,7 +315,7 @@ mod windows {
         for (name, value) in more.as_object().into_iter().flatten() {
             payload[name] = value.clone();
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        let mut child = Command::new(deck)
             .args(["hook", "--agent", plays.name()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

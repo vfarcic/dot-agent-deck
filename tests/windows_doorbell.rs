@@ -85,6 +85,10 @@ impl<'a> Agent<'a> {
             ("DOT_AGENT_DECK_PANE_ID".to_string(), pane.to_string()),
             (pane_stand_in::DIR.into(), folder.clone()),
             (pane_stand_in::AGENT.into(), plays.name().into()),
+            (
+                pane_stand_in::DECK.into(),
+                env!("CARGO_BIN_EXE_dot-agent-deck").into(),
+            ),
         ];
         match input {
             Input::Raw => {}
@@ -301,9 +305,8 @@ fn assert_held(daemon: &Daemon, agent: &str) {
 
 /// The lines of the daemon's log on why it holds `pane`'s messages back.
 fn refusals(daemon: &Daemon, pane: &str) -> Vec<String> {
-    let log = daemon.dir.path().join("deck-state").join("daemon.log");
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
+    daemon
+        .log()
         .lines()
         .filter(|line| line.contains("doorbell hold") && line.contains(pane))
         .map(str::to_string)

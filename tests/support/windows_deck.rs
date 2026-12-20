@@ -141,6 +141,9 @@ pub struct Daemon {
     pub dir: tempfile::TempDir,
 }
 
+/// The daemon's log, in its folder.
+const LOG: &str = "daemon.log";
+
 impl Daemon {
     pub fn start(how: Start) -> Self {
         Self::start_with(how, &[])
@@ -158,6 +161,7 @@ impl Daemon {
         }
         command
             .envs(env)
+            .env("DOT_AGENT_DECK_LOG", dir.path().join(LOG))
             .envs(more.iter().copied())
             .current_dir(dir.path())
             .stdin(Stdio::null())
@@ -187,6 +191,11 @@ impl Daemon {
         };
         assert!(answered, "{how:?}: no daemon answered");
         daemon
+    }
+
+    /// What the daemon has logged.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join(LOG)).expect("the daemon's log")
     }
 
     pub fn client(&self) -> DaemonClient {
@@ -244,7 +253,7 @@ impl Drop for Daemon {
             let _ = dot_agent_deck::platform::proc::force_kill_pid(self.pid);
         }
         if std::thread::panicking() {
-            for log in ["daemon-output", r"deck-state\daemon.log"] {
+            for log in ["daemon-output", LOG] {
                 eprintln!(
                     "{log}:\n{}",
                     std::fs::read_to_string(self.dir.path().join(log)).unwrap_or_default()
