@@ -357,16 +357,20 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
 /// got eight rows taller at the same width with nothing drawn since: `which`
 /// resizes the composer leaves undrawn (`claude_composer.py`).
 fn grown_in_silence(which: &str) -> Fixture {
-    let f = Fixture::dispatcher(
-        "claude",
-        &[
-            ENV[0],
-            (
-                "RUST_LOG",
-                "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug",
-            ),
-        ],
-    );
+    grown_in_silence_with(which, &[])
+}
+
+/// [`grown_in_silence`] with `extra` in the daemon's environment.
+fn grown_in_silence_with(which: &str, extra: &[(&str, &str)]) -> Fixture {
+    let mut env = vec![
+        ENV[0],
+        (
+            "RUST_LOG",
+            "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug",
+        ),
+    ];
+    env.extend_from_slice(extra);
+    let f = Fixture::dispatcher("claude", &env);
     f.hook_event("session_start");
     f.hook_event("idle");
     assert!(
@@ -419,6 +423,74 @@ fn typed_029_a_press_after_the_pane_got_taller_is_typed() {
         None,
     );
     assert_turns(&f, &[text]);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller with nothing drawn since, hold the deck's redraw nudge one column narrower for a second and a half, and send a Fleet message. Claude redraws for the narrower width at once, but nothing is pasted while the pane is held narrower; once the width is back and Claude has redrawn, the message is typed as its own turn and ends delivered (a paste inside the nudge would have its check before Enter land on the width coming back).
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower() {
+    let gap = (dot_agent_deck::agent_pty::ENV_REPAINT_NUDGE_GAP_MS, "1500");
+    let f = grown_in_silence_with("taller", &[gap]);
+    let shown = "Sent while the pane is nudged";
+    let result = accepted(&request(&f, message(&f, shown), "typed-nudged"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the pane is asked for a redraw: delivery {}; admission decisions {:#?}",
+        delivery(&f, id),
+        decisions(&f)
+    );
+    // The nudge holds the pane narrower for 1.5 s from about now.
+    common::wait_until(Duration::from_secs(1), || !f.input().is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&f.input()),
+        "",
+        "nothing is pasted while the nudge holds the pane narrower"
+    );
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press is typed once the width is back; delivery {}; turns {:?}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        decisions(&f)
+    );
+    wait_state(&f, id, "delivered", None);
+    assert_turns(&f, &[text]);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send a Fleet message: the deck asks for one redraw, which draws nothing. Then let Claude redraw again for anything but a taller pane, and make the pane taller once more while the message still waits. That resize gets its own redraw request, Claude redraws for it, and the message is typed as its own turn.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
+    let f = grown_in_silence("any");
+    let shown = "Sent before the second resize";
+    let result = accepted(&request(&f, message(&f, shown), "typed-resized-twice"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the first resize's redraw is asked: {:#?}",
+        decisions(&f)
+    );
+    fs::write(f.path("silent-resize"), "taller").unwrap();
+    let reply = inbox::attach(
+        &f.daemon,
+        json!({"op":"resize", "id":f.agent, "rows":56, "cols":140}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press is typed after the second resize; delivery {}; turns {:?}; nudges {}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        nudges(&f),
+        decisions(&f)
+    );
+    assert_eq!(nudges(&f), 2, "one redraw asked for each resize");
+    wait_state(&f, id, "delivered", None);
 }
 
 /// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send two Fleet messages. The deck asks for a redraw once while they wait, not again and again, and types nothing into a box it cannot see.

@@ -2037,6 +2037,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             epoch: admitted_epoch,
+            nudge_in_flight,
             ..
         } = reads;
         let typing = match typing {
@@ -2049,7 +2050,10 @@ impl AgentPtyRegistry {
         if !(drained && marks.outstanding == 0) {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
-        if !frame.clean || frame.dialog.is_some() {
+        // PR #2918: as the ring refuses (`doorbell_txn::admit`): a redraw
+        // nudge holds the pane one column narrower, and the width coming back
+        // would make the screen unread around the check before Enter.
+        if !frame.clean || frame.dialog.is_some() || nudge_in_flight {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
         }
         // What the composer showed when the press was admitted, when that was

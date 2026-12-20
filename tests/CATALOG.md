@@ -20558,8 +20558,8 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/029 — A press that waits on a screen left unread by a resize gets one redraw, as a waiting message does.
 - **Layer:** L2 native composer, real daemon, hooks and attach, lane 1 (`tests/e2e_typed_delivery.rs`, test names starting `typed_029_`), nudges counted from the doorbell's debug log line; plus a fast unit test of which presses ask (`src/typed_delivery.rs`, `a_screen_is_awaited_only_by_a_waiting_typed_press`).
 - **Agent:** synthetic Claude Code dispatcher that draws nothing when its pane only gets taller, as Claude Code's classic renderer does, or nothing for any size change.
-- **Asserts:** with the pane taller and nothing waiting, no redraw is asked; a Fleet message sent then gets exactly one and is typed as its own turn. While the agent works, none is asked and nothing is typed; once it is idle, one is, and the message is typed. An agent that never redraws is asked once while two messages wait, over the next six seconds, and receives no byte.
-- **Does not assert:** real Claude Code's redraw after the nudge's width change (`inbox/doorbell/044`), a second resize while the same press waits, or the timing of the nudge against the agent's own redraw (`inbox/probe/055`).
+- **Asserts:** with the pane taller and nothing waiting, no redraw is asked; a Fleet message sent then gets exactly one and is typed as its own turn. While the agent works, none is asked and nothing is typed; once it is idle, one is, and the message is typed. An agent that never redraws is asked once while two messages wait, over the next six seconds, and receives no byte. With the nudge held narrower for 1.5 s, nothing is pasted in that time and the message, typed once the width is back, ends delivered. A second resize while a message waits gets a second ask, and the message is typed after it.
+- **Does not assert:** real Claude Code's redraw after the nudge's width change (`inbox/doorbell/044`), or the timing of the nudge against the agent's own redraw (`inbox/probe/055`).
 - **Platform coverage:** linux.
 
 #### fleet-view/control

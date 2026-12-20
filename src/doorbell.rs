@@ -1032,8 +1032,9 @@ struct Slot {
     /// The agent did not take the deck's Enter, at this turn count: no more
     /// rings until a turn ends or the queue empties (plan §5.1, Q9).
     not_taken: Option<u64>,
-    /// The turn count this episode's evidence-refresh nudge was sent at.
-    nudged: Option<u64>,
+    /// The turn count this episode's evidence-refresh nudge was sent at, and
+    /// how many times the pane's size had changed then.
+    nudged: Option<(u64, u64)>,
 }
 
 // Test-only cancellation cleanup: a seam timeout/panic must not strand a
@@ -1236,6 +1237,7 @@ async fn run_tick(
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
+        let resizes = registry.geometry_changes_of(&agent).unwrap_or(0);
         let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
@@ -1280,7 +1282,7 @@ async fn run_tick(
             if !queued || slot.not_taken.is_some_and(|turns| turns != input.turns) {
                 slot.not_taken = None;
             }
-            if !(queued || press) || slot.nudged.is_some_and(|turns| turns != input.turns) {
+            if !(queued || press) || slot.nudged.is_some_and(|(turns, _)| turns != input.turns) {
                 slot.nudged = None;
             }
             // Issue #1757: Waiting is not working — its prompt is free, as an
@@ -1377,9 +1379,12 @@ async fn run_tick(
                 && !held
                 && (press || !behind_press)
                 && (!working || past_busy)
-                && slot.nudged.is_none();
+                // PR #2918: one per episode and size change, so each resize
+                // while something waits gets its redraw. The nudge's own
+                // narrowing changes no recorded size.
+                && slot.nudged.is_none_or(|(_, size)| size != resizes);
             if nudge {
-                slot.nudged = Some(input.turns);
+                slot.nudged = Some((input.turns, resizes));
             }
             let action = decide(&slot.bell, &facts, config, now);
             if action == Action::Nothing {

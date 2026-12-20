@@ -4846,7 +4846,9 @@ pub struct RunningAgent {
     /// no-change guard returns before the count, so a re-apply that settles on
     /// the size already in force is not one. Read through
     /// [`AgentPtyRegistry::geometry_changes_of`], for tests and diagnostics —
-    /// it is how the focus-claim coalescing's bound on that work is observed.
+    /// it is how the focus-claim coalescing's bound on that work is observed —
+    /// and by the doorbell, which asks for one redraw per size change while
+    /// something waits (PR #2918).
     pub geometry_changes: u64,
     /// PRD #93 round-2 reviewer REV-3: set to `true` by the reader thread
     /// once the PTY returns EOF (the child died or was killed). The daemon's
