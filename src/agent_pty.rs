@@ -3169,10 +3169,10 @@ struct PushCost {
 
 struct AgentBusState {
     scrollback: VecDeque<u8>,
-    /// PRD #2662 M9b: the deck's last line, when it is what the ring ends
-    /// with ([`AgentPty::reads_last_line`]). Kept when a resize clears the
-    /// ring, since no agent is left to draw it at the new size.
-    last_line: Vec<u8>,
+    /// PRD #2662 M9b: how many bytes at the ring's end are the deck's last
+    /// line ([`AgentPty::reads_last_line`]). A resize that clears the ring
+    /// keeps them, since no agent is left to draw them at the new size.
+    last_line: usize,
     /// Issue #1537 — the terminal modes in force after the last byte pushed.
     live_modes: ReplayModes,
     /// Issue #1537 — the terminal modes in force at the ring's FIRST byte,
@@ -3266,11 +3266,11 @@ impl AgentBusState {
     }
 
     fn clear_ring(&mut self) {
-        self.scrollback.clear();
+        let drawn = self.scrollback.len().saturating_sub(self.last_line);
+        self.scrollback.drain(..drawn);
         // Issue #1537: the ring now starts where the stream is, so it starts in
         // whatever modes the stream is in.
         self.ring_start_modes = self.live_modes.clone();
-        self.scrollback.extend(&self.last_line);
     }
 }
 
@@ -3321,7 +3321,7 @@ impl AgentBus {
             ended: tokio::sync::watch::Sender::new(false),
             state: Mutex::new(AgentBusState {
                 scrollback: VecDeque::new(),
-                last_line: Vec::new(),
+                last_line: 0,
                 live_modes: ReplayModes::default(),
                 ring_start_modes: ReplayModes::default(),
                 evidence: crate::evidence_state::EvidenceState::new(profile, rows, cols),
@@ -3656,9 +3656,9 @@ impl AgentBus {
         };
         state.output_total += arc.len() as u64;
         if self.reading_last_line() {
-            state.last_line.extend_from_slice(&arc);
+            state.last_line += arc.len();
         } else {
-            state.last_line.clear();
+            state.last_line = 0;
         }
         for &b in arc.iter() {
             state.scrollback.push_back(b);
@@ -36951,6 +36951,28 @@ mod spawn_tests {
             "test prerequisite: the entry sequence must have been evicted from the ring"
         );
         assert_fullscreen(&parse_snapshot(&snapshot), "after eviction");
+    }
+
+    /// PRD #2662 M9b: the deck's last line is kept by a clear, but no more of
+    /// it than the ring holds: bytes evicted from a line longer than the cap
+    /// do not come back.
+    #[test]
+    fn a_clear_keeps_no_more_of_the_last_line_than_the_ring_holds() {
+        let last = Arc::new(AtomicBool::new(false));
+        let bus = AgentBus::new().marking_last_line(Some(Arc::clone(&last)));
+        bus.push(b"drawn by the agent".to_vec());
+        last.store(true, Ordering::SeqCst);
+        bus.push(b"the line's beginning".to_vec());
+        bus.push(vec![b'x'; SCROLLBACK_CAP_BYTES]);
+        let before = bus.snapshot();
+        assert_eq!(before.len(), SCROLLBACK_CAP_BYTES);
+        bus.clear_scrollback();
+        assert!(bus.snapshot() == before, "{}", bus.snapshot().len());
+
+        last.store(false, Ordering::SeqCst);
+        bus.push(b"later output".to_vec());
+        bus.clear_scrollback();
+        assert_eq!(bus.snapshot(), b"");
     }
 
     /// A clear or an eviction can fall inside `ESC[?1049h`; the replay must

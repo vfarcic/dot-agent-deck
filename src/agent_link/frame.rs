@@ -437,6 +437,11 @@ pub struct Hello {
     /// from a host older than adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<HostInput>,
+    /// PRD #2662 M9b: whether `generation`'s agent ever had a process: not
+    /// while its project is being checked out, nor when its start failed.
+    /// Absent from a host built before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<bool>,
 }
 
 /// PRD #2662 M9a: keystroke bytes the host admitted, the ones it is done
@@ -982,6 +987,7 @@ mod tests {
                     done: 8,
                     discarded: 1,
                 }),
+                ran: Some(true),
             }),
             Frame::Attach(Attach {
                 link: 1,

@@ -803,6 +803,7 @@ mod tests {
                 out_tail: tail,
                 in_applied: host.applied(),
                 input: None,
+                ran: Some(true),
             }),
         )
         .await

@@ -1612,6 +1612,7 @@ fn serve_incompatible_host() -> (
                         out_tail: 0,
                         in_applied: 0,
                         input: None,
+                        ran: None,
                     });
                     if session::send(&mut ws, &hello).await.is_err() {
                         return;
@@ -2247,7 +2248,7 @@ fn sleep_003_the_link_sleeps_and_wakes_in_order_and_never_dials_asleep() {
     read_until(
         &mut *reader,
         &mut seen,
-        "typed-while-asleep\r\ntyped-while-asleep",
+        "typed-while-asleep\r\ntyped-while-asleep\r\n",
     );
     assert_eq!(sleeper.count("resume"), 2);
 
@@ -3303,7 +3304,7 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
     let mark = launch.activity_mark().unwrap();
     writer.write_all(b"typed\n").unwrap();
     // Both the terminal's echo and `cat`'s copy, so none is still to come.
-    read_until(&mut *reader, &mut seen, "typed\r\ntyped");
+    read_until(&mut *reader, &mut seen, "typed\r\ntyped\r\n");
     assert!(!launch.try_sleep_since(mark), "keystrokes since");
     assert_eq!(sleeper.count("suspend-start"), 0, "nothing was suspended");
     assert_eq!(launch.link_state(), LinkState::Connected);
@@ -5064,6 +5065,184 @@ fn start_014_a_pane_registered_as_its_link_ends_is_told_why() {
     assert_eq!(shown.matches(NO_ROOM).count(), 1, "{shown:?}");
     assert!(pty.child.try_wait().unwrap().is_some(), "it ended");
     assert_eq!(launch.link_state(), super::LinkState::StartFailed);
+}
+
+/// A host that answers each frame a daemon sends it with what `answer`
+/// gives, and acknowledges the sequenced ones.
+fn serve_scripted_host(
+    answer: impl Fn(&crate::agent_link::frame::Frame) -> Vec<crate::agent_link::frame::Frame>
+    + Send
+    + 'static,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    use crate::agent_link::frame::Frame;
+    use crate::agent_link::session;
+    let dir = crate::test_temp::tempdir().expect("a scratch dir");
+    let socket = dir.path().join("host.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            while let Ok((stream, _)) = listener.accept().await {
+                let stream = crate::agent_link::transport::Metered::new(stream);
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    continue;
+                };
+                while let Ok(frame) = session::recv(&mut ws).await {
+                    let mut answers = answer(&frame);
+                    if let Frame::Seq(seq, _) = frame {
+                        answers.push(Frame::Ack(seq));
+                    }
+                    for frame in &answers {
+                        if session::send(&mut ws, frame).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    });
+    (dir, socket)
+}
+
+/// The greeting of a scripted host running generation 1.
+fn scripted_hello(ran: Option<bool>) -> crate::agent_link::frame::Frame {
+    use crate::agent_link::frame::{Frame, Hello, HostInput, HostState, LINK_VERSION};
+    Frame::Hello(Hello {
+        link: LINK_VERSION,
+        host_version: "scripted".into(),
+        boot_id: "scripted-boot".into(),
+        state: HostState::Running,
+        generation: 1,
+        out_head: 0,
+        out_tail: 0,
+        in_applied: 0,
+        input: Some(HostInput::default()),
+        ran,
+    })
+}
+
+/// Generation 1's exit with `error`, as a host that could not start it says.
+fn scripted_exit(error: &str) -> crate::agent_link::frame::Frame {
+    use crate::agent_link::frame::{Event, Frame, Sequenced};
+    Frame::Seq(
+        1,
+        Sequenced::Event(Event::Exited {
+            generation: 1,
+            code: None,
+            signal: None,
+            error: Some(error.into()),
+        }),
+    )
+}
+
+/// Scenario: A new daemon takes back an agent started from a repository. Its host says the clone is still under way, or is too old to say: the daemon sends it no signal, does not let it sleep, and a clone that then fails ends the pane as a start that failed, with git's reason. A host that says the agent ran is asked for one redraw, its agent may sleep, and an error in its end is not a failed start.
+#[spec("substrate/restart/057")]
+#[test]
+fn restart_057_an_adopted_agent_is_asked_to_redraw_only_once_it_ran() {
+    use crate::agent_link::frame::{Checkout, Frame, Sequenced};
+    for ran in [None, Some(false), Some(true)] {
+        let signals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&signals);
+        let (_dir, socket) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) => vec![scripted_hello(ran)],
+            Frame::Seq(_, Sequenced::Signal { signo, .. }) => {
+                heard.lock().unwrap().push(*signo);
+                Vec::new()
+            }
+            // Typed after the greeting, so after any signal it led to.
+            Frame::Seq(_, Sequenced::In(_)) => vec![scripted_exit("git clone: fatal: no")],
+            _ => Vec::new(),
+        });
+        let next = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(socket)),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key("ab".repeat(32))
+        .with_checkout(Checkout {
+            name: "widgets".into(),
+            url: "https://example.test/team/widgets.git".into(),
+            branch: None,
+            subdir: None,
+        });
+        let mut pty = next
+            .adopt(1, "scripted-boot".into(), plain_start("exec cat"))
+            .unwrap();
+        wait_for("it is taken back", || next.restarted().is_some());
+        let core = Arc::clone(&next.live_session().expect("its session").core);
+        assert_eq!(core.checking_out(), ran != Some(true), "{ran:?}");
+        pty.writer.write_all(b"go on").unwrap();
+        let mut shown = String::new();
+        pty.reader.read_to_string(&mut shown).unwrap();
+        assert!(shown.contains("git clone: fatal: no"), "{ran:?}: {shown:?}");
+        let signals = signals.lock().unwrap().clone();
+        if ran == Some(true) {
+            assert_eq!(signals, [libc::SIGWINCH]);
+            assert_eq!(next.start_error(), None);
+        } else {
+            assert_eq!(signals, [0; 0], "{ran:?}");
+            assert_eq!(next.link_state(), super::LinkState::StartFailed);
+            assert_eq!(next.start_error().as_deref(), Some("git clone: fatal: no"));
+        }
+        assert_eq!(shown.contains("did not start"), ran != Some(true));
+    }
+}
+
+/// Scenario: A host ends an agent's start, or refuses the deck's session, with a reason that holds terminal control sequences, marks that reorder text, a line break, what looks like a token, and far more text than a reason has. The pane's last line is the reason the agent's record carries, word for word: one short printable line with the token hidden. A client of another size that attaches afterwards is sent that same line.
+#[spec("substrate/start/015")]
+#[test]
+fn start_015_a_hosts_reason_is_cleaned_once_for_the_record_and_the_pane() {
+    use crate::agent_link::frame::{Frame, LinkError, Sequenced};
+    use crate::agent_pty::AgentPtyRegistry;
+    // Made up, and split so that no scanner takes it for one.
+    let token = format!("{}_{}", "ghp", "Zz19".repeat(9));
+    let hostile = format!(
+        "REASON\x1b]0;title\x07\x1b[2J\u{202e}one\r\ntwo {token} {}",
+        "long ".repeat(50_000)
+    );
+    for (lead, refused) in [("the agent did not start on its host: ", false), ("", true)] {
+        let why = hostile.clone();
+        let (_dir, socket) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) if refused => vec![Frame::Error(LinkError {
+                code: LinkError::UNAUTHORIZED.into(),
+                message: why.clone(),
+            })],
+            Frame::Attach(_) => vec![scripted_hello(Some(false))],
+            Frame::Seq(_, Sequenced::Start(_)) => vec![scripted_exit(&why)],
+            _ => Vec::new(),
+        });
+        let launch = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(socket)),
+            false,
+            None,
+            Box::new(|| {}),
+        );
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let id = opened(&registry, launch, "s015", "exec cat");
+        wait_for("the failed start is listed", || {
+            !registry.failed_start_records().is_empty()
+        });
+        let placement = registry.failed_start_records().remove(0).placement.unwrap();
+        let why = placement.start_error.expect("its reason");
+        assert!(why.contains("REASON") && why.contains("one two"), "{why:?}");
+        assert!(!why.contains(char::is_control), "{why:?}");
+        assert!(!why.contains('\u{202e}'), "{why:?}");
+        assert!(!why.contains("Zz19"), "{why:?}");
+        assert_eq!(why.chars().count(), super::REASON_CHARS);
+        let line = format!("\r\n[dot-agent-deck] {lead}{why}\r\n");
+        assert_eq!(
+            String::from_utf8_lossy(&registry.snapshot(&id).unwrap()),
+            line
+        );
+        assert_eq!(shown_at(&registry, &id, (30, 90)), line);
+        registry.close_agent(&id).expect("it closes");
+    }
 }
 
 /// A transport that dials only once `open` is set, letting the test act

@@ -311,7 +311,7 @@ pub struct RemoteLaunch {
 
 /// PRD #2662 M9a: where a session records why its agent never started
 /// ([`RemoteLaunch::start_error`]).
-type StartFailure = Arc<Mutex<Option<String>>>;
+type StartFailure = Arc<Mutex<Option<Reason>>>;
 
 /// Test seam: the points at which a generation's registration and the end of
 /// its session can overlap, told as each is reached.
@@ -1082,10 +1082,8 @@ impl RemoteLaunch {
     /// line says ([`LinkState::StartFailed`]); `None` for an agent that did,
     /// or has not finished starting.
     pub fn start_error(&self) -> Option<String> {
-        self.start_failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        let why = self.start_failure.lock().unwrap_or_else(|e| e.into_inner());
+        why.as_ref().map(|why| why.0.clone())
     }
 
     /// The record's view of this placement ([`crate::agent_pty::AgentRecord::placement`]).
@@ -1327,7 +1325,7 @@ struct Core {
     stop: Notify,
     /// Why the session ended for good, once it has: a generation started
     /// after that ends at once with it.
-    failed: Mutex<Option<String>>,
+    failed: Mutex<Option<Reason>>,
     cleanup: Mutex<Option<Cleanup>>,
     watcher: Arc<Mutex<Option<LinkWatcher>>>,
     /// PRD #2662 M5a: the agent's network, which the host's reports of
@@ -1656,7 +1654,8 @@ struct Gen {
     out: Option<mpsc::Sender<PaneText>>,
     exit: Option<ExitStatus>,
     /// PRD #2662 M9b: its agent ran: the host said it started, or may have
-    /// said so among what its log lost, or this session adopted it.
+    /// said so among what its log lost, or its greeting says it did
+    /// ([`Core::note_ran`]).
     started: bool,
     /// Identity, fixed when the generation starts (review SF-R2-1, re-audit
     /// N2): whom its relayed status events and its connections are from, the
@@ -1677,7 +1676,7 @@ enum PaneText {
     /// The agent's output, or a line of the deck's beside it.
     Output(Vec<u8>),
     /// PRD #2662 M9b: the deck's last line, which says why the generation
-    /// ended ([`AgentPty::reads_last_line`]).
+    /// ended ([`AgentPty::reads_last_line`]). Made by [`Reason::last_line`].
     LastLine(Vec<u8>),
 }
 
@@ -1908,7 +1907,7 @@ impl LinkSession {
                 Gen {
                     out: Some(tx),
                     exit: None,
-                    started: !run,
+                    started: false,
                     owner,
                     preparing: spec.checkout.is_some(),
                     agent_type: spec.agent_type.clone(),
@@ -1925,7 +1924,7 @@ impl LinkSession {
         #[cfg(test)]
         self.core.at_start_step(StartStep::Registered);
         let generation = spec.generation;
-        // PRD #2662 M9a: an adopted generation is already running.
+        // PRD #2662 M9a: an adopted generation's START went before.
         if run {
             self.core
                 .end
@@ -1943,7 +1942,7 @@ impl LinkSession {
             self.core.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(pane_line(&why)),
+                Some(why.last_line("")),
             );
         }
         Ok(RemoteReader {
@@ -2458,7 +2457,7 @@ impl Core {
                     return Slept::Awake;
                 }
                 Err(why) => {
-                    let why = safe_reason(&why);
+                    let why = Reason::of(&why).0;
                     // Qodo finding 4884343857: a host whose suspend may never
                     // have happened (its state unknown) can be running and
                     // reachable through the router while the control plane
@@ -2544,14 +2543,14 @@ impl Core {
     }
 
     /// Why the session ended for good, once it did.
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<Reason> {
         self.failed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    fn start_failure(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+    fn start_failure(&self) -> std::sync::MutexGuard<'_, Option<Reason>> {
         self.start_failure.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -2668,7 +2667,7 @@ impl Core {
 
     /// End generation `generation`: a last line when there is one, then
     /// the reader's EOF, then the exit for `try_wait`/`wait`.
-    fn finish(&self, generation: u32, status: ExitStatus, last_line: Option<String>) {
+    fn finish(&self, generation: u32, status: ExitStatus, last_line: Option<PaneText>) {
         let number = generation;
         let mut gens = self.lock_gens();
         let Some(generation) = gens.get_mut(&generation) else {
@@ -2680,7 +2679,7 @@ impl Core {
         if let (Some(out), Some(line)) = (generation.out.as_ref(), last_line) {
             // Never waits: a reader too far behind misses the last line, not
             // its end.
-            let _ = out.try_send(PaneText::LastLine(line.into_bytes()));
+            let _ = out.try_send(line);
         }
         generation.out = None;
         generation.exit = Some(status);
@@ -2695,7 +2694,7 @@ impl Core {
     }
 
     /// End every generation still running with `why`.
-    fn fail_all(&self, why: &str) {
+    fn fail_all(&self, why: &Reason) {
         let running: Vec<u32> = self
             .lock_gens()
             .iter()
@@ -2706,20 +2705,41 @@ impl Core {
             self.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(pane_line(why)),
+                Some(why.last_line("")),
             );
         }
     }
 
-    /// End the session for good with `why`.
+    /// PRD #2662 M9b: whether the agent of the host's newest generation ever
+    /// ran, as `hello` says, noted on the generation: its `started` event may
+    /// have gone to an earlier daemon, or have been lost.
+    ///
+    /// The greeting of a host built before M9b does not say. When such a host
+    /// is adopted, a generation with no project to check out is taken to have
+    /// run; one with a project may still be at it, so it is not, until the
+    /// host says it started.
+    fn note_ran(&self, hello: &super::frame::Hello, adopting: bool) -> bool {
+        let mut gens = self.lock_gens();
+        let Some(generation) = gens.get_mut(&hello.generation) else {
+            return false;
+        };
+        if hello.ran.unwrap_or(adopting && !generation.preparing) {
+            generation.started = true;
+            generation.preparing = false;
+        }
+        generation.started
+    }
+
     /// PRD #2662 M9a: the first greeting of a host this daemon process
     /// adopts. The link goes on from where the daemon before it left it: this
     /// end's log is numbered after what the host applied, and its keystroke
     /// counts become this session's, so keystrokes typed since are neither
-    /// lost nor sent twice. The pane is told that the deck restarted, and the
-    /// agent is asked to redraw its screen (`SIGWINCH`), since the output
-    /// before it went with the old daemon.
-    fn continue_from(&self, hello: &super::frame::Hello) {
+    /// lost nor sent twice. The pane is told that the deck restarted, and an
+    /// agent that `ran` is asked to redraw its screen (`SIGWINCH`), since the
+    /// output before it went with the old daemon. One whose project is still
+    /// being checked out has drawn nothing, and a host from before M9b takes
+    /// any signal then for a stop.
+    fn continue_from(&self, hello: &super::frame::Hello, ran: bool) {
         // Present: a host without it is refused at the greeting.
         let input = hello.input.unwrap_or_default();
         self.end.adopt_peer(hello.in_applied, input);
@@ -2741,15 +2761,9 @@ impl Core {
             }
         }
         self.poke_watcher();
-        let running: Vec<u32> = self
-            .lock_gens()
-            .iter()
-            .filter(|(_, g)| g.exit.is_none())
-            .map(|(n, _)| *n)
-            .collect();
-        for generation in running {
+        if ran && self.exit_status(hello.generation).is_none() {
             let _ = self.end.push(Sequenced::Signal {
-                generation,
+                generation: hello.generation,
                 signo: libc::SIGWINCH,
             });
         }
@@ -2779,18 +2793,20 @@ impl Core {
     /// ran, the agent never started, as one whose host could not be made
     /// ([`LinkState::StartFailed`]). Told before the generation ends, so its
     /// pane's end finds it.
-    fn did_not_start(&self, generation: u32, why: &str) {
+    fn did_not_start(&self, generation: u32, why: &Reason) {
         {
             let gens = self.lock_gens();
             if gens.keys().copied().max() != Some(generation) || gens.values().any(|g| g.started) {
                 return;
             }
-            *self.start_failure() = Some(safe_reason(why));
+            *self.start_failure() = Some(why.clone());
         }
         self.poke_watcher();
     }
 
+    /// End the session for good with `why`.
     fn fail_for_good(&self, why: &str) {
+        let why = Reason::of(why);
         // PRD #2662 M9a: a host never greeted, for an agent this session
         // started rather than adopted, never ran it: its start failed.
         // Both are set under the generations' lock (M9b), so whoever ends a
@@ -2800,16 +2816,16 @@ impl Core {
         {
             let _gens = self.lock_gens();
             if never_ran {
-                *self.start_failure() = Some(safe_reason(why));
+                *self.start_failure() = Some(why.clone());
             }
-            *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+            *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         }
         if never_ran {
             self.poke_watcher();
         } else {
             self.set_link(LinkState::Failed);
         }
-        self.fail_all(why);
+        self.fail_all(&why);
     }
 
     async fn run(self: Arc<Self>) {
@@ -2836,7 +2852,7 @@ impl Core {
                     Some(_) => ExitStatus::with_exit_code(1),
                     None => ExitStatus::with_signal("the agent link was closed"),
                 },
-                why.as_deref().map(pane_line),
+                why.as_ref().map(|why| why.last_line("")),
             );
         }
         #[cfg(test)]
@@ -3008,7 +3024,7 @@ impl Core {
         let why = format!(
             "the agent host could not be reached within {}s: {}",
             FIRST_ATTACH_LIMIT.as_secs(),
-            safe_reason(last_error)
+            Reason::of(last_error).0
         );
         tracing::warn!(why, host = %self.transport.describe(), "agent link: giving up on the first attach");
         self.fail_for_good(&why);
@@ -3132,8 +3148,9 @@ impl Core {
                         None => *boot = Some(hello.boot_id.clone()),
                     }
                 }
+                let ran = self.note_ran(&hello, adopting);
                 if adopting {
-                    self.continue_from(&hello);
+                    self.continue_from(&hello, ran);
                 }
                 let told = self
                     .on_attached
@@ -3277,19 +3294,19 @@ impl Core {
             (Some(code), None) => ExitStatus::with_exit_code(code),
             (None, None) => ExitStatus::with_exit_code(1),
         };
-        if let Some(e) = &error {
-            self.did_not_start(generation, e);
+        let why = error.as_deref().map(Reason::of);
+        if let Some(why) = &why {
+            self.did_not_start(generation, why);
         }
-        if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
+        if let (Some(why), Some(out)) = (why, self.out_of(generation)) {
             // PRD #2662 M9b: an agent that ran can end with an
             // error too, when its host could not read how it ended.
-            let what = if self.ran(generation) {
-                "the agent ended, and its host could not tell how"
+            let lead = if self.ran(generation) {
+                "the agent ended, and its host could not tell how: "
             } else {
-                "the agent did not start on its host"
+                "the agent did not start on its host: "
             };
-            let line = format!("\r\n[dot-agent-deck] {what}: {e}\r\n");
-            let _ = out.send(PaneText::LastLine(line.into_bytes())).await;
+            let _ = out.send(why.last_line(lead)).await;
         }
         self.finish(generation, status, None);
     }
@@ -3631,15 +3648,34 @@ fn pane_line(sentence: &str) -> String {
     format!("\r\n[dot-agent-deck] {sentence}\r\n")
 }
 
-/// A reason for the pane's last line and the agent's record: printable, and
-/// short, with Substrate's words still framed.
-fn safe_reason(why: &str) -> String {
-    let text: String = why.chars().filter(|c| !c.is_control()).collect();
-    let text = crate::untrusted_text::cut_keeping_substrate_frame(&text, 200);
-    if text.is_empty() {
-        "no reason was given".to_string()
-    } else {
-        text
+/// The most characters of a [`Reason`]: room for git's words on a clone that
+/// failed, its repository's URL in them, and the host's hint after them.
+const REASON_CHARS: usize = 400;
+
+/// Why an agent did not start, its link ended or its wake failed, for its
+/// record and its pane alike. Its words can be the host's or Substrate's, so
+/// it is made in one place ([`Self::of`]): one printable line of at most
+/// [`REASON_CHARS`], what looks like a credential hidden, and Substrate's
+/// words still framed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reason(String);
+
+impl Reason {
+    fn of(why: &str) -> Self {
+        let text = crate::state::normalise_untrusted_text(why).replace(['\n', '\t'], " ");
+        // Before the cut, which could leave a credential's beginning.
+        let text = crate::agent_host::repo::guarded(&text);
+        let text = crate::untrusted_text::cut_keeping_substrate_frame(text.trim(), REASON_CHARS);
+        Self(if text.is_empty() {
+            "no reason was given".to_string()
+        } else {
+            text
+        })
+    }
+
+    /// The pane's last line: `lead`, then the reason.
+    fn last_line(&self, lead: &str) -> PaneText {
+        PaneText::LastLine(pane_line(&format!("{lead}{}", self.0)).into_bytes())
     }
 }
 

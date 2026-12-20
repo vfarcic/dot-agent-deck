@@ -21769,6 +21769,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the kubelet replacing the files of a real pod.
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/019 — A redraw signal does not cancel a clone, and a stop does.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), the host's agent slot with a clone under way.
+- **Agent:** none.
+- **Asserts:** SIGWINCH leaves the clone alone; SIGTERM stops it and is the signal its exit names, though another follows; until then the greeting's state is running, with no process made yet.
+- **Does not assert:** the git child being killed (`substrate/restart/056`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
@@ -22748,6 +22755,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a client's view (`substrate/start/007`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/start/015 — A host's reason is cleaned once, for the record and the pane.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level against a scripted host.
+- **Agent:** none.
+- **Asserts:** for a start the host could not make and for a session it refused, a reason with control sequences, marks that reorder text, a line break, a made-up token and 250,000 characters becomes one printable line of the reason's length limit with the token hidden; the pane's last line holds the record's reason word for word, and so does what a client of another size is sent.
+- **Does not assert:** every shape of token; the ring's cap, which a unit test beside `AgentBus` holds.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/007 — A start the cluster has no room for ends as failed in the TUI.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with its start refused.
 - **Agent:** none.
@@ -22813,6 +22827,34 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with the daemon stopped (SIGSTOP) before the deck command asks it anything, the command ends saying the daemon did not answer in time and no message was taken; after that daemon is killed and replaced, the message is named in the restart notice, the next fetch does not print it, and a message posted after the restart is printed exactly once; `substrate/restart/003`'s other assertions hold too.
 - **Does not assert:** a daemon that answers after the command gave up.
 - **Platform coverage:** Linux.
+
+##### substrate/restart/054 — A start still cloning goes on after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner, its repository's clone held open by the test's git.
+- **Asserts:** after SIGTERM and after SIGKILL of the daemon, the clone goes on; a client attached at another size sees the checkout's line and then the agent, started once and at that size; a line typed after the restart arrives exactly once, one typed before it at most once; the placement reads connected with no start error.
+- **Does not assert:** a deck pod deleted during a clone on a cluster, or a host built before its greeting said whether the agent ran (`substrate/restart/057`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/055 — A clone that fails after the deck is replaced says why.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** none starts; a Pi stand-in is asked for.
+- **Asserts:** the pane ends with the line saying the agent did not start and git's reason, and the listing keeps the agent with its start failed and that same reason.
+- **Does not assert:** either client's card (`substrate/start/008`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/056 — A close during the clone after a restart still cancels it.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** none starts; a Pi stand-in is asked for.
+- **Asserts:** closing the agent ends its pane, stops the git at the clone and removes the agent from the listing; the agent was never started.
+- **Does not assert:** an actor's deletion on a cluster.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/057 — An adopted agent is asked to redraw only once it ran.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`) against a scripted host.
+- **Agent:** none.
+- **Asserts:** a host whose greeting says the agent has not run, or does not say, is sent no signal, its agent may not sleep, and a start it then reports failed is a failed start with the reason; one whose greeting says the agent ran is sent one SIGWINCH, its agent may sleep, and an error in its end is not a failed start.
+- **Does not assert:** a real host of an earlier build.
+- **Platform coverage:** mac+linux.
 
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
