@@ -79,10 +79,10 @@ async function change(fleet: ReturnType<typeof draw>, live: Live, how: (typeof C
   return next!;
 }
 
-/** Lays the page's document out as a browser would, which jsdom does not: each paragraph and button drawn is a line of its own, 20 pixels tall or `data-height`; what is in a hidden section or a closed <details> is not drawn, and a badge the deck filled makes its line 20 pixels taller. A page with more than `room` pixels of lines has a scrollbar, unless its <html> hides it, and everything is 15 pixels narrower. */
-function laidOut(live: Live, room = Infinity): Live {
+/** Lays the page's document out as a browser would, which jsdom does not: each paragraph and button drawn is a line of its own, 20 pixels tall or `data-height`; what is in a hidden section or a closed <details> is not drawn, and a badge the deck filled makes its line 20 pixels taller. A page with more than `room` pixels of lines has a scrollbar, unless its <html> hides it, and everything is 15 pixels narrower. Without `visibility`, elements have no `checkVisibility`, as in a WebKit older than 17.4. */
+function laidOut(live: Live, room = Infinity, visibility = true): Live {
   const drawn = (el: Element) => el.closest("[hidden], details:not([open])") === null;
-  const proto = live.win.Element.prototype as Element & { checkVisibility?: () => boolean };
+  const proto = live.win.Element.prototype as Omit<Element, "checkVisibility"> & { checkVisibility?: () => boolean };
   const was = { rect: proto.getBoundingClientRect, visible: proto.checkVisibility };
   proto.getBoundingClientRect = function (this: Element) {
     const lines = Array.from(live.doc.querySelectorAll("p, button")).filter(drawn);
@@ -95,7 +95,7 @@ function laidOut(live: Live, room = Infinity): Live {
     }
     return { left: 0, right: 0, width: 0, top: 0, bottom: 0, height: 0 } as DOMRect;
   };
-  proto.checkVisibility = function (this: Element) { return drawn(this); };
+  proto.checkVisibility = visibility ? function (this: Element) { return drawn(this); } : undefined;
   onTestFinished(() => { proto.getBoundingClientRect = was.rect; proto.checkVisibility = was.visible!; });
   return live;
 }
@@ -257,6 +257,22 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
   ] as const)("desktop/fleet-view/056: a button that was in %s waits once a page shows it", async (_name, html) => {
     const fleet = draw(listing(page(html(false))));
     const live = laidOut(held());
+    await change(fleet, live, "merged in", html(true));
+    live.paint(); live.wait(499);
+    await press(live, "#a");
+    expect(fleet.sent()).toEqual([]);
+    live.wait(1);
+    await press(live, "#a");
+    expect(fleet.sent()).toEqual(["Merge"]);
+  });
+
+  /// Scenario: in a frame whose elements have no `checkVisibility` (a WebKit older than 17.4), the next page shows a button that was in the page before, in its place, but invisible (`visibility: hidden`, or inside an element of opacity 0). It is new to the user, and waits.
+  it.each([
+    ["visibility: hidden", (shown: boolean) => `<section${shown ? "" : ' style="visibility: hidden"'}>${one("a", "Merge")}</section>`],
+    ["opacity 0", (shown: boolean) => `<section${shown ? "" : ' style="opacity: 0"'}><div>${one("a", "Merge")}</div></section>`],
+  ] as const)("desktop/fleet-view/056: without checkVisibility, a button shown from %s waits", async (_name, html) => {
+    const fleet = draw(listing(page(html(false))));
+    const live = laidOut(held(), Infinity, false);
     await change(fleet, live, "merged in", html(true));
     live.paint(); live.wait(499);
     await press(live, "#a");

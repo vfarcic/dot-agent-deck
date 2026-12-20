@@ -434,6 +434,39 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     expect(scripts(fleetPageUpdate(html, "page", THEME).html)).toEqual([]);
   });
 
+  /// Scenario: a page hides a copy of the bridge, a refresh and a control named like a method in markup that a second parse reads differently from the first (a `<style>` inside MathML after a closed form or a table, nested too). What the frame's first document and a page merged into it hold reads the same when parsed again, so the frame, which parses it again, holds only the deck's script, no refresh, and only controls that belong to no form.
+  it("desktop/fleet-view/048: what the deck removes from a page does not come back when the frame parses it again", () => {
+    const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="0;url=https://x.example/"><input name="getAttribute">`;
+    const wrap = {
+      mglyph: (inner: string) => `<form><math><mtext></form><form><mglyph><style></math>${inner}</style></mglyph></form></mtext></math></form>`,
+      malignmark: (inner: string) => `<form><math><mtext></form><form><malignmark><style></math>${inner}</style></malignmark></form></mtext></math></form>`,
+      table: (inner: string) => `<math><mtext><table><mglyph><style>${inner}</style></mglyph></table></mtext></math>`,
+    };
+    const pages = [wrap.mglyph(hidden), wrap.malignmark(hidden), wrap.table(hidden), wrap.mglyph(wrap.mglyph(hidden)), wrap.table(wrap.mglyph(wrap.mglyph(hidden)))];
+    const read = (text: string) => new DOMParser().parseFromString(text, "text/html");
+    for (const html of pages.map((trick) => `<button id="a" data-fleet-prompt="Go">Go</button>${trick}`)) {
+      for (const [text, scripts] of [[fleetPageSrcdoc(html, "page", THEME, true), [FLEET_PAGE_BRIDGE]], [fleetPageUpdate(html, "page", THEME).html, []]] as const) {
+        const frame = read(text);
+        expect(`<!doctype html>\n${frame.documentElement.outerHTML}`, html).toBe(text);
+        expect(Array.from(frame.querySelectorAll("script")).map((script) => script.textContent), html).toEqual(scripts);
+        expect(frame.querySelectorAll('meta[http-equiv="refresh" i]'), html).toHaveLength(0);
+        expect(Array.from(frame.querySelectorAll("input")).every((input) => input.getAttribute("form") === ""), html).toBe(true);
+        expect(frame.querySelector("#a")?.getAttribute("data-fleet-prompt"), html).toBe("Go");
+      }
+    }
+  });
+
+  /// Scenario: a page nests that markup more deeply than the deck reads a page again, or ends in a `<plaintext>`, which reads longer each time. The frame shows a note that Fleet does not show the page, with no button and nothing of the page's.
+  it("desktop/fleet-view/048: a page that reads differently every time it is parsed is not shown", () => {
+    const deep = (inner: string, depth: number): string => depth === 0 ? inner : deep(`<form><math><mtext></form><form><mglyph><style></math>${inner}</style></mglyph></form></mtext></math></form>`, depth - 1);
+    for (const html of [`<button id="a" data-fleet-prompt="Go">Go</button>${deep(`<script>${FLEET_PAGE_BRIDGE}</script>`, 8)}`, '<button id="a" data-fleet-prompt="Go">Go</button><plaintext>x']) {
+      const frame = new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+      expect(frame.body.textContent).toContain("Fleet does not show this page");
+      expect(frame.querySelectorAll("[data-fleet-prompt], math, form, plaintext")).toHaveLength(0);
+      expect(Array.from(frame.querySelectorAll("script")).map((script) => script.textContent)).toEqual([FLEET_PAGE_BRIDGE]);
+    }
+  });
+
   /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload), bare or inside a `<template>`. Neither the frame's first document nor a page merged into it holds the `<noscript>`, the `<template>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
   it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
     const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";

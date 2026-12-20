@@ -175,7 +175,11 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var were = null;
   function drawn(el, rect) {
     if (typeof el.checkVisibility === "function") return el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true, opacityProperty: true, checkOpacity: true });
-    return rect.width > 0 || rect.height > 0;
+    /* A WebKit before 17.4 has no checkVisibility: what it checks for here is a box, a visibility, and no opacity of 0 on the button or anything around it. */
+    if (rect.width <= 0 && rect.height <= 0) return false;
+    if (window.getComputedStyle(el).visibility !== "visible") return false;
+    for (var up = el; up; up = up.parentElement) if (window.getComputedStyle(up).opacity === "0") return false;
+    return true;
   }
   /* Where each prompt button is in what the frame shows, by key; null for one that is not drawn. Measured with no scrollbar: a page that has just grown has one until the frame is as tall. */
   function places() {
@@ -733,7 +737,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-2ptT9b+J5WNXoNTGAlnaT1PxyOopw3U1pVE6k8kbPeY='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-TU45xjgVRA6jijb1xjwP22vF36inRY/4sMbYF6kHQ3k='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -849,7 +853,61 @@ function parsePage(html: string): Document {
  * as its hover title. Everything but the bridge.
  */
 function fleetPageDocument(html: string, componentId: string, theme: FleetPageTheme): Document {
-  const page = parsePage(html);
+  let page = fleetPageOwn(parsePage(html), componentId, theme);
+  /*
+   * The frame parses the page again from what is written here, and markup can be written that a second parse reads
+   * otherwise than the first (a <style> inside MathML after a closed form or a table): what this one reads as style text,
+   * the next reads as elements, so a <script>, a refresh or a control named like a method that {@link fleetPageOwn} never saw
+   * would be in the frame. So the page is read again until it is written the same way twice: the frame, whose parser is
+   * this one with scripting on, which only a <noscript> would show, then builds the tree that was checked. Every layer of such markup takes one read more, and a page still changing after the last read
+   * is not shown.
+   */
+  for (let reads = 1; ; reads += 1) {
+    const written = fleetPageWritten(page);
+    const again = fleetPageOwn(parsePage(written), componentId, theme);
+    if (fleetPageWritten(again) === written) break;
+    if (reads === FLEET_PAGE_READS) {
+      page = fleetPageOwn(parsePage(FLEET_PAGE_UNSETTLED), componentId, theme);
+      break;
+    }
+    page = again;
+  }
+  const head = page.head ?? page.documentElement.insertBefore(page.createElement("head"), page.documentElement.firstChild);
+  const style = page.createElement("style");
+  style.setAttribute("data-deck", "theme");
+  style.textContent = `:root { ${theme.vars.map(([name, value]) => `${name}: ${value};`).join(" ")} }`;
+  head.insertBefore(style, head.firstChild);
+  /* The deck's marks on the page: a pressed button's stage, a held decision's buttons, a badge, and a section a new page changed. Last in the head, after the page's own styles, so a rule of the page's as strong as a mark's does not win over it (PR #2918 review); the stage label is also styled on the element itself (the bridge's `mark`). */
+  const marks = page.createElement("style");
+  marks.setAttribute("data-deck", "marks");
+  marks.textContent = FLEET_PAGE_MARKS_CSS;
+  head.appendChild(marks);
+  /* The frame takes the page's height, so a root sized to the frame (100vh, height: 100%) would grow it without end: the page's html and body take their content's height. */
+  const base = page.createElement("style");
+  base.setAttribute("data-deck", "base");
+  base.textContent = "html, body { height: auto !important; min-height: 0 !important; }";
+  head.insertBefore(base, style);
+  /* The page's own policy, first in its head so it applies before anything of the agent's loads. */
+  const policy = page.createElement("meta");
+  policy.setAttribute("http-equiv", "Content-Security-Policy");
+  policy.setAttribute("content", FLEET_PAGE_POLICY);
+  head.insertBefore(policy, base);
+  return page;
+}
+
+/** How often {@link fleetPageDocument} reads a page again before it gives up on it: the pages in the tests settle after one read more, and one whose own markup needs mending (a <table> inside a <p> with no doctype) after two. */
+const FLEET_PAGE_READS = 4;
+
+/** What the frame shows for a page that still read otherwise after {@link FLEET_PAGE_READS} reads. */
+const FLEET_PAGE_UNSETTLED = "<p>Fleet does not show this page: it reads as a different page each time it is read. Ask the dispatcher to send it again in plain HTML.</p>";
+
+/** A page as the frame is given it, and parses it again. */
+function fleetPageWritten(page: Document): string {
+  return `<!doctype html>\n${page.documentElement.outerHTML}`;
+}
+
+/** The page's own part of {@link fleetPageDocument}: the deck's words on its root and buttons, and without what the frame must not get. The same page comes out the same however often it goes through. */
+function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme): Document {
   const root = page.documentElement;
   /* The deck's own words to its bridge (`fleetPageSrcdoc`), never the page's. */
   root.removeAttribute("data-fleet-brought");
@@ -881,32 +939,12 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
    * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
    */
   for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
-  /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. */
+  /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. One hidden in markup a second parse reads otherwise is not in the frame either, because the page is read until it settles ({@link fleetPageDocument}). */
   for (const script of Array.from(page.querySelectorAll("script"))) script.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
   }
-  const head = page.head ?? root.insertBefore(page.createElement("head"), root.firstChild);
-  const style = page.createElement("style");
-  style.setAttribute("data-deck", "theme");
-  style.textContent = `:root { ${theme.vars.map(([name, value]) => `${name}: ${value};`).join(" ")} }`;
-  head.insertBefore(style, head.firstChild);
-  /* The deck's marks on the page: a pressed button's stage, a held decision's buttons, a badge, and a section a new page changed. Last in the head, after the page's own styles, so a rule of the page's as strong as a mark's does not win over it (PR #2918 review); the stage label is also styled on the element itself (the bridge's `mark`). */
-  const marks = page.createElement("style");
-  marks.setAttribute("data-deck", "marks");
-  marks.textContent = FLEET_PAGE_MARKS_CSS;
-  head.appendChild(marks);
-  /* The frame takes the page's height, so a root sized to the frame (100vh, height: 100%) would grow it without end: the page's html and body take their content's height. */
-  const base = page.createElement("style");
-  base.setAttribute("data-deck", "base");
-  base.textContent = "html, body { height: auto !important; min-height: 0 !important; }";
-  head.insertBefore(base, style);
-  /* The page's own policy, first in its head so it applies before anything of the agent's loads. */
-  const policy = page.createElement("meta");
-  policy.setAttribute("http-equiv", "Content-Security-Policy");
-  policy.setAttribute("content", FLEET_PAGE_POLICY);
-  head.insertBefore(policy, base);
   return page;
 }
 

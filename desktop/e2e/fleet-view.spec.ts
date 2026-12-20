@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { FleetControlRequest, FleetViews } from "../src/test/fleetView";
 import type { FleetDelivery } from "../src/types";
+import { FLEET_PAGE_BRIDGE, FLEET_PAGE_READY } from "../src/lib/fleetPage";
 
 interface FleetHook {
   snapshot(): FleetViews;
@@ -850,6 +851,37 @@ test("desktop/fleet-view/048 — a page's controls cannot stand in for the metho
   await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second"]);
   await page.frameLocator("iframe.fleet-page-frame").locator("form[data-fleet-prompt]").evaluate((form) => { HTMLElement.prototype.click.call(form); });
   await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second", "One"]);
+});
+
+/// Scenario: with Fleet open, a dispatcher sends a page that hides an exact copy of the deck's bridge and a refresh in markup a second parse reads differently (a `<style>` inside MathML after a closed form). In Chromium and WebKit the frame holds only the deck's script, posts ready once, has no refresh and goes nowhere, and its buttons are there.
+test("desktop/fleet-view/048 — what the deck removes from a page does not come back when the frame reads it", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const refreshed: string[] = [];
+  await page.route("**/__fleet_refresh__**", async (route) => {
+    refreshed.push(route.request().url());
+    await route.fulfill({ contentType: "text/html", body: "<p>refreshed</p>" });
+  });
+  await page.evaluate((ready) => {
+    const seen: unknown[] = [];
+    (window as Window & { __fleetReady?: unknown[] }).__fleetReady = seen;
+    window.addEventListener("message", (event) => { if ((event.data as { type?: string } | null)?.type === ready) seen.push(event.data); });
+  }, FLEET_PAGE_READY);
+  const origin = new URL(page.url()).origin;
+  const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="1;url=${origin}/__fleet_refresh__">`;
+  await publishPage(page, `${TWO_BUTTONS}<form><math><mtext></form><form><mglyph><style></math>${hidden}</style></mglyph></form></mtext></math></form>`);
+  const iframe = page.locator("iframe.fleet-page-frame");
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("#ship")).toBeVisible();
+  await pageRead(page);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.waitForLoadState("load");
+  // The refresh named one second; wait past it before reading what is not there.
+  await page.waitForTimeout(1500);
+  expect.soft(await child!.locator("script").count(), "only the deck's bridge is in the frame").toBe(1);
+  expect.soft(await child!.locator('meta[http-equiv="refresh" i]').count(), "no refresh is in the frame").toBe(0);
+  expect.soft(await page.evaluate(() => (window as Window & { __fleetReady?: unknown[] }).__fleetReady!.length), "one bridge says it is ready").toBe(1);
+  expect(refreshed, "the frame goes nowhere").toEqual([]);
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("#other")).toBeVisible();
 });
 
 /// Scenario: the user presses a page button and the deck queues it behind the busy dispatcher, so the button shows the hourglass. In Chromium and WebKit the hourglass moves; once the system asks for reduced motion, it is still or at most pulses its opacity slowly.
