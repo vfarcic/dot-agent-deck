@@ -4326,6 +4326,9 @@ pub(crate) async fn stop_daemon_action(
                     .collect();
                 return Err(stop_refusal_error(&error, &names));
             }
+            Err(error @ StopError::Unchecked(_)) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
             outcome => wire_stop_message(outcome)?,
         },
         (None, Some(local)) => match run_daemon_stop(local, force).await {
@@ -4387,9 +4390,18 @@ pub(crate) fn wire_stop_message(
 /// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
 /// The agents are named from the daemon's `names`, and what would become of
 /// each is the daemon's own forecast in its refusal: the desktop reads no
-/// state directory of its own (linkage-check rule 12). Every other error is the
-/// daemon's or the transport's own sentence.
+/// state directory of its own (linkage-check rule 12). A stop that was not sent
+/// because the daemon did not answer is shown the same way, with how to end such
+/// a daemon (PRD #2828). Every other error is the daemon's or the transport's
+/// own sentence.
 fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    if matches!(error, StopError::Unchecked(_)) {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView::unchecked();
+        return DesktopActionError::StopRefused(crate::dto::DesktopStopRefusal {
+            message: error.to_string(),
+            ..(&view).into()
+        });
+    }
     match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
         Some(view) => DesktopActionError::StopRefused((&view).into()),
         None => safe_message(error.to_string()).into(),

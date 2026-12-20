@@ -1908,8 +1908,8 @@ describe("FixtureDeckBridge scenarios", () => {
   });
 
   /**
-   * Scenario (PRD #1223 M6): `?nonunix=` plays a named fixture deck as one
-   * built for a non-Unix platform. It lists directories and answers the options
+   * Scenario (PRD #1223 M6): `?nonunix=` plays a named fixture deck as a
+   * Windows one from before PRD #2828. It lists directories and answers the options
    * query — so the New agent flow can reach its form — but withholds its
    * orchestrations with the crate's reason and refuses a launch.
    */

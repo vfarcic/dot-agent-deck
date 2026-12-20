@@ -20,6 +20,12 @@
 //!
 //! On OpenCode 1.x the plugins run inside the client, so the test is never
 //! applied to a 1.x client.
+//!
+//! Windows (PRD #2828): OpenCode 2.2.7's program starts both servers there with
+//! the code it uses everywhere else, its own program with `serve --stdio
+//! --port 0` or `serve --service`, read from its bundled source and not seen
+//! running. The deck's launch shim is an `opencode.exe` too there, the parent
+//! of the real one, so [`sample`] leaves it out.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -317,12 +323,11 @@ pub fn notice_for(
 /// tools never have their arguments read. Blocking; `None` when the table
 /// cannot be read on this platform.
 pub fn sample(roots: &[i32]) -> Option<Vec<ProcRow>> {
-    let table = crate::platform::proc::process_table(&[])?;
-    let mut rows: Vec<ProcRow> = table
-        .iter()
-        .map(|info| ProcRow {
-            pid: info.pid,
-            ppid: info.ppid,
+    let mut rows: Vec<ProcRow> = parents()?
+        .into_iter()
+        .map(|(pid, ppid)| ProcRow {
+            pid,
+            ppid,
             exe: None,
             argv: None,
         })
@@ -336,6 +341,14 @@ pub fn sample(roots: &[i32]) -> Option<Vec<ProcRow>> {
             continue;
         };
         row.exe = crate::platform::proc::executable_of(pid);
+        #[cfg(windows)]
+        if let Some(exe) = &row.exe
+            && exe_is_opencode(exe)
+            && crate::telemetry::shim::is_shim_file(exe)
+        {
+            row.exe = None;
+            continue;
+        }
         if row
             .exe
             .as_deref()
@@ -345,6 +358,20 @@ pub fn sample(roots: &[i32]) -> Option<Vec<ProcRow>> {
         }
     }
     Some(rows)
+}
+
+/// Every process and its parent.
+#[cfg(unix)]
+fn parents() -> Option<Vec<(i32, i32)>> {
+    let table = crate::platform::proc::process_table(&[])?;
+    Some(table.iter().map(|info| (info.pid, info.ppid)).collect())
+}
+
+/// Every process and its parent. Not `process_table`, which answers `None` on
+/// Windows because it also tells sessions apart.
+#[cfg(windows)]
+fn parents() -> Option<Vec<(i32, i32)>> {
+    crate::platform::proc::process_parents()
 }
 
 /// Process `pid`'s arguments.
@@ -381,12 +408,10 @@ pub(crate) fn arguments_of(pid: u32) -> Option<Vec<String>> {
     (!argv.is_empty()).then_some(argv)
 }
 
-// On Windows `process_table` answers `None`, and so does this, so [`sample`]
-// produces no sample and the watch sets no notice there; that is left as it is
-// because the deck does not ship for Windows yet.
-#[cfg(not(unix))]
-pub(crate) fn arguments_of(_pid: u32) -> Option<Vec<String>> {
-    None
+/// Process `pid`'s arguments.
+#[cfg(windows)]
+pub(crate) fn arguments_of(pid: u32) -> Option<Vec<String>> {
+    crate::platform::proc::command_line_of(pid)
 }
 
 /// One OpenCode agent the daemon watches: its pane, its registry id, the

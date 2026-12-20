@@ -1250,9 +1250,22 @@ pub struct StopRefusalView {
     /// One forecast line per agent that holds the stop up, by its name where
     /// the client knows it.
     pub agents: Vec<String>,
+    /// What to do about it: [`STOP_ANYWAY_HINT`], or [`STOP_UNCHECKED_HINT`]
+    /// in [`Self::unchecked`].
+    pub hint: &'static str,
 }
 
 impl StopRefusalView {
+    /// The view of a stop that was not sent, because the daemon did not say
+    /// whether it is safe ([`StopError::Unchecked`]).
+    pub fn unchecked() -> Self {
+        Self {
+            summary: STOP_UNCHECKED.to_string(),
+            agents: Vec::new(),
+            hint: STOP_UNCHECKED_HINT,
+        }
+    }
+
     /// The view of `refusal`, naming each agent from the client's `forecast`
     /// (this build's words for whether it comes back, with the reason where it
     /// has one), else from the daemon's `names` by agent id, else by its id.
@@ -1292,6 +1305,7 @@ impl StopRefusalView {
         Self {
             summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
             agents,
+            hint: STOP_ANYWAY_HINT,
         }
     }
 

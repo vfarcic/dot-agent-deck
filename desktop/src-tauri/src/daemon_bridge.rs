@@ -6755,8 +6755,19 @@ mod tests {
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
 
+        let stopped = stopped.expect_err("the stop is refused");
+        let crate::dto::DesktopActionError::StopRefused(shown) = &stopped else {
+            panic!("it arrives as the dialog's data: {stopped:?}");
+        };
         assert_eq!(
-            stopped.expect_err("the stop is refused").message(),
+            (shown.summary.as_str(), shown.hint.as_deref()),
+            (
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED,
+                Some(dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT)
+            )
+        );
+        assert_eq!(
+            stopped.message(),
             format!(
                 "{} {}",
                 dot_agent_deck::daemon_stop::STOP_UNCHECKED,

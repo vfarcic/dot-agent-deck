@@ -372,6 +372,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "codex-untrusted-hooks",
+        description: "A Codex that does not trust the deck's hooks, with a message waiting for it: its card in the TUI and in the desktop app says to ask the agent to run `dot-agent-deck inbox fetch` and to reinstall the deck integration (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "agent-pane",
         description: "The desktop agent pane over the Dashboard.",
         clients: &[Client::Desktop],
@@ -537,6 +542,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui],
     },
     Scenario {
+        name: "new-agent-paste",
+        description: "The TUI's New Agent form after a paste into its Command field: the pasted command, its line break now a space, waiting for Enter (PRD #2828). TUI only: the desktop app's fields always took a paste.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "schedule-edit",
         description: "The TUI's Edit Schedule form for an OpenCode schedule with no default_command set: the Authoring agent field offers opencode (issue #2900).",
         clients: &[Client::Tui],
@@ -569,6 +579,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "launcher-warning",
         description: "An agent started by its full path rather than its name: its TUI card and its desktop dashboard row say it won't come back after a restart because it was started outside the deck's launcher, beside an agent started by its name with no warning (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "launcher-missing",
+        description: "An agent started while the deck's launcher is gone, for example because an antivirus program took it away: its TUI card and its desktop dashboard row say it won't come back after a restart because of that, and what to do, beside an agent started before with no warning (PRD #2828).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -619,6 +634,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "stop-refusal",
         description: "Stop refused because an agent would start over or not come back: the same `Stop refused` dialog in the TUI's Stop and the desktop's Stop daemon, with the daemon's reason, each agent's line and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "stop-stuck-daemon",
+        description: "Stop pressed on a daemon that does not answer: the `Stop refused` dialog in the TUI and the desktop app says the deck could not check whether a stop is safe, and that `dot-agent-deck daemon stop --force` prints the command that ends the daemon (PRD #2828).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

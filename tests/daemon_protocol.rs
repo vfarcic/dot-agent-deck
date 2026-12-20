@@ -2715,10 +2715,10 @@ async fn hello_advertises_the_project_capabilities() {
 const REMOVED_ANSWER_AND_REPLY_CAPABILITIES: [&str; 3] =
     ["turn-replies", "answer-question", "answer-settlement"];
 
-/// Scenario: Read both of the daemon's capability lists, the Unix one and the
-/// one a Windows build advertises, from the source. Neither names the removed
-/// deck answer, its settlements or the finished-turn replies stream, by
-/// constant or by string, so no build of the daemon offers them (PRD #2875).
+/// Scenario: Read the daemon's capability list from the source: there is one,
+/// for every platform. It does not name the removed deck answer, its
+/// settlements or the finished-turn replies stream, by constant or by string,
+/// so no build of the daemon offers them (PRD #2875).
 #[test]
 fn no_build_advertises_the_removed_answer_or_reply_capabilities() {
     let source = std::fs::read_to_string(

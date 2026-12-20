@@ -319,7 +319,9 @@ fn capture_unless(
         return false;
     };
     let shown_dir = match scenario {
-        "new-agent" | "new-agent-schedule" => Some("Dir: /home/dev/demo-project"),
+        "new-agent" | "new-agent-schedule" | "new-agent-paste" => {
+            Some("Dir: /home/dev/demo-project")
+        }
         "schedule-edit" => Some("Dir: /home/dev/storefront"),
         "on-demand-entry" => Some("Dir: /home/dev/storefront"),
         _ => None,
@@ -1196,6 +1198,31 @@ fn docs_screenshot_new_agent_schedule() {
             && grid.contains(DOCS_PROJECT_DIR)
             && grid.contains("Authoring agent:")
             && grid.contains("Not the schedule's command: this agent sets that.")
+    });
+}
+
+/// Scenario: Choose the sandbox project's directory through Ctrl+N, press Tab
+/// to the Command field and paste two lines. The form shows them in that field
+/// as one line and stays open.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_new_agent_paste() {
+    html_dir();
+    let deck = launch_fixture_with("docs-screenshots", |builder| {
+        builder.with_launch_subdir(DOCS_PROJECT_DIR)
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("[No mode]");
+    deck.send_keys(b"\r"); // Mode → Name
+    deck.send_keys(b"\t"); // Name → Command
+    deck.send_bytes(b"\x1b[200~claude --model opus\r--permission-mode plan\r\x1b[201~");
+    capture(&deck, "new-agent-paste", |grid| {
+        grid.contains("┌ New Agent")
+            && grid.contains(DOCS_PROJECT_DIR)
+            && grid.contains("claude --model opus --permission-mode plan")
     });
 }
 
@@ -2382,6 +2409,94 @@ fn docs_screenshot_inbox_attention() {
     write_page("inbox-attention", &page);
 }
 
+/// Scenario: Start the scripted Codex screen as `builder`, behind the real
+/// wrapper, which cannot get the deck's hooks trusted, and post it a message.
+/// Nothing can wake it, so its card says to ask the agent to run `dot-agent-deck
+/// inbox fetch` and to reinstall the deck integration. Capture that card
+/// beside the idle Codex.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_codex_untrusted_hooks() {
+    use dot_agent_deck::inbox_display::WAKE_HOLD_NEEDS_FETCH;
+    html_dir();
+    // The card prints the folder's name and Codex its path, so both are
+    // written over by names of the same length, which moves no cell.
+    let cwd = tempfile::Builder::new()
+        .prefix("dad-docs-cdx")
+        .rand_bytes(0)
+        .tempdir_in("/tmp")
+        .expect("create the scene's working folder");
+    let cwd_text = cwd.path().to_str().expect("UTF-8 path").to_string();
+    assert_eq!(cwd_text, "/tmp/dad-docs-cdx");
+    let scripts = common::harness_tempdir().expect("the scene's scripts");
+    let script = scripts.path().join("codex_composer.py");
+    std::fs::write(&script, include_str!("support/codex_composer.py")).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}:/usr/bin:/bin",
+        root.join("tests/fixtures/codex-synthetic").display()
+    );
+    let deck = launch_with(|builder| {
+        builder
+            .with_env("PATH", path.clone())
+            // No hook of the deck's is listed, so none can be trusted.
+            .with_env("CODEX_HOOK_LIST_RESPONSE", "{}")
+            .with_env("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "2000")
+    });
+    deck.wait_for_string("No active agents");
+    let command = format!(
+        "exec python3 {} {} {} 0.164.0",
+        shell_word(&script),
+        shell_word(&scripts.path().join("builder")),
+        shell_word(common::contained_deck_binary()),
+    );
+    let reply = inbox::attach(
+        &deck,
+        serde_json::json!({
+            "op":"start-agent", "command":common::capability_export_command(&command),
+            "agent_type":"codex", "cwd":cwd_text, "display_name":"builder",
+            "rows":40, "cols":120,
+            "env":[["DOT_AGENT_DECK_PANE_ID","docs-codex"],
+                ["CODEX_HOME", deck.home_dir().join(".codex")], ["PATH", path]]
+        }),
+    );
+    assert_eq!(reply["ok"], true, "start the scripted Codex: {reply}");
+    deck.wait_for_string("OpenAI Codex");
+    common::post_message_on(
+        deck.attach_socket_path(),
+        "docs-codex",
+        reply["id"].as_str().expect("the agent's id"),
+        "Implement the checkout retry flow.",
+    )
+    .expect("post a synthetic message");
+    let hint = common::search_key(WAKE_HOLD_NEEDS_FETCH);
+    let page = deck.capture_screen_when("codex-untrusted-hooks", |screen| {
+        let grid = screen.contents();
+        let cards: String = common::role_pane_left_edge(&grid, "builder").map_or_else(
+            || grid.clone(),
+            |edge| {
+                grid.lines()
+                    .flat_map(|line| line.chars().take(edge))
+                    .collect()
+            },
+        );
+        (grid.contains("OpenAI Codex") && common::search_key(&cards).contains(&hint)).then(|| {
+            render_page(
+                screen,
+                "codex-untrusted-hooks (TUI)",
+                &RenderOptions::default(),
+            )
+        })
+    });
+    let page = page
+        .replace(&cwd_text, "/src/demo-project")
+        .replace("dad-docs-cdx", INBOX_ATTENTION_DISPLAY_DIR);
+    for leak in ["/tmp/", "/var/tmp", "dad-tests-", "dad-e2e-", "dad-docs"] {
+        assert!(!page.contains(leak), "{leak} reaches the image");
+    }
+    write_page("codex-untrusted-hooks", &page);
+}
+
 /// Scenario: Start a deck daemon of its own running two stand-in agents,
 /// `api-fix` and `docs-review`, and attach the TUI to it. Stop that daemon and
 /// start a new one on the same sockets with no agents: the TUI removes both
@@ -3185,6 +3300,44 @@ fn docs_screenshot_launcher_warning() {
     });
 }
 
+/// Scenario: Start a stand-in Claude Code agent, `Plan / architecture`, take the
+/// deck's launcher for Claude Code away, as an antivirus program may, and start
+/// `Contract review`. Attach the TUI: that card says it won't come back after a
+/// restart because the launcher is missing and what to do, the first card says
+/// nothing of the kind, and that frame is written as
+/// `launcher-missing-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_launcher_missing() {
+    html_dir();
+    let warning = dot_agent_deck::launch_mark::restore_warning_text(
+        dot_agent_deck::launch_mark::LAUNCHER_MISSING_REASON,
+    );
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    std::fs::remove_file(scene.state.join("telemetry/bin/claude")).expect("the deck's launcher");
+    scene.start_claude("review", "Contract review");
+    let deck = scene.attach_tui();
+    capture(&deck, "launcher-missing", |grid| {
+        let Some(edge) = ["Plan / architecture", "Contract review"]
+            .iter()
+            .find_map(|name| common::role_pane_left_edge(grid, name))
+        else {
+            return false;
+        };
+        let cards: String = grid
+            .lines()
+            .flat_map(|line| line.chars().take(edge))
+            .collect();
+        common::label_in_box_top_border(grid, "Plan / architecture")
+            && common::label_in_box_top_border(grid, "Contract review")
+            && common::search_key(&cards)
+                .matches(&common::search_key(&warning))
+                .count()
+                == 1
+    });
+}
+
 /// Select the card titled `name` the way a user finds one card among many:
 /// filter the cards by its name (`/`, the name, `Enter`), which keeps the
 /// filter and selects the one card left.
@@ -3358,6 +3511,44 @@ fn docs_screenshot_stop_refusal_launcher() {
             ))
             && grid.contains("daemon stop --force")
     });
+}
+
+/// Scenario: Attach the TUI to a daemon running one stand-in Claude Code, press
+/// `Ctrl+C` and choose Stop, halt the daemon's process so that it answers
+/// nothing, and confirm: the `Stop refused` dialog says the deck could not check
+/// whether a stop is safe and how to end such a daemon, and that frame is
+/// written as `stop-stuck-daemon-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_stop_stuck_daemon() {
+    use dot_agent_deck::daemon_stop::{STOP_UNCHECKED, STOP_UNCHECKED_HINT};
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the agent has a card", |grid| {
+        grid.contains("Plan / architecture")
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\x1b[B");
+    deck.wait_until_grid("Quit selects Stop", |grid| grid.contains("> Stop"));
+    deck.send_keys(b"\r");
+    deck.wait_until_grid("the Stop confirmation is drawn", |grid| {
+        grid.contains("will be terminated")
+    });
+    let daemon = scene.live.pid() as libc::pid_t;
+    // SAFETY: signals only the daemon pid this scene started.
+    assert_eq!(unsafe { libc::kill(daemon, libc::SIGSTOP) }, 0);
+    deck.send_keys(b"y");
+    capture(&deck, "stop-stuck-daemon", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("Stop refused")
+            && key.contains(&common::search_key(STOP_UNCHECKED))
+            && key.contains(&common::search_key(STOP_UNCHECKED_HINT))
+    });
+    // SAFETY: as above.
+    unsafe { libc::kill(daemon, libc::SIGCONT) };
 }
 
 // ---------------------------------------------------------------------------

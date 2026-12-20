@@ -13506,6 +13506,14 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
         .map(|embedded| embedded.stop_daemon_guarded());
+    after_stop(ui, shutdown_result)
+}
+
+/// What [`perform_stop_and_quit`] does about the daemon's answer to Stop.
+fn after_stop(
+    ui: &mut UiState,
+    shutdown_result: Option<Result<crate::embedded_pane::GuardedStop, PaneError>>,
+) -> Flow {
     match shutdown_result {
         Some(Ok(crate::embedded_pane::GuardedStop::Stopped)) | None => Flow::Break,
         // PRD #1790 review R10: the daemon refused, as `daemon stop` and the
@@ -13514,32 +13522,17 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
         // and how to stop anyway.
         Some(Ok(crate::embedded_pane::GuardedStop::Refused { refusal, names })) => {
             let forecast = crate::auto_restore::local_forecast(&config::state_dir()).ok();
-            ui.stop_refusal = Some(StopRefusalView::from_parts(
-                &refusal,
-                forecast.as_ref(),
-                &names,
-            ));
-            ui.mode = UiMode::StopConfirm;
-            ui.stop_confirm_selected = 0;
-            Flow::Continue
+            show_stop_refusal(
+                ui,
+                StopRefusalView::from_parts(&refusal, forecast.as_ref(), &names),
+            )
         }
         // PRD #1790 review N5: the daemon did not say whether the stop is
-        // safe, so it was not asked to stop.
+        // safe, so it was not asked to stop. Said in the dialog and not on the
+        // status line, whose one row cuts off how to end the daemon (PRD #2828).
         Some(Ok(crate::embedded_pane::GuardedStop::Unchecked(reason))) => {
             tracing::warn!(%reason, "stop not sent: the daemon did not answer the capability query");
-            ui.status_message = Some((
-                format!(
-                    "{} {}",
-                    crate::daemon_stop::STOP_UNCHECKED,
-                    crate::daemon_stop::STOP_UNCHECKED_HINT
-                ),
-                std::time::Instant::now(),
-            ));
-            ui.mode = UiMode::Normal;
-            ui.stop_confirm_selected = 0;
-            ui.quit_confirm_selected = 0;
-            ui.quit_confirm_over_antigravity_notice = false;
-            Flow::Continue
+            show_stop_refusal(ui, StopRefusalView::unchecked())
         }
         Some(Err(e)) => {
             tracing::warn!(
@@ -13561,6 +13554,14 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
             Flow::Continue
         }
     }
+}
+
+/// Turn the Stop dialog into `refusal`: nothing was stopped, and the TUI stays.
+fn show_stop_refusal(ui: &mut UiState, refusal: StopRefusalView) -> Flow {
+    ui.stop_refusal = Some(refusal);
+    ui.mode = UiMode::StopConfirm;
+    ui.stop_confirm_selected = 0;
+    Flow::Continue
 }
 
 /// PRD #80 M5: ask the daemon to send the config-gen request to `card`'s pane,
@@ -28273,7 +28274,7 @@ fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) ->
     let max_width = area.width.saturating_sub(4);
     let widest = std::iter::once(view.summary.width())
         .chain(view.agents.iter().map(|a| a.width() + 2))
-        .chain(std::iter::once(STOP_ANYWAY_HINT.width()))
+        .chain(std::iter::once(view.hint.width()))
         .max()
         .unwrap_or(0);
     let popup_width = u16::try_from(widest)
@@ -28292,7 +28293,7 @@ fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) ->
         ));
     }
     body.push(Line::from(""));
-    let hint = wrap_words(STOP_ANYWAY_HINT, text_width);
+    let hint = wrap_words(view.hint, text_width);
     // Each agent's rows, with the agent they are of.
     let mut agents: Vec<(usize, String)> = Vec::new();
     for (n, agent) in view.agents.iter().enumerate() {
@@ -28323,7 +28324,9 @@ fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) ->
             .into_iter()
             .map(|(_, row)| Line::styled(row, text_primary())),
     );
-    body.push(Line::from(""));
+    if !view.agents.is_empty() {
+        body.push(Line::from(""));
+    }
     for row in hint {
         body.push(Line::styled(format!("  {row}"), text_primary()));
     }
@@ -52321,6 +52324,30 @@ mod tests {
             matches!(result, Action::StopAndQuit),
             "Enter on Yes must confirm Stop, got {result:?}"
         );
+    }
+
+    /// Scenario: Choose Stop while the daemon is stuck, so it does not say whether a stop is safe. The TUI stays open with the Stop dialog saying how to end such a daemon, and nothing on the one-row status line; Enter closes the dialog and shows the deck.
+    #[spec("prompt/quit/009")]
+    #[test]
+    fn quit_009_a_stop_that_was_not_answered_opens_the_dialog() {
+        let mut ui = default_ui();
+        ui.mode = UiMode::StopConfirm;
+        let unanswered = crate::embedded_pane::GuardedStop::Unchecked("no answer".into());
+        assert!(matches!(
+            after_stop(&mut ui, Some(Ok(unanswered))),
+            Flow::Continue
+        ));
+        assert_eq!(ui.mode, UiMode::StopConfirm);
+        assert_eq!(ui.stop_refusal, Some(StopRefusalView::unchecked()));
+        assert!(ui.status_message.is_none());
+
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            handle_stop_confirm_key(enter, &mut ui),
+            Action::Continue
+        ));
+        assert_eq!(ui.mode, UiMode::Normal);
+        assert!(ui.stop_refusal.is_none());
     }
 
     #[test]

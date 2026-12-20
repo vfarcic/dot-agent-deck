@@ -1,6 +1,17 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
 import { desktopScenario, SHOT_OPTIONS } from "./support";
+
+/** The string constant `name` of a Rust file, so an image cannot show words the deck no longer says. */
+function rustString(file: string, name: string): string {
+  const match = readFileSync(resolve("..", file), "utf8").match(new RegExp(`pub const ${name}: &str =\\s*"([^"\\\\]*)";`));
+  if (match === null) throw new Error(`${file} has no ${name}`);
+  return match[1];
+}
+const LAUNCHER_MISSING_REASON = rustString("src/launch_mark.rs", "LAUNCHER_MISSING_REASON");
 
 /**
  * The desktop half of the docs screenshots (issue #1322): the production web
@@ -739,6 +750,17 @@ desktopScenario("launcher-warning", async (page) => {
   await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
 });
 
+// PRD #2828 — an agent started while the deck's launcher was gone
+// (`launcher=missing`): its row says so, and what to do.
+desktopScenario("launcher-missing", async (page) => {
+  await overview(page, "docs", "&launcher=missing");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  const warning = page.getByTestId("overview-restore-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText(`Won't come back after a restart: ${LAUNCHER_MISSING_REASON}`);
+  await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
+});
+
 // PRD #1790 PR C — the same agent opened from its row: its pane's header
 // carries the warning its row gives.
 desktopScenario("launcher-warning-pane", async (page) => {
@@ -849,22 +871,23 @@ desktopScenario("restart-forecast-launcher-upgrade-confirm", async (page) => {
  * A live remote deck with Tauri's IPC mocked, whose daemon refuses Stop daemon
  * with the agents in `heldBy`, then Stop daemon pressed and confirmed: the
  * `Stop refused` dialog, returned once its heading is drawn. The rejection is
- * the object `DesktopActionError::StopRefused` serialises to. The fixture
+ * the object `DesktopActionError::StopRefused` serialises to. `stuck` is this
+ * machine's daemon not answering whether a stop is safe. The fixture
  * preview offers no Stop daemon, which is why these are live.
  */
-async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy: string[]): Promise<Locator> {
+async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy: string[], stuck?: { summary: string; hint: string }): Promise<Locator> {
   const deck = "deck-0000000000001790";
-  const summary = `daemon has ${heldBy.length} managed agent(s) running; pass --force to terminate them`;
+  const summary = stuck?.summary ?? `daemon has ${heldBy.length} managed agent(s) running; pass --force to terminate them`;
   const snapshot = {
     connection: {
-      status: "connected", deckKind: "remote", deckId: deck, socketPath: "deploy@build-box",
+      status: "connected", deckKind: stuck ? "local" : "remote", deckId: deck, socketPath: stuck ? "/run/user/1000/dot-agent-deck-attach.sock" : "deploy@build-box",
       clientProtocolVersion: 10, serverProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonBuildVersion: "0.51.0",
       daemonDetected: true, runningAgentCount: agents.length,
     },
     agents: agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, toolCount: 0, rows: 32, cols: 120, incarnation: `refusal-${agent.id}`, tab: { kind: "dashboard" } })),
     protocolVersion: 10, source: "daemon", fleet: [deck],
   };
-  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy };
+  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy, ...(stuck ? { message: `${stuck.summary} ${stuck.hint}`, hint: stuck.hint } : {}) };
   await page.addInitScript(([initial, refused]) => {
     const callbacks = new Map<number, (event: unknown) => void>();
     let next = 0;
@@ -927,6 +950,18 @@ desktopScenario("stop-refusal-launcher", async (page) => {
   await expect(refused.getByRole("listitem")).toHaveCount(1);
   await expect(refused.getByRole("listitem")).toHaveText("Contract review — will not come back. It was started outside the deck's launcher.");
   await expect(refused).toContainText("dot-agent-deck daemon stop --force");
+});
+
+// PRD #2828 — Stop daemon on this machine's daemon, which does not answer: the
+// dialog says how to end it, in the TUI's words.
+desktopScenario("stop-stuck-daemon", async (page) => {
+  const stuck = { summary: rustString("src/daemon_stop.rs", "STOP_UNCHECKED"), hint: rustString("src/daemon_stop.rs", "STOP_UNCHECKED_HINT") };
+  const refused = await refusedStop(page, [
+    { id: "1", displayName: "Plan / architecture", agentType: "claude_code", status: "idle" },
+  ], [], stuck);
+  await expect(refused.getByText(stuck.summary)).toBeVisible();
+  await expect(refused.getByText(stuck.hint)).toBeVisible();
+  await expect(refused.getByRole("listitem")).toHaveCount(0);
 });
 
 /** Select the fixture project's directory in the shared New agent form. */
@@ -1173,6 +1208,16 @@ desktopScenario("inbox-attention", async (page) => {
   await expect(pane).toBeVisible();
   await expect(pane.getByTestId("inbox-attention-m-k3xzq2ab-0000000000000001")).toBeVisible();
   await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
+});
+
+// PRD #2828 — a Codex that does not trust the deck's hooks, with a message
+// waiting: its pane's header says how to get it the message.
+desktopScenario("codex-untrusted-hooks", async (page) => {
+  await overview(page, "docs", "&messaging=codex-untrusted");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByTestId("inbox-notice-1")).toContainText("waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration");
 });
 
 desktopScenario("settings-daemons", async (page) => {

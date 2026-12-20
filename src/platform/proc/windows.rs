@@ -792,6 +792,112 @@ pub fn executable_of(pid: u32) -> Option<std::path::PathBuf> {
     (ok != 0).then(|| std::ffi::OsString::from_wide(&path[..len as usize]).into())
 }
 
+/// PRD #2828: whether no process has the number `pid`. Anything else reads as
+/// running: one this user may not query, and one that ended while somebody
+/// still holds it open.
+pub fn process_is_gone(pid: u32) -> bool {
+    matches!(
+        open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION),
+        Ok(None)
+    )
+}
+
+/// PRD #2828: the arguments process `pid` was started with, its program first,
+/// split as Windows programs split them. `None` when the process is gone, this
+/// user may not query it, or it has none.
+pub fn command_line_of(pid: u32) -> Option<Vec<String>> {
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()??;
+    // The string's header and, behind it, at most the 64 KiB its length can say.
+    const HEADER: usize = std::mem::size_of::<UNICODE_STRING>();
+    let mut buffer = vec![0u64; (HEADER + 64 * 1024 + 16) / 8];
+    let size = u32::try_from(buffer.len() * 8).ok()?;
+    let mut written = 0u32;
+    // SAFETY: `process` is open with the right the call needs, and `size` is the
+    // true size of `buffer`, which is aligned for the header.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            size,
+            &mut written,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so `buffer` begins with the header.
+    let header = unsafe { buffer.as_ptr().cast::<UNICODE_STRING>().read() };
+    let units = usize::from(header.Length) / 2;
+    if header.Buffer.is_null() || units == 0 {
+        return None;
+    }
+    // SAFETY: the string is `Length` bytes at `Buffer`, which the call points
+    // into `buffer`.
+    let line = unsafe { std::slice::from_raw_parts(header.Buffer, units) };
+    split_command_line(line)
+}
+
+/// `line`, a whole command line, as the arguments Windows reads in it.
+fn split_command_line(line: &[u16]) -> Option<Vec<String>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+    let line: Vec<u16> = line.iter().copied().chain([0]).collect();
+    let mut count = 0i32;
+    // SAFETY: `line` ends in a zero, and `count` is a stack value to write.
+    let found = unsafe { CommandLineToArgvW(line.as_ptr(), &mut count) };
+    if found.is_null() {
+        return None;
+    }
+    let words = (0..usize::try_from(count).unwrap_or(0))
+        .map(|n| {
+            // SAFETY: the call answered `count` pointers to strings that end in
+            // a zero, all in the one block freed below.
+            unsafe {
+                let word = *found.add(n);
+                let len = (0..).take_while(|&at| *word.add(at) != 0).count();
+                String::from_utf16_lossy(std::slice::from_raw_parts(word, len))
+            }
+        })
+        .collect();
+    // SAFETY: `found` is the block the call allocated, freed once.
+    unsafe { LocalFree(found.cast()) };
+    Some(words)
+}
+
+/// PRD #2828: every process of one snapshot with its parent, or `None` when no
+/// snapshot can be taken. The parent is 0 for a process whose recorded parent
+/// is gone or merely has its number, as in [`parent_pid_of`], or cannot be
+/// queried.
+pub fn process_parents() -> Option<Vec<(i32, i32)>> {
+    let mut recorded = Vec::new();
+    each_process(|entry| {
+        recorded.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        false
+    })?;
+    let started: std::collections::HashMap<u32, u64> = recorded
+        .iter()
+        .filter_map(|&(pid, _)| Some((pid, creation_time(pid)?)))
+        .collect();
+    Some(
+        recorded
+            .into_iter()
+            .filter_map(|(pid, parent)| {
+                let is_parent = matches!(
+                    (started.get(&parent), started.get(&pid)),
+                    (Some(parent), Some(child)) if parent <= child
+                );
+                let parent = if is_parent { parent } else { 0 };
+                Some((i32::try_from(pid).ok()?, i32::try_from(parent).ok()?))
+            })
+            .collect(),
+    )
+}
+
 /// PRD #2828: why process `pid`, which a pipe named as the deck's daemon, is
 /// not one this user's deck runs, or `None` when it is.
 ///
@@ -1215,6 +1321,45 @@ mod tests {
         let _ = force_kill_pid(pid);
         let _ = child.wait();
         assert_eq!(read, (Some(me), Some(true), Some(false)));
+    }
+
+    /// PRD #2828: the arguments read from outside are the ones a program was
+    /// started with, quotes and blanks included, and a whole process list gives
+    /// each process the parent [`parent_pid_of`] gives it. A process that runs
+    /// is not gone, and neither is one of the system's that may not be opened.
+    #[test]
+    fn another_processs_arguments_and_parent_are_read_from_outside() {
+        let mut child = spawn_helper_tree();
+        let pid = child.id();
+        let me = std::process::id();
+        let arguments = command_line_of(pid);
+        let listed = process_parents().expect("a snapshot");
+        let gone = [pid, me, 4].map(process_is_gone);
+        let _ = force_kill_pid(pid);
+        let _ = child.wait();
+        assert_eq!(
+            arguments.expect("the child's arguments"),
+            ["cmd", "/C", "ping", "-n", "30", "127.0.0.1"]
+        );
+        assert!(listed.contains(&(pid as i32, me as i32)), "{listed:?}");
+        assert_eq!(gone, [false; 3]);
+        assert!(process_is_gone(i32::MAX as u32));
+        assert_eq!(command_line_of(i32::MAX as u32), None);
+
+        let line: Vec<u16> = r#""C:\Program Files\opencode.exe" serve --stdio "a b" "" "\"q\"""#
+            .encode_utf16()
+            .collect();
+        assert_eq!(
+            split_command_line(&line).expect("a command line"),
+            [
+                r"C:\Program Files\opencode.exe",
+                "serve",
+                "--stdio",
+                "a b",
+                "",
+                "\"q\""
+            ]
+        );
     }
 
     /// The escalation state machine's platform input: a live process reads as

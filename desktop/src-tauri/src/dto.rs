@@ -1572,7 +1572,8 @@ pub enum DesktopActionError {
 /// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
 /// [`dot_agent_deck::daemon_stop::StopRefusalView`], the TUI's view of the same
 /// refusal; the dialog's title and its "to stop anyway" line are the webview's
-/// copies of `STOP_REFUSED_TITLE` and `STOP_ANYWAY_HINT`.
+/// copies of `STOP_REFUSED_TITLE` and `STOP_ANYWAY_HINT`. Also a stop that was
+/// not sent because the daemon did not answer, which brings its own `hint`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopStopRefusal {
@@ -1584,6 +1585,9 @@ pub struct DesktopStopRefusal {
     /// One line per agent that holds the stop up: its name and what would
     /// become of it, possibly empty. The key the webview tells this rejection by.
     pub stop_held_by: Vec<String>,
+    /// What to do about it, where that is not `STOP_ANYWAY_HINT`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl From<&dot_agent_deck::daemon_stop::StopRefusalView> for DesktopStopRefusal {
@@ -1592,6 +1596,8 @@ impl From<&dot_agent_deck::daemon_stop::StopRefusalView> for DesktopStopRefusal 
             message: view.lines().join("\n"),
             summary: view.summary.clone(),
             stop_held_by: view.agents.clone(),
+            hint: (view.hint != dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT)
+                .then(|| view.hint.to_string()),
         }
     }
 }
@@ -6237,6 +6243,7 @@ mod tests {
         let view = dot_agent_deck::daemon_stop::StopRefusalView {
             summary: "daemon has 1 managed agent(s) running; pass --force to terminate them".into(),
             agents: vec!["coder — will not come back".into()],
+            hint: dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT,
         };
         assert_eq!(
             serde_json::to_value(DesktopActionError::StopRefused((&view).into())).unwrap(),

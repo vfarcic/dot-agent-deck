@@ -818,9 +818,14 @@ function onDemandEndedRoles(): EndedRole[] {
  * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
  * runs them (`launcher=bypassed`): Plan / architecture started by its name,
  * and Contract review started by its full path, which its daemon saw, so a
- * restart would not bring it back. The TUI image runs the same two.
+ * restart would not bring it back. The TUI image runs the same two. With
+ * `launcher=missing` (PRD #2828) Contract review was started by its name while
+ * the deck's launcher was gone, the TUI's `launcher-missing`.
  */
-function launcherBypassedDocsAgents(): AgentSession[] {
+function launcherWarningDocsAgents(): AgentSession[] {
+  const reason = sceneParam("launcher", "missing")
+    ? "the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again."
+    : "it was started outside the deck's launcher.";
   return docsAgents
     .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
     .map((agent) => ({
@@ -830,7 +835,7 @@ function launcherBypassedDocsAgents(): AgentSession[] {
       status: "idle" as const,
       activeTool: undefined,
       activeToolDetail: undefined,
-      ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
+      ...(agent.displayName === "Contract review" ? { restoreWarning: reason } : {}),
     }));
 }
 
@@ -920,6 +925,20 @@ const docsAttentionAgents: AgentSession[] = [
       component: "pi_extension",
       attention: [{ messageId: "m-k3xzq2ab-0000000000000001", revision: 1, kind: "not_started", fromLabel: "dot-agent-deck (the prompt this session was started with)", subject: "first prompt" }],
     },
+    transcript: "",
+  },
+];
+
+/**
+ * PRD #2828: an idle Codex that does not trust the deck's hooks, with a message
+ * waiting (`messaging=codex-untrusted`), as the TUI's codex-untrusted-hooks
+ * capture shows it.
+ */
+const docsCodexUntrustedAgents: AgentSession[] = [
+  {
+    ...crowdedAgent({ id: "1", displayName: "builder", role: "Codex", cli: "codex", status: "idle", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 4, quietForMinutes: 3, tab: { kind: "dashboard" } }),
+    paneId: "docs-codex",
+    inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "doorbell", wakeHold: "needs_fetch" },
     transcript: "",
   },
 ];
@@ -1812,7 +1831,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };
 
   const messagingParam = state === "docs" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("messaging") : null;
-  const messaging = messagingParam === "1" || messagingParam === "attention";
+  const messaging = messagingParam === "1" || messagingParam === "attention" || messagingParam === "codex-untrusted";
   /* PR #2491 decision 2026-11-25 — a card opens its agent's pane, so the tree
      scenes list an agent for each of their cards, under the card's id. */
   const treeScene = state === "docs" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("cards") : null;
@@ -1827,8 +1846,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
     : state === "docs" && fleetViewScene()
       ? fleetViewAgents()
-      : state === "docs" && sceneParam("launcher", "bypassed")
-        ? launcherBypassedDocsAgents()
+      : state === "docs" && (sceneParam("launcher", "bypassed") || sceneParam("launcher", "missing"))
+        ? launcherWarningDocsAgents()
       : state === "docs" && onDemand
         ? onDemandAgents(onDemand)
       : state === "docs" && sceneParam("interrupted", "auto-docs")
@@ -1839,7 +1858,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
           : docsAgents;
-  const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
+  const fleet = messagingParam === "attention" ? docsAttentionAgents : messagingParam === "codex-untrusted" ? docsCodexUntrustedAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.
   const docs = state === "docs" || state === "docs-question" || state === "docs-restart";

@@ -1146,7 +1146,8 @@ mod tests {
             env.insert(shim::RUN_ID_ENV.into(), INHERITED.into());
             env
         };
-        // Telemetry on: with the shim (Unix only writes one) and without it.
+        // Telemetry on: with the shim and without it. On Windows the shim is
+        // the deck's own program, which no made-up path can stand in for.
         let decks: &[Option<&str>] = if cfg!(unix) {
             &[Some("/opt/deck"), None]
         } else {

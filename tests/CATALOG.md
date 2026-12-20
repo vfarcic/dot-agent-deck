@@ -5705,6 +5705,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** that the TUI reaches this view from Stop against a real daemon (`journal/restore/128`), or the desktop's wording of the same refusal.
 - **Platform coverage:** mac+linux.
 
+##### prompt/quit/009 — A Stop the daemon does not answer says, in full, how to end that daemon (PRD #2828).
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** `quit_009_a_stuck_daemon_shows_whole_how_to_end_it` (`tests/render_quit_forecast.rs`): at 180×40, 80×24 and 44×20 the Stop dialog shows the whole of `STOP_UNCHECKED` and `STOP_UNCHECKED_HINT`, and OK, with the side borders intact. `quit_009_a_stop_that_was_not_answered_opens_the_dialog` (`src/ui.rs`): that answer to Stop keeps the TUI open in this dialog, and Enter returns to the deck.
+- **Does not assert:** that a stuck daemon gives that answer (`src/daemon_stop.rs`), or the desktop's dialog (`desktop/src/components/AgentOverviewStop.test.tsx`).
+- **Platform coverage:** every platform.
+
 #### prompt/dir-picker
 
 ##### prompt/dir-picker/001 — `Ctrl+n` opens the new-pane flow; the directory picker is the first step and lists the start directory's entries.

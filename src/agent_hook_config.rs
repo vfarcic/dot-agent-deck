@@ -609,7 +609,6 @@ impl PublishMark {
 /// A publish holds its temp file for milliseconds; an hour is far past any
 /// write, including one by a process in another PID namespace sharing the
 /// directory, whose pid this one cannot see.
-#[cfg(unix)]
 const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Remove leftover temp files of earlier publishes of `name` in `dir` that are
@@ -631,44 +630,36 @@ const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 
 /// - the process that named it is not running ([`process_is_gone`]): a reused
 ///   pid reads as running, which keeps the file — the safe direction;
 /// - it was last modified more than [`STALE_TEMP_AGE`] ago.
-///
-/// Unix only: elsewhere it keeps everything.
 fn reap_stale_temps(dir: &Path, name: &str) {
-    #[cfg(unix)]
-    {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!(".{name}.tmp.");
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
         };
-        let prefix = format!(".{name}.tmp.");
-        let now = std::time::SystemTime::now();
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            let Some(pid) = stale_temp_pid(file_name, &prefix) else {
-                continue;
-            };
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            let old_enough = meta
-                .modified()
-                .ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|age| age > STALE_TEMP_AGE);
-            if meta.file_type().is_file() && old_enough && process_is_gone(pid) {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        let Some(pid) = stale_temp_pid(file_name, &prefix) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > STALE_TEMP_AGE);
+        if meta.file_type().is_file() && old_enough && process_is_gone(pid) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
-    #[cfg(not(unix))]
-    let _ = (dir, name);
 }
 
 /// The pid in `file_name` when it is exactly `<prefix><pid>.<16 lowercase hex>`
 /// — the shape [`temp_path`] draws — and `None` for anything else.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn stale_temp_pid(file_name: &str, prefix: &str) -> Option<u32> {
     let rest = file_name.strip_prefix(prefix)?;
     let (pid, tail) = rest.split_once('.')?;
@@ -696,6 +687,9 @@ fn process_is_gone(pid: u32) -> bool {
     let rc = unsafe { libc::kill(pid, 0) };
     rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
+
+#[cfg(windows)]
+use crate::platform::proc::process_is_gone;
 
 /// What [`backup_malformed`] did with the bytes it was handed, so
 /// [`preserved_phrase`] can say exactly that and nothing more.
@@ -4371,18 +4365,21 @@ mod tests {
     /// file only when it has the deck's exact shape, its process is gone and it
     /// is over an hour old — and keeps one whose process is running, a fresh
     /// one, a symlink, and anything named otherwise.
-    #[cfg(unix)]
     #[test]
     fn the_config_lock_reaps_only_provably_abandoned_temp_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         let dest = dir.path().join("config.toml");
         std::fs::write(&dest, "").expect("config");
+        #[cfg(unix)]
         let gone = {
             let mut child = std::process::Command::new("true").spawn().expect("spawn");
             let pid = child.id();
             child.wait().expect("reap");
             pid
         };
+        // Windows gives a number out again at once, so one no process has.
+        #[cfg(windows)]
+        let gone = i32::MAX as u32;
         let live = std::process::id();
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
         let make = |name: &str, old: bool| {
@@ -4400,7 +4397,10 @@ mod tests {
         let link = dir
             .path()
             .join(format!(".config.toml.tmp.{gone}.00000000000000ff"));
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&foreign, &link).expect("symlink");
+        #[cfg(windows)]
+        crate::project_resolve::folder_links::link_file(&foreign, &link);
 
         let _lock = lock_config(&dest).expect("lock");
         assert!(!abandoned.exists(), "an abandoned deck temp file is reaped");

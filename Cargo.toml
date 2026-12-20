@@ -272,6 +272,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Kernel",
     # PRD #2828: which start of the computer is running (`platform::boot`).
     "Wdk_System_SystemInformation",
+    # PRD #2828: `CommandLineToArgvW`, for another process's arguments
+    # (`platform::proc::command_line_of`).
+    "Win32_UI_Shell",
 ] }
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's
 # owner and permissions (`platform::task_scheduler`); `schtasks` does not, and

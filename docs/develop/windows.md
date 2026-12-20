@@ -19,7 +19,7 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 |---|---|---|
 | The desktop app | Reaching a Windows deck from it is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
 | Devin's hooks | `src/devin_hooks_manage.rs`: Devin's docs name no shell for hooks on Windows | A card without status, and a message from `hooks install` |
-| Background commands, and the OpenCode 2 shared-service notice | `platform::proc::process_table` answers `None` | No **Waiting** for background work, and no notice on the card |
+| Background commands | `platform::proc::process_table` answers `None` | No **Waiting** for background work |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
 | The load average | Windows has none | `unknown` |
 
@@ -237,7 +237,6 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 - **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **Text you typed into an agent's box and did not send** holds the deck's messages back until you send a prompt, as on macOS.
-- **OpenCode 2 on its shared service** gets no hint on its card, and the deck cannot show what it does. Start it with `--standalone` ([Agent hooks](../agent-hooks.md)).
 - **The desktop app.**
 
 ### Remote machines from native Windows
