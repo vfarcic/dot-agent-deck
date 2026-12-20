@@ -64,7 +64,7 @@ Both clients show the list, read-only and marked **set at install**: one line pe
 
 `prepare` and the chart refuse a key or token of a known kind (`sk-ant-…`, `ghp_…`) given in place of a Secret's name, without repeating it.
 
-**To change the list**, run `prepare` again with every credential the deck should have, then the `helm` command it prints. The deck restarts and keeps its agents. If a Secret is in a namespace the deck did not use before, run `owner-commands` again too. The list cannot be changed with `dot-agent-deck substrate set`, in the desktop app or in the TUI.
+**To change the list**, run `prepare` again with every credential the deck should have, then the `helm` command it prints. The deck restarts and keeps its agents. An agent that was running keeps the credentials it started with, also when you allow it a site, until you restart it in its pane or close it; an agent you start after the change uses the new list. If a Secret is in a namespace the deck did not use before, run `owner-commands` again too. The list cannot be changed with `dot-agent-deck substrate set`, in the desktop app or in the TUI.
 
 ## Subscriptions and cloud identities
 

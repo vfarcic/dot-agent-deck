@@ -206,7 +206,7 @@ pub(crate) fn saved_pane(saved: &super::cluster_state::SavedAgent) -> String {
 }
 
 /// The plan an adopted actor is reached and deleted with, from the deck's
-/// settings and credentials as they are now.
+/// settings as they are now and the credentials its agent was started with.
 fn adoption_plan(
     registry: &Arc<AgentPtyRegistry>,
     saved: &super::cluster_state::SavedAgent,
@@ -221,13 +221,9 @@ fn adoption_plan(
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
-    let agent_type = saved
-        .agent_type
-        .clone()
-        .or_else(|| crate::event::AgentType::from_command(saved.command.as_deref()));
     Ok((
         actors::Plan {
-            credentials: credentials::granted(agent_type.as_ref(), &registry.credentials()),
+            credentials: saved.credentials.clone(),
             settings,
             deck_id: registry.inbox().deck().to_string(),
             deck: Arc::clone(deck),

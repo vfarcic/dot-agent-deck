@@ -2270,7 +2270,7 @@ impl SavedStart<'_> {
         &self,
         host: crate::substrate::cluster_state::SavedHost,
         session_key: String,
-        checkout: Option<crate::agent_link::frame::Checkout>,
+        launch: &crate::agent_link::remote_pty::RemoteLaunch,
     ) -> crate::substrate::cluster_state::SavedAgent {
         crate::substrate::cluster_state::SavedAgent {
             agent_id: self.agent_id.to_string(),
@@ -2294,8 +2294,9 @@ impl SavedStart<'_> {
             started: false,
             not_deleted: None,
             closing: false,
-            checkout,
+            checkout: launch.checkout().cloned(),
             allowed: Vec::new(),
+            credentials: launch.access().unwrap_or_default(),
             status: None,
             unconfirmed: Vec::new(),
         }
@@ -16130,7 +16131,7 @@ impl AgentPtyRegistry {
         let state = self.cluster_state();
         let entry = match (&state, launch.saved_host()) {
             (Some(_), Some((host, key))) => {
-                Some(saved.entry(host.clone(), key.to_string(), launch.checkout().cloned()))
+                Some(saved.entry(host.clone(), key.to_string(), launch))
             }
             _ => None,
         };
@@ -16152,6 +16153,7 @@ impl AgentPtyRegistry {
                     kept.command = entry.command;
                     kept.env = entry.env;
                     kept.work_id = entry.work_id;
+                    kept.credentials = entry.credentials;
                     kept.generation = last + 1;
                     // Recheck 6 of M9a, R2: the messages the run before had
                     // not confirmed were sent to it, not to this one; a
@@ -44696,6 +44698,98 @@ mod deck_network_tests {
             ["mine.example.com", "other.example.com"]
         );
         tokio::task::block_in_place(|| next.shutdown_all());
+    }
+
+    /// Scenario: A Claude Code agent runs in Substrate with the credentials its deck was installed with, and an upgrade then replaces the deck's daemon and its list: another Secret for Claude, an OpenAI key, and no git token. The adopted agent still signs in with what it was started with and nothing of the new list, and the write that allows a site for it carries the same. Once its pane is restarted it signs in with the new list, and the daemon after that finds it with that.
+    #[spec("substrate/creds/022")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creds_022_a_running_agent_keeps_its_credentials_through_a_deck_upgrade() {
+        use crate::substrate::cluster_state::{ClusterState, SavedHost};
+        use crate::substrate::credential_list::listed;
+        use crate::substrate::credentials::granted;
+        const OLD: &[(&str, &str)] = &[
+            ("anthropic", "s/anthropic/api-key"),
+            ("git:github.com", "s/github"),
+        ];
+        const NEW: &[(&str, &str)] = &[
+            ("claude-subscription", "s/claude/token"),
+            ("openai", "s/openai/api-key"),
+        ];
+        let claude = |rows| granted(Some(&AgentType::ClaudeCode), &listed(rows));
+        let dir = tempfile::tempdir().unwrap();
+        let pane = "creds-022";
+        let key = "22".repeat(32);
+        let saved_launch = |recorder: &Arc<Recorder>| {
+            launch(recorder)
+                .with_session_key(key.clone())
+                .with_saved_host(SavedHost::Actor {
+                    name: "deck-1-p-creds-022".into(),
+                })
+        };
+        // One daemon of the deck, installed with `rows`.
+        let daemon = |rows: &[(&str, &str)]| {
+            let registry = cluster_registry_for_test(dir.path());
+            registry.use_credentials(rows);
+            let state = ClusterState::open(&dir.path().join("deck-state")).unwrap();
+            registry.set_cluster_state(Arc::clone(&state));
+            (registry, state)
+        };
+        // What the next daemon reaches the saved agent's actor with.
+        let taken_back = |registry: &Arc<AgentPtyRegistry>, state: &ClusterState| {
+            crate::substrate::launch::adopt(registry, &state.agents()[0])
+                .unwrap()
+                .access()
+                .unwrap()
+        };
+
+        let (first, state) = daemon(OLD);
+        let recorder = Arc::new(Recorder::new(&[], &[], None));
+        *recorder.access.lock().unwrap() = claude(OLD);
+        first.run_next_agent_on(saved_launch(&recorder));
+        first
+            .spawn_agent(SpawnOptions {
+                command: Some("claude"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    pane.to_string(),
+                )]),
+                agent_type: Some(AgentType::ClaudeCode),
+                ..SpawnOptions::default()
+            })
+            .expect("published without reaching a host");
+        state
+            .update(&key, |kept| {
+                kept.started = true;
+                kept.boot_id = Some("boot-022".into());
+            })
+            .unwrap();
+        tokio::task::block_in_place(|| first.shutdown_all());
+        drop((first, state));
+
+        let (next, state) = daemon(NEW);
+        let access = taken_back(&next, &state);
+        assert_eq!(access, claude(OLD), "the running agent keeps its own");
+        let actor = Arc::new(Recorder::new(&[], &[], None));
+        *actor.access.lock().unwrap() = access;
+        next.adopt_next_on(saved_launch(&actor));
+        tokio::task::block_in_place(|| next.adopt_saved_agents());
+        let id = state.agents()[0].agent_id.clone();
+        let adopted = next.remote_launch_of(&id).expect("the agent is adopted");
+        let allowed = adopted.allow_host("docs.example.com", &|| None).unwrap();
+        assert_eq!(allowed.outcome().await, Some(Ok(())));
+        assert_eq!(*actor.access.lock().unwrap(), claude(OLD));
+        assert_eq!(taken_back(&next, &state), claude(OLD));
+
+        next.respawn_agent_for_pane_declared(pane, "claude", None)
+            .await
+            .expect("the pane restarts");
+        assert_eq!(*actor.access.lock().unwrap(), claude(NEW));
+        tokio::task::block_in_place(|| next.shutdown_all());
+        drop((adopted, next, state));
+
+        let (last, state) = daemon(OLD);
+        assert_eq!(taken_back(&last, &state), claude(NEW));
+        tokio::task::block_in_place(|| last.shutdown_all());
     }
 
     /// Scenario: An actor map is seeded as a daemon leaves it, naming an agent in Substrate as started with two deck messages it had not confirmed, and the next registry adopts that entry and holds them, over a transport that never reaches an agent host. Its pane is then restarted, which registers and queues a new run on the same session; the deck no longer holds the messages for the adopted run, and when it next counts the pane's unconfirmed messages, as any inbox change makes it, the actor map does not name them again. (Recheck 5 of M9a, F2.)

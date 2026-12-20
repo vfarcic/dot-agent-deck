@@ -79,7 +79,7 @@ impl std::fmt::Display for CredentialFor {
 }
 
 /// `host` as a git row's, or why it is refused.
-fn git_host(host: &str) -> Result<String, String> {
+pub(super) fn git_host(host: &str) -> Result<String, String> {
     // Each host becomes a rule of the agent's egress policy, which matches
     // DNS names with at least one dot and no address.
     if !is_host_name(host)

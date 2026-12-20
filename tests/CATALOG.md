@@ -22518,6 +22518,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** either client's rendering (`substrate/tui/002`, `desktop/src/components/SubstratePanel.test.tsx`).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/creds/022 — A running agent keeps its credentials through a deck upgrade that changes the list.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/substrate/cluster_state.rs`), on a cluster deck's registry and the real actor map, with a policy writer that keeps what it is given in memory.
+- **Agent:** none; `claude` is named and reaches no host.
+- **Asserts:** an agent started with an Anthropic key and a git token is taken back by a daemon whose list names a subscription and an OpenAI key and no git token: it is granted exactly what it was started with, an allow for it writes the same credentials, and the map still holds them; a restart of its pane writes the new list's, and the daemon after that takes it back with those. A grant in the map that names another host than its credential's, or no Secret, is dropped when the map is read.
+- **Does not assert:** a real actor or a real Helm upgrade (`substrate/kind/045`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/net
+
 ##### substrate/net/001 — An agent's egress policy is the union of its credentials' hosts and the deck's list, one rule per host.
 - **Layer:** fast unit (`src/substrate/egress.rs`).
 - **Agent:** none.

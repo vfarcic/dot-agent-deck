@@ -69,7 +69,10 @@ pub const PLACEHOLDER_VARS: &[&str] = &[
 ];
 
 /// A credential the deck can give an agent through the gateway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Credential {
     /// The Anthropic API key.
     AnthropicKey,
@@ -135,11 +138,27 @@ impl Credential {
 /// One credential on the one host it is sent to: the gateway puts the value
 /// of `secret` (`namespace/secret/key`) in the credential's header there, and
 /// nowhere else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Grant {
     pub credential: Credential,
     pub host: String,
     pub secret: String,
+}
+
+impl Grant {
+    /// Whether [`granted`] could have made it: the credential goes to its own
+    /// host and names a Secret. Checked on one read back from the deck's
+    /// actor map ([`super::cluster_state`]).
+    pub fn is_sound(&self) -> bool {
+        let host = self.host.as_str();
+        let own_host = match self.credential {
+            Credential::AnthropicKey | Credential::ClaudeToken => host == ANTHROPIC_HOST,
+            Credential::OpenAiKey => host == OPENAI_HOST,
+            Credential::GitToken => host == GITHUB_API_HOST,
+            Credential::GitBasic => super::credential_list::git_host(host).is_ok(),
+        };
+        own_host && super::settings::validate_secret_ref(&self.secret).is_ok()
+    }
 }
 
 /// What one agent signs in with through the gateway. Its egress policy is
