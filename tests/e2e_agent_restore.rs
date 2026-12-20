@@ -8249,7 +8249,7 @@ fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
         let key = common::search_key(grid).to_ascii_lowercase();
         key.contains(&common::search_key("will not come back"))
             && key.contains(&common::search_key(
-                "it was started outside the deck's launcher",
+                "it was not started through the deck's launcher",
             ))
     });
 }

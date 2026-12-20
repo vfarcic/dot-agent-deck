@@ -46,6 +46,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use crate::agent_registry::codex_home_in as codex_home;
 use crate::event::AgentType;
 
 use super::config::{
@@ -224,17 +225,6 @@ pub(crate) fn codex_overrides_otel(args: &[OsString]) -> bool {
         }
     }
     false
-}
-
-/// The Codex home Codex reads in its environment `env`: its `CODEX_HOME`,
-/// else `.codex` in its home directory. `None` when that is not an absolute
-/// path.
-fn codex_home(env: &EnvMap) -> Option<PathBuf> {
-    let absolute = |value: &str| Some(PathBuf::from(value)).filter(|p| p.is_absolute());
-    match path_value(env, "CODEX_HOME") {
-        Some(value) => absolute(value),
-        None => Some(absolute(path_value(env, "HOME")?)?.join(".codex")),
-    }
 }
 
 /// Whether an endpoint URL may carry a credential that a command line or a

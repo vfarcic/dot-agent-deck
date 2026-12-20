@@ -76,7 +76,8 @@
 //! - **Claude Code**'s redraw marker does come through, so the state waits for
 //!   it as above. A repaint that arrives after the marker, as one can when the
 //!   marker was still on its way when the size changed, ends what the marker
-//!   allowed until the next one.
+//!   allowed until the next one. Where the pane's cursor is visible, the
+//!   marker has ConPTY's `ESC[?25l` in it ([`CLEARED_CURSOR_VISIBLE`]).
 //! - **Codex**'s marker never comes through. While Dirty, a second parser
 //!   reads from the first `ESC[H` after the edge, and the state turns Clean
 //!   only once a whole repaint has been read and the screen shows the
@@ -107,6 +108,11 @@ use crate::doorbell_screen::{ConptyRedraw, Grid, ScreenProfile, WidthsSeen, find
 
 mod sweep;
 use sweep::{SweepEvent, SweepScanner};
+
+/// Claude Code's redraw marker `ESC[2J ESC[H` as ConPTY writes it in a pane
+/// whose cursor is visible. ConPTY passes `ESC[2J` on at once and writes
+/// `ESC[H` itself when it draws next, and it hides a visible cursor first.
+const CLEARED_CURSOR_VISIBLE: &[u8] = b"\x1b[2J\x1b[?25l\x1b[H";
 
 /// The most cells (rows × cols) the evidence parser's grid may hold: the
 /// release scanner's bound ([`crate::release_scanner::SCANNER_CELLS_MAX`]).
@@ -523,8 +529,19 @@ impl EvidenceState {
                 let mut window = std::mem::take(&mut self.tail);
                 let carried = window.len();
                 window.extend_from_slice(bytes);
-                let Some(at) = find_marker(&window, marker) else {
-                    let keep = marker.len().saturating_sub(1).min(window.len());
+                // While the pane's cursor is visible, ConPTY hides it before it
+                // draws, which lands inside the marker.
+                let hidden = matches!(profile.conpty, ConptyRedraw::Marker)
+                    .then(|| find_marker(&window, CLEARED_CURSOR_VISIBLE))
+                    .flatten()
+                    .map(|at| (at, CLEARED_CURSOR_VISIBLE));
+                let whole = find_marker(&window, marker).map(|at| (at, marker));
+                let Some((at, marker)) = whole.into_iter().chain(hidden).min() else {
+                    let keep = match profile.conpty {
+                        ConptyRedraw::Marker => marker.len().max(CLEARED_CURSOR_VISIBLE.len()),
+                        _ => marker.len(),
+                    };
+                    let keep = keep.saturating_sub(1).min(window.len());
                     self.tail = window[window.len() - keep..].to_vec();
                     if let ConptyRedraw::Repaint(drawn_for) = profile.conpty {
                         return self.push_repaint(drawn_for, bytes, modes_at);

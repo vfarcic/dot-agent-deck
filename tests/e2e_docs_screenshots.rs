@@ -3285,7 +3285,7 @@ fn docs_screenshot_restart_forecast_launcher() {
         grid.contains("When the deck starts again after Stop:")
             && grid.contains("back with its conversation")
             && key.contains(&common::search_key(
-                "will not come back. It was started outside the deck's launcher.",
+                "will not come back. It was not started through the deck's launcher.",
             ))
     });
 }
@@ -3354,7 +3354,7 @@ fn docs_screenshot_stop_refusal_launcher() {
         let key = common::search_key(grid);
         grid.contains("Stop refused")
             && key.contains(&common::search_key(
-                "Contract review — will not come back. It was started outside the deck's launcher.",
+                "Contract review — will not come back. It was not started through the deck's launcher.",
             ))
             && grid.contains("daemon stop --force")
     });

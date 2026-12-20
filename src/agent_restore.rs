@@ -662,7 +662,7 @@ pub(crate) mod claim {
     /// One marker as read: what it says, or that it could not be read.
     #[derive(Debug)]
     enum Read {
-        Marker(String, Marker),
+        Marker(String, Box<Marker>),
         /// A marker that cannot be read, or a claims directory that cannot
         /// be listed: it fences every conversation (it fails closed).
         Unreadable,
@@ -727,7 +727,9 @@ pub(crate) mod claim {
                     serde_json::from_slice::<Marker>(&body).map_err(std::io::Error::other)
                 });
                 match parsed {
-                    Ok(marker) => out.read.push(Read::Marker(name.to_string(), marker)),
+                    Ok(marker) => out
+                        .read
+                        .push(Read::Marker(name.to_string(), Box::new(marker))),
                     // Lifted between the listing and the open.
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {

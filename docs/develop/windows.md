@@ -21,7 +21,6 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 | Devin's hooks | `src/devin_hooks_manage.rs`: Devin's docs name no shell for hooks on Windows | A card without status, and a message from `hooks install` |
 | Background commands, and the OpenCode 2 shared-service notice | `platform::proc::process_table` answers `None` | No **Waiting** for background work, and no notice on the card |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
-| Codex's own telemetry without `CODEX_HOME` | `codex_home` in `src/telemetry/launch.rs` reads `CODEX_HOME` and `HOME`, and Windows sets no `HOME` | Codex sends no telemetry of its own |
 | The load average | Windows has none | `unknown` |
 
 ## How it is built
@@ -228,7 +227,7 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 
 - **After "Shut down", agents may come back by themselves at your next sign-in.** With Fast Startup, which many PCs have turned on, Windows does not count shutting down as a restart. After **Restart** they are listed for you to restore instead. To leave them listed every time, run `dot-agent-deck config set daemon.restore_after_restart false`.
 - **`where claude` lists a program of the deck first** when you run it in one of the deck's panes. The deck starts your agents through small programs of the same name, in `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin`; each one starts the agent you installed.
-- **`Won't come back after a restart: the deck's launcher could not be set up or was removed`** on a card means that those programs are missing, for example because an antivirus program took them away. The agent itself works. Allow that folder in your antivirus program, restart the deck, and start the agent again.
+- **`Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.`** on a card means that those programs are missing, for example because an antivirus program took them away. The agent itself works. Allow that folder in your antivirus program, restart the deck, and start the agent again.
 - **`not started through …: an argument holds a line break`**, or that the arguments are too long, means that the agent is started by a batch file that is not npm's own, with text on its command line that Windows cannot pass on. Put the text in a file and have the agent read that, or put the agent's `.exe` on your `Path`.
 - **`can be changed by Authenticated Users, so the deck did not bring this agent back on its own`** in Interrupted work means that every user of the computer can change the agent's folder. That is so for each folder made directly under `C:\`, such as `C:\shop`, until you close it. You can always restore the agent yourself. To have the deck do it, keep your projects in your user folder, or close the folder to others: `icacls C:\shop /inheritance:d`, then `icacls C:\shop /remove:g *S-1-5-11 /T`.
 - **`The deck runs as administrator, and as far as it knows this agent did not`**: a deck you start as administrator, or as an administrator over ssh, does not give that right to agents that did not have it. Restore them yourself, or start the deck as you usually do.
@@ -239,7 +238,6 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **Text you typed into an agent's box and did not send** holds the deck's messages back until you send a prompt, as on macOS.
 - **OpenCode 2 on its shared service** gets no hint on its card, and the deck cannot show what it does. Start it with `--standalone` ([Agent hooks](../agent-hooks.md)).
-- **Codex's own telemetry** is not switched on unless you set the user environment variable `CODEX_HOME` to Codex's folder ([Telemetry](../telemetry.md)). Restart the daemon from a new terminal afterwards.
 - **The desktop app.**
 
 ### Remote machines from native Windows

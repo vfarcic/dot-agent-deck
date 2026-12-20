@@ -556,19 +556,17 @@ impl StoreWitness {
 /// sessions tree costs a bounded walk.
 const MAX_CODEX_SESSION_ENTRIES: usize = 200_000;
 
-/// The Codex home Codex reads in `env`: its `CODEX_HOME`, else `.codex` in
-/// its home directory; `None` when that is not an absolute path.
-fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
-    let absolute = |key: &str| {
-        env.get(key)
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
+/// The Codex home Codex reads in `env`: its `CODEX_HOME`, else `.codex` in the
+/// folder it takes `~` to be ([`crate::platform::paths::codex_agent_home`],
+/// which on Windows no variable names); `None` when that is not an absolute
+/// path.
+pub(crate) fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+    let home = match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(home) => home.into(),
+        None => crate::platform::paths::codex_agent_home(|key| env.get(key).map(Into::into))?
+            .join(".codex"),
     };
-    match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
-        Some(_) => absolute("CODEX_HOME"),
-        None => Some(absolute("HOME")?.join(".codex")),
-    }
+    home.is_absolute().then_some(home)
 }
 
 /// #2492: the rollout file Codex keeps conversation `id` in, in the Codex

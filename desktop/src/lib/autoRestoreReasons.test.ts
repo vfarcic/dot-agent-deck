@@ -94,8 +94,8 @@ describe("the automatic restore's reasons", () => {
   /** Scenario: an agent whose card warns it was started outside the deck's launcher forecasts that it will not come back, for the reason its card gives (PRD #1790 PR C). */
   it("journal/restore/141 forecasts a launcher-warned agent as not coming back, for its card's reason", () => {
     expect(identity.forecastLine("coder", { kind: "none", reason: "outside-launcher" }))
-      .toBe(`coder — ${identity.FORECAST_NONE}. It was started outside the deck's launcher.`);
-    expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck\'s launcher.";');
+      .toBe(`coder — ${identity.FORECAST_NONE}. It was not started through the deck's launcher.`);
+    expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was not started through the deck\'s launcher.";');
   });
 
   /** Scenario: an agent left because another account can change its folder is told with the daemon's own sentence, which names the folder, as the TUI does. */

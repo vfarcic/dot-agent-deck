@@ -77,7 +77,7 @@ The daemon reads it at each start; for a remote daemon, set it on that host. `DO
 
 ### Before you stop, restart or upgrade
 
-Before a restart the deck says what will become of each agent: `back with its conversation, waiting for you`, `starts over without its conversation; its saved task is not sent`, or `will not come back`, with the reason, such as `reviewer — will not come back. It was started outside the deck's launcher.` The desktop app's **Upgrade** and **Replace daemon** dialogs, the TUI's quit dialog (`When the deck starts again after Stop:`) and upgrade prompt, and `dot-agent-deck remote upgrade` all show it.
+Before a restart the deck says what will become of each agent: `back with its conversation, waiting for you`, `starts over without its conversation; its saved task is not sent`, or `will not come back`, with the reason, such as `reviewer — will not come back. It was not started through the deck's launcher.` The desktop app's **Upgrade** and **Replace daemon** dialogs, the TUI's quit dialog (`When the deck starts again after Stop:`) and upgrade prompt, and `dot-agent-deck remote upgrade` all show it.
 
 **A stop waits only for agents that would lose work.** `daemon stop`, `daemon restart`, the desktop app's **Stop daemon** and the TUI's **Stop** refuse while an agent runs that would start over or not come back, and name it; a `clear = true` worker between tasks does not hold the stop up. Both clients show a `Stop refused` dialog ending `To stop anyway, run: dot-agent-deck daemon stop --force`; neither stops anyway by itself. An upgrade asks before restarting a daemon that runs agents, and one with nobody to ask keeps the old daemon running.
 

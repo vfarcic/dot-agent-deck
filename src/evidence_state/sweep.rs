@@ -16,7 +16,8 @@
 /// What the byte just taken did to the sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SweepEvent {
-    /// `ESC[H` right after `ESC[2J`: a cleared screen, whose redraw follows.
+    /// `ESC[H` right after `ESC[2J`, or with only ConPTY's hiding of the cursor
+    /// between them: a cleared screen, whose redraw follows.
     Cleared,
     /// `ESC[H` alone: a sweep may start here.
     Home,
@@ -97,6 +98,9 @@ impl vte::Perform for Reader {
                 self.end();
                 self.after_clear = true;
             }
+            // ConPTY hides a visible cursor before it draws, so this can stand
+            // between the clear and its home.
+            'l' if intermediates == b"?" && only(25) => self.after_return = false,
             // Colours, erasing in the row, the move to the right ConPTY skips
             // blanks with, modes, the size report and queries stay in the row.
             'm' | 'K' | 'X' | 'C' | 'h' | 'l' | 't' | 'n' | 'c' | 'q' | 'u' => self.step(),
@@ -158,6 +162,7 @@ mod tests {
         assert_eq!(events(b"\x1b[H \x1b[3Gx\r\ny"), [Home]);
         // The agent's own redraw is a clear and a home with nothing between.
         assert_eq!(events(b"\x1b[2J\x1b[Hrow\r\nrow"), [Cleared]);
+        assert_eq!(events(b"\x1b[2J\x1b[?25l\x1b[Hrow\r\nrow"), [Cleared]);
         assert_eq!(
             events(b"\x1b[2J\x1b[?1000h\x1b[Hrow\r\nrow"),
             [Home, Sweeping]
@@ -167,6 +172,60 @@ mod tests {
         assert_eq!(events(b"\x1b[H\r\x1b[2Cx\ny\x1b[3;1H\r\nz"), [Home]);
         // Codex on a Unix PTY names the cell.
         assert_eq!(events(b"\x1b[?2026h\x1b[1;1H\x1b[Jrow\r\nrow"), []);
+    }
+
+    /// Claude Code's recorded size changes, as ConPTY would write them in a pane
+    /// whose cursor is visible: it hides the cursor inside each redraw marker.
+    /// The screen is taken after each change, however the reads are cut.
+    #[test]
+    fn a_pane_with_a_visible_cursor_is_taken_after_each_size_change() {
+        use super::super::{EdgeReason, EvidenceState};
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-inbox/conpty/resize");
+        let bytes = std::fs::read(folder.join("claude-empty.bin")).unwrap();
+        let told: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(folder.join("claude-empty.json")).unwrap())
+                .unwrap();
+        let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
+        let changes: Vec<[usize; 3]> = told["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| [0, 1, 2].map(|i| number(&change[i])))
+            .collect();
+        for read in [1, 7, 4096] {
+            let mut state = EvidenceState::new(
+                Some(&crate::doorbell_screen::CLAUDE_PROFILE),
+                number(&told["rows"]) as u16,
+                number(&told["cols"]) as u16,
+            );
+            let mut hidden = 0;
+            let ends = changes[1..].iter().map(|change| change[0]);
+            for (&[from, rows, cols], to) in changes.iter().zip(ends.chain([bytes.len()])) {
+                state.edge(EdgeReason::Resize, rows as u16, cols as u16);
+                if from == to {
+                    continue;
+                }
+                let mut drawn = Vec::new();
+                for &byte in &bytes[from..to] {
+                    drawn.push(byte);
+                    if drawn.ends_with(b"\x1b[2J\x1b[H") {
+                        let home = drawn.len() - 3;
+                        drawn.splice(home..home, *b"\x1b[?25l");
+                        hidden += 1;
+                    }
+                }
+                for part in drawn.chunks(read) {
+                    state.push(part, |_| Vec::new());
+                }
+                assert!(
+                    state.clean_frame().is_some(),
+                    "{rows}x{cols}, reads of {read}: {:?}",
+                    state.status()
+                );
+            }
+            assert_eq!(hidden, 7);
+        }
     }
 
     /// The sign may be read on every system because no agent on a Unix PTY

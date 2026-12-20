@@ -2062,10 +2062,11 @@ pub const FORECAST_FOLDER_UNSAFE: &str =
 /// A forecast for an agent another agent shares its conversation with.
 pub const FORECAST_SESSION_IN_USE: &str =
     "Another agent is, or may be, in the agent's conversation.";
-/// PRD #1790 PR C: a forecast for an agent started outside the deck's
-/// launcher: the reason its card gives ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]),
-/// as a sentence.
-pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck's launcher.";
+/// PRD #1790 PR C: a forecast for an agent whose card warns about the deck's
+/// launcher. The launch record does not say which of the two warnings it was
+/// ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`],
+/// [`crate::launch_mark::LAUNCHER_MISSING_REASON`]), so this is true of both.
+pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was not started through the deck's launcher.";
 /// PRD #2828: the outcome code of an agent whose folder another account can
 /// change. Its outcome's message names the folder ([`folder_open_sentence`]).
 pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "folder-open";

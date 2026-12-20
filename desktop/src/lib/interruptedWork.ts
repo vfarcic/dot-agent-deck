@@ -696,7 +696,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "folder-unsafe": "Another account could change the agent's folder, or the path to it.",
   "session-in-use": "Another agent is, or may be, in the agent's conversation.",
   // PRD #1790 PR C: a forecast for an agent its card warns about.
-  "outside-launcher": "It was started outside the deck's launcher.",
+  "outside-launcher": "It was not started through the deck's launcher.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
   "auto-elevated": AUTO_RESTORE_ELEVATED,
 };
