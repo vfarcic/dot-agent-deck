@@ -433,7 +433,7 @@ fn as_json(yaml: &Yaml) -> serde_json::Value {
 #[test]
 fn install_026_the_rendered_chart_passes_verify() {
     let Some(helm) = helm() else { return };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = common::harness_tempdir().unwrap();
     let file = values(dir.path(), "2");
     let rendered = render(&helm, &["--values", file.to_str().unwrap()]).unwrap();
     let set = objects(&rendered)
