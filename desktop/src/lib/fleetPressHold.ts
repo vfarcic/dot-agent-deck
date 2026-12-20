@@ -37,7 +37,7 @@ export function fleetPressButton(press: Pick<FleetHoldingPress, "key" | "button"
   return press.button ?? (press.key.startsWith("=") ? undefined : press.key);
 }
 
-/** The key a page's button with no id shares with every id-less button sending the same text: its digest, without its place, which a new page can move. */
+/** The key a page's button with no id shares with every id-less button sending the same text: that text, without its place, which a new page can move. */
 function textKey(key: string): string | undefined {
   return key.startsWith("~") ? key.slice(0, key.lastIndexOf(".") + 1) : undefined;
 }

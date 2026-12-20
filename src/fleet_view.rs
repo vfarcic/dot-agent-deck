@@ -49,6 +49,13 @@ pub const CATALOG_VERSION_HTML: u32 = 3;
 /// PRD #2737: the largest `HtmlPage`'s `html`, in bytes of UTF-8.
 pub const MAX_HTML_BYTES: usize = 128 * 1024;
 
+/// PRD #2737: the longest `id` and `data-fleet-decision` a page's prompt button
+/// may have, in characters. A client keeps both with each press, whole, since
+/// one that was cut could read as another button's or question's, so a page
+/// with a longer one is refused. The desktop's `FLEET_PAGE_MAX_DECISION` is the
+/// same number.
+pub const MAX_BUTTON_NAME_CHARS: usize = 256;
+
 /// Whether this build knows catalog version `version`.
 pub fn known_catalog_version(version: u32) -> bool {
     (CATALOG_VERSION_FIRST..=CATALOG_VERSION_LATEST).contains(&version)
@@ -725,10 +732,10 @@ Give each part of the page a stable `id` (`<section id=\"release-train\">`). The
 - A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long, and send the section again with the result; only then may you change or remove the button. For a pressed `PromptButton` beside the page, send the whole view again (`fleet send --file`) instead.\n\
 - A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box), and update the sections it changes.\n\n\
 ## Page buttons\n\n\
-Each button has a stable `id` and one of two attributes:\n\n\
-- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"pr-41\">Merge #41</button>`.\n\
+Each button has a stable `id` of its own, of at most 256 characters, and one of two attributes:\n\n\
+- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
   - Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.\n\
-  - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until you answer. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
+  - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
 - `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target opens in the app: `pr:<number>` or `issue:<number>` of your repository, or `agent:<agent id>`, which shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
 `data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
 An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to the message box the deck draws under the page.\n\n\
@@ -741,7 +748,7 @@ pub const EXAMPLE_PAGE_VIEW: &str = r#"[
   {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
   {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
     {"id": "root", "component": "Column", "children": ["page"]},
-    {"id": "page", "component": "HtmlPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px} .decision{border-left:4px solid var(--deck-attention);background:var(--deck-attention-soft);padding:12px;border-radius:var(--deck-radius)}</style></head><body><section id=\"headline\"><h1>Release train: 2 of 3 PRs ready</h1></section><section id=\"decision-41\" class=\"decision\"><p>#41 <span data-fleet-ref=\"pr:41\"></span> is approved but touches the release workflow; a person merges it.</p><button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"pr-41\" data-fleet-review>Merge #41</button> <button id=\"hold-41\" data-fleet-prompt=\"Hold PR #41 until after the release\" data-fleet-decision=\"pr-41\">Hold #41</button> <button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button></section></body></html>"}
+    {"id": "page", "component": "HtmlPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px} .decision{border-left:4px solid var(--deck-attention);background:var(--deck-attention-soft);padding:12px;border-radius:var(--deck-radius)}</style></head><body><section id=\"headline\"><h1>Release train: 2 of 3 PRs ready</h1></section><section id=\"decision-41\" class=\"decision\"><p>#41 <span data-fleet-ref=\"pr:41\"></span> is approved but touches the release workflow; a person merges it.</p><button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\" data-fleet-review>Merge #41</button> <button id=\"hold-41\" data-fleet-prompt=\"Hold PR #41 until after the release\" data-fleet-decision=\"merge-pr-41\">Hold #41</button> <button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button></section></body></html>"}
   ]}},
   {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
 ]"#;
@@ -800,7 +807,7 @@ pub fn catalog_text_at(version: u32) -> String {
         }
     }
     if version >= CATALOG_VERSION_HTML {
-        out.push_str(&format!("\n## Not here\n\nOutside an `HtmlPage`: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. An `HtmlPage`'s `html` holds more than whitespace and at most {MAX_HTML_BYTES} bytes ({} KiB).\n\n", MAX_HTML_BYTES / 1024));
+        out.push_str(&format!("\n## Not here\n\nOutside an `HtmlPage`: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. An `HtmlPage`'s `html` holds more than whitespace and at most {MAX_HTML_BYTES} bytes ({} KiB), and the `id` and the `data-fleet-decision` of a button in it have at most {MAX_BUTTON_NAME_CHARS} characters each.\n\n", MAX_HTML_BYTES / 1024));
     } else {
         out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     }
@@ -890,6 +897,7 @@ pub fn catalog_json_at(version: u32) -> Value {
     });
     if version >= CATALOG_VERSION_HTML {
         out["limits"]["max_html_bytes"] = serde_json::json!(MAX_HTML_BYTES);
+        out["limits"]["max_button_name_chars"] = serde_json::json!(MAX_BUTTON_NAME_CHARS);
         out["guidance"] = serde_json::json!(PAGE_GUIDANCE);
         out["example"] = serde_json::from_str::<Value>(EXAMPLE_PAGE_VIEW).unwrap_or(Value::Null);
     }
@@ -2105,7 +2113,38 @@ fn check_messages(
                     });
                 }
             }
-            "HtmlPage" => html_pages.push(id.to_string()),
+            "HtmlPage" => {
+                html_pages.push(id.to_string());
+                let html = text("html").filter(|html| html.len() <= MAX_HTML_BYTES);
+                for (attribute, advice) in [
+                    (
+                        crate::fleet_page_html::DECISION_ATTRIBUTE,
+                        "Give the question a short name, such as `merge-pr-41`, the same on all its buttons",
+                    ),
+                    ("id", "Give the button a short one, such as `merge-41`"),
+                ] {
+                    let long = html.map_or_else(Vec::new, |html| {
+                        crate::fleet_page_html::long_button_names(
+                            html,
+                            attribute,
+                            MAX_BUTTON_NAME_CHARS,
+                        )
+                    });
+                    if let Some((start, length)) = long.first() {
+                        let more = match long.len() - 1 {
+                            0 => String::new(),
+                            n => format!(" ({n} more like it)"),
+                        };
+                        problems.component(
+                            id,
+                            format!(
+                                "a button's `{attribute}` is at most {MAX_BUTTON_NAME_CHARS} characters; the one that starts `{}` has {length}{more}. {advice}",
+                                shown_value(start)
+                            ),
+                        );
+                    }
+                }
+            }
             "AgentRef" => {
                 if let Some(agent) = text("agent") {
                     agent_refs.push(AgentRefSpec {
@@ -2654,6 +2693,22 @@ mod tests {
         assert!(validate_view(page(&cap).as_bytes()).is_ok());
         assert_refused_naming(&page(&format!("{cap}a")), "page", "bytes");
 
+        // PR #2918, audit finding G4: a button's decision name and id have a
+        // limit, and the refusal says which one is too long, how long it is
+        // and what to write instead.
+        for (attribute, example) in [("data-fleet-decision", "merge-pr-41"), ("id", "merge-41")] {
+            let named = |name: &str| {
+                page(&format!(
+                    "<button {attribute}=\"{name}\" data-fleet-prompt=\"Merge\">Merge</button>"
+                ))
+            };
+            let longest = "é".repeat(MAX_BUTTON_NAME_CHARS);
+            assert!(validate_view(named(&longest).as_bytes()).is_ok());
+            for words in [attribute, "at most 256", "has 257", example] {
+                assert_refused_naming(&named(&format!("{longest}x")), "page", words);
+            }
+        }
+
         let none = BTreeMap::new();
         assert!(
             accepted
@@ -2834,6 +2889,17 @@ mod tests {
         let third = catalog_json_at(3);
         assert!(names(third.clone()).contains(&"HtmlPage".to_string()));
         assert_eq!(third["limits"]["max_html_bytes"], MAX_HTML_BYTES);
+        assert_eq!(
+            third["limits"]["max_button_name_chars"],
+            MAX_BUTTON_NAME_CHARS
+        );
+        // The guidance is a constant, so it spells the number out.
+        assert_eq!(
+            PAGE_GUIDANCE
+                .matches(&format!("at most {MAX_BUTTON_NAME_CHARS} characters"))
+                .count(),
+            2
+        );
         assert!(catalog_json_at(2)["limits"].get("max_html_bytes").is_none());
     }
 

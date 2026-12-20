@@ -620,6 +620,9 @@ fn fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes() 
             "Keep the name while the question stays the same",
             "never reuse it for another",
             "only if the new page has a button with the same text and name",
+            "the others are held until the next view or section you send",
+            "Name the question, not its subject (`merge-pr-41`, not `pr-41`)",
+            "in at most 256 characters",
             "Say in the text what it is about (`Merge PR #41 …`, not `Yes`)",
         ] {
             if !naming.contains(rule) {
@@ -998,6 +1001,64 @@ fn fleet_view_send_009_replies_reach_the_view_newest_last_and_bounded() {
         .map(|n| format!("reply-{n:02}"))
         .collect();
     assert_eq!(texts, expected, "the most recent replies, in order");
+}
+
+/// Scenario: A dispatcher sends a page with a button whose decision name, then whose id, has 257 characters, first as a whole view and then as a section of a page the deck holds. Each time the deck refuses it with a reason that names the attribute, the limit, the length and a short name to use instead, and what it holds is unchanged. Both at 256 characters are accepted.
+#[test]
+#[spec("fleet-view/send/012")]
+fn fleet_view_send_012_a_button_name_over_the_limit_is_refused_with_its_reason() {
+    let section = |id: &str, decision: &str| {
+        format!(
+            "<section id=\"ask\"><button id=\"{id}\" data-fleet-prompt=\"Merge PR #41\" data-fleet-decision=\"{decision}\">Merge</button></section>"
+        )
+    };
+    let longest = "é".repeat(256);
+    let too_long = format!("{longest}x");
+    let refused = [
+        (
+            section("go", &too_long),
+            "data-fleet-decision",
+            "merge-pr-41",
+        ),
+        (section(&too_long, "merge-pr-41"), "id", "merge-41"),
+    ];
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-button-name");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    let explained = |refused: &Output, attribute: &str, example: &str| {
+        let reason = describe(refused);
+        assert!(!refused.status.success(), "a long name accepted: {reason}");
+        for words in [
+            format!("a button's `{attribute}` is at most 256 characters"),
+            "has 257".to_string(),
+            format!("such as `{example}`"),
+        ] {
+            assert!(reason.contains(&words), "{words:?} in: {reason}");
+        }
+    };
+    for (html, attribute, example) in &refused {
+        explained(
+            &send(&test, &dispatcher, &html_view(html)),
+            attribute,
+            example,
+        );
+        assert!(entry(&test, &dispatcher)["view"].is_null());
+    }
+
+    accepted(
+        &test,
+        &dispatcher,
+        &html_view(&section(&longest, &longest)),
+        1,
+    );
+    let held = entry(&test, &dispatcher)["view"].clone();
+    for (html, attribute, example) in &refused {
+        explained(&send_sections(&test, &dispatcher, html), attribute, example);
+        assert_eq!(entry(&test, &dispatcher)["view"], held);
+    }
 }
 
 /// Scenario: Request catalog three and publish an HTML page beside structured Item controls. Fleet preserves the exact composition and version, refuses empty or oversized HTML with the page's id and reason, and refuses HtmlPage when the viewer negotiated either older catalog.

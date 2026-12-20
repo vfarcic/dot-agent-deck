@@ -26,6 +26,12 @@ pub const MAX_PAGE_TARGETS: usize = 32;
 /// The attributes whose value may be a deck target.
 pub const TARGET_ATTRIBUTES: [&str; 2] = ["data-fleet-open", "data-fleet-ref"];
 
+/// The attribute that makes an element of a page a button that sends its value.
+pub const PROMPT_ATTRIBUTE: &str = "data-fleet-prompt";
+
+/// The attribute that names the decision a page's button answers.
+pub const DECISION_ATTRIBUTE: &str = "data-fleet-decision";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TagKind {
     Start {
@@ -614,6 +620,33 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
     out
 }
 
+/// The values of `attribute` on the prompt buttons of `html` with more than
+/// `max` characters, each once, in the order they first appear, as `(its first
+/// 40 characters, its length)`. A value's length is the one it has with the
+/// references [`decode_char_refs`] knows decoded; every other reference is
+/// written with more characters than it stands for, so a value within `max`
+/// here is within it for the page too.
+pub fn long_button_names(html: &str, attribute: &str, max: usize) -> Vec<(String, usize)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for tag in tags(html) {
+        let TagKind::Start { attrs, .. } = &tag.kind else {
+            continue;
+        };
+        // The first of two attributes with one name is the one a page reads.
+        let first = |wanted: &str| attrs.iter().find(|(name, _)| name == wanted);
+        let (Some(_), Some((_, value))) = (first(PROMPT_ATTRIBUTE), first(attribute)) else {
+            continue;
+        };
+        let name = decode_char_refs(value);
+        let length = name.chars().count();
+        if length > max && seen.insert(name.to_string()) {
+            out.push((name.chars().take(40).collect(), length));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,6 +758,32 @@ mod tests {
             "https://x/pr:1",
         ] {
             assert!(parse_target(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// PR #2918, audit finding G4: a button's id or decision name is measured
+    /// in characters, decoded, and each long one is reported once; text that
+    /// only looks like a button, and an element that sends nothing, are not
+    /// counted.
+    #[test]
+    fn a_long_button_name_is_found_once_with_its_length() {
+        for attribute in [DECISION_ATTRIBUTE, "id"] {
+            let long_ones = |html: &str| long_button_names(html, attribute, 8);
+            let button = |name: &str| {
+                format!("<button data-fleet-prompt=\"Go\" {attribute}=\"{name}\">b</button>")
+            };
+            let at_limit = "é".repeat(8);
+            assert!(long_ones(&button(&at_limit)).is_empty());
+            assert!(long_ones(&button(&"&#58;".repeat(8))).is_empty());
+            let long = format!("{}z", "é".repeat(50));
+            let html = format!(
+                "{}{}{}<!-- {} --><p {attribute}=\"not-a-button\">Read</p>",
+                button(&at_limit),
+                button(&long),
+                button(&long),
+                button(&"c".repeat(9))
+            );
+            assert_eq!(long_ones(&html), [("é".repeat(40), 51)]);
         }
     }
 

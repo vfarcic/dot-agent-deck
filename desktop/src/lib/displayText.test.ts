@@ -108,6 +108,14 @@ describe("quotedText", () => {
     for (const run of ['""', "\"'", "'\"", "”’", "′″", "'\u200b'", "\"\u2060\"", "'\u00ad'", "'\u200a'", "‴‴"]) expect(quotedText(`Yes${run} was sent`), run).toBe("“Yes' was sent”");
   });
 
+  it("draws two marks with a character drawn as nothing between them as one '", () => {
+    for (const code of [0x034f, 0x061c, 0x17b4, 0x180b, 0x180d, 0x180e, 0x180f, 0x200d, 0x2064, 0x206a, 0xfe00, 0xfe0f, 0xfff9, 0x1d173, 0xe0001, 0xe0020, 0xe007f, 0xe0100, 0xe01ef]) {
+      const unseen = String.fromCodePoint(code);
+      expect(quotedText(`Yes'${unseen}' was sent`), name(code)).toBe("“Yes' was sent”");
+      expect(quotedText(`Yes'${unseen}${unseen}' was sent`), name(code)).toBe("“Yes' was sent”");
+    }
+  });
+
   it("keeps apostrophes, other scripts' letters, and an apostrophe before a space", () => {
     for (const text of ["Merge Ana's PR, then don't wait", "Say 'yes' to both", "the units' PRs", "« Fusionner »", "「統合」"]) expect(quotedText(text, 128)).toBe(`“${text}”`);
   });

@@ -26,6 +26,11 @@ async function dashboard(page: Page, experimental: boolean) {
   return response;
 }
 
+/** The page drawn has been on the screen long enough for its buttons to send: for half a second the bridge holds back what a page change brought, and these specs publish into a Fleet view already open. */
+async function pageRead(page: Page) {
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("html:not([data-deck-fresh]):not([data-fleet-brought])")).toHaveCount(1);
+}
+
 async function calls(page: Page) {
   return page.evaluate(() => (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.calls());
 }
@@ -52,6 +57,7 @@ test("desktop/fleet-view/044 — section links scroll inside the page without na
   const frame = page.frameLocator("iframe.fleet-page-frame");
   await expect(frame.getByRole("heading", { name: "Section navigation page" })).toBeVisible();
   await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBe(20000);
+  await pageRead(page);
   await frame.getByRole("button", { name: "Before scrolling", exact: true }).click();
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling"]);
   const child = await (await iframe.elementHandle())!.contentFrame();
@@ -140,6 +146,7 @@ test("desktop/fleet-view/046 — many kept page outcomes never cover the page or
   });
   const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Press at the foot", exact: true });
   await expect(button).toBeVisible();
+  await pageRead(page);
   const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
   const box = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, bottom: rect.bottom }; });
   const dockTop = await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top);
@@ -185,6 +192,7 @@ async function longPromptPage(page: Page) {
   });
   const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Send the long one", exact: true });
   await expect(button).toBeVisible();
+  await pageRead(page);
   const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
   const inner = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; });
   const box = { left: frameBox.left + inner.left, top: frameBox.top + inner.top, right: frameBox.left + inner.right, bottom: frameBox.top + inner.bottom };
@@ -304,6 +312,7 @@ test("desktop/fleet-view/047 — a press longer than the frame reads from a page
   });
   const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
   const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
   await frame.getByRole("button", { name: "Send the huge one", exact: true }).click();
   await expect(dispatcher.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toContainText("longer than 4000 characters");
   await frame.getByRole("button", { name: "Open the far one", exact: true }).click();
@@ -349,6 +358,7 @@ test("desktop/fleet-view/042 — the page policy allows the bridge and blocks ag
   await expect(frame.getByRole("heading", { name: "Policy regression page" })).toBeVisible();
   // A non-minimum height proves the bridge's real measurement reached React.
   await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(432);
+  await pageRead(page);
   await frame.getByRole("button", { name: "Hold policy", exact: true }).click();
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Hold this policy regression"]);
   // Load completion and a round trip through the bridge precede the negative
@@ -595,6 +605,7 @@ test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's icon 
   ].join(" ");
   await publishPage(page, `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>`);
   const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
   await frame.locator("#ship").click();
   await expect(frame.locator("#ship"), "the pressed button is marked").toHaveAttribute("data-fleet-stage", /.+/);
   await expect(frame.locator("#ship [data-deck-icon]"), "the deck's icon on the pressed button is shown").toBeVisible();
@@ -660,6 +671,7 @@ test("desktop/fleet-view/049 — a pressed button shows its stage icon and colou
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
   await publishPage(page, TWO_BUTTONS);
   const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
   await frame.locator("#ship").click();
   await listLastPressWaiting(page);
   const look = (selector: string) => frame.locator(selector).evaluate((el) => {
@@ -678,6 +690,57 @@ test("desktop/fleet-view/049 — a pressed button shows its stage icon and colou
   }
 });
 
+/// Scenario: the dispatcher's next page puts Merge where Hold was and leaves Rerun as it was. In Chromium and WebKit, a press of Merge as it appears, and one a moment after it was drawn, send nothing and the dock says that the page just changed, while Rerun sends at once. Once the user had time to read it, Merge sends by pointer, and a later new button by Enter.
+test("desktop/fleet-view/056 — a button that has just taken another's place sends only once it could be read", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = (id: string, text: string) => `<button id="${id}" data-fleet-prompt="${text}">${text}</button>`;
+  await publishPage(page, button("a", "Hold 41") + button("same", "Rerun 42"));
+  await pageRead(page);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const refused = page.getByTestId("fleet-view-page-refused-page");
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  type Watching = Window & { __pressed?: Promise<void> };
+  // Pressed from inside the frame, by its own clock: a press sent from here would arrive whenever this machine gets to it. Watching before the page is published, so its button cannot come first.
+  const pressAsItComes = (label: string, again: boolean) => child.evaluate(([wanted, later]) => {
+    (window as Watching).__pressed = new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        const button = document.getElementById("a")!;
+        if (button.textContent !== wanted) return;
+        watch.disconnect();
+        button.click();
+        if (!later) { done(); return; }
+        requestAnimationFrame(() => {
+          const drawn = performance.now();
+          setTimeout(() => {
+            if (performance.now() - drawn < 400) button.click();
+            document.getElementById("same")!.click();
+            done();
+          }, 100);
+        });
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
+  }, [label, again] as const);
+  const pressed = () => child.evaluate(() => (window as Watching).__pressed);
+  await pressAsItComes("Merge 41", true);
+  await publishPage(page, button("a", "Merge 41") + button("same", "Rerun 42"));
+  await pressed();
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42"]);
+  await pageRead(page);
+  await frame.locator("#a").click();
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42", "Merge 41"]);
+  await expect(refused).toHaveCount(0);
+
+  await pressAsItComes("Tag 43", false);
+  await publishPage(page, button("a", "Tag 43") + button("same", "Rerun 42"));
+  await pressed();
+  await expect(refused).toHaveText("Nothing was sent: the page changed just before your press of “Tag 43”. Read the page, then choose again.");
+  await pageRead(page);
+  await frame.locator("#a").press("Enter");
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42", "Merge 41", "Tag 43"]);
+});
+
 /// Scenario: the user presses a page button and the deck queues it behind the busy dispatcher, so the button shows the hourglass. In Chromium and WebKit the hourglass moves; once the system asks for reduced motion, it is still or at most pulses its opacity slowly.
 test("desktop/fleet-view/049 — the waiting hourglass honours prefers-reduced-motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -685,6 +748,7 @@ test("desktop/fleet-view/049 — the waiting hourglass honours prefers-reduced-m
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
   await publishPage(page, TWO_BUTTONS);
   const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
   await frame.locator("#ship").click();
   await listLastPressWaiting(page);
   const icon = frame.locator("#ship [data-deck-icon=hourglass]");

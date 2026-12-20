@@ -1656,6 +1656,8 @@ async function openFleetPage(page: Page, status?: string, replies: readonly unkn
   // The deck has filled the page's badges from its own checked facts.
   await expect(frame.locator("[data-fleet-ref='pr:412']")).toHaveText("#412 · open · ready to merge");
   await expect(frame.locator("[data-fleet-ref='agent:2']")).toHaveText("Desktop implementation · working");
+  // The page came into a Fleet view already open, so its buttons send nothing for the half second the user needs to read them.
+  await expect(frame.locator("html:not([data-deck-fresh]):not([data-fleet-brought])")).toHaveCount(1);
   return { dispatcher, frame };
 }
 

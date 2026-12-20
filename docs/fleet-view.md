@@ -37,7 +37,7 @@ The page acts through its buttons and links, and nothing else in it runs:
 
 - **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** box laid over the foot of the page, beside the button and never over it. A long text shows whole. When it is longer than the window has room for, the box says so: move the pointer onto it and scroll, or press Page Down and Page Up while the button has focus. Pressing the button sends that text to the dispatcher, the way any [press](#act-on-it) goes.
 - **A button the dispatcher marks for review**, which the catalog asks for on anything hard to undo such as a merge or a release, is checked first: pressing it opens a step under the page that reads **The page asks you to check this before it is sent to** the dispatcher, with the exact text, **Send this text** and **Cancel**. Nothing is sent until you press **Send this text**.
-- **Buttons that are one decision**, such as Merge and Hold for the same pull request: once you press one, the others are dimmed and send nothing until the dispatcher answers, or until your press turns out not sent. Buttons that are not grouped stay independent.
+- **Buttons that are one decision**, such as Merge and Hold for the same pull request: once you press one, the others are dimmed and send nothing until the dispatcher next updates its view, whatever it changes, or until your press turns out not sent. Buttons that are not grouped stay independent.
 - **A button that opens something in the app**: a pull request or issue opens in the app's own browser, and an agent's button opens that agent's pane. It opens only what the deck checked itself; otherwise it opens nothing and says why under the page, such as **Nothing was opened: the deck has not checked** that pull request.
 - **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
 
@@ -67,7 +67,13 @@ Each press keeps its own line when you press another button or a new page arrive
 
 **Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed). The page says **Nothing was sent**, where the first press is, and what makes the button work again ([The same text is not sent twice](#the-same-text-is-not-sent-twice)).
 
-**If the page changes just as you press**, or while the step that asks you to check a text is open, the press is sent only if the new page still has the same choice: a button with the same text, for the same decision where the dispatcher names one. Otherwise you see **Nothing was sent: the page changed before your press** went out, **and its choices are not the same now.** Read the page, then choose again. A page that does not name its decisions is compared by the text alone, so a button that says only **Yes** can be taken for the new page's **Yes**: after a page changes as you press, check the text under the page.
+**If the page changes just as you press**, what happens depends on which page your press landed on, and the deck says so under the page:
+
+- **On the old page**: the press is sent only if the new page still has the same choice: a button with the same text, for the same decision where the dispatcher names one. Otherwise you see **Nothing was sent: the page changed before your press** went out. A page that does not name its decisions is compared by the text alone, so a button that says only **Yes** can be taken for the new page's **Yes**: after a page changes as you press, check the text under the page.
+- **On the new page, on a button it just added or changed**: for half a second after the page appears such a button sends nothing, so a press you meant for what was there before does not send something you had no time to read. You see **Nothing was sent: the page changed just before your press**. A button that did not change works at once, even where the page moved it, and so does every button of the page you open Fleet on.
+- **While the step that asks you to check a text is open**: any new page closes the step, even one with the same button, and you see **Nothing was sent: the page changed while you were checking** that text.
+
+Each time, read the page, then choose again. A press that was not sent holds no button. If the new view has no page, or one too large to draw, the deck says that instead.
 
 The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
 

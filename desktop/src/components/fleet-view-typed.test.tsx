@@ -221,8 +221,8 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(runtime.sendFleetControl.mock.calls[2][0].text).toBe("Button A");
   });
 
-  /// Scenario: a page's two buttons carry ids too long for the frame to post as their keys, so the frame keys each by a digest of its id. Click A, and while A is still sending click A again and then B: A sends nothing twice, and the dock says A's first press is still waiting for the deck's answer, while B, a button of its own, sends.
-  it("desktop/fleet-view/041: a button whose id is too long to be its key is guarded on its own", async () => {
+  /// Scenario: a page's two buttons carry ids of more than 200 characters. Click A, and while A is still sending click A again and then B: A sends nothing twice, and the dock says A's first press is still waiting for the deck's answer, while B, a button of its own, sends.
+  it("desktop/fleet-view/041: a button with a very long id is guarded on its own", async () => {
     const long = (name: string) => name.repeat(201);
     const views = htmlPageViews();
     views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: `<button id="${long("a")}" data-fleet-prompt="Button A">A</button><button id="${long("b")}" data-fleet-prompt="Button B">B</button>` }]);
