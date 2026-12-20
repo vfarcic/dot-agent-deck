@@ -866,8 +866,10 @@ enum ClusterDeckAction {
     },
     /// Check an installed deck against what the chart renders, and write
     /// nothing: its pod runs, with one container, the chart's security
-    /// context and mounts, no Service or Ingress leading to it, and link
-    /// Secrets no tool owns. Says why a pod is not running.
+    /// context and mounts, no Service that selects it, and link Secrets no
+    /// tool owns. Says why a pod is not running. It does not compare the
+    /// image, the command or the deck's roles, and does not see a network
+    /// endpoint somebody made by hand.
     Verify {
         #[command(flatten)]
         target: ClusterDeckTarget,
@@ -1437,19 +1439,21 @@ enum SubstrateAction {
     },
     /// Allow a host (a name such as pypi.org, or *.example.com) through the
     /// network of the agent in one pane (--pane, until it ends) or of every
-    /// agent on the deck (--deck, added to network.allow). The host leaves
-    /// the agents' blocked lists. Refused from an agent's pane.
+    /// agent on the deck (--all-agents, added to network.allow). The host
+    /// leaves the agents' blocked lists. Refused from an agent's pane.
     Allow {
         /// The host to allow.
         host: String,
         /// The pane (or agent id) whose agent may reach it.
-        #[arg(long, required_unless_present = "deck")]
+        #[arg(long, required_unless_present = "all_agents")]
         pane: Option<String>,
-        /// Every agent on the deck may reach it. With a name, the deck in a
-        /// Kubernetes cluster that `remote list` shows by it, where --pane
-        /// still picks one agent.
-        #[arg(long, value_name = "NAME", num_args = 0..=1)]
-        deck: Option<Option<String>>,
+        /// Every agent on the deck may reach it.
+        #[arg(long, conflicts_with = "pane")]
+        all_agents: bool,
+        /// Allow it on this deck in a Kubernetes cluster, by its name in
+        /// `remote list`, instead of on the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
     },
     /// Check the deck's connection to Substrate: settings, control API,
     /// atespace, credentials, router identity and router, each with what to
@@ -5194,7 +5198,8 @@ async fn run_remote_add_cluster(
         name,
         // Validated below, once the id is known.
         id: id.clone().unwrap_or_else(|| "aaaaaaaa".into()),
-        kubeconfig,
+        // Read again from whatever folder a later command runs in.
+        kubeconfig: kubeconfig.map(|path| std::path::absolute(&path).unwrap_or(path)),
         context,
         namespace,
     };
@@ -6519,24 +6524,12 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
 
 fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
     use dot_agent_deck::control_plane::other_decks_agent_may_set;
-    if let SubstrateAction::Allow {
-        pane: Some(_),
-        deck: Some(None),
-        ..
-    } = &action
-    {
-        eprintln!(
-            "substrate allow: give --pane for one agent or --deck for every agent, not both; with --pane, --deck takes the name of a deck in a cluster"
-        );
-        return ExitCode::FAILURE;
-    }
     // Whether an agent in a pane of another deck may ask it.
     let (deck, agent_may) = match &action {
         SubstrateAction::Set { key, deck, .. } => (deck.clone(), other_decks_agent_may_set(key)),
-        SubstrateAction::Show { deck, .. } | SubstrateAction::Test { deck, .. } => {
-            (deck.clone(), false)
-        }
-        SubstrateAction::Allow { deck, .. } => (deck.clone().flatten(), false),
+        SubstrateAction::Show { deck, .. }
+        | SubstrateAction::Test { deck, .. }
+        | SubstrateAction::Allow { deck, .. } => (deck.clone(), false),
     };
     print_cli_output(match deck {
         Some(deck) => run_substrate_on(&deck, agent_may, action),

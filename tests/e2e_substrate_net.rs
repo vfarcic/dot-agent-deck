@@ -228,7 +228,7 @@ fn net_011_a_running_tui_shows_and_clears_network_not_updated() {
     std::fs::remove_file(&refuse).unwrap();
     let allowed = deck.run_deck_cli(
         deck.workdir(),
-        &["substrate", "allow", "docs.example.com", "--deck"],
+        &["substrate", "allow", "docs.example.com", "--all-agents"],
     );
     assert!(allowed.status.success(), "{allowed:?}");
     deck.wait_until_grid("the card's line clears", |grid| {

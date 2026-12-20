@@ -282,7 +282,7 @@ pub async fn run_test(client: &DaemonClient, as_json: bool) -> CliOutput {
     run_test_within(client, as_json, super::TEST_TIMEOUT).await
 }
 
-/// PRD #2662 M5a: `substrate allow <host> [--pane <id> | --deck]`: allow a
+/// PRD #2662 M5a: `substrate allow <host> (--pane <id> | --all-agents)`: allow a
 /// host through one agent's network (`pane`: its pane or agent id) or every
 /// agent's on the deck. Refused from an agent's pane.
 pub async fn run_allow(client: &DaemonClient, host: &str, pane: Option<&str>) -> CliOutput {

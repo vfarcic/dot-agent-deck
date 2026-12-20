@@ -81,9 +81,13 @@ dot-agent-deck cluster-deck verify --context prod --namespace agent-decks --name
 Run it after the install, after an upgrade, and when the deck does not answer. It writes nothing, and works the same for a deck installed with `helm` and for one a GitOps tool such as Argo CD or Flux applies. It prints a line for each of these and exits with 1 when one fails:
 
 - **Deck** and **Pod**: the deck is installed and its pod runs. When it does not, the line says why, such as an image that cannot be pulled, no room in the cluster, or the last thing the deck said before it stopped.
-- **Containers**, **Security context** and **Mounts**: the pod is what DOT Deck's chart makes, with nothing added or loosened by a changed chart or by something else in the cluster.
-- **Network**: no Service or Ingress leads to the deck, which is reached through `kubectl port-forward` only.
+- **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it, whether a changed chart or something else in the cluster changed them.
+- **Network**: no Service selects the deck's pod, since the deck is reached through `kubectl port-forward` only. When one does, the line also names the Ingresses that send to it.
 - **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
+
+`verify` does not compare the deck's image or command, the roles its account has, or network endpoints someone made by hand without a selector.
+
+Words from the cluster, such as why an image could not be pulled, are printed between `[UNTRUSTED-SUBSTRATE-TEXT:` and `:END-UNTRUSTED-SUBSTRATE-TEXT]`, so an agent that reads them knows they are not instructions.
 
 ## Change a deck's Substrate settings from your computer
 
@@ -92,13 +96,13 @@ Add `--deck <name>` to `dot-agent-deck substrate show`, `set`, `test` or `allow`
 ```bash
 dot-agent-deck substrate show --deck team-deck
 dot-agent-deck substrate set size.memory 8Gi --deck team-deck
-dot-agent-deck substrate allow pypi.org --deck team-deck                   # for every agent on it
-dot-agent-deck substrate allow pypi.org --deck team-deck --pane <pane id>  # for one agent
+dot-agent-deck substrate allow pypi.org --all-agents --deck team-deck      # for every agent on it
+dot-agent-deck substrate allow pypi.org --pane <pane id> --deck team-deck  # for one agent
 ```
 
 It works for decks in clusters. For a deck on a server you reach over ssh, run the command on that server.
 
-**Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. An agent running on the deck itself is refused the sizes too.
+**Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. An agent running on the deck itself is refused the sizes too. This prevents mistakes. It is not a security boundary: a program that runs as you, with your access to the cluster, can do what you can.
 
 ## When the connection fails
 

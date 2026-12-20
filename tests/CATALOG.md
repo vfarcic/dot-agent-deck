@@ -21556,14 +21556,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/018 — Each problem `check` can find is said on its own line.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** for a missing `kubectl`, an unreachable cluster, a certificate, a sign-in, Substrate missing, unsupported or of unknown version, a missing permission, StorageClass problems, a taken name and unreadable workers: the line's state and words, the exit code, and the other lines still printed.
+- **Asserts:** for a missing `kubectl`, an unreachable cluster, a certificate, a sign-in, Substrate missing, unsupported or of unknown version, an unreadable trust bundle beside a readable version, a missing permission, StorageClass problems, two default StorageClasses (the newest is named), a taken name and unreadable workers: the line's state and words, the exit code, and the other lines still printed.
 - **Does not assert:** `kubectl`'s own wording in other versions.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/install/019 — An unknown Substrate version is accepted only when asked, and an unsupported one is not.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** `--allow-unknown-substrate-version` turns `check`'s warning into a note and lets `prepare` go on; a readable unsupported major and a missing Substrate are refused with it; each refusal comes before a write and leaves no values file.
+- **Asserts:** `--allow-unknown-substrate-version` turns `check`'s warning into a note and lets `prepare` go on; a readable unsupported major, its trust bundle readable or not, and a missing Substrate are refused with it; each refusal comes before a write and leaves no values file.
 - **Does not assert:** a Substrate release of another major.
 - **Platform coverage:** mac+linux.
 
@@ -21577,28 +21577,28 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/021 — `verify` fails on each planted deviation and names it.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** a container, user, capability, namespace sharing, token, account, volume, mount, Service, Ingress, owned or missing link Secret each fails its own line with exit 1, whether the StatefulSet or only the pod has it.
+- **Asserts:** a container, user, capability, namespace sharing, token, account, volume, mount, Service, Ingress, owned or missing link Secret each fails its own line with exit 1, whether the StatefulSet or only the pod has it; so do a file mode, token or certificate lifetime, trust-bundle selector, file path, scratch volume, `subPath` and writable mount other than the chart's, and a wrong StatefulSet whose current pod still runs.
 - **Does not assert:** traffic that reaches the pod by other means, such as a manual EndpointSlice.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/install/022 — `verify` says why a deck's pod does not run.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** a missing pod, an image that cannot be pulled, no node with room, a deck that stopped, whose last words are shown escaped with their end kept, and no such deck.
+- **Asserts:** a missing pod, an image that cannot be pulled, no node with room, a deck that stopped, whose last words are shown escaped and framed as outside text with their end kept, and no such deck.
 - **Does not assert:** each other reason Kubernetes has.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/install/023 — No credential reaches the output of `check`, `verify` or `--discover`.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** a made-up token of each shape the deck knows, typed into each field, is refused before `kubectl` runs; left in a stopped deck's last words or in a refused Secret read, it is in neither the output nor a file written.
+- **Asserts:** a made-up token of each shape the deck knows, typed into each field, is refused before `kubectl` runs; left in a stopped deck's last words beside ordinary punctuation, or in a refused read of Services or Secrets, it is in neither the output nor a file written.
 - **Does not assert:** a credential of a shape the deck does not know.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/install/024 — `remote list --discover` finds decks whoever installed them.
 - **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
 - **Agent:** none.
-- **Asserts:** each deck with its namespace, id and state, its name here or the command that adds it; a label with a terminal escape is escaped and gets no command; namespace by namespace when the whole cluster may not be listed, naming what was not searched; exit 1 when nothing may be listed.
+- **Asserts:** each deck with its namespace, id and state, its name here or the command that adds it; a label with a terminal escape is escaped, framed as outside text and gets no command; a registered deck is matched by its kubeconfig file as well as its context; namespace by namespace when the whole cluster may not be listed, naming what was not searched; exit 1 when nothing may be listed.
 - **Does not assert:** a real cluster (`substrate/kind/046`).
 - **Platform coverage:** mac+linux.
 
@@ -23296,6 +23296,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** `remote test` passes; `substrate set` and `show --deck` change and read the deck's own settings file; `substrate test --deck` reports the deck's unreachable cluster with exit 1; an unknown name exits 2; a stopped deck fails `remote test` naming the `verify` command.
 - **Does not assert:** a real port-forward (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/016 — `substrate allow` reaches the deck `--deck` names and the agents `--pane` or `--all-agents` names.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`.
+- **Agent:** none.
+- **Asserts:** with `--all-agents` and `--deck` before or after the site, the site is added to that deck's `network.allow`; with `--pane` the deck looks for that one agent and `network.allow` stays; a missing or empty deck name, neither or both scopes, and the site given as the deck's name each exit 2 without `kubectl` running.
+- **Does not assert:** an allow reaching a running agent's network (`substrate/kind/004`), or the refusal in an agent's pane (`cluster/link/015`).
 - **Platform coverage:** mac+linux.
 
 ##### cluster/link/015 — An agent in another deck's pane changes a cluster deck's sizes only, and the deck itself holds to it.

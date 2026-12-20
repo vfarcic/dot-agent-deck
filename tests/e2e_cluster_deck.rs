@@ -327,7 +327,7 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
-/// Scenario: Register a deck in a cluster on this computer and, from a person's terminal, test it with `remote test`, then read and change its settings with `substrate show`, `set` and `test`, each with `--deck` and its name. The deck answers each one through its link; a size and an image set this way are in what `show` prints, and the deck's own settings file holds them. An unknown deck name, and a deck whose pod is gone, are each said.
+/// Scenario: Register a deck in a cluster on this computer and, from a person's terminal, test it with `remote test`, then read and change its settings with `substrate show`, `set` and `test`, each with `--deck` and its name. The deck answers each one through its link; a size and a `sleep_after` set this way are in what `show` prints, and the deck's own settings file holds them. An unknown deck name, and a deck whose pod is gone, are each said.
 #[spec("cluster/link/014")]
 #[test]
 fn link_014_a_person_tests_and_configures_a_cluster_deck_by_name() {
@@ -402,6 +402,56 @@ fn link_014_a_person_tests_and_configures_a_cluster_deck_by_name() {
     );
 }
 
+/// Scenario: From a person's terminal, allow sites on a deck in a cluster with `substrate allow`, `--all-agents` and `--deck` once before the site and once after it: both sites are then in that deck's `network.allow`. Allow one for a single pane instead: the deck answers that it has no such agent, and `network.allow` stays as it was. Without a name after `--deck`, with an empty one, with neither or both of `--pane` and `--all-agents`, or with the site taken for the deck's name, the command is refused with exit 2 and no deck is asked.
+#[spec("cluster/link/016")]
+#[test]
+fn link_016_allow_reaches_the_deck_and_the_agents_it_names() {
+    let deck = LinkedDeck::start();
+    let allow = |args: &[&str]| deck.cli(&[&["substrate", "allow"], args].concat(), &[]);
+    let allowed = || {
+        let out = deck.cli(&["substrate", "show", "--json", "--deck", "team-deck"], &[]);
+        let shown: serde_json::Value = serde_json::from_slice(&out.stdout).expect("show JSON");
+        shown["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == "network.allow")
+            .unwrap()["value"]
+            .clone()
+    };
+    for args in [
+        ["--deck", "team-deck", "--all-agents", "a.example.com"],
+        ["b.example.com", "--all-agents", "--deck", "team-deck"],
+    ] {
+        let out = allow(&args);
+        assert!(
+            out.status.success() && said(&out).contains("every agent may reach it"),
+            "{args:?}: {}",
+            said(&out)
+        );
+    }
+    assert_eq!(allowed(), "a.example.com,b.example.com");
+
+    let out = allow(&["c.example.com", "--pane", "77", "--deck", "team-deck"]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("77"), "{}", said(&out));
+    assert_eq!(allowed(), "a.example.com,b.example.com");
+
+    let before = deck.kubectl_calls();
+    for args in [
+        &["c.example.com", "--all-agents", "--deck"] as &[&str],
+        &["c.example.com", "--all-agents", "--deck", ""],
+        &["--deck", "--all-agents", "c.example.com"],
+        &["c.example.com", "--deck", "team-deck"],
+        &["c.example.com", "--pane", "1", "--all-agents"],
+        &["--all-agents", "--deck", "c.example.com"],
+    ] {
+        let out = allow(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
+    }
+    assert_eq!(deck.kubectl_calls(), before, "no deck was asked");
+}
+
 /// Scenario: From an agent's pane of the deck on this computer, change a size of a deck in a cluster with `substrate set size.cpu --deck`, then try its network, its settings, its connection check and an allow. The size is changed; each of the others is refused, telling the agent to ask the person, without kubectl being run. The same requests sent to the cluster's deck itself, saying they come from an agent's pane, are refused by the deck too, sizes excepted; and where no deck runs on this computer, the pane's own variables are enough.
 #[spec("cluster/link/015")]
 #[test]
@@ -420,7 +470,14 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
         ),
         ("show", "substrate show --deck team-deck"),
         ("test", "substrate test --deck team-deck"),
-        ("allow", "substrate allow pypi.org --deck team-deck"),
+        (
+            "allow",
+            "substrate allow pypi.org --all-agents --deck team-deck",
+        ),
+        (
+            "allow-one",
+            "substrate allow --deck team-deck --pane 1 pypi.org",
+        ),
     ];
     let results = deck.dir.path().join("results");
     std::fs::create_dir(&results).unwrap();
@@ -464,7 +521,7 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
         "{}",
         result("size")
     );
-    for name in ["network", "show", "test", "allow"] {
+    for name in ["network", "show", "test", "allow", "allow-one"] {
         let got = result(name);
         assert!(
             got.contains(refused) && got.contains("Ask the person") && got.ends_with("exit 1\n"),
