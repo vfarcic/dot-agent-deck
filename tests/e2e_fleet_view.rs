@@ -553,7 +553,7 @@ fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
     );
 }
 
-/// Scenario: Print catalog three as text and as JSON with no daemon running. Its page guidance names every way a dispatcher keeps its page current and every page attribute the app draws (section updates, reading the page back, replies, review, decision groups, deck targets and deck-checked badges), and no longer promises without qualification that a new page keeps the user's place.
+/// Scenario: Print catalog three as text and as JSON with no daemon running. Its page guidance names every way a dispatcher keeps its page current and every page attribute the app draws (section updates, reading the page back, replies, review, decision names, deck targets and deck-checked badges), says how to name a decision (every button that answers a question, one name per question, kept while the question stays and never reused, since a press that lands during a page change needs the same text and name) and to keep the name on a pressed button it sends again, and no longer promises without qualification that a new page keeps the user's place.
 #[test]
 #[spec("fleet-view/cli/004")]
 fn fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes() {
@@ -603,6 +603,34 @@ fn fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes() 
             if !body.contains(keyword) {
                 missing.push(format!("{format} lacks {keyword:?}"));
             }
+        }
+        // What a decision's name has to be: the desktop compares it, with the
+        // text, when a press lands while the page changes.
+        let naming = body
+            .lines()
+            .find(|line| {
+                line.trim_start()
+                    .starts_with("- Give every button that answers a question")
+            })
+            .unwrap_or_default();
+        for rule in [
+            "`data-fleet-decision=\"<name>\"`",
+            "the same name on all buttons of that question",
+            "even if there is only one",
+            "Keep the name while the question stays the same",
+            "never reuse it for another",
+            "only if the new page has a button with the same text and name",
+            "Say in the text what it is about (`Merge PR #41 …`, not `Yes`)",
+        ] {
+            if !naming.contains(rule) {
+                missing.push(format!("{format}: the decision naming rule lacks {rule:?}"));
+            }
+        }
+        if !body.contains("`data-fleet-prompt` and `data-fleet-decision`: the deck draws the press")
+        {
+            missing.push(format!(
+                "{format} does not say to keep a pressed button's decision name"
+            ));
         }
         if body.contains("so the next page can change a part without the user losing their place") {
             missing.push(format!(

@@ -20211,8 +20211,8 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/cli/004 — Catalog three names section updates, reading the page, replies and every page attribute.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_004_page_catalog_names_updates_reads_replies_and_attributes`).
 - **Agent:** none.
-- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name fleet send --sections, fleet get, --reply, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
-- **Does not assert:** the guidance's wording beyond those keywords, desktop rendering or a real agent following it.
+- **Asserts:** with no daemon, both the text catalog and the JSON guidance of version three name fleet send --sections, fleet get, --reply, data-fleet-review, data-fleet-decision, data-fleet-ref, data-fleet-open and the agent: and pr: deck targets; both say to name the decision on every button that answers a question, the same name on all its buttons even if there is only one, to keep it while the question stays the same and never reuse it, that a press landing during a page change needs the same text and name, to say in the text what it is about, and to keep the name on a pressed button sent again; neither keeps the unqualified sentence that the next page changes a part without the user losing their place.
+- **Does not assert:** the guidance's wording beyond those keywords and the naming rule, desktop rendering or a real agent following it.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/send

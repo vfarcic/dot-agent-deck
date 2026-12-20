@@ -722,13 +722,13 @@ pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `Html
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck fleet get` to read the page the deck holds, then send only what changed with `dot-agent-deck fleet send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `fleet send --file` only when the deck asks for one or the layout itself changes.\n\
 - Send only in answer to the deck: its request, a press or a message. Never send unprompted; nobody may be looking.\n\
-- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label and `data-fleet-prompt`: the deck draws the press's state on it. Then do the work, updating that line if it takes long, and send the section again with the result; only then may you change or remove the button. For a pressed `PromptButton` beside the page, send the whole view again (`fleet send --file`) instead.\n\
+- A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long, and send the section again with the result; only then may you change or remove the button. For a pressed `PromptButton` beside the page, send the whole view again (`fleet send --file`) instead.\n\
 - A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box), and update the sections it changes.\n\n\
 ## Page buttons\n\n\
 Each button has a stable `id` and one of two attributes:\n\n\
-- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\">Merge #41</button>`.\n\
+- `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the dispatcher that composed the view, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"pr-41\">Merge #41</button>`.\n\
   - Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.\n\
-  - Give the buttons of one decision the same `data-fleet-decision=\"<group>\"`: once one is pressed, the others are held until you answer. Buttons without it are independent.\n\
+  - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until you answer. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
 - `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target opens in the app: `pr:<number>` or `issue:<number>` of your repository, or `agent:<agent id>`, which shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
 `data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
 An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to the message box the deck draws under the page.\n\n\
@@ -2618,6 +2618,20 @@ mod tests {
         let page =
             validate_view_at(EXAMPLE_PAGE_VIEW.as_bytes(), 3).expect("the page example passes");
         assert_eq!(page.html_pages, ["page"]);
+        // Every button of the examples that sends a prompt names its decision,
+        // as the guidance asks: a dispatcher copies what it is shown.
+        for (what, shown) in [("view", EXAMPLE_PAGE_VIEW), ("guidance", PAGE_GUIDANCE)] {
+            let buttons: Vec<&str> = shown
+                .split("<button ")
+                .skip(1)
+                .filter_map(|rest| rest.split('>').next())
+                .filter(|tag| tag.contains("data-fleet-prompt="))
+                .collect();
+            assert!(!buttons.is_empty(), "{what}");
+            for tag in buttons {
+                assert!(tag.contains("data-fleet-decision="), "{what}: {tag}");
+            }
+        }
         assert!(validate_view_at(EXAMPLE_PAGE_VIEW.as_bytes(), 2).is_err());
     }
 
