@@ -99,8 +99,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `substrate-network-not-updated` | TUI, desktop | The dashboard after that allow, the list closed: the coder's card or row reads `Network not updated`. |
 | `substrate-network-not-updated-cards` | desktop | The same coder on the Cards view. |
 | `substrate-network-note` | TUI, desktop | The coder's list opened from `Network not updated`: why, and when the deck tries again, with no site listed. |
-| `substrate-credentials-edit` | TUI, desktop | The Substrate connection settings with `anthropic_key_secret` being edited, its description saying the agent never holds the key. |
-| `substrate-credentials` | TUI, desktop | The same settings with the three credential Secrets, `git_hosts` and `network.allow` saved. |
+| `substrate-credentials` | TUI, desktop | The Substrate connection settings with the credentials the deck was installed with, read-only and marked set at install, and `network.allow` saved. |
 | `substrate-check-credentials` | TUI, desktop | The connection check passing with its Credentials line and its Snapshots note. Both clients answer the fixture report `credentials-granted`. |
 | `substrate-check-credentials-fail` | TUI, desktop | The check failing its Credentials line, with what to ask the cluster's admin: the fixture report `credentials-refused`. |
 | `substrate-start-failed` | TUI, desktop | PRD #2662 M9a: an agent started from a repository on a cluster deck whose cluster has no room: its pane and card read `Substrate · start failed`, the card `Did not start:` with the reason. TUI: the direct host refuses the start (`DOT_AGENT_DECK_E2E_DIRECT_START_FAIL`); desktop: `substrate=start-failed`, whose tile shows the same line and a terminal that takes no input. Linux-only TUI. |

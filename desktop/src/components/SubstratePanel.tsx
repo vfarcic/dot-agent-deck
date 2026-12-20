@@ -22,10 +22,10 @@
  *
  * What it shows is what the TUI's Substrate connection form shows, in the same
  * words: each setting with its value and where the value comes from (`set`,
- * `default`, `unset` or `installed`), the
+ * `default`, `unset` or `set at install`), the
  * daemon's own refusal when a value is refused, the connection check's lines
- * with the CLI's marks, labels and remedies. What the installation fixed is
- * shown without an Edit button.
+ * with the CLI's marks, labels and remedies. What the installation fixed, the
+ * credentials list among it, is shown without an Edit button.
  *
  * Its controls: Edit, which opens a setting's value for typing in place, and
  * Test connection, which runs the check on the deck shown.
@@ -35,7 +35,7 @@ import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
-import { WITHHELD_VALUE } from "../lib/substrate";
+import { sourceWord, WITHHELD_VALUE } from "../lib/substrate";
 
 type Loaded =
   | { state: "loading" }
@@ -241,14 +241,14 @@ export function SubstratePanel(_props: SettingsPanelProps) {
             <tbody>
               {loaded.view.entries.map((entry) => {
                 const editing = edit?.key === entry.key ? edit : undefined;
-                const source = <span className={`substrate-source is-${entry.source}`}>{entry.source}</span>;
+                const source = <span className={`substrate-source is-${entry.source}`}>{sourceWord(entry.source)}</span>;
                 return (
                   <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
                     <th scope="row" title={entry.description}>
                       <code>{entry.key}</code>
                       <span id={`substrate-description-${entry.key}`} className="overview-sr-only">{entry.description}</span>
                     </th>
-                    {/* The row being edited gives the form the Source and Edit columns too, or a Secret's path would not fit in the drawer. */}
+                    {/* The row being edited gives the form the Source and Edit columns too, or a long value would not fit in the drawer. */}
                     <td colSpan={editing ? 3 : undefined}>
                       {editing ? (
                         <form

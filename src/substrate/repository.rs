@@ -57,7 +57,7 @@ const NOT_A_SUBDIRECTORY: &str = "the subdirectory must be a folder inside the r
 /// like a credential is refused. Never the value.
 const LOOKS_LIKE_A_CREDENTIAL: &str = "the repository, branch or subdirectory looks like a \
      credential (a token or a key), which is never typed into a start: the deck's git credential \
-     reaches the repository through git_token_secret in the Substrate settings. Nothing was \
+     reaches the repository through the credentials list it was installed with. Nothing was \
      started.";
 
 /// PRD #2662 M9a audit 1, part-2 audit 1: whether `value` holds a known
@@ -171,8 +171,8 @@ pub(crate) fn reachable(mut checkout: Checkout, allow: &[String]) -> Result<Chec
     if !super::egress::allowed_by(allow, host) {
         return Err(format!(
             "the repository is on {host}, which this agent cannot reach: add it to network.allow \
-             in the Substrate settings, or to git_hosts when the agent should also sign in there \
-             with the deck's git credential. Nothing was started."
+             in the Substrate settings. An agent signs in there only when the deck was installed \
+             with a git credential for that host. Nothing was started."
         ));
     }
     // In e2e builds only, and only when the test names a stub.
@@ -681,7 +681,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A repository is on a host the agent's network does not allow. The start is refused naming the host and both settings that would let the agent reach it, saying which one also sends the deck's git credential there.
+    /// Scenario: A repository is on a host the agent's network does not allow. The start is refused naming the host and the setting that lets the agent reach it, and saying that the deck signs agents in only where it was installed with a git credential.
     #[spec("substrate/work/001")]
     #[test]
     fn work_001_a_host_the_network_refuses_is_named() {
@@ -692,20 +692,16 @@ mod tests {
         assert!(
             refused.contains("git.example.com")
                 && refused.contains("network.allow")
-                && refused.contains("git_hosts")
-                && refused.contains("credential"),
+                && refused.contains("installed with a git credential"),
             "{refused}"
         );
     }
 
-    /// Scenario: The deck's git_hosts names only github.com, and its network.allow names git.example.com. A start from a public repository on git.example.com is taken: the host only has to be reachable, and git_hosts says where the git credential goes.
+    /// Scenario: The deck has no git credential, and its network.allow names git.example.com. A start from a public repository on git.example.com is taken: the host only has to be reachable.
     #[spec("substrate/work/001")]
     #[test]
-    fn work_001_a_host_network_allow_reaches_needs_no_git_hosts() {
-        let mut settings = SubstrateSettings {
-            git_hosts: Some("github.com".into()),
-            ..SubstrateSettings::default()
-        };
+    fn work_001_a_host_network_allow_reaches_needs_no_credential() {
+        let mut settings = SubstrateSettings::default();
         settings.network.allow = Some("git.example.com".into());
         let allow = crate::substrate::egress::allow_list(crate::substrate::egress::Inputs {
             settings: &settings,

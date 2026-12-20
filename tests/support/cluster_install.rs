@@ -40,6 +40,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use dot_agent_deck::cluster_deck_cli::owner;
+use dot_agent_deck::substrate::credential_list::CredentialList;
 
 use super::common;
 use super::substrate_kind::{KindCluster, kind_cluster, read_env};
@@ -86,6 +87,18 @@ impl Install {
     /// StatefulSet's pod template spec, or `None`) applied with the e2e
     /// variable. `None` when the KinD cluster or its fixtures are missing.
     pub fn first(tag: &str, patch: Option<serde_json::Value>) -> Option<Self> {
+        Self::with_credentials(tag, patch, |install| {
+            vec![format!("git:github.com={}", install.secret)]
+        })
+    }
+
+    /// [`Self::first`], prepared with the credentials `list` answers, each
+    /// as `FOR=REF`.
+    pub fn with_credentials(
+        tag: &str,
+        patch: Option<serde_json::Value>,
+        list: impl FnOnce(&Self) -> Vec<String>,
+    ) -> Option<Self> {
         common::dummy_credentials_only();
         let Some(cluster) = kind_cluster() else {
             skip(
@@ -178,66 +191,36 @@ impl Install {
         install.write_cleanup();
 
         // 1. prepare.
-        let values = install.home.path().join("deck.yaml");
-        // The checkout's chart, from either crate that includes this file.
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .map(|dir| dir.join("charts/dot-agent-deck"))
-            .find(|chart| chart.join("Chart.yaml").is_file())
-            .expect("the checkout holds charts/dot-agent-deck");
-        let mut args = install.target_args();
-        args.extend(
-            [
-                "--cpu",
-                "500m",
-                "--memory",
-                "1Gi",
-                "--values-file",
-                values.to_str().unwrap(),
-                "--chart",
-                chart.to_str().unwrap(),
-                // The KinD cluster's Substrate is built from source, so its
-                // image names no release.
-                "--allow-unknown-substrate-version",
-            ]
-            .map(String::from),
-        );
-        let prepared = install.cli(&prepend("cluster-deck", "prepare", &args));
-        assert!(prepared.status.success(), "prepare: {}", text(&prepared));
-        let printed = String::from_utf8_lossy(&prepared.stdout).into_owned();
-        install.id = std::fs::read_to_string(&values)
+        let credentials = list(&install);
+        let namespaces = CredentialList::from_flags(&credentials)
             .unwrap()
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("id: "))
-            .map(|id| id.trim_matches('"').to_string())
-            .expect("the values file names the deck's id");
+            .namespaces();
+        let helm = install.prepare(&install.name, &credentials);
+        install.id = install.prepared_id(&install.name);
         assert!(dot_agent_deck::cluster_link::is_deck_id(&install.id));
         install.write_cleanup();
 
         // 2. The helm command prepare printed, with the images this
         // checkout built (a release's chart carries its own).
-        let helm = printed
-            .lines()
-            .map(str::trim)
-            .find(|l| l.starts_with("helm upgrade --install"))
-            .unwrap_or_else(|| panic!("prepare prints the helm command:\n{printed}"))
-            .to_string();
         let images = install.home.path().join("images.yaml");
         std::fs::write(
             &images,
             format!("images:\n  deck: {deck_image}\n  agent: {agent_image}\n"),
         )
         .unwrap();
-        let helm = format!("{helm} --values {}", images.display());
-        let out = install.shell(&helm, &[]);
-        assert!(out.status.success(), "{helm}: {}", text(&out));
+        install.helm(&helm);
 
         // 3. The owner's commands, run as printed; step 4's `kubectl edit`
         // gets an editor that adds the deck's grant as the comment asks.
-        let mut args = install.target_args();
-        args.extend(["--secret-namespace".into(), install.secret_namespace()]);
+        let args = install.target_args();
         let owner = install.cli(&prepend("cluster-deck", "owner-commands", &args));
         assert!(owner.status.success(), "owner-commands: {}", text(&owner));
+        let granted = format!("allowedNamespaces: [{}]", namespaces.join(", "));
+        assert!(
+            text(&owner).contains(&granted),
+            "{granted}: {}",
+            text(&owner)
+        );
         // The router's allow-list and the provider's policy are shared: one
         // KinD run at a time changes them.
         let held = GrantLock::take(&install.lock);
@@ -251,7 +234,7 @@ impl Install {
             "python3 {} {} {} {}",
             editor.display(),
             install.atespace(),
-            install.secret_namespace(),
+            namespaces.join(","),
             quote(install.record("policy-entry").to_str().unwrap()),
         );
         for line in String::from_utf8_lossy(&owner.stdout).lines() {
@@ -317,55 +300,22 @@ impl Install {
     /// step is not run, so no agent can start on it. Answers its deck id.
     #[allow(dead_code)]
     pub fn add_deck(&self, name: &str, plain: bool) -> String {
-        let values = self.home.path().join(format!("{name}.yaml"));
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .map(|dir| dir.join("charts/dot-agent-deck"))
-            .find(|chart| chart.join("Chart.yaml").is_file())
-            .expect("the checkout holds charts/dot-agent-deck");
-        let mut args = self.args_for(name);
-        args.extend(
-            [
-                "--cpu",
-                "500m",
-                "--memory",
-                "1Gi",
-                "--values-file",
-                values.to_str().unwrap(),
-                "--chart",
-                chart.to_str().unwrap(),
-                "--allow-unknown-substrate-version",
-            ]
-            .map(String::from),
-        );
-        let prepared = self.cli(&prepend("cluster-deck", "prepare", &args));
-        assert!(prepared.status.success(), "prepare: {}", text(&prepared));
-        let images = self.home.path().join("images.yaml");
-        let helm = String::from_utf8_lossy(&prepared.stdout)
-            .lines()
-            .map(str::trim)
-            .find(|line| line.starts_with("helm upgrade --install"))
-            .map(|line| format!("{line} --values {}", images.display()))
-            .expect("prepare prints the helm command");
-        let line = if plain {
-            format!(
-                "set -o pipefail; {} | kubectl --kubeconfig {} --context {} --namespace {} apply --filename -",
-                helm.replacen("helm upgrade --install", "helm template", 1),
+        let helm = self.prepare(name, &[]);
+        if plain {
+            let render =
+                self.with_images(&helm.replacen("helm upgrade --install", "helm template", 1));
+            let line = format!(
+                "set -o pipefail; {render} | kubectl --kubeconfig {} --context {} --namespace {} apply --filename -",
                 quote(self.cluster.kubeconfig.to_str().unwrap()),
                 quote(&self.cluster.context),
                 self.namespace
-            )
+            );
+            let out = self.shell(&line, &[]);
+            assert!(out.status.success(), "{line}: {}", text(&out));
         } else {
-            helm
-        };
-        let out = self.shell(&line, &[]);
-        assert!(out.status.success(), "{line}: {}", text(&out));
-        let id = std::fs::read_to_string(&values)
-            .unwrap()
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("id: "))
-            .map(|id| id.trim_matches('"').to_string())
-            .expect("the values file names the deck's id");
+            self.helm(&helm);
+        }
+        let id = self.prepared_id(name);
         self.kubectl_ok(&[
             "-n",
             &self.namespace,
@@ -380,6 +330,86 @@ impl Install {
         id
     }
 
+    /// `cluster-deck prepare` for the deck `name` with `credentials`, each as
+    /// `FOR=REF`, and the `helm` command it printed.
+    fn prepare(&self, name: &str, credentials: &[String]) -> String {
+        // The checkout's chart, from either crate that includes this file.
+        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .map(|dir| dir.join("charts/dot-agent-deck"))
+            .find(|chart| chart.join("Chart.yaml").is_file())
+            .expect("the checkout holds charts/dot-agent-deck");
+        let values = self.values(name);
+        let mut args = self.args_for(name);
+        args.extend(
+            [
+                "--cpu",
+                "500m",
+                "--memory",
+                "1Gi",
+                "--values-file",
+                values.to_str().unwrap(),
+                "--chart",
+                chart.to_str().unwrap(),
+                // The KinD cluster's Substrate is built from source, so its
+                // image names no release.
+                "--allow-unknown-substrate-version",
+            ]
+            .map(String::from),
+        );
+        for credential in credentials {
+            args.extend(["--credential".into(), credential.clone()]);
+        }
+        let prepared = self.cli(&prepend("cluster-deck", "prepare", &args));
+        assert!(prepared.status.success(), "prepare: {}", text(&prepared));
+        let printed = String::from_utf8_lossy(&prepared.stdout).into_owned();
+        printed
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("helm upgrade --install"))
+            .unwrap_or_else(|| panic!("prepare prints the helm command:\n{printed}"))
+            .to_string()
+    }
+
+    /// Run `command`, a `helm` command [`Self::prepare`] answered, with the
+    /// images of this checkout.
+    fn helm(&self, command: &str) {
+        let command = self.with_images(command);
+        let out = self.shell(&command, &[]);
+        assert!(out.status.success(), "{command}: {}", text(&out));
+    }
+
+    fn with_images(&self, command: &str) -> String {
+        let images = self.home.path().join("images.yaml");
+        format!("{command} --values {}", images.display())
+    }
+
+    /// Change the installed deck's credentials to `credentials` as a person
+    /// does, `prepare` and its `helm` command again, and wait for the pod
+    /// that replaces the deck's.
+    #[allow(dead_code)]
+    pub fn upgrade(&self, credentials: &[String]) {
+        let before = self.pod_uid();
+        self.helm(&self.prepare(&self.name, credentials));
+        self.wait_rollout();
+        assert_ne!(self.pod_uid(), before, "a changed list replaces the pod");
+    }
+
+    /// The values file `prepare` writes for the deck `name`.
+    fn values(&self, name: &str) -> PathBuf {
+        self.home.path().join(format!("{name}.yaml"))
+    }
+
+    /// The id `prepare` gave the deck `name`.
+    fn prepared_id(&self, name: &str) -> String {
+        std::fs::read_to_string(self.values(name))
+            .unwrap()
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("id: "))
+            .map(|id| id.trim_matches('"').to_string())
+            .expect("the values file names the deck's id")
+    }
+
     /// The deck's StatefulSet, and its atespace.
     pub fn workload(&self) -> String {
         dot_agent_deck::cluster_link::workload_name(&self.id)
@@ -392,10 +422,6 @@ impl Install {
     /// The deck's pod.
     pub fn pod(&self) -> String {
         format!("{}-0", self.workload())
-    }
-
-    fn secret_namespace(&self) -> String {
-        self.secret.split('/').next().unwrap().to_string()
     }
 
     /// `--context … --kubeconfig … --namespace … --name …`.
@@ -1017,12 +1043,13 @@ pub fn text(out: &Output) -> String {
 /// `policies:` line; the policy itself holds the lines without that indent,
 /// so they are recorded without it.
 pub const POLICY_EDITOR: &str = r#"import sys
-atespace, namespace, record, path = sys.argv[1:5]
+atespace, namespaces, record, path = sys.argv[1:5]
 lines = open(path).read().split("\n")
 for n, line in enumerate(lines):
     if line.strip() == "policies:":
         indent = line[: len(line) - len(line.lstrip())]
-        entry = ["- atespace: " + atespace, "  allowedNamespaces:", "  - " + namespace]
+        entry = ["- atespace: " + atespace, "  allowedNamespaces:"]
+        entry += ["  - " + namespace for namespace in namespaces.split(",")]
         open(record, "w").write("".join("\n" + e for e in entry))
         lines[n + 1 : n + 1] = [indent + e for e in entry]
         open(path, "w").write("\n".join(lines))

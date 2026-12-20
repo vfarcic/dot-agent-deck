@@ -651,7 +651,9 @@ DUMMY_VALUES=(
 )
 DUMMY=0
 STUB_NAMESPACE="dad-stub"
-STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com)
+# A Service for each host a test's agent asks for: those the credentials are
+# for, and docs.example.com, a site a test allows.
+STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com gitlab-example-com docs-example-com)
 POLICY_CONFIGMAP="k8s-credential-provider-namespace-policy"
 
 # Set NAME=VALUE in the env file, replacing an earlier line of that name.

@@ -851,6 +851,13 @@ enum ClusterDeckAction {
         /// when left out.
         #[arg(long)]
         storage_class: Option<String>,
+        /// A credential the deck gives its agents, as FOR=REF; repeat for
+        /// each, or leave it out for none. FOR is anthropic,
+        /// claude-subscription, openai or git:<host>. REF names the
+        /// Kubernetes Secret that holds it, never the value:
+        /// namespace/secret/key, or namespace/secret for git:<host>.
+        #[arg(long = "credential", value_name = "FOR=REF")]
+        credentials: Vec<String>,
         /// Where to write the chart's values for this deck.
         #[arg(long)]
         values_file: std::path::PathBuf,
@@ -880,10 +887,6 @@ enum ClusterDeckAction {
     OwnerCommands {
         #[command(flatten)]
         target: ClusterDeckTarget,
-        /// A namespace holding a Secret the deck's credentials name; repeat
-        /// for each.
-        #[arg(long = "secret-namespace")]
-        secret_namespaces: Vec<String>,
     },
 }
 
@@ -1418,11 +1421,10 @@ enum SubstrateAction {
         deck: Option<String>,
     },
     /// Set one setting; an empty value clears it. Keys: image,
-    /// anthropic_key_secret, claude_sign_in (api_key or subscription),
-    /// claude_token_secret, openai_key_secret, git_token_secret, git_hosts,
     /// network.allow, network.defaults (on or off), size.cpu, size.memory,
     /// sleep_after (90s, 5m, 1h or off).
-    /// No key holds a secret (the *_secret keys name a Kubernetes Secret).
+    /// No key holds a secret, and the credentials agents use are set when
+    /// the deck is installed.
     Set {
         /// The setting to change.
         key: String,
@@ -6489,6 +6491,7 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
             cpu,
             memory,
             storage_class,
+            credentials,
             values_file,
             chart,
             allow_unknown_substrate_version,
@@ -6497,18 +6500,13 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
             cpu,
             memory,
             storage_class,
+            credentials,
             values_file,
             chart,
             allow_unknown_substrate_version,
         })
         .map(|prepared| prepared.render()),
-        ClusterDeckAction::OwnerCommands {
-            target,
-            secret_namespaces,
-        } => owner::run(&owner::OwnerOptions {
-            target: target.into_target(),
-            secret_namespaces,
-        }),
+        ClusterDeckAction::OwnerCommands { target } => owner::run(target.into_target()),
     };
     match result {
         Ok(text) => {

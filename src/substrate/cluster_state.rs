@@ -134,6 +134,13 @@ pub struct SavedAgent {
     /// names and patterns, never a credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
+    /// PRD #2662 M9c: what the running agent was started to sign in with:
+    /// for each credential its host and the Secret's name, never a value. A
+    /// later daemon process writes the agent's policy with these, whatever
+    /// the deck's credentials list says by then, until the agent starts
+    /// again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: super::credentials::Access,
     /// How the agent last said it stands, shown again once it is adopted
     /// (review of M9a part 2, finding 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +321,10 @@ fn read_map(dir: &Path) -> Result<Map, String> {
                     .unconfirmed
                     .retain(|id| crate::inbox::is_valid_message_id(id));
                 agent.unconfirmed = crate::agent_pty::newest(&agent.unconfirmed).to_vec();
+                // A grant the deck could not have made is not given again.
+                agent
+                    .credentials
+                    .retain(super::credentials::Grant::is_sound);
             }
             Ok(map)
         }
@@ -844,6 +855,7 @@ mod tests {
             closing: false,
             checkout: None,
             allowed: Vec::new(),
+            credentials: Vec::new(),
             status: None,
             unconfirmed: Vec::new(),
         }
@@ -878,6 +890,43 @@ mod tests {
             parse_format(&std::fs::read(dir.path().join(FORMAT_FILE)).unwrap()),
             Some(u64::from(FORMAT))
         );
+    }
+
+    /// Scenario: A deck saves an agent of each kind with what it signs in with, beside grants the deck never makes: a credential sent to another host, one for a host no policy names, and a token in place of a Secret's name. The next process reads back every grant the deck made and none of the others.
+    #[spec("substrate/creds/022")]
+    #[test]
+    fn creds_022_only_grants_the_deck_could_have_made_are_read_back() {
+        use super::super::credential_list::listed;
+        use super::super::credentials::{Credential, Grant, granted};
+        use crate::event::AgentType;
+        let list = listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("claude-subscription", "s/claude/token"),
+            ("openai", "s/openai/api-key"),
+            ("git:github.com", "s/github"),
+            ("git:gitlab.example.com", "s/gitlab"),
+        ]);
+        let token = format!("sk-ant-{}", "fake0token1".repeat(10));
+        let never = [
+            (Credential::AnthropicKey, "evil.example.com", "s/a/b"),
+            (Credential::GitToken, "github.com", "s/github/token"),
+            (Credential::GitBasic, "*.example.com", "s/github/basic"),
+            (Credential::OpenAiKey, "api.openai.com", token.as_str()),
+        ]
+        .map(|(credential, host, secret)| Grant {
+            credential,
+            host: host.into(),
+            secret: secret.into(),
+        });
+        for kind in [AgentType::ClaudeCode, AgentType::OpenCode, AgentType::Codex] {
+            let made = granted(Some(&kind), &list);
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = agent("1");
+            saved.credentials = made.iter().chain(&never).cloned().collect();
+            ClusterState::open(dir.path()).unwrap().save(saved).unwrap();
+            let state = ClusterState::open(dir.path()).unwrap();
+            assert_eq!(state.agents()[0].credentials, made, "{kind:?}");
+        }
     }
 
     /// Scenario: The format file holds a number above this build's, as an object and as a bare number; then the actor map is cut in half. Each time the state is refused with the reason, before the lock or anything else is written.

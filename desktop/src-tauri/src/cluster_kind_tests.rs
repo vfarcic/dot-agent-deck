@@ -166,7 +166,7 @@ fn answering(ready: &str) -> String {
     )
 }
 
-/// Scenario: Install a deck on KinD as a person does and register it with `remote add --kubernetes`. The desktop's backend reads the registry as the app does at start, selects the deck, and through its own lease on the deck and its own actions sets the dummy git Secret and starts an agent from the stub repository, whose output shows the cloned file and answers a typed line through the same lease. The stop action then stops it, and the deck lists no agent.
+/// Scenario: Install a deck on KinD as a person does and register it with `remote add --kubernetes`. The desktop's backend reads the registry as the app does at start, selects the deck, and through its own lease on the deck and its own actions saves a default size and starts an agent from the stub repository, whose output shows the cloned file and answers a typed line through the same lease. The stop action then stops it, and the deck lists no agent.
 #[spec::spec("substrate/kind/032")]
 #[test]
 #[allow(
@@ -239,9 +239,9 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
         let scope = crate::dto::DeckScope::resolve(Some(&wire))?;
         let daemon = state.daemon.trusted(scope.endpoint()).await?;
         daemon.require_compatible()?;
-        match crate::substrate::set(&daemon.client, "git_token_secret", &install.secret).await? {
+        match crate::substrate::set(&daemon.client, "size.cpu", "500m").await? {
             crate::substrate::SubstrateReply::Answered { .. } => {}
-            _ => return Err("the deck did not save git_token_secret".to_string()),
+            _ => return Err("the deck did not save size.cpu".to_string()),
         }
         drop(daemon);
 

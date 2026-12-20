@@ -108,6 +108,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     for (key, value) in log.env() {
         builder = builder.with_env(key, value);
     }
+    cluster.install_credentials(&[("anthropic", secret_ref)]);
     let (dir, at) = cluster.deck_env();
     builder = builder
         .with_env(dir, at)
@@ -116,8 +117,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     let deck = builder.launch_with_fixture("minimal");
     let _cleanup = cluster.cleanup_deck(deck.attach_socket_path());
     deck.wait_for_string("No active agents");
-    let mut settings = settings(&image);
-    settings.push(("anthropic_key_secret", secret_ref));
+    let settings = settings(&image);
     for (key, value) in &settings {
         let set = deck.run_deck_cli(deck.workdir(), &["substrate", "set", key, value]);
         assert!(

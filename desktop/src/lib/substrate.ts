@@ -10,7 +10,7 @@
  * choice).
  *
  * The words — each setting's description, the source words `set` / `default` /
- * `unset` / `installed`, the check's piece labels, marks and verdict, and the
+ * `unset` / `set at install`, the check's piece labels, marks and verdict, and the
  * sentence for a deck outside a cluster — all come from the daemon or the Rust
  * bridge, so the TUI, the CLI and this app say the same thing.
  */
@@ -100,6 +100,11 @@ export function substrateDeckChoices(fleet: readonly { id?: string; label: strin
 }
 
 const SOURCES: readonly SubstrateSource[] = ["set", "default", "unset", "installed"];
+
+/** The word for a source, the TUI's and the CLI's (`SET_AT_INSTALL` in `src/substrate/cluster_deck.rs`): what the installation fixed is not called a setting. */
+export function sourceWord(source: SubstrateSource): string {
+  return source === "installed" ? "set at install" : source;
+}
 const STATES: readonly SubstratePieceState[] = ["pass", "fail", "skipped", "info", "warn"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -193,29 +198,22 @@ const FIXTURE_INSTALL: ReadonlyArray<[string, string, string]> = [
   ["router", "atenet-router.ate-system.svc:8444", "The address (host:port) of Substrate's router (its CONNECT-TLS listener), as this deck's daemon reaches it."],
   ["atespace", FIXTURE_ATESPACE, "The atespace that holds this deck's agents, one per deck."],
   ["agent_image", FIXTURE_AGENT_IMAGE, "The container image this deck's agents run in unless image names another, pinned by digest: the one the deck was installed with."],
+  ["credentials.anthropic", "agent-secrets/anthropic/api-key", "The Kubernetes Secret agent-secrets/anthropic/api-key holds an Anthropic API key, sent only to api.anthropic.com, for Claude Code and OpenCode. Substrate's gateway adds it to the agent's requests; the agent itself never holds it."],
+  ["credentials.git:github.com", "agent-secrets/github", "The Kubernetes Secret agent-secrets/github holds a git token: its key basic is sent only to github.com, and its key token only to api.github.com, for every agent's git and gh. Substrate's gateway adds it to the agent's requests; the agent itself never holds it."],
 ];
 
 /** The keys in the order the daemon answers them, with the default each takes when unset and the fixture's descriptions. */
 const FIXTURE_KEYS: ReadonlyArray<[string, string | undefined, string]> = [
   ["image", undefined, "A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires."],
-  ["anthropic_key_secret", undefined, "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."],
-  ["claude_sign_in", "api_key", "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode keeps anthropic_key_secret for Anthropic models. Applies from the next agent start. Default: api_key."],
-  ["claude_token_secret", undefined, "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."],
-  ["openai_key_secret", undefined, "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."],
-  ["git_token_secret", undefined, "The Kubernetes Secret holding a git token for every agent's git and gh, as namespace/secret. It holds two keys: basic, the value git sends (base64 of x-access-token:<token> for GitHub), and token, the token itself for gh. Substrate's gateway adds them to the agent's requests; the agent itself never holds them."],
-  ["git_hosts", "github.com", "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."],
   ["network.allow", undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."],
-  ["network.defaults", "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."],
+  ["network.defaults", "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the hosts its credentials are for and network.allow. Default: on."],
   // The fixture deck was installed with 2 CPU and 4Gi as its first default size.
   ["size.cpu", "2", "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
   ["size.memory", "4Gi", "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
   ["sleep_after", "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 
-const DEFAULTED = new Set(["size.cpu", "size.memory", "sleep_after", "git_hosts", "network.defaults", "claude_sign_in"]);
-
-/** The keys that name a Secret as namespace/secret/key. */
-const SECRET_REFS = new Set(["anthropic_key_secret", "claude_token_secret", "openai_key_secret"]);
+const DEFAULTED = new Set(["size.cpu", "size.memory", "sleep_after", "network.defaults"]);
 
 /** The keys that take a size in bytes. */
 const SIZES = new Set(["size.memory"]);
@@ -228,15 +226,12 @@ const FIXTURE_MEMORY_ZERO = /^0+(\.0+)?[A-Za-z]*$/;
 
 /** A control or direction character, which the daemon refuses in any value. */
 const FIXTURE_HIDDEN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
-/** A whole Anthropic or OpenAI key, a subset of the daemon's `CREDENTIAL_TOKENS`. */
-const FIXTURE_TOKEN = /^(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,})$/;
-
 /** What the daemon shows in place of a saved value it withholds because it is not valid (`WITHHELD_VALUE` in `src/substrate/settings.rs`). A client never offers it for editing. */
 export const WITHHELD_VALUE = "(not shown: the saved value is not valid)";
 
 /** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. It checks a size's form only, not whether the deck can count it. */
 function fixtureRefusal(key: string, value: string): string | undefined {
-  if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is fixed when the deck is installed in its cluster`;
+  if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is set at install and cannot be changed here`;
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.
   if (SIZES.has(key) && !FIXTURE_MEMORY.test(value)) return "it is not a size: give it as 4Gi, 512Mi, 20Gi or similar";
@@ -245,8 +240,6 @@ function fixtureRefusal(key: string, value: string): string | undefined {
   if (key === "size.cpu" && FIXTURE_CPU_ZERO.test(value)) return "it is not more than zero";
   if (key === "image") return imageRefusal(value);
   if (key === "sleep_after") return sleepAfterRefusal(value);
-  if (key === "claude_sign_in" && !/^(api_key|subscription)$/i.test(value)) return "it takes api_key or subscription";
-  if (SECRET_REFS.has(key) && FIXTURE_TOKEN.test(value)) return "give the Secret that holds the key (namespace/secret/key), never the key itself";
   return undefined;
 }
 
@@ -311,17 +304,17 @@ const FIXTURE_SNAPSHOTS: DaemonPiece = {
   state: "info",
   message: `A sleeping agent's snapshot holds its conversation, its files and its terminal, but no credential the deck gives through Secrets; whoever can read this cluster's snapshot storage can read it, and Substrate 1.0.1 does not encrypt it per agent. \`dot-agent-deck docs substrate-credentials\` says more.`,
 };
-/** The credentials piece with the Anthropic key and the git token named, their namespace granted to the deck's atespace (`credentials_piece`). */
+/** The credentials piece with the Anthropic key and the git token listed, their namespace granted to the deck's atespace (`credentials_piece`). */
 const FIXTURE_CREDENTIALS_GRANTED: DaemonPiece = {
   id: "credentials",
   state: "pass",
-  message: `anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace ${FIXTURE_ATESPACE} may use Secrets in agent-secrets.`,
+  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may use Secrets in agent-secrets.`,
 };
 /** The same piece when the namespace is not granted. */
 const FIXTURE_CREDENTIALS_REFUSED: DaemonPiece = {
   id: "credentials",
   state: "fail",
-  message: `anthropic_key_secret (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git_token_secret (agent-secrets/github) serves every agent's git and gh. Atespace ${FIXTURE_ATESPACE} may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.`,
+  message: `anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode; git:github.com (agent-secrets/github) serves every agent's git and gh. Whether a provider accepts them is not checked. Atespace ${FIXTURE_ATESPACE} may not use Secrets in agent-secrets, so the credentials kept there are not given to its agents.`,
   remedy: `Ask the cluster's admin to list agent-secrets under atespace ${FIXTURE_ATESPACE}'s allowedNamespaces in the namespace-policy.yaml of ConfigMap ate-system/k8s-credential-provider-namespace-policy, then restart deployment/k8s-credential-provider there.`,
 };
 /** Every piece before the router, passing: the daemon's words for the docs' cluster. */
@@ -491,8 +484,7 @@ export function fixtureSubstrateApi(
       if (trimmed) {
         const refusal = fixtureRefusal(key, trimmed);
         if (refusal) throw new Error(refusal);
-        // The daemon stores a sign-in word in lower case.
-        of(deckId).set(key, key === "claude_sign_in" ? trimmed.toLowerCase() : trimmed);
+        of(deckId).set(key, trimmed);
       } else if (key === "size.cpu" || key === "size.memory") {
         // As the daemon's `cluster_deck_edit_refusal`: the deck always has a default size.
         throw new Error(`${key} is the deck's default size, which it always has: give it a new value instead of clearing it`);
@@ -514,14 +506,7 @@ export function fixtureSubstrateApi(
         settings,
         reached("control_api"),
         reached("atespace"),
-        // The preview's settings name no credential Secret when this check runs.
-        {
-          id: "credentials",
-          label: "Credentials",
-          mark: "note",
-          state: "info",
-          message: "No credential Secret is set, so agents in Substrate get no model key or git token from the deck. Name one with `dot-agent-deck substrate set anthropic_key_secret <namespace/secret/key>` (or openai_key_secret, git_token_secret).",
-        },
+        { ...FIXTURE_CREDENTIALS_GRANTED, label: PIECE_LABELS.credentials!, mark: PIECE_MARKS.pass },
         reached("router_identity"),
         { ...FIXTURE_ROUTER_PASS, label: "Router", mark: PIECE_MARKS.pass },
         { ...FIXTURE_SCOPE, label: "Router identity's reach", mark: "note" },

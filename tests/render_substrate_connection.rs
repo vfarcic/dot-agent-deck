@@ -11,6 +11,7 @@
 
 use dot_agent_deck::substrate::check::{CheckPiece, PieceId, PieceState, SubstrateTestReport};
 use dot_agent_deck::substrate::cluster_deck::{Install, InstallSize, ONLY_IN_A_CLUSTER};
+use dot_agent_deck::substrate::credential_list::CredentialList;
 use dot_agent_deck::substrate::settings::{self, SettingSource, SubstrateSettings};
 use dot_agent_deck::ui::render_substrate_connection_to_buffer;
 use spec::spec;
@@ -27,7 +28,7 @@ fn text(buffer: ratatui::buffer::Buffer) -> String {
     text
 }
 
-/// Scenario: Draw Substrate connection with the rows the installation fixed (its agent image shortened), a shortened digest-pinned image labelled set, default and unset rows with none marked required, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw a deck outside a cluster separately and require an explanation instead of an empty form.
+/// Scenario: Draw Substrate connection with the rows the installation fixed (its agent image shortened, and a row for each credential), a shortened digest-pinned image labelled set, default and unset rows with none marked required, then show a connection check with pass, fail, skipped and information pieces plus its remedy. Draw a deck outside a cluster separately and require an explanation instead of an empty form.
 #[spec("substrate/tui/002")]
 #[test]
 fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
@@ -51,6 +52,11 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
             cpu: "2".into(),
             memory: "4Gi".into(),
         },
+        credentials: CredentialList::from_flags(&[
+            "anthropic=agent-secrets/anthropic/api-key".into(),
+            "git:gitlab.example.com=agent-secrets/gitlab".into(),
+        ])
+        .unwrap(),
     };
     let view = settings::view(
         &settings,
@@ -79,7 +85,7 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
         "4Gi",
         "default",
         "unset",
-        "installed",
+        "set at install",
     ] {
         assert!(mixed.contains(expected), "missing {expected:?}:\n{mixed}");
     }
@@ -110,11 +116,11 @@ fn tui_002_substrate_form_sources_results_and_a_deck_outside_a_cluster() {
             SettingSource::Set => "set",
             SettingSource::Default => "default",
             SettingSource::Unset => "unset",
-            SettingSource::Installed => "installed",
+            SettingSource::Installed => "set at install",
         };
         assert!(
-            line.split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|word| word == source),
+            line.trim_end_matches(['│', ' '])
+                .ends_with(&format!(" {source}")),
             "{} must show its {source} source:\n{mixed}",
             entry.key
         );

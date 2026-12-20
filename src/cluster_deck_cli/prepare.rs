@@ -15,13 +15,16 @@
 //!    exists and kept when both do. One without the other is refused: new
 //!    keys for one side would no longer match the other.
 //! 5. The values file, on this computer: the deck's name, id and default
-//!    size, and its storage class when one was chosen. Never key material.
+//!    size, its storage class when one was chosen and its credentials list,
+//!    which names Secrets. Never key material.
 //!
 //! Then it prints the `helm` command that installs the chart with that file,
 //! naming the context, and the command that prints the Substrate owner's
 //! step. Run again, it keeps the id and the keys that exist.
 
 use std::path::{Path, PathBuf};
+
+use crate::substrate::credential_list::CredentialList;
 
 use super::keys::{LinkKeys, refusal};
 use super::{
@@ -39,6 +42,8 @@ pub struct PrepareOptions {
     pub cpu: String,
     pub memory: String,
     pub storage_class: Option<String>,
+    /// The credentials the deck gives its agents, each as `FOR=REF`.
+    pub credentials: Vec<String>,
     pub values_file: PathBuf,
     /// A chart to install in place of the published one, such as a checkout's
     /// `charts/dot-agent-deck`: the printed command names it, with no
@@ -97,6 +102,8 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     if let Some(class) = &options.storage_class {
         field("--storage-class", class, storage_class)?;
     }
+    let credentials = CredentialList::from_flags(&options.credentials)
+        .map_err(|why| format!("--credential: {why}. Nothing was run."))?;
     field(
         "--values-file",
         &options.values_file.to_string_lossy(),
@@ -228,7 +235,15 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     }
 
     // 5. The values file.
-    write_values(&options.values_file, &target, &id, &cpu, &memory, options).map_err(|why| {
+    let values = values_yaml(
+        &target.name,
+        &id,
+        &cpu,
+        &memory,
+        options.storage_class.as_deref(),
+        &credentials,
+    );
+    write_values(&options.values_file, &values).map_err(|why| {
         failed(
             &prepared,
             "writing the values file failed",
@@ -288,6 +303,7 @@ pub fn values_yaml(
     cpu: &str,
     memory: &str,
     storage_class: Option<&str>,
+    credentials: &CredentialList,
 ) -> String {
     // A JSON string is a YAML double-quoted scalar.
     let q = |value: &str| serde_json::to_string(value).expect("a string encodes");
@@ -303,6 +319,16 @@ pub fn values_yaml(
     if let Some(class) = storage_class {
         text.push_str(&format!("storage:\n  className: {}\n", q(class)));
     }
+    if !credentials.rows().is_empty() {
+        text.push_str("credentials:\n");
+        for row in credentials.rows() {
+            text.push_str(&format!(
+                "  - for: {}\n    secret: {}\n",
+                q(&row.purpose.to_string()),
+                q(&row.secret)
+            ));
+        }
+    }
     text
 }
 
@@ -311,21 +337,7 @@ pub fn values_yaml(
 /// values file's own entry. A link at the values file's path is refused, not
 /// followed: the folder may be one other accounts can write, and a link there
 /// would redirect the write to a file the person never named.
-fn write_values(
-    path: &Path,
-    target: &Target,
-    id: &str,
-    cpu: &str,
-    memory: &str,
-    options: &PrepareOptions,
-) -> Result<(), String> {
-    let text = values_yaml(
-        &target.name,
-        id,
-        cpu,
-        memory,
-        options.storage_class.as_deref(),
-    );
+fn write_values(path: &Path, text: &str) -> Result<(), String> {
     crate::config::write_file_replacing_entry(path, text.as_bytes())
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -352,22 +364,7 @@ mod tests {
         for link in &planted {
             std::os::unix::fs::symlink(&victim, link).unwrap();
         }
-        let target = Target {
-            kubeconfig: None,
-            context: "kind-dev".into(),
-            namespace: "team-a".into(),
-            name: "team-deck".into(),
-        };
-        let options = PrepareOptions {
-            target: target.clone(),
-            cpu: "2".into(),
-            memory: "8Gi".into(),
-            storage_class: None,
-            values_file: path.clone(),
-            chart: None,
-            allow_unknown_substrate_version: false,
-        };
-        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        write_values(&path, "id: k7m2q4xa\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(&victim).unwrap(),
             "the user's own file\n"
@@ -392,22 +389,7 @@ mod tests {
         std::fs::write(&victim, "the user's own file\n").unwrap();
         let path = dir.path().join("deck-values.yaml");
         std::os::unix::fs::symlink(&victim, &path).unwrap();
-        let target = Target {
-            kubeconfig: None,
-            context: "kind-dev".into(),
-            namespace: "team-a".into(),
-            name: "team-deck".into(),
-        };
-        let options = PrepareOptions {
-            target: target.clone(),
-            cpu: "2".into(),
-            memory: "8Gi".into(),
-            storage_class: None,
-            values_file: path.clone(),
-            chart: None,
-            allow_unknown_substrate_version: false,
-        };
-        let why = write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap_err();
+        let why = write_values(&path, "id: k7m2q4xa\n").unwrap_err();
         assert!(why.contains("link"), "{why}");
         assert_eq!(
             std::fs::read_to_string(&victim).unwrap(),
@@ -417,7 +399,7 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "old values\n").unwrap();
-        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        write_values(&path, "id: k7m2q4xa\n").unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("k7m2q4xa"));
     }
 

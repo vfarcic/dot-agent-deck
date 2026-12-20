@@ -69,15 +69,6 @@ fn link_connection(rt: &tokio::runtime::Runtime, install: &Install) -> EndpointC
         .unwrap_or_else(|e| panic!("the cluster connection opens the deck: {e}"))
 }
 
-/// The Substrate setting every test's agents need: the dummy git Secret.
-fn set_git_secret(address: &Path, install: &Install) {
-    let reply = repository::request(
-        address,
-        serde_json::json!({"op":"set-substrate-setting","key":"git_token_secret","value":install.secret}),
-    );
-    assert_eq!(reply["ok"], true, "set git_token_secret: {reply}");
-}
-
 /// Register the deck as a person does, and check what was recorded.
 fn register(install: &Install) {
     let added = install.remote_add();
@@ -115,7 +106,6 @@ fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let tui = Terminal::new(
         &["connect", &install.name],
@@ -348,7 +338,6 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let tui = Terminal::new(
         &["connect", &install.name],
@@ -646,7 +635,6 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let reply = repository::request(&address, start_body(&answering("KIND042-READY"), "kind042"));
     assert_eq!(reply["ok"], true, "start: {reply}");
@@ -779,7 +767,6 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let before = certificate_line(&address);
     assert_eq!(before["state"], "pass", "no grant yet: {before}");
@@ -865,6 +852,192 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
         SHOWN,
     ));
     rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: On the KinD cluster, install a deck with the values `cluster-deck prepare` wrote for a credential of each kind, two git hosts among them, each a dummy value of its own, and allow one ordinary site. An OpenCode and a Claude Code stand-in each send the stub a request under every one of those hosts: each provider and git host receives the dummy value listed for it and no other, and the allowed site only what the agent itself sent. The deck is then upgraded with a shorter list that names another Anthropic Secret, and a site is allowed for the OpenCode agent, which never stopped: every host still receives what it did before, while an OpenCode agent started after the upgrade gets the new list alone.
+#[spec("substrate/kind/045")]
+#[test]
+fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
+    const GITLAB: &str = "RFVNTVktR0lUTEFCLUlOSkVDVEVE";
+    const ROTATED: &str = "DUMMY-ANTHROPIC-AFTER-UPGRADE";
+    let Some(install) = Install::with_credentials("kind045", None, |install| {
+        vec![
+            format!("anthropic={}/anthropic", install.secret),
+            format!("claude-subscription={}/claude-token", install.secret),
+            format!("openai={}/openai", install.secret),
+            format!("git:github.com={}", install.secret),
+            format!("git:gitlab.example.com={}/own", install.namespace),
+        ]
+    }) else {
+        return;
+    };
+    // The second git host's value, and the one the upgrade names, in the
+    // deck's own namespace.
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "create",
+        "secret",
+        "generic",
+        "own",
+        &format!("--from-literal=basic={GITLAB}"),
+        &format!("--from-literal=anthropic={ROTATED}"),
+    ]);
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    for (key, value) in [
+        ("network.defaults", "off"),
+        ("network.allow", "docs.example.com"),
+    ] {
+        let reply = repository::request(
+            &address,
+            serde_json::json!({"op":"set-substrate-setting","key":key,"value":value}),
+        );
+        assert_eq!(reply["ok"], true, "set {key}: {reply}");
+    }
+
+    let client = DaemonClient::new(address.clone());
+    const HOSTS: &str = "api-anthropic-com api-openai-com api-github-com github-com gitlab-example-com docs-example-com";
+    let own = |name: &str| format!("the-agents-own-{name}");
+    // The agent sends every host a request for each line it reads, whose
+    // path is that line.
+    let start = |agent_type: &str, pane: &str| {
+        let script = format!(
+            "stty -echo; while read -r ask; do for h in {HOSTS}; do curl -s -m 20 -o /dev/null -w \"$ask-$h-%{{http_code}}\\n\" -H 'x-api-key: {}' -H 'authorization: {}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
+            own("x-api-key"),
+            own("authorization"),
+            install.stub,
+        );
+        let mut body = start_body(&script, &format!("kind045-{pane}"));
+        body["agent_type"] = serde_json::json!(agent_type);
+        let reply = repository::request(&address, body);
+        assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+        reply["id"].as_str().unwrap().to_string()
+    };
+    // What each host received of the agent `id`'s requests named `ask`: the
+    // host, its `x-api-key` and its `authorization`.
+    type Received = Vec<(String, String, String)>;
+    let ask = |id: &str, ask: &str| -> Received {
+        let ask = format!("{}-{ask}", install.namespace);
+        let mut pane = rt.block_on(client.attach(id)).unwrap();
+        rt.block_on(pane.write_input(format!("{ask}\n").as_bytes()))
+            .unwrap();
+        let mut seen = String::new();
+        let asked = format!("ASKED-{ask}");
+        rt.block_on(read_until(&mut pane, &mut seen, &asked, FIRST_START));
+        let log = install.kubectl_ok(&["-n", "dad-stub", "logs", "deployment/stub"]);
+        let mut received: Received = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| {
+                line["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with(&format!("/{ask}")))
+            })
+            .map(|line| {
+                let of = |key: &str| line[key].as_str().unwrap_or_default().to_string();
+                let host = of("host").split('.').next().unwrap().to_string();
+                (host, of("x-api-key"), of("authorization"))
+            })
+            .collect();
+        received.sort();
+        for (host, _, _) in &received {
+            assert!(
+                seen.contains(&format!("{ask}-{host}-401")),
+                "{host}: {seen}"
+            );
+        }
+        received
+    };
+    // `rows`: a host and the header its credential replaces, with the value.
+    let expected = |rows: &[(&str, &str, &str)]| -> Received {
+        let mut expected: Received = rows
+            .iter()
+            .chain(&[("docs-example-com", "", "")])
+            .map(|(host, header, value)| {
+                let sent = |name: &str| {
+                    if *header == name {
+                        value.to_string()
+                    } else {
+                        own(name)
+                    }
+                };
+                (host.to_string(), sent("x-api-key"), sent("authorization"))
+            })
+            .collect();
+        expected.sort();
+        expected
+    };
+    let gitlab = format!("Basic {GITLAB}");
+    let gh = ("api-github-com", "authorization", "token DUMMY-GH-INJECTED");
+    let github = (
+        "github-com",
+        "authorization",
+        "Basic RFVNTVktR0lULUlOSkVDVEVE",
+    );
+    let gitlab = ("gitlab-example-com", "authorization", gitlab.as_str());
+    let opencode_had = expected(&[
+        ("api-anthropic-com", "x-api-key", "DUMMY-ANTHROPIC-INJECTED"),
+        (
+            "api-openai-com",
+            "authorization",
+            "Bearer DUMMY-OPENAI-INJECTED",
+        ),
+        gh,
+        github,
+        gitlab,
+    ]);
+
+    let opencode = start("open_code", "opencode");
+    assert_eq!(ask(&opencode, "opencode"), opencode_had);
+    let claude = start("claude_code", "claude");
+    assert_eq!(
+        ask(&claude, "claude"),
+        expected(&[
+            (
+                "api-anthropic-com",
+                "authorization",
+                "Bearer DUMMY-CLAUDE-TOKEN-INJECTED",
+            ),
+            gh,
+            github,
+            gitlab,
+        ])
+    );
+    rt.block_on(client.stop_agent(&claude)).unwrap();
+
+    // An upgrade changes the list while the OpenCode agent runs.
+    install.upgrade(&[
+        format!("anthropic={}/own/anthropic", install.namespace),
+        format!("git:github.com={}", install.secret),
+    ]);
+    assert!(
+        common::wait_until(BACK, || {
+            let now = common::agent_records_on(&address);
+            now.len() == 1 && now[0].id == opencode
+        }),
+        "the upgraded deck lists the running agent"
+    );
+    let reply = repository::request(
+        &address,
+        serde_json::json!({"op":"allow-substrate-host","id":opencode,"host":"more.example.com","scope":"agent"}),
+    );
+    assert_eq!(reply["ok"], true, "allow a site: {reply}");
+    assert_eq!(
+        ask(&opencode, "opencode-after-upgrade"),
+        opencode_had,
+        "the running agent keeps what it started with"
+    );
+    let newer = start("open_code", "newer");
+    assert_eq!(
+        ask(&newer, "newer"),
+        expected(&[("api-anthropic-com", "x-api-key", ROTATED), gh, github])
+    );
+    for id in [&opencode, &newer] {
+        rt.block_on(client.stop_agent(id)).unwrap();
+    }
 }
 
 /// What the cleanup script's stand-in cluster holds (`support/cluster_install_fake.py`).

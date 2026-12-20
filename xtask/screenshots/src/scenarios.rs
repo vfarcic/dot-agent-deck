@@ -557,13 +557,8 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-credentials-edit",
-        description: "Editing anthropic_key_secret in the Substrate connection settings.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
         name: "substrate-credentials",
-        description: "The Substrate connection settings with the credential Secrets, git_hosts and network.allow saved.",
+        description: "The Substrate connection settings with the credentials the deck was installed with, set at install, and network.allow saved.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

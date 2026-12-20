@@ -4039,7 +4039,12 @@ fn open_substrate_form() -> TuiDeck {
 
 /// [`open_substrate_form`], with `customize` applied to the builder.
 fn open_substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder) -> TuiDeck {
-    let deck = launch_with(|builder| customize(builder.with_env(DIRECT_ENV, "1")));
+    let deck = launch_with(|builder| {
+        customize(builder.with_env(DIRECT_ENV, "1").with_env(
+            dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
+            SUBSTRATE_CREDENTIALS,
+        ))
+    });
     deck.wait_for_string("No active agents");
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");
@@ -4153,7 +4158,9 @@ fn docs_screenshot_substrate_settings() {
     html_dir();
     let deck = open_substrate_form();
     capture_substrate(&deck, "substrate-settings", |grid| {
-        grid.contains("installed") && grid.contains("› control_api") && grid.contains("agent_image")
+        grid.contains("set at install")
+            && grid.contains("› control_api")
+            && grid.contains("agent_image")
     });
 }
 
@@ -5318,80 +5325,54 @@ fn docs_screenshot_substrate_network_note() {
     });
 }
 
-/// The Secrets and hosts the credential scenes set, in the order the form
-/// lists them.
-const SUBSTRATE_CREDENTIALS: [(&str, &str); 5] = [
-    ("anthropic_key_secret", "agent-secrets/anthropic/api-key"),
-    ("openai_key_secret", "agent-secrets/openai/api-key"),
-    ("git_token_secret", "agent-secrets/github"),
-    ("git_hosts", "github.com,gitlab.example.com"),
-    ("network.allow", "docs.example.com,*.example.org"),
-];
+/// What the Substrate scenes' deck was installed with, each as `FOR=REF`:
+/// the credentials the reports `credentials-granted` and `-refused` name.
+const SUBSTRATE_CREDENTIALS: &str =
+    "anthropic=agent-secrets/anthropic/api-key,git:github.com=agent-secrets/github";
 
-/// Scenario: Launch the deck, press `,`, select anthropic_key_secret and press
-/// Enter. Capture the form mid-edit with the Secret's place typed and the
-/// setting's description saying the agent never holds the key.
-#[test]
-#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
-fn docs_screenshot_substrate_credentials_edit() {
-    html_dir();
-    let deck = open_substrate_form();
-    let (key, value) = SUBSTRATE_CREDENTIALS[0];
-    substrate_select(&deck, key);
-    deck.send_keys(b"\r");
-    deck.wait_for_string("Enter save");
-    deck.send_keys(value.as_bytes());
-    capture_substrate(&deck, "substrate-credentials-edit", |grid| {
-        grid.contains(value)
-            && grid.contains("[Save Enter]")
-            && unwrapped(grid).contains("the agent itself never holds it")
-    });
-}
-
-/// Scenario: Launch the deck, press `,` and set the three credential Secrets,
-/// git_hosts and network.allow. Capture the form showing each one set, beside
-/// network.defaults at its default.
+/// Scenario: Launch the deck, press `,`, set network.allow and select the
+/// Anthropic credential. Capture the form listing the credentials the deck
+/// was installed with, marked set at install, with the selected one's
+/// description saying where it is sent and that the agent never holds it.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_credentials() {
     html_dir();
     let deck = open_substrate_form();
-    for (key, value) in SUBSTRATE_CREDENTIALS {
-        substrate_select(&deck, key);
-        substrate_set_selected(&deck, key, value);
-    }
+    substrate_select(&deck, "credentials.anthropic");
+    let described = unwrapped(&deck.snapshot_grid());
+    assert!(
+        described.contains("sent only to api.anthropic.com")
+            && described.contains("the agent itself never holds it"),
+        "{described}"
+    );
+    substrate_select(&deck, "network.allow");
+    substrate_set_selected(&deck, "network.allow", "docs.example.com,*.example.org");
     capture_substrate(&deck, "substrate-credentials", |grid| {
-        SUBSTRATE_CREDENTIALS
-            .iter()
-            .all(|(key, value)| grid.contains(key) && grid.contains(value))
-            && grid.contains("network.defaults")
-            && grid.contains("Saved network.allow.")
+        [
+            "credentials.anthropic",
+            "agent-secrets/anthropic/api-key",
+            "credentials.git:github.com",
+            "agent-secrets/github",
+            "set at install",
+            "network.defaults",
+            "Saved network.allow.",
+        ]
+        .iter()
+        .all(|shown| grid.contains(shown))
     });
 }
 
-/// [`substrate_checked_against`], with the Anthropic key and the git token
-/// named too, as the credential reports say.
-fn substrate_credentials_checked(report: &str) -> (TuiDeck, tempfile::TempDir) {
-    let (deck, scratch) = substrate_report_form(report);
-    for (key, value) in [SUBSTRATE_CREDENTIALS[0], SUBSTRATE_CREDENTIALS[2]] {
-        substrate_select(&deck, key);
-        substrate_set_selected(&deck, key, value);
-    }
-    deck.send_keys(b"t");
-    (deck, scratch)
-}
-
-/// Scenario: Launch the deck, press `,`, set an image, the Anthropic key
-/// and the git token, and press `t` against a fixture cluster whose namespace
+/// Scenario: Launch the deck, press `,`, set an image, and press `t` against a fixture cluster whose namespace
 /// policy lets the deck use their Secrets. Capture the check with its
 /// Credentials line passing and the Snapshots note at its end.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_check_credentials() {
     html_dir();
-    let (deck, _scratch) = substrate_credentials_checked("credentials-granted");
+    let (deck, _scratch) = substrate_checked_against("credentials-granted");
     capture_substrate(&deck, "substrate-check-credentials", |grid| {
-        grid.contains("[ok  ] Credentials: anthropic_key_secret")
+        grid.contains("[ok  ] Credentials: anthropic ")
             && grid.contains("[note] Snapshots:")
             && grid.contains(dot_agent_deck::substrate::VERDICT_OK)
     });
@@ -5404,9 +5385,9 @@ fn docs_screenshot_substrate_check_credentials() {
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_check_credentials_fail() {
     html_dir();
-    let (deck, _scratch) = substrate_credentials_checked("credentials-refused");
+    let (deck, _scratch) = substrate_checked_against("credentials-refused");
     capture_substrate(&deck, "substrate-check-credentials-fail", |grid| {
-        grid.contains("[FAIL] Credentials: anthropic_key_secret")
+        grid.contains("[FAIL] Credentials: anthropic ")
             && grid.contains("The deck cannot use Substrate yet")
     });
 }

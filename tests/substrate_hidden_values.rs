@@ -17,26 +17,24 @@ dot_agent_deck_test_harness::link!();
 fn settings_004_a_hidden_character_is_neither_saved_used_nor_shown() {
     let mut typed = settings::SubstrateSettings::default();
     for twin in ["prod\n", "pr\u{202e}od"] {
-        for key in ["git_hosts", "network.allow"] {
-            let value = format!("{twin}.invalid");
-            assert!(typed.apply(key, &value).is_err(), "{key} = {value:?}");
-            assert_eq!(typed.get(key), None);
-        }
+        let value = format!("{twin}.invalid");
+        assert!(typed.apply("network.allow", &value).is_err(), "{value:?}");
+        assert_eq!(typed.get("network.allow"), None);
     }
 
     // A value already in the file is not used, and its problem names the
     // setting and why, never the value.
     let stored = settings::parse(
-        "git_hosts = \"pr\\u202eod.invalid\"\nsleep_after = \"legacy\\u001b[2J\"\n",
+        "sleep_after = \"legacy\\u001b[2J\"\n[network]\nallow = \"pr\\u202eod.invalid\"\n",
     )
     .unwrap();
-    assert_eq!(stored.get("git_hosts"), None);
+    assert_eq!(stored.get("network.allow"), None);
     assert_eq!(stored.get("sleep_after"), None);
     let problems = stored.problems();
     assert!(
         problems
             .iter()
-            .any(|p| p.starts_with("git_hosts: ") && p.contains("direction of text")),
+            .any(|p| p.starts_with("network.allow: ") && p.contains("direction of text")),
         "{problems:?}"
     );
     assert!(
@@ -55,6 +53,7 @@ fn settings_004_a_hidden_character_is_neither_saved_used_nor_shown() {
             cpu: "2".into(),
             memory: "4Gi".into(),
         },
+        credentials: Default::default(),
     };
     let view = settings::view(
         &stored,
