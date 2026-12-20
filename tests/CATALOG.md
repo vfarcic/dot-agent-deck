@@ -23235,6 +23235,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** each other cause the Secret refusal names (not found, credentials, unreachable cluster, missing context).
 - **Platform coverage:** linux, macOS.
 
+##### cluster/link/014 — A person tests and configures a cluster deck by name.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`): a spawned `daemon serve --cluster` with its link on loopback, the built CLI, and a stand-in `kubectl` that reads the client's key from a file and names the link's port.
+- **Agent:** none.
+- **Asserts:** `remote test` passes; `substrate set` and `show --deck` change and read the deck's own settings file; `substrate test --deck` reports the deck's unreachable cluster with exit 1; an unknown name exits 2; a stopped deck fails `remote test` naming the `verify` command.
+- **Does not assert:** a real port-forward (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/015 — An agent in another deck's pane changes a cluster deck's sizes only, and the deck itself holds to it.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`, with the commands run by a stand-in agent in a pane of a second spawned daemon.
+- **Agent:** shell stand-in.
+- **Asserts:** `substrate set size.cpu --deck` works; `network.allow`, `show`, `test` and `allow` are refused telling the agent to ask the person; the same requests sent raw with `from_agent_pane` are refused by the cluster's deck, sizes excepted; with no deck on the computer, the pane's variables are enough, and the refusal comes before `kubectl` runs.
+- **Does not assert:** an agent that hides that it is one, which a deck on another computer cannot see.
+- **Platform coverage:** mac+linux.
+
 #### cluster/registry
 
 ##### cluster/registry/001 — Decks in clusters are registered by a unique name.

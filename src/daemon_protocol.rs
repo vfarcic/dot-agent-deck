@@ -3972,7 +3972,12 @@ pub enum AttachRequest {
     /// [`AttachResponse::substrate_settings`]. **Withheld unless the daemon
     /// advertises [`CAP_CLUSTER_DECK`]** on the connection that carries
     /// it, so no [`PROTOCOL_VERSION`] bump.
-    GetSubstrateSettings,
+    GetSubstrateSettings {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// PRD #2662: set one Substrate setting in the daemon's own
     /// `substrate.toml` (`value` empty clears it), validated first and written
     /// atomically under the config lock. A refused value is `ok: false` with
@@ -3984,6 +3989,10 @@ pub enum AttachRequest {
     SetSubstrateSetting {
         key: String,
         value: String,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
     },
     /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) through the
     /// network of agent `id` (`scope` agent), or of every agent on the deck
@@ -3998,6 +4007,10 @@ pub enum AttachRequest {
         id: Option<String>,
         host: String,
         scope: AllowScope,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
     },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
@@ -4007,7 +4020,12 @@ pub enum AttachRequest {
     /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`]; one while two checks already run
     /// is refused too. **Withheld unless the daemon advertises
     /// [`CAP_CLUSTER_DECK`].**
-    TestSubstrateConnection,
+    TestSubstrateConnection {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -7215,10 +7233,10 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
         AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
         AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
-        AttachRequest::GetSubstrateSettings
+        AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection
+        | AttachRequest::TestSubstrateConnection { .. }
         | AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -7277,10 +7295,10 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
 
 fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
     match request {
-        AttachRequest::GetSubstrateSettings
+        AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection => true,
+        | AttachRequest::TestSubstrateConnection { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -8918,6 +8936,13 @@ async fn handle_connection(
         } else if !access.reaches_handler() {
             return refuse_agent_caller(stream, &conn, &name()).await;
         }
+    }
+
+    // PRD #2662 M9c: a caller that says it is an agent in a pane of another
+    // deck, which this daemon cannot see for itself. It only ever lowers what
+    // the caller may do.
+    if let Some(text) = crate::control_plane::other_decks_agent_refusal(&req) {
+        return refuse_agent_caller_with(stream, &conn, "other-decks-agent", text).await;
     }
 
     // PRD #2662: refused here for all of them, before any handler looks at a
@@ -10830,7 +10855,7 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::GetSubstrateSettings => {
+        AttachRequest::GetSubstrateSettings { .. } => {
             // The docs screenshots' failed reading after a lost save reply.
             #[cfg(feature = "e2e")]
             if crate::substrate::test_hooks::get_unanswered().await {
@@ -10849,7 +10874,7 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::SetSubstrateSetting { key, value } => {
+        AttachRequest::SetSubstrateSetting { key, value, .. } => {
             // PRD #1886: an agent caller never reaches this arm
             // (`control_plane::agent_access` refuses it at the gate), so the
             // caller is not judged again here.
@@ -10880,12 +10905,14 @@ async fn handle_connection(
             }
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::AllowSubstrateHost { id, host, scope } => {
+        AttachRequest::AllowSubstrateHost {
+            id, host, scope, ..
+        } => {
             // PRD #1886: an agent caller never reaches this arm.
             let resp = allow_substrate_host(&registry, id, host, scope).await;
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::TestSubstrateConnection => {
+        AttachRequest::TestSubstrateConnection { .. } => {
             let resp = match test_substrate_connection(registry.deck_kind()).await {
                 Ok(report) => AttachResponse {
                     substrate_test: Some(report),

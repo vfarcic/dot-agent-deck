@@ -1391,6 +1391,7 @@ impl CardCatalogEditConnection {
 pub struct SubstrateSetConnection {
     rd: TransportReadHalf,
     wr: TransportWriteHalf,
+    from_agent_pane: bool,
 }
 
 impl SubstrateSetConnection {
@@ -1407,6 +1408,7 @@ impl SubstrateSetConnection {
         let request = AttachRequest::SetSubstrateSetting {
             key: key.to_string(),
             value: value.to_string(),
+            from_agent_pane: self.from_agent_pane,
         };
         let resp = issue_command(&mut self.rd, &mut self.wr, &request)
             .await
@@ -2034,6 +2036,8 @@ pub struct DaemonClient {
     /// start the daemon never received (nothing to wait for) from one it may
     /// still be carrying out.
     start_sent: Option<Arc<AtomicBool>>,
+    /// Set by [`Self::from_agent_pane`].
+    from_agent_pane: bool,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -2060,6 +2064,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         }
     }
 
@@ -2082,6 +2087,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         })
     }
 
@@ -2116,7 +2122,29 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         }
+    }
+
+    /// PRD #2662 M9c: say, with each Substrate request this handle sends,
+    /// that an agent in a pane of another deck makes it
+    /// ([`crate::control_plane::other_decks_agent_refusal`]).
+    pub fn from_agent_pane(mut self, from_agent_pane: bool) -> Self {
+        self.from_agent_pane = from_agent_pane;
+        self
+    }
+
+    /// PRD #2662 M9c: whether the daemon sees this process as an agent's, by
+    /// the processes above it. `None` from a daemon too old to say.
+    pub async fn caller_is_agent(&self) -> Result<Option<bool>, ClientError> {
+        let (mut rd, mut wr) = self.connect().await?;
+        let hello = AttachRequest::Hello {
+            client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+            client_build_version: None,
+            follow_on: false,
+        };
+        let reply = issue_command(&mut rd, &mut wr, &hello).await?;
+        Ok(reply.caller_class.map(|class| class == "agent"))
     }
 
     /// PRD #1105 — attach and claim focus as the client `client_id`.
@@ -5663,7 +5691,9 @@ impl DaemonClient {
     ) -> Result<GatedQuery<crate::substrate::settings::SubstrateSettingsView>, ClientError> {
         match self
             .substrate_request(
-                &AttachRequest::GetSubstrateSettings,
+                &AttachRequest::GetSubstrateSettings {
+                    from_agent_pane: self.from_agent_pane,
+                },
                 "substrate-settings",
                 crate::daemon_protocol::CAP_CLUSTER_DECK,
             )
@@ -5687,6 +5717,7 @@ impl DaemonClient {
         Self::unsendable(&AttachRequest::SetSubstrateSetting {
             key: key.to_string(),
             value: value.to_string(),
+            from_agent_pane: false,
         })
     }
 
@@ -5701,7 +5732,11 @@ impl DaemonClient {
         Ok(self
             .follow_on_connection(crate::daemon_protocol::CAP_CLUSTER_DECK)
             .await?
-            .map(|(rd, wr, _)| SubstrateSetConnection { rd, wr }))
+            .map(|(rd, wr, _)| SubstrateSetConnection {
+                rd,
+                wr,
+                from_agent_pane: self.from_agent_pane,
+            }))
     }
 
     /// PRD #2662 M5a: allow `host` through agent `id`'s network (`scope`
@@ -5719,6 +5754,7 @@ impl DaemonClient {
             id: id.map(str::to_string),
             host: host.to_string(),
             scope,
+            from_agent_pane: self.from_agent_pane,
         };
         match self
             .substrate_request(
@@ -5741,7 +5777,9 @@ impl DaemonClient {
     ) -> Result<GatedQuery<crate::substrate::check::SubstrateTestReport>, ClientError> {
         match self
             .substrate_request(
-                &AttachRequest::TestSubstrateConnection,
+                &AttachRequest::TestSubstrateConnection {
+                    from_agent_pane: self.from_agent_pane,
+                },
                 "test-substrate-connection",
                 crate::daemon_protocol::CAP_CLUSTER_DECK,
             )
@@ -7216,6 +7254,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -7233,6 +7272,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            from_agent_pane: false,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),

@@ -292,6 +292,44 @@ impl AgentAccess {
     }
 }
 
+/// PRD #2662 M9c: what an agent in a pane of one deck is told when it asks
+/// another deck's Substrate settings for more than its sizes.
+pub const OTHER_DECKS_AGENT_REFUSED: &str = "Refused: this request came from an agent in a pane of another deck, which may change only size.cpu and size.memory here. Ask the person to do the rest, from the TUI, the desktop app or their own terminal.";
+
+/// Whether an agent in a pane of another deck may set the Substrate setting
+/// `key`: the agents' sizes, which the person asks their agent to change.
+pub fn other_decks_agent_may_set(key: &str) -> bool {
+    matches!(key.trim(), "size.cpu" | "size.memory")
+}
+
+/// PRD #2662 M9c: the refusal of a Substrate request whose caller says it
+/// runs in an agent's pane of **another** deck (`from_agent_pane`).
+///
+/// A deck classifies its callers by its own panes ([`CallerClass`]), so one
+/// that reaches it over a deck's link, from another computer, is a client to
+/// it. `dot-agent-deck substrate … --deck` therefore says when an agent runs
+/// it, and the deck that is asked applies the rule. The claim can only take
+/// permission away, and a caller that hides it is one this deck cannot tell
+/// from the person: the rule keeps an agent from doing this by mistake, and
+/// is not a boundary against one that means to. This deck's own agents are
+/// refused by [`agent_access`], sizes included.
+pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str> {
+    let refused = match request {
+        AttachRequest::SetSubstrateSetting {
+            key,
+            from_agent_pane,
+            ..
+        } => *from_agent_pane && !other_decks_agent_may_set(key),
+        AttachRequest::GetSubstrateSettings { from_agent_pane }
+        | AttachRequest::AllowSubstrateHost {
+            from_agent_pane, ..
+        }
+        | AttachRequest::TestSubstrateConnection { from_agent_pane } => *from_agent_pane,
+        _ => false,
+    };
+    refused.then_some(OTHER_DECKS_AGENT_REFUSED)
+}
+
 /// What an agent caller may ask, per request kind (design 3.1). Exhaustive
 /// with no wildcard arm: a new [`AttachRequest`] variant does not compile
 /// until someone classifies it here.
@@ -373,10 +411,10 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         // their handlers do not judge the caller again.
         // PRD #2662 M5a: allowing a host widens what agents may reach; a
         // person decides it (design MD-O3), never an agent.
-        AttachRequest::GetSubstrateSettings
+        AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection => Refused,
+        | AttachRequest::TestSubstrateConnection { .. } => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,
     }
@@ -866,6 +904,39 @@ mod tests {
             let access = agent_access(&request(op.clone()));
             assert_eq!(access, AgentAccess::Refused, "{op}");
             assert!(!access.reaches_handler(), "{op}");
+        }
+    }
+
+    /// PRD #2662 M9c: a caller that says it is an agent of another deck may
+    /// change the two sizes and nothing else; one that says nothing is not
+    /// judged by this rule, and a deck's own agent is refused sizes too.
+    #[test]
+    fn another_decks_agent_may_set_sizes_only() {
+        let claimed = |mut op: serde_json::Value| {
+            op["from_agent_pane"] = json!(true);
+            other_decks_agent_refusal(&request(op))
+        };
+        for key in ["size.cpu", "size.memory"] {
+            let op = json!({"op":"set-substrate-setting","key":key,"value":"2"});
+            assert_eq!(claimed(op.clone()), None, "{key}");
+            assert_eq!(agent_access(&request(op)), AgentAccess::Refused);
+        }
+        for op in [
+            json!({"op":"set-substrate-setting","key":"network.allow","value":"pypi.org"}),
+            json!({"op":"set-substrate-setting","key":"size","value":"2"}),
+            json!({"op":"set-substrate-setting","key":"size.cpu.x","value":"2"}),
+            json!({"op":"get-substrate-settings"}),
+            json!({"op":"test-substrate-connection"}),
+            json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
+        ] {
+            assert_eq!(claimed(op.clone()), Some(OTHER_DECKS_AGENT_REFUSED), "{op}");
+            assert_eq!(
+                other_decks_agent_refusal(&request(op.clone())),
+                None,
+                "{op}"
+            );
+            let sent = serde_json::to_value(request(op.clone())).unwrap();
+            assert_eq!(sent, op, "a request that claims nothing is as it was");
         }
     }
 

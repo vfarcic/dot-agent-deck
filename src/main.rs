@@ -1410,6 +1410,10 @@ enum SubstrateAction {
         /// Print the settings as JSON.
         #[arg(long)]
         json: bool,
+        /// Ask this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
     },
     /// Set one setting; an empty value clears it. Keys: image,
     /// anthropic_key_secret, claude_sign_in (api_key or subscription),
@@ -1425,6 +1429,11 @@ enum SubstrateAction {
         /// Print the settings after the change as JSON.
         #[arg(long)]
         json: bool,
+        /// Change this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer. From an agent's pane
+        /// it takes size.cpu and size.memory only.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
     },
     /// Allow a host (a name such as pypi.org, or *.example.com) through the
     /// network of the agent in one pane (--pane, until it ends) or of every
@@ -1434,11 +1443,13 @@ enum SubstrateAction {
         /// The host to allow.
         host: String,
         /// The pane (or agent id) whose agent may reach it.
-        #[arg(long, conflicts_with = "deck", required_unless_present = "deck")]
+        #[arg(long, required_unless_present = "deck")]
         pane: Option<String>,
-        /// Every agent on the deck may reach it.
-        #[arg(long)]
-        deck: bool,
+        /// Every agent on the deck may reach it. With a name, the deck in a
+        /// Kubernetes cluster that `remote list` shows by it, where --pane
+        /// still picks one agent.
+        #[arg(long, value_name = "NAME", num_args = 0..=1)]
+        deck: Option<Option<String>>,
     },
     /// Check the deck's connection to Substrate: settings, control API,
     /// atespace, credentials, router identity and router, each with what to
@@ -1448,6 +1459,10 @@ enum SubstrateAction {
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
+        /// Ask this deck in a Kubernetes cluster, by its name in `remote
+        /// list`, instead of the deck on this computer.
+        #[arg(long, value_name = "NAME")]
+        deck: Option<String>,
     },
 }
 
@@ -6503,22 +6518,113 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
 }
 
 fn run_substrate_cli(action: SubstrateAction) -> ExitCode {
-    use dot_agent_deck::substrate::cli;
-    let output = run_card_attach(move |client| async move {
-        match action {
-            SubstrateAction::Show { json } => cli::run_show(&client, json).await,
-            SubstrateAction::Set { key, value, json } => {
-                cli::run_set(&client, &key, &value, json).await
-            }
-            SubstrateAction::Test { json } => cli::run_test(&client, json).await,
-            SubstrateAction::Allow {
-                host,
-                pane,
-                deck: _,
-            } => cli::run_allow(&client, &host, pane.as_deref()).await,
+    use dot_agent_deck::control_plane::other_decks_agent_may_set;
+    if let SubstrateAction::Allow {
+        pane: Some(_),
+        deck: Some(None),
+        ..
+    } = &action
+    {
+        eprintln!(
+            "substrate allow: give --pane for one agent or --deck for every agent, not both; with --pane, --deck takes the name of a deck in a cluster"
+        );
+        return ExitCode::FAILURE;
+    }
+    // Whether an agent in a pane of another deck may ask it.
+    let (deck, agent_may) = match &action {
+        SubstrateAction::Set { key, deck, .. } => (deck.clone(), other_decks_agent_may_set(key)),
+        SubstrateAction::Show { deck, .. } | SubstrateAction::Test { deck, .. } => {
+            (deck.clone(), false)
         }
-    });
-    print_cli_output(output)
+        SubstrateAction::Allow { deck, .. } => (deck.clone().flatten(), false),
+    };
+    print_cli_output(match deck {
+        Some(deck) => run_substrate_on(&deck, agent_may, action),
+        None => {
+            run_card_attach(
+                move |client| async move { run_substrate_action(&client, action).await },
+            )
+        }
+    })
+}
+
+async fn run_substrate_action(
+    client: &DaemonClient,
+    action: SubstrateAction,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    use dot_agent_deck::substrate::cli;
+    match action {
+        SubstrateAction::Show { json, .. } => cli::run_show(client, json).await,
+        SubstrateAction::Set {
+            key, value, json, ..
+        } => cli::run_set(client, &key, &value, json).await,
+        SubstrateAction::Test { json, .. } => cli::run_test(client, json).await,
+        SubstrateAction::Allow { host, pane, .. } => {
+            cli::run_allow(client, &host, pane.as_deref()).await
+        }
+    }
+}
+
+/// PRD #2662 M9c: `substrate … --deck <name>`: the same command on a deck in
+/// a cluster that this computer knows, over its link. It says when an agent
+/// in a pane here runs it; the deck that is asked applies the rule
+/// (`control_plane::other_decks_agent_refusal`), and what it would refuse is
+/// refused here before the link is opened.
+#[tokio::main]
+async fn run_substrate_on(
+    name: &str,
+    agent_may: bool,
+    action: SubstrateAction,
+) -> dot_agent_deck::roles_cli::CliOutput {
+    use dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK;
+    let refused = |message: String, code: u8| dot_agent_deck::roles_cli::CliOutput {
+        stdout: String::new(),
+        stderr: format!("{message}\n"),
+        code,
+    };
+    let Some(deck) = registered_cluster_deck(name) else {
+        return refused(
+            "--deck: no deck in a cluster has that name on this computer. `dot-agent-deck remote list` shows the ones that do, and `dot-agent-deck remote add <name> --kubernetes` adds one.".into(),
+            2,
+        );
+    };
+    // The deck on this computer knows its agents by the processes above a
+    // caller; without one, or with one too old to say, the pane's own variables
+    // have to do.
+    let here = DaemonClient::new(client_attach_socket_path());
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), here.caller_is_agent());
+    let agent = match asked.await {
+        Ok(Ok(Some(agent))) => agent,
+        _ => dot_agent_deck::trust_cli::in_deck_pane(),
+    };
+    if agent && !agent_may {
+        return refused(
+            dot_agent_deck::control_plane::OTHER_DECKS_AGENT_REFUSED.into(),
+            1,
+        );
+    }
+    let connection =
+        match dot_agent_deck::cluster_link::connection::ClusterConnection::open(&deck).await {
+            Ok(connection) => connection,
+            Err(e) => return refused(e.to_string(), 3),
+        };
+    let client = DaemonClient::new(connection.address().to_path_buf())
+        .with_protocol_gate()
+        .from_agent_pane(agent);
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(CAP_CLUSTER_DECK) => run_substrate_action(&client, action).await,
+        Ok(_) => refused(
+            format!("{name} answered, but not as a deck in a cluster."),
+            2,
+        ),
+        Err(e) => refused(
+            format!(
+                "{name} did not answer: {}. `dot-agent-deck remote test {name}` says more.",
+                dot_agent_deck::untrusted_text::escape_control_and_bidi(&e.to_string())
+            ),
+            3,
+        ),
+    }
 }
 
 /// The catalog the running daemon resolves cards with, for typing `card
