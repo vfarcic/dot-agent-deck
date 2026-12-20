@@ -6903,10 +6903,11 @@ mod windows_host_tests {
         assert!(cmd_value_is_safe(binary), "{binary}");
 
         let env = [("DAD_CMD_LINE_TEST", "set by the prefix")];
-        // With no arguments the copy prints its banner and, with no input,
-        // exits. A copy cannot find the message file with the banner's first
-        // line, so this is its second.
-        let banner = "(c) Microsoft Corporation";
+        // Without arguments the copy reads what it is to do from its input.
+        // `%CMDCMDLINE%` is the line it was itself started with, so only the
+        // copy can print its name here; neither depends on the language of
+        // Windows or on a message file, which a copy cannot find.
+        let input = "echo %CMDCMDLINE% [%DAD_CMD_LINE_TEST%]\r\n";
         for (env, args, expected) in [
             (
                 &env[..],
@@ -6914,18 +6915,38 @@ mod windows_host_tests {
                 "DAD_CMD_LINE_TEST=set by the prefix",
             ),
             (&[], "/d /c echo ran", "ran"),
-            (&env[..], "", banner),
-            (&[], "", banner),
+            (&env[..], "", "dot agent deck.exe\" [set by the prefix]"),
+            (&[], "", "dot agent deck.exe\" ["),
         ] {
             let line = cmd_line(env, binary, args);
-            let output = as_windows_sshd_runs(&line).output().unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains(expected),
-                "{line}\nstatus {:?}\nstdout {stdout}\nstderr {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let run = |line: &str| {
+                let mut child = as_windows_sshd_runs(line)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                // Fails when the line started nothing that reads it.
+                let _ =
+                    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+                let output = child.wait_with_output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+                let ran = output.status.success() && stdout.contains(expected);
+                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                (
+                    ran,
+                    format!(
+                        "{line}\nstatus {:?}\nstdout {stdout}\nstderr {stderr}",
+                        output.status
+                    ),
+                )
+            };
+            let (ran, seen) = run(&line);
+            assert!(ran, "{seen}");
+            // The pair of quotes `cmd_line` once added around the whole line
+            // must not pass, or this test would prove nothing about it.
+            let (ran, seen) = run(&format!("\"{line}\""));
+            assert!(!ran, "{seen}");
         }
     }
 }
