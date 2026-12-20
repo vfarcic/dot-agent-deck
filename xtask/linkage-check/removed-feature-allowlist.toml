@@ -213,3 +213,13 @@ reason = "Gemini model names in the pricing table"
 path = "tests/fixtures/claude-inbox/r5wake/claude-*.bin"
 contains = "/voice to enable push-to-talk dictation"
 reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/tip/claude-*.bin"
+contains = "/voice call"
+reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/doorbell_claude_notice.rs"
+contains = "talk with Claude out loud · /voice call"
+reason = "Claude Code's own tip, which the test compares with the recorded screen"

@@ -432,3 +432,113 @@ fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
         }
     }
 }
+
+/// Scenario: Replay two recorded screens of Claude Code 2.1.353 after its first turn, 81 and 119 columns wide, where it draws a tip in two colours right above its empty input box: both read as ready, so the doorbell wakes the agent, and so does a longer tip that starts left of the middle. Then change the tip's row: one cell further left or right, cut short, with a column gap, with its colour changing elsewhere or twice, with a background, in bold part-way, under a row of a list, or starting where a list starts an entry. Each of those is refused.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_tip_in_two_colours_leaves_the_composer_ready() {
+    const TIP: &str = "talk with Claude out loud · /voice call";
+    let mut wrong = Vec::new();
+    for cols in [81, 119] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "tests/fixtures/claude-inbox/tip/claude-2.1.353-47x{cols}.bin"
+        ));
+        let real = Grid::parse(&std::fs::read(path).expect("the recording"), 47, cols);
+        let tip_row = usize::from(upper_rule(&real)) - 1;
+        let row = real.cells[tip_row].clone();
+        let first = row.iter().position(|c| !c.blank()).expect("the tip");
+        let shown: String = row[first..].iter().map(GridCell::shown).collect();
+        assert_eq!(shown.trim_end(), TIP, "{cols} columns");
+        assert_eq!(first, right_aligned(&real, TIP), "{cols} columns");
+        let command = first + TIP.chars().position(|c| c == '/').unwrap();
+        assert_ne!(row[first].fg, row[command].fg, "{cols}: two colours");
+
+        // The row changed by `change`, on the recorded screen.
+        let with = |change: &dyn Fn(&mut Vec<GridCell>)| {
+            let mut grid = real.clone();
+            change(&mut grid.cells[tip_row]);
+            grid
+        };
+        let mut cases: Vec<(&str, bool, Grid)> = vec![
+            ("the recorded tip", true, real.clone()),
+            (
+                "one cell further left",
+                false,
+                with(&|row| row.rotate_left(1)),
+            ),
+            (
+                "one cell further right",
+                false,
+                with(&|row| row.rotate_right(1)),
+            ),
+            (
+                "cut short",
+                false,
+                with(&|row| row.iter_mut().skip(command + 6).for_each(|c| *c = blank())),
+            ),
+            (
+                "a column gap",
+                false,
+                with(&|row| {
+                    row.remove(first - 1);
+                    row.insert(command - 1, blank());
+                }),
+            ),
+            (
+                "the colour changing inside a word",
+                false,
+                with(&|row| row[command].fg = row[first].fg),
+            ),
+            (
+                "the colour changing before the separator",
+                false,
+                with(&|row| row[command - 2].fg = row[command].fg),
+            ),
+            (
+                "a third colour",
+                false,
+                with(&|row| row[first].fg = vt100::Color::Idx(160)),
+            ),
+            (
+                "a background",
+                false,
+                with(&|row| row[command].bg = vt100::Color::Idx(237)),
+            ),
+            (
+                "a bold character",
+                false,
+                with(&|row| row[command].bold = true),
+            ),
+        ];
+        let mut under_a_list = real.clone();
+        under_a_list.cells[tip_row - 1][4] = GridCell {
+            text: "/".into(),
+            ..blank()
+        };
+        cases.push(("a row above it", false, under_a_list));
+        // The tip with more text in front of it, from column `start` on.
+        let longer = |start: usize| {
+            with(&|row| {
+                let letter = GridCell {
+                    text: "a".into(),
+                    ..row[first].clone()
+                };
+                row[start..first].fill(letter);
+            })
+        };
+        cases.push(("starting left of the middle", true, longer(5)));
+        cases.push(("starting at the list indent", false, longer(4)));
+
+        for (name, expected, grid) in cases {
+            let ready = (CLAUDE_PROFILE.ready)(&grid);
+            let empty_and_ready = CLAUDE_PROFILE.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "{cols} columns, {name}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}: {:?}",
+                    grid.text_from(tip_row as u16, 0)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
