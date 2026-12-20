@@ -165,7 +165,11 @@ fn kind_053_a_plain_render_passes_verify_as_a_helm_install_does() {
         "exposes-it",
         "--tcp=7432",
     ]);
-    let selector = serde_json::json!({"spec": {"selector": {"deck.devopstoolkit.ai/id": plain}}});
+    // `app` is the selector `create service` gives it, which no deck's pod has.
+    let selector = serde_json::json!({"spec": {"selector": {
+        "app": null,
+        "deck.devopstoolkit.ai/id": plain,
+    }}});
     install.kubectl_ok(&[
         "-n",
         &install.namespace,
