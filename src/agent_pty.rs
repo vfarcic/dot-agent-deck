@@ -11953,7 +11953,7 @@ impl AgentPtyRegistry {
         *self.startup_question_end_sink.lock().unwrap() = Some(sink);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn startup_question_end_sink_for_test(&self) -> StartupQuestionEndSink {
         self.startup_question_end_sink
             .lock()
