@@ -102,7 +102,7 @@ A text box takes at most 4000 characters. Invisible characters, or ones that cha
 
 If the deck took a press but its answer was lost, the button says **not confirmed**: it may have been sent, and its decision stays disabled. It shows as sent if Fleet then sees it.
 
-- **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked).
+- **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked). If the deck says the press failed or was cancelled, you see **Not sent** and the button works again. If it took the press but cannot show how it ended, the press stays **not confirmed**, with **I checked, clear this**.
 - **Press again** appears when the deck cannot say (it remembers a press for about ten minutes, or it restarted). It sends the text as a new press, which the dispatcher may get twice: check its pane first.
 - **I checked, clear this** removes the warning without sending anything, and the button works again.
 

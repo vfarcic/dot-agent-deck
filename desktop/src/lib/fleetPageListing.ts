@@ -69,6 +69,23 @@ export interface FleetPressAnswered {
   answer: "sent" | "uncertain" | "refused";
   why?: string;
   code?: string;
+  /** Check again heard it, so the deck took the press some time before: `delivered` when it said so too, else `taken`. */
+  checked?: "delivered" | "taken";
+}
+
+/**
+ * What the deck's word that it took a press leaves on the press ({@link FleetPressAnswered} `sent`), for a page's button
+ * and a structured one alike. Heard by Check again, one delivered is settled, also when no listing shows it any more; any
+ * other is marked `checked`, so a later listing without it reads as the deck having dropped it.
+ */
+export function fleetPressTaken<T extends FleetPageListable & { sentAt?: number; checked?: true }>(press: T, { checked }: FleetPressAnswered): T {
+  return { ...press, answer: "sent", sentAt: Date.now(), ...(checked === "delivered" ? { settled: DELIVERED } : checked === "taken" ? { checked: true as const } : {}) };
+}
+
+/** Why a press or message the deck took was not sent after all, from its typed state as Check again heard it; `undefined` for any other state, and for none (an older daemon, or a deck that no longer holds it). */
+export function fleetTypedNotSent(typedState: string | undefined): string | undefined {
+  if (typedState === "cancelled") return "Not sent: cancelled before anything was typed.";
+  return typedState === "failed" ? "Not sent: the deck could not deliver it. Check the dispatcher's pane before you send it again." : undefined;
 }
 
 /** Why a press was refused, as its button says it: the reason given for it, cleaned as the deck's other text is. */

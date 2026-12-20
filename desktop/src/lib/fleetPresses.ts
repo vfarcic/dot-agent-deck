@@ -532,7 +532,10 @@ export function createFleetPressStore(): FleetPressStore {
         }
       }
       for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
-        if (listings.get(deckId)?.views !== views) listings.set(deckId, { views, at: Date.now() });
+        if (listings.get(deckId)?.views === views) continue;
+        listings.set(deckId, { views, at: Date.now() });
+        /* A press the deck took and this listing may lack reads by when the listing arrived (`FleetPageButtonPress.sentAt`): drawn again, since nothing else here may have changed. */
+        for (const [page, kept] of pageButtons) if (pageOwner(page)?.deckId === deckId && [...kept.values()].some((press) => press.answer === "sent" && press.listed !== true && press.settled === undefined)) dirty = true;
       }
       /*
        * Issue #2620, PRD #2737 (issue #2876) — what may have reached a dispatcher that has since stopped. It stopped when

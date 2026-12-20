@@ -11,7 +11,7 @@ import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
-import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
+import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { fleetViewLines } from "../lib/fleetViewLines";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
@@ -1507,7 +1507,8 @@ type FleetHoldWay = "answer" | "check" | "clear" | "cancel" | "wait";
 export function fleetHoldWay({ press, stage }: FleetKeptPressStage, dispatcher: FleetDispatcher, state: FleetPressState | undefined): FleetHoldWay {
   const listed = dispatcher.deliveries.find((delivery) => delivery.requestId === press.requestId);
   if (stage?.stage === "not-confirmed") return listed === undefined && state?.uncertainPresses?.some((one) => one.requestId === press.requestId && one.forgotten === undefined) === true ? "check" : "clear";
-  if (listed === undefined) return "answer";
+  /* The deck said it took it, so no answer is awaited any more: the next listing says where it is. */
+  if (listed === undefined) return press.answer === "sent" ? "wait" : "answer";
   return deliveryWords(listed).cancellable ? "cancel" : "wait";
 }
 
@@ -1698,8 +1699,9 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     return () => { drawn.current = false; };
   }, []);
   /* What the deck answered a press, kept on it. A refusal keeps why, and records the view shown as it arrives, when that page can say so (`fleetPageNotSentView`): this frame's while it is drawn, else the one the store last saw listed, since this frame still holds the view it was last drawn with. */
-  const pressAnswered = (press: PagePress, { answer, why, code }: FleetPressAnswered): PagePress => {
-    if (answer === "sent") return { ...press, answer, sentAt: Date.now() };
+  const pressAnswered = (press: PagePress, answered: FleetPressAnswered): PagePress => {
+    const { answer, why, code } = answered;
+    if (answer === "sent") return fleetPressTaken(press, answered);
     if (answer !== "refused") return { ...press, answer };
     const now = latest.current;
     const own = now.dispatcher.view ? `${now.dispatcher.view.viewId}\u0000${now.dispatcher.view.revision}` : "";
@@ -2015,7 +2017,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }
       if (message.kind === "prompt") {
         /* What the dock says of an empty or too long text comes first (`pagePress`). Any other press has to be of a button the page declares, and what that button declares is read there. A review mark the message has counts too: the page a click landed on as it was replaced may have had it. */
-        const pressed = fleetPagePressed([htmlNow.current, pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current], message);
+        const pressed = fleetPagePressed([htmlNow.current, pageHolds.current === undefined || pageHolds.current === htmlNow.current ? pageBefore.current : pageHolds.current], message);
         if (pressed === undefined && message.text !== "" && !codePointPrefix(message.text, FLEET_LIMITS.sentText).cut) {
           now.setPageRefused?.(node.id, FLEET_PAGE_PRESS_UNKNOWN);
           return;
@@ -2098,15 +2100,17 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
 /** PRD #2737 (issue #2876) — the presses nothing can place, each with what is known of it and "I checked, clear this", which sends nothing and lets its button go. */
 function UnplacedPresses({ kept, name, clear, testId }: { kept: readonly FleetKeptPressStage[]; name: string; clear: (press: PagePress) => void; testId: string }) {
   if (kept.length === 0) return null;
+  /* Longer than a hold sentence quotes: two presses that begin alike are told apart here, where the user picks which to clear, and nothing follows the sentence but its button. */
+  const text = (press: PagePress) => quotedText(press.text, DISPLAY_LIMITS.name);
   return (
     <ul className="fleet-page-forgotten" data-testid={testId}>
       {kept.map(({ press, stage }) => (
         <li key={press.requestId} className="fleet-delivery is-uncertain" role="status">
           {stage?.forgotten !== true
-            ? <>Not confirmed: the deck could not confirm your press of {quotedText(press.text)}, so it may have reached {name}. Check its pane.</>
+            ? <>Not confirmed: the deck could not confirm your press of {text(press)}, so it may have reached {name}. Check its pane.</>
             : press.answer === "uncertain"
-            ? <>Not confirmed: the deck's answer to your press of {quotedText(press.text)} was lost, so nothing can say whether it reached {name}. If it did, {name} answers it in this view.</>
-            : <>Not confirmed: the deck no longer lists your press of {quotedText(press.text)}, so it cannot say whether it reached {name}. If it did, {name} answers it in this view.</>}{" "}
+            ? <>Not confirmed: the deck's answer to your press of {text(press)} was lost, so nothing can say whether it reached {name}. If it did, {name} answers it in this view.</>
+            : <>Not confirmed: the deck no longer lists your press of {text(press)}, so it cannot say whether it reached {name}. If it did, {name} answers it in this view.</>}{" "}
           <ClearPress onClear={() => clear(press)} />
         </li>
       ))}

@@ -1050,6 +1050,133 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(fleet.sent()).toHaveLength(2);
   });
 
+  const CHECKED = ["the same page button", "the same structured button"] as const;
+  /** "Ship B" loses its answer, and Check again hears the deck took it, its press now in `typedState` (none from an older daemon). */
+  async function checked(shape: (typeof CHECKED)[number], typedState?: string) {
+    const components = [...DRAWN[shape].before];
+    const fleet = draw(listing(components));
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
+    fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted", ...(typedState !== undefined ? { typedState } : {}) });
+    await pressText();
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    return { fleet, components };
+  }
+  /// Scenario: a page's or a structured view's press loses its answer, and Check again hears that the deck took it, without saying how it ended. The deck's next listing, of the same view, does not have it. Pressing the button again sends nothing and says the press is not confirmed, never that it waits for the deck's answer or that a new view frees it; "I checked, clear this" is there at once, also in the next view, and then the button sends.
+  it.each(CHECKED.flatMap((shape) => [undefined, "waiting", "unconfirmed"].flatMap((state) => ([["in its own view", 7], ["in the next view", 8]] as const).map(([where, revision]) => [shape, state ?? "nothing more", where, state, revision] as const)))
+  )("desktop/fleet-view/049: %s whose press Check again says was taken (%s) has its way out %s", async (shape, _name, _where, state, revision) => {
+    const { fleet, components } = await checked(shape, state);
+    const early = await heldWords();
+    expect(early, "the deck has just answered").not.toMatch(/waiting for the deck's answer/);
+    await later();
+    await fleet.update(listing(components, revision));
+    const words = await heldWords();
+    expect(fleet.sent(), "nothing is sent twice").toHaveLength(1);
+    expect(words).toContain("“I checked, clear this”");
+    expect(words).not.toMatch(/waiting for the deck's answer|when the dispatcher sends an updated view/);
+    expectNamesShown(words);
+    expect(clears(), "one press, one way to clear it").toHaveLength(1);
+    await click(clears()[0]);
+    await pressText();
+    expect(fleet.sent()).toHaveLength(2);
+  });
+
+  /// Scenario: the same press, but the deck says it was delivered. No listing has it. The next view's button sends again with nothing to clear and no Not confirmed, and no warning comes when the dispatcher stops.
+  it.each(CHECKED)("desktop/fleet-view/049: %s whose press Check again says was delivered is settled", async (shape) => {
+    const { fleet, components } = await checked(shape, "delivered");
+    await later();
+    await fleet.update(listing(components, 7));
+    expect(dispatcher()).not.toHaveTextContent(/not confirmed/i);
+    await fleet.update(listing(components, 8));
+    expect(clears()).toHaveLength(0);
+    expect(dispatcher()).not.toHaveTextContent(/not confirmed/i);
+    await fleet.update(replaced(listing(components, 8)));
+    expect(warnings(), "the dispatcher got it").toHaveLength(0);
+    cleanup();
+    const again = await checked(shape, "delivered");
+    await later();
+    await again.fleet.update(listing(components, 8));
+    await pressText();
+    expect(again.fleet.sent()).toHaveLength(2);
+  });
+
+  /// Scenario: the same press, but the deck says it failed, or was cancelled. The app says it was not sent, the button sends at once in the same view, and no warning comes of the first press when the dispatcher stops.
+  it.each(CHECKED.flatMap((shape) => (["failed", "cancelled"] as const).map((state) => [shape, state] as const)))("desktop/fleet-view/049: %s whose press Check again says %s holds nothing", async (shape, state) => {
+    const { fleet, components } = await checked(shape, state);
+    expect(dispatcher()).toHaveTextContent(state === "failed" ? /Not sent/ : /Not sent: cancelled/);
+    expect(dispatcher()).not.toHaveTextContent(/not confirmed/i);
+    await pressText();
+    expect(fleet.sent()).toHaveLength(2);
+    await fleet.update(listing(components, 7, [shipB(fleet.sent()[1].requestId, source(shape), "delivered")]));
+    await fleet.update(replaced(listing(components, 8)));
+    expect(warnings()).toHaveLength(0);
+  });
+
+  /// Scenario: an Item's two actions, or a page's two buttons, are one decision. The press of one loses its answer, and Check again says the deck cancelled it. The other choice sends.
+  it("desktop/fleet-view/049: a press Check again says was cancelled frees the other choice of its decision", async () => {
+    const fleet = draw(listing(DECIDES));
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
+    fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted", typedState: "cancelled" });
+    await pressText();
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    await pressText("Ship C");
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B", "Ship C"]);
+  });
+
+  /// Scenario: a message loses its answer, and Check again hears that the deck took it and that it was delivered, failed or was cancelled. When the dispatcher then stops, no warning says it may or may not have arrived; a message that was not sent says so, and its text is back in the box. When the deck does not say how it ended, the warning comes.
+  it.each([["delivered", 0], ["failed", 0], ["cancelled", 0], [undefined, 1]] as const)("desktop/fleet-view/049: a message Check again says was taken and %s leaves this many warnings: %s", async (typedState, count) => {
+    const components = [button("c", "Ship C")];
+    const fleet = draw(listing(components));
+    const box = () => within(dispatcher()).getByRole<HTMLTextAreaElement>("textbox", { name: FLEET_MESSAGE_LABEL });
+    fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(LOST());
+    fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted", ...(typedState !== undefined ? { typedState } : {}) });
+    fireEvent.change(box(), { target: { value: "Hold the release" } });
+    await click(within(dispatcher()).getByRole("button", { name: "Send" }));
+    fireEvent.change(box(), { target: { value: "" } });
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    await fleet.update(listing(components, 7));
+    if (typedState === "failed" || typedState === "cancelled") {
+      expect(dispatcher()).toHaveTextContent(/Not sent/);
+      expect(box().value).toBe("Hold the release");
+    } else expect(dispatcher()).not.toHaveTextContent(/Not sent/);
+    await fleet.update(replaced(listing(components, 8)));
+    expect(warnings()).toHaveLength(count);
+  });
+
+  /// Scenario: two presses whose texts are the same for their first 50 characters and end in #41 and #42 read not confirmed, under a page and under a structured view that no longer has their buttons. Each line shows its own number beside its own clear control, and clearing the first frees that text only.
+  it.each(["under a page", "under the view"] as const)("desktop/fleet-view/049: two long presses not confirmed are told apart %s", async (where) => {
+    const texts = ["41", "42"].map((n) => `Start a new dispatched unit to work on pull request #${n}`);
+    const components = where === "under a page"
+      ? page(texts.map((text, at) => `<button id="b${at}" data-fleet-prompt="${text}">B</button>`).join(""))
+      : texts.map((text, at) => button(`b${at}`, text));
+    const entries = texts.map((text, at) => press(`not-this-app-${at}`, where === "under a page" ? "page" : `gone-${at}`, text, LISTED["typed, not confirmed"]));
+    const fleet = draw(listing(components, 7, entries));
+    await fleet.update(listing(components, 8));
+    const lines = () => clears().map((control) => control.closest("li")!.textContent ?? "");
+    expect(lines()).toHaveLength(2);
+    texts.forEach((text, at) => expect(lines()[at]).toContain(`“${text}”`));
+    await click(clears()[0]);
+    for (const at of [0, 1]) {
+      if (where === "under a page") await pressText(texts[at]);
+      else await click(structured(texts[at]));
+    }
+    expect(fleet.sent().map(({ text }) => text)).toEqual([texts[0]]);
+  });
+
+  /// Scenario: the theme and the page change together, so the frame loads the new page instead of merging it. A click on the old page that arrives meanwhile still sends.
+  it("desktop/fleet-view/049: a click on the old page is heard while the frame loads the new one", async () => {
+    const fleet = draw(listing(pageOf("a", "Ship A")));
+    const shown = pageNow()!;
+    document.documentElement.dataset.theme = "light";
+    const before = dispatcher().querySelector("iframe")!.getAttribute("srcdoc");
+    document.documentElement.dataset.theme = "dark";
+    await fleet.update(listing(pageOf("b"), 8));
+    expect(dispatcher().querySelector("iframe")!.getAttribute("srcdoc"), "the frame loads a new document").not.toBe(before);
+    expect(shown.win).toBe(dispatcher().querySelector("iframe")!.contentWindow);
+    await forge({ key: "#a", text: "Ship A" });
+    delete document.documentElement.dataset.theme;
+    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship A"]);
+  });
+
   /// Scenario: a message is listed as not confirmed, in the view it was sent in, in a later view, or followed by a newer message. Its receipt under the message box offers "I checked, clear this"; clearing it sends nothing and removes the receipt, and when the dispatcher later stops no warning comes of it. Without clearing, one does.
   it.each((["in its own view", "in a later view", "followed by a newer message"] as const).flatMap((where) => ([["cleared", 0], ["not cleared", 1]] as const).map(([end, count]) => [where, end, count] as const))
   )("desktop/fleet-view/049: a message listed as not confirmed, %s and %s, leaves this many warnings: %s", async (where, _end, count) => {

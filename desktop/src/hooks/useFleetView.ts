@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, fleetMessageCheckable, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetHoldRefusal, fleetHoldWay, fleetPageStageOf, fleetPageTargetOf, fleetPressHeld, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetKeptPressStage, type FleetPageButtonPress, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, fleetMessageCheckable, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetHoldRefusal, fleetHoldWay, fleetPageStageOf, fleetPageTargetOf, fleetPressHeld, fleetPressUncertain, fleetReferenceOf, parsedFleetView, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetKeptPressStage, type FleetPageButtonPress, type FleetSentMessage, type FleetSentOutcome, type FleetPressState } from "../components/FleetView";
 import { fleetErrorWords, fleetRefusalCode, isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { followAlso, fleetMessageKey, type FleetMessageEntry } from "../lib/fleetMessages";
 import { fleetStructuredKey } from "../lib/fleetPressHold";
 import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
 import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
-import type { FleetPressAnswered } from "../lib/fleetPageListing";
+import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
@@ -257,9 +257,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
 
   /* PRD #2737 (issue #2876) — what the deck answered a press, kept on it ({@link FleetPressStore.keepPress}): a refused one sent nothing, so nothing of it is kept. */
-  const keepAnswer = useCallback((requestId: string, answered: FleetPressAnswered, checked = false) => store.changeKept(requestId, (press) => {
+  const keepAnswer = useCallback((requestId: string, answered: FleetPressAnswered) => store.changeKept(requestId, (press) => {
     if (answered.answer === "refused") return undefined;
-    return answered.answer === "sent" ? { ...press, answer: "sent", sentAt: Date.now(), ...(checked ? { checked: true as const } : {}) } : { ...press, answer: "uncertain" };
+    return answered.answer === "sent" ? fleetPressTaken(press, answered) : { ...press, answer: "uncertain" };
   }), [store]);
 
   /* PRD #2737 (issue #2876) — the presses kept of a dispatcher, each with where it is now as the deck's last listing shows it. */
@@ -335,9 +335,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
 
   /* Issue #2620 (review D1) — Check again on an unconfirmed press: the deck is
      asked what it answered that press's request id, and nothing is sent,
-     whatever it answers. Taken: settled as sent. Refused: not sent. When the
-     deck cannot say (it no longer knows the press, restarted since, or cannot
-     be asked), the press stays unconfirmed and is marked so: only the user's
+     whatever it answers. Taken: settled as sent, and as delivered when the
+     deck says so; taken but failed or cancelled since, or refused: not sent.
+     When the deck cannot say (it no longer knows the press, restarted since,
+     or cannot be asked), the press stays unconfirmed and is marked so: only the user's
      Press again, a new press, sends its text. When the deck could not be
      asked at all, the press keeps everything it had (reviews D2, D4).
      `heard` is told which: only an answer of refused is a refusal (PR #2918
@@ -357,10 +358,17 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     }
     void latest.current.runtime.listFleetViews?.();
     switch (answer.outcome) {
-      case "accepted":
+      case "accepted": {
+        const notSent = fleetTypedNotSent(answer.typedState);
+        if (notSent !== undefined) {
+          store.refused(entry);
+          heard?.({ answer: "refused", why: notSent });
+          return notSent;
+        }
         store.sent(entry);
-        heard?.({ answer: "sent" });
+        heard?.({ answer: "sent", checked: answer.typedState === "delivered" ? "delivered" : "taken" });
         return undefined;
+      }
       case "refused": {
         store.refused(entry);
         const why = `Not sent: ${answer.message ?? "the deck refused it"}`;
@@ -407,7 +415,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       /* Issue #2620 (review D1) — Check again asks the deck about the press and sends nothing. */
       const turn = store.lineStarted(control, last.text);
       /* A page keeps what it hears on its own button; any other press is kept by the store. */
-      const why = await checkPress(control, last, heard ?? ((answered) => { if (answered.answer !== "uncertain") keepAnswer(last.requestId, answered, true); }));
+      const why = await checkPress(control, last, heard ?? ((answered) => { if (answered.answer !== "uncertain") keepAnswer(last.requestId, answered); }));
       /* What the deck could not account for is said by the press's own warning, not again by the line. */
       const after = store.ofControl(control).find((entry) => entry.requestId === last.requestId);
       const saidByWarning = after?.state === "uncertain" && after.forgotten !== undefined && why === fleetForgottenWords(after.forgotten, "press");
@@ -487,7 +495,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /* Issue #2620 (review D1) — Check again: the deck is asked what it
      answered the field's latest typed message whose answer was lost, by its
      request id, and nothing is sent, whatever it answers. Taken: its warning
-     goes. Refused: Not sent and why. When the deck cannot say, the message
+     goes, and how it ended is kept when the deck says it was delivered, failed
+     or was cancelled, as a listing showing that would. Refused: Not sent and
+     why. When the deck cannot say, the message
      stays unconfirmed and is marked so, and only the user's Send again, a
      new message, sends its text. When the deck could not be asked at all,
      the message keeps its warning and everything it had (review D2). */
@@ -517,9 +527,13 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     }
     void latest.current.runtime.listFleetViews?.();
     switch (answer.outcome) {
-      case "accepted":
-        updateMessage(key, (now) => ({ ...now, sending: false, sent: settle(now.sent) }));
+      case "accepted": {
+        const notSent = fleetTypedNotSent(answer.typedState);
+        const outcome: FleetSentOutcome | undefined = notSent !== undefined ? { state: "not_delivered", sentAt: new Date().toISOString(), detail: notSent.replace(/^Not sent: /, "") }
+          : answer.typedState === "delivered" ? { state: "delivered", sentAt: new Date().toISOString() } : undefined;
+        updateMessage(key, (now) => ({ ...now, sending: false, sent: change((one) => (outcome === undefined ? one : { ...one, outcome }))(settle(now.sent)) }));
         return undefined;
+      }
       case "refused": {
         const line = `Not sent: ${answer.message ?? "the deck refused it"}`;
         store.neverSent(deckId, last.requestId);
