@@ -317,21 +317,17 @@ impl ScreenProfile {
     }
 
     /// The empty ready composer, with no dialog over it, as far as the screen
-    /// shows: a blank one only with the cursor where an empty composer keeps
-    /// it and nothing hidden in its region, as [`crate::doorbell_txn::Frame`]
-    /// reads it. Not what the doorbell admits on alone: blanks the agent does
+    /// shows: its placeholder or a blank one, with the cursor where an empty
+    /// composer keeps it and nothing hidden in its region, as
+    /// [`crate::doorbell_txn::Frame::empty_and_ready`] reads it, which says
+    /// why the placeholder needs the cursor too. Not what the doorbell admits on alone: blanks the agent does
     /// not draw look the same, so the frame's input proof decides with it.
     pub fn empty_and_ready(&self, grid: &Grid) -> bool {
         grid.cols >= self.min_cols
             && (self.dialog)(grid).is_none()
             && (self.ready)(grid)
-            && match self.holds(grid, "\u{0}") {
-                Some(ComposerText::Empty { placeholder: true }) => true,
-                Some(ComposerText::Empty { placeholder: false }) => {
-                    (self.composer)(grid).is_some_and(|c| c.cursor_at_end)
-                }
-                _ => false,
-            }
+            && matches!(self.holds(grid, "\u{0}"), Some(ComposerText::Empty { .. }))
+            && (self.composer)(grid).is_some_and(|c| c.cursor_at_end)
     }
 
     /// The agent's placeholder in the composer: drawn while its input is
@@ -874,10 +870,16 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     })
 }
 
-/// What Claude Code 2.1.310 and 2.1.312 draw in the status row under the
-/// composer after a first Ctrl+C, in place of the mode line (measured
-/// 2026-10-31, `claude-*-menus-50x200`).
-const CLAUDE_EXIT_WARNING: &str = "Press Ctrl-C again to exit";
+/// What Claude Code draws in the status row under the composer after a first
+/// Ctrl+C or Ctrl+D, in place of the mode line: the first as 2.1.310 and
+/// 2.1.312 draw it after a Ctrl+C (measured 2026-10-31,
+/// `claude-*-menus-50x200`), the others as 2.1.353 draws them for about three
+/// seconds, in full screen and in its classic renderer (measured 2026-12-20).
+const CLAUDE_EXIT_WARNINGS: [&str; 3] = [
+    "Press Ctrl-C again to exit",
+    "ctrl+c again to exit",
+    "ctrl+d again to exit",
+];
 
 /// The columns Claude Code 2.1.310 and 2.1.312 leave blank right of a notice
 /// it aligns right on the row above the composer's upper rule: its last
@@ -1045,7 +1047,7 @@ fn claude_command_notice(notice: &[GridCell]) -> Option<usize> {
 /// - a slash-command or file suggestion list on the row right above the
 ///   upper rule, where the main composer has nothing or a notice
 ///   ([`claude_clear_above_frame`]);
-/// - the exit warning, [`CLAUDE_EXIT_WARNING`] in the status row.
+/// - an exit warning, one of [`CLAUDE_EXIT_WARNINGS`] in the status row.
 fn claude_ready(grid: &Grid) -> bool {
     let Some(composer) = claude_composer(grid) else {
         return false;
@@ -1066,10 +1068,10 @@ fn claude_ready(grid: &Grid) -> bool {
     let suggestions = upper
         .checked_sub(1)
         .is_some_and(|row| !claude_clear_above_frame(grid, row));
-    let exit_warning = grid
-        .text_from(close + 1, 0)
-        .trim_start()
-        .starts_with(CLAUDE_EXIT_WARNING);
+    let status = grid.text_from(close + 1, 0);
+    let exit_warning = CLAUDE_EXIT_WARNINGS
+        .iter()
+        .any(|warning| status.trim_start().starts_with(warning));
     !overview && !suggestions && !exit_warning
 }
 

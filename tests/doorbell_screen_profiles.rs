@@ -493,6 +493,172 @@ fn doorbell_036_claude_composer_is_read_under_every_renderer() {
     }
 }
 
+/// What Claude Code 2.1.353's classic renderer wrote as a `SIGTERM` ended it
+/// over an empty box (measured 2026-12-20 at 24×80), with the shell's prompt
+/// after it: the cursor leaves the box and its frame stays on screen.
+const CLASSIC_ENDED_BY_SIGTERM: &str = "\x1b[2D\x1b[3B\x1b[?1004l\x1b[>4m\x1b[<u\x1b[?2031l\x1b[?2004l\x1b(B\x0f\x1b[0m\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b7\x1b[r\x1b8\x1b]0;\x07\x1b[?2004hshell$ ";
+
+/// The same after a `SIGKILL` (measured the same day): Claude writes nothing,
+/// and the shell writes where the cursor was, inside the box.
+const CLASSIC_ENDED_BY_SIGKILL: &str = "Killed\r\n\x1b[?2004hshell$ ";
+
+/// Scenario: Start the real classic Claude Code 2.1.353 from its recordings up to the empty box, then end it with a signal, as measured: the box stays on the screen and a shell's prompt is under it or in it. The deck must not take the leftover box for an empty one it may type into, though its `Try "…"` placeholder still shows, because the shell would take the keys (PR #2918 audit, F1).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_box_left_by_an_ended_claude_is_not_empty() {
+    use dot_agent_deck::doorbell_screen::frame;
+    let p = &CLAUDE_PROFILE;
+    let mut with_placeholder = 0;
+    for (stem, _) in RENDERER_STARTS {
+        if stem.contains("fullscreen") {
+            // Full screen leaves the alternate screen, and its box with it.
+            continue;
+        }
+        let trace = renderer_start(stem);
+        let end = trace.points["empty"];
+        let alive = trace.grid_upto(end);
+        assert!(p.empty_and_ready(&alive), "{stem}: the premise");
+        assert!(frame(p, &alive, 1, true, None).empty_and_ready(), "{stem}");
+        let placeholder = p.placeholder_empty(&alive);
+        with_placeholder += usize::from(placeholder);
+        for (how, bytes) in [
+            ("SIGTERM", CLASSIC_ENDED_BY_SIGTERM),
+            ("SIGKILL", CLASSIC_ENDED_BY_SIGKILL),
+        ] {
+            let mut parser = trace.parser_upto(end);
+            parser.process(bytes.as_bytes());
+            let grid = Grid::of(parser.screen(), end as u64);
+            let screen = parser.screen().contents();
+            if how == "SIGTERM" {
+                assert_eq!(
+                    p.placeholder_empty(&grid),
+                    placeholder,
+                    "{stem}: the box is still drawn as it was\n{screen}"
+                );
+            }
+            assert!(
+                !p.empty_and_ready(&grid),
+                "{stem} {how}: a shell takes the keys\n{screen}"
+            );
+            assert!(
+                !frame(p, &grid, 1, true, None).empty_and_ready(),
+                "{stem} {how}: a ring or a press would be typed into a shell\n{screen}"
+            );
+        }
+    }
+    assert!(
+        with_placeholder > 0,
+        "a recorded start shows the placeholder, the case the cursor has to decide"
+    );
+}
+
+/// Scenario: Read every recorded moment of every committed Claude Code and Codex capture, both Claude renderers included. Wherever the agent shows its own placeholder in a ready box with no dialog, the cursor stands at the start of that box, so the deck still reads the box as empty there; the one exception is a Codex moment recorded in the middle of a redraw.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_recorded_placeholder_always_has_the_cursor_in_its_box() {
+    /// Codex's one moment recorded halfway through a redraw, the cursor
+    /// hidden and on its way back to the box.
+    const MID_REDRAW: (&str, &str) = ("codex-0.164.0-head-echo-staged-hooks-off-2", "after-04");
+    use dot_agent_deck::doorbell_screen::frame;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (dir, p, least) in [
+        ("claude-inbox", &CLAUDE_PROFILE, 250),
+        ("codex-inbox", &CODEX_PROFILE, 20),
+    ] {
+        let mut stems = Vec::new();
+        let mut dirs = vec![root.join(dir)];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "bin") {
+                    // Some of Codex's editor and status-line captures have
+                    // no index of recorded moments.
+                    let stem = path.with_extension("");
+                    if !path.with_extension("json").exists() {
+                        continue;
+                    }
+                    let stem = stem.strip_prefix(&root).unwrap().to_str().unwrap();
+                    stems.push(stem.to_owned());
+                }
+            }
+        }
+        stems.sort();
+        let mut read = 0;
+        let mut refused = Vec::new();
+        for stem in &stems {
+            let trace = fixture(stem);
+            let mut points: Vec<_> = trace.points.iter().collect();
+            points.sort();
+            // Points on one screen are read once.
+            let mut grids: HashMap<usize, Grid> = HashMap::new();
+            for (point, &end) in points {
+                let grid = grids.entry(end).or_insert_with(|| trace.grid_upto(end));
+                if grid.cols < p.min_cols
+                    || (p.dialog)(grid).is_some()
+                    || !(p.ready)(grid)
+                    || !p.placeholder_empty(grid)
+                {
+                    continue;
+                }
+                if stem.ends_with(MID_REDRAW.0) && point == MID_REDRAW.1 {
+                    assert!(!p.empty_and_ready(grid), "{stem} {point}: mid-redraw");
+                    continue;
+                }
+                read += 1;
+                if !p.empty_and_ready(grid) || !frame(p, grid, 1, true, None).empty_and_ready() {
+                    refused.push(format!("{stem} {point}: cursor {:?}", grid.cursor));
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+        assert!(read >= least, "{dir}: only {read} placeholder screens read");
+    }
+}
+
+/// Scenario: Draw the warning Claude Code shows under its empty box after a first Ctrl+C or Ctrl+D in the row and column it draws it: `ctrl+c again to exit` and `ctrl+d again to exit` as 2.1.353 writes them, `Press Ctrl-C again to exit` as earlier releases do. On both renderers' recorded screens the deck must not type while one shows, because a key acts on it; the ordinary status row in the same place changes nothing (PR #2918 audit, F2).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_every_exit_warning_claude_writes_is_refused() {
+    let p = &CLAUDE_PROFILE;
+    let mut accepted = Vec::new();
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        // As in `doorbell_036_claude_composer_is_read_under_every_renderer`.
+        let point = if stem.contains("fullscreen") {
+            "cleared"
+        } else {
+            "empty"
+        };
+        let end = trace.points[point];
+        let box_row = (p.composer)(&trace.grid_upto(end)).unwrap().last_row;
+        let under = |text: &str| {
+            let mut parser = trace.parser_upto(end);
+            // Two rows under the text, counted from one, at column 2.
+            let row = box_row + 3;
+            parser.process(format!("\x1b7\x1b[{row};1H\x1b[2K\x1b[{row};3H{text}\x1b8").as_bytes());
+            Grid::of(parser.screen(), end as u64)
+        };
+        assert!(p.empty_and_ready(&under("? for shortcuts")), "{stem}");
+        for warning in [
+            "ctrl+c again to exit",
+            "ctrl+d again to exit",
+            "Press Ctrl-C again to exit",
+        ] {
+            let grid = under(warning);
+            if (p.ready)(&grid) || p.empty_and_ready(&grid) {
+                accepted.push(format!("{stem}: {warning}"));
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "the deck would type while a key ends the agent:\n{}",
+        accepted.join("\n")
+    );
+}
+
 /// Scenario: Feed header-like text in other shapes and positions: the Codex header one column off, without its `(v`, with a malformed pre-release or build tag, or unterminated, and Claude Code's header at another column or with a malformed tag. None latches; a Claude Code version written in pieces latches once, complete, without a conflict.
 #[spec("inbox/doorbell/036")]
 #[test]
