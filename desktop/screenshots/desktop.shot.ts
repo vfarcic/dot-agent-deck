@@ -2165,6 +2165,20 @@ desktopScenario("substrate-blocked-list", async (page) => {
   await expect(dialog.getByTestId("blocked-hosts-allow-deck")).toBeEnabled();
 });
 
+// Forty sites, docs.rs the 39th chosen, and an allow of it refused: the list
+// scrolls to it, and the reason and the buttons stay in view.
+desktopScenario("substrate-blocked-long", async (page) => {
+  await overview(page, "docs", "&substrate-team=blocked&substrate-blocked=many&substrate-allow=full");
+  await page.locator(".overview-row").filter({ hasText: "coder" }).getByTestId("overview-blocked-line").click();
+  const dialog = page.getByTestId("blocked-hosts-dialog");
+  const chosen = dialog.getByTestId("blocked-host-docs.rs");
+  await chosen.check();
+  await dialog.getByTestId("blocked-hosts-allow-agent").click();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toContainText("the agent's network names 257 hosts");
+  await expect(chosen).toBeInViewport();
+  await expect(dialog.getByTestId("blocked-hosts-status")).toBeInViewport();
+});
+
 // Allow for this agent pressed, the deck not answered yet: both allows wait.
 desktopScenario("substrate-allow-pending", async (page) => {
   const dialog = await blockedList(page, "&substrate-allow=hold");

@@ -81,6 +81,11 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `dashboard-needs-you-chip` | desktop | Needs you only on in the Table view (PR #2491 decision 2026-11-25): the Needs you only chip beside Filter, and the six rows it keeps, the three agents that need you with the agents above them. `/?fixture=1&state=docs&cards=tree`. Desktop-only: the TUI has no Needs you only. |
 | `agent-pane` | desktop | Agent pane over the Dashboard, showing a fixed implementation transcript. |
 | `settings-daemons` | desktop | Daemons settings with one configured remote. The browser fixture cannot produce a successful Test connection result. |
+| `cluster-deck-list` | TUI, desktop | A registered deck in a cluster beside an ssh deck: `dot-agent-deck remote list` in a terminal, and the desktop's Daemon selector open. |
+| `cluster-deck-open` | TUI, desktop | That deck opened. TUI: `connect team-deck` over the real pinned TLS link, a stand-in `kubectl` carrying the connection to the deck's own listener (Linux only); desktop: `cluster=open`. |
+| `cluster-deck-no-kubectl` | TUI, desktop | Opening it where there is no `kubectl`: what to install. TUI: `connect` in a terminal; desktop: `cluster=no-kubectl`. |
+| `cluster-deck-forward-lost` | TUI, desktop | The open deck after its `kubectl port-forward` failed, with what `kubectl` said. TUI: the stand-in's forward ends (Linux only); desktop: `cluster=forward-lost`. |
+| `substrate-check-certificates` | TUI, desktop | The connection check passing with a warning that the deck's own account may request certificates, and whom to ask. Both clients show the `certificates-allowed` report in `tests/fixtures/substrate-check-reports.json`. |
 | `substrate-new-agent` | TUI, desktop | New agent on a deck in a cluster (PRD #2662 M9a), filled in for `https://github.com/acme/widgets` with the deck's CPU and a memory of its own, above the sentence saying what Start approves. |
 | `substrate-pane` | TUI, desktop | An agent in Substrate at work: TUI, the stand-in on the direct host after one typed task, its card Thinking and wearing `Substrate`; desktop, the started agent's pane with the `Substrate` badge. |
 | `substrate-reconnecting` | TUI, desktop | The same agent while the deck reconnects: TUI, the direct host told to drop the link and refuse it (`E2E_DROP_LINK_FILE`), so the badge reads `Substrate · reconnecting`; desktop, `substrate=reconnecting`, whose fixture reports that link state. |
@@ -90,6 +95,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `substrate-blocked-cards` | desktop | The same coder on the Cards view, its tree opened, with the Blocked line at the foot of its card. |
 | `substrate-blocked-pane` | desktop | The same coder's open pane, whose tile carries the Blocked line for reading only. |
 | `substrate-blocked-list` | TUI, desktop | The coder's Blocked hosts list (`b`, or a click on the line) with its second site chosen, how often and when each site was blocked, and both allows. |
+| `substrate-blocked-long` | TUI, desktop | The same list with 40 sites, scrolled to docs.rs, the 39th, and why an allow of it was refused, both in view. TUI: 38 more lookups in the `e2e-net-blocked` file; desktop: `substrate-blocked=many`. |
 | `substrate-allow-pending` | TUI, desktop | Allow for this agent just pressed: `Allowing docs.rs…`, with both allows disabled. TUI: the write held by the `e2e-net-hold` file; desktop: `substrate-allow=hold`. |
 | `substrate-allow-agent` | TUI, desktop | The list after Allow for this agent: docs.rs is allowed for this agent and no longer listed. |
 | `substrate-allow-deck` | TUI, desktop | The list after Allow on this deck: docs.example.com is allowed on this deck and no longer listed. |

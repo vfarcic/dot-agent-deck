@@ -43,7 +43,7 @@ The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster
 
 ## When the connection fails
 
-Both clients say what went wrong in the same words: the TUI on up to three lines of their own above its button bar, across the whole width (fewer in a small terminal, ending in `…` when the message is cut short), or before it starts when `connect` cannot open the deck; and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
+Both clients say what went wrong in the same words: the TUI on up to three lines of their own below its button bar, across the whole width (fewer in a small terminal, ending in `…` when the message is cut short), or before it starts when `connect` cannot open the deck; and the desktop app on the deck's banner, with **Reconnect**. **Reconnect** opens the deck afresh, reading its certificate and key from the cluster again, so it is also what to press after the deck's keys were replaced. Text that `kubectl` wrote is shown after `kubectl said:`, as plain text.
 
 - **`kubectl was not found.`** Install `kubectl` and make sure it is on your `PATH`, or set `DOT_AGENT_DECK_KUBECTL` to its path, then connect again.
 - **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, waiting a little longer after each failed try, and the notice goes away once the deck answers.

@@ -383,6 +383,7 @@ const SANDBOX_PATH_SCENES: &[&str] = &[
     "substrate-team-asleep",
     "substrate-blocked",
     "substrate-blocked-list",
+    "substrate-blocked-long",
     "substrate-allow-pending",
     "substrate-allow-agent",
     "substrate-allow-deck",
@@ -4416,7 +4417,7 @@ fn docs_screenshot_cluster_deck_open() {
 }
 
 /// Scenario: As `cluster-deck-open`, then the `kubectl port-forward` under the
-/// TUI fails, and so does each new one. Capture the TUI saying so above its
+/// TUI fails, and so does each new one. Capture the TUI saying so below its
 /// button bar, with what kubectl said and that it is being started again.
 #[cfg(target_os = "linux")]
 #[test]
@@ -4718,8 +4719,9 @@ fn substrate_form() -> TuiDeck {
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("Tab: switch");
-    // Mode, Name, Command.
-    deck.send_keys(b"\t\t");
+    // Mode (issue #2895: dispatcher in a git repository; Right → No mode),
+    // Name, Command.
+    deck.send_keys(b"\x1b[C\t\t");
     deck.send_keys(b"sh agent.sh");
     deck
 }
@@ -4783,6 +4785,8 @@ fn substrate_working(deck: &TuiDeck) {
     deck.wait_for_string("Ready for a task.");
     deck.send_keys(b"Fix the flaky checkout test\r");
     deck.wait_for_string("Running cargo test checkout");
+    // Told to the deck after the line above is printed.
+    deck.wait_for_string("● Thinking");
 }
 
 /// Scenario: Start the stand-in in Substrate and type it a task.
@@ -5001,7 +5005,9 @@ fn substrate_team_on(
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.wait_for_string("Orch: checkout-team");
     deck.send_keys(b"\r");
     deck.send_keys(&[0x7f; 40]);
@@ -5310,8 +5316,17 @@ fn substrate_coder_blocked(deck: &TuiDeck) {
     deck.wait_until_grid("the coder's first refused site", |grid| {
         grid.contains(&format!("Blocked: {SUBSTRATE_BLOCKED_DOCS}"))
     });
-    // The list puts the most recent first, by the second, so docs.rs is
-    // refused in a later second than the one that lookup was recorded in.
+    next_second();
+    substrate_refuse_lookups(deck, "coder", &[SUBSTRATE_BLOCKED_DOCS_RS; 3]);
+    deck.wait_until_grid("the coder's blocked sites", |grid| {
+        grid.contains("Blocked: docs.rs (+1 more)")
+    });
+    substrate_select_role(deck, "coder");
+}
+
+/// Wait for a later second than the last refused lookup was recorded in: the
+/// list puts the most recent first, by the second.
+fn next_second() {
     let second = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -5323,11 +5338,6 @@ fn substrate_coder_blocked(deck: &TuiDeck) {
         common::wait_until(Duration::from_secs(5), || second() > recorded_by),
         "the clock did not reach the next second"
     );
-    substrate_refuse_lookups(deck, "coder", &[SUBSTRATE_BLOCKED_DOCS_RS; 3]);
-    deck.wait_until_grid("the coder's blocked sites", |grid| {
-        grid.contains("Blocked: docs.rs (+1 more)")
-    });
-    substrate_select_role(deck, "coder");
 }
 
 /// Select `role`'s card with the keyboard on the dashboard, as `b` needs. A
@@ -5504,18 +5514,56 @@ fn docs_screenshot_substrate_allow_deck() {
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_substrate_allow_refused() {
-    use dot_agent_deck::substrate::egress::{DEFAULT_REGISTRIES, MAX_RULES};
     html_dir();
-    let full: Vec<String> = (1..=MAX_RULES - DEFAULT_REGISTRIES.len())
-        .map(|n| format!("mirror-{n:03}.example.com"))
-        .collect();
-    let deck = substrate_network_team(Some(&full.join(",")));
+    let deck = substrate_network_team(Some(&substrate_full_allow()));
     substrate_coder_blocked(&deck);
     substrate_open_blocked(&deck);
     deck.send_keys(b"a");
     let refusal = substrate_network_words("full");
     capture(&deck, "substrate-allow-refused", |grid| {
         unwrapped(grid).contains(&refusal) && grid.contains("> docs.rs  3 times, last")
+    });
+}
+
+/// A `network.allow` that leaves the agents' list no room for another host.
+fn substrate_full_allow() -> String {
+    use dot_agent_deck::substrate::egress::{DEFAULT_REGISTRIES, MAX_RULES};
+    (1..=MAX_RULES - DEFAULT_REGISTRIES.len())
+        .map(|n| format!("mirror-{n:03}.example.com"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Scenario: On a deck whose `network.allow` already fills the agents' list,
+/// the coder's network refuses 40 sites. Open its Blocked hosts list, move
+/// down to docs.rs, the 39th, and press `a`. Capture the list with docs.rs
+/// and why it was not allowed both in view, saying that there is more above
+/// and below.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_blocked_long() {
+    html_dir();
+    let deck = substrate_network_team(Some(&substrate_full_allow()));
+    substrate_coder_blocked(&deck);
+    next_second();
+    let sites: Vec<String> = (1..=38)
+        .map(|n| format!("site-{n:02}.example.com"))
+        .collect();
+    let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+    substrate_refuse_lookups(&deck, "coder", &sites);
+    deck.wait_for_string("(+39 more)");
+    substrate_open_blocked(&deck);
+    for _ in &sites {
+        deck.send_keys(DOWN);
+    }
+    deck.wait_for_string("> docs.rs  3 times, last");
+    deck.send_keys(b"a");
+    let refusal = substrate_network_words("full");
+    capture(&deck, "substrate-blocked-long", |grid| {
+        unwrapped(grid).contains(&refusal)
+            && grid.contains("> docs.rs  3 times, last")
+            && grid.contains("↑ more")
+            && grid.contains("↓ more")
     });
 }
 

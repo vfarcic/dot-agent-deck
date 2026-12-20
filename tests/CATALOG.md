@@ -23182,7 +23182,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/link/008 — The TUI states an ended forward at 80 and 120 columns.
 - **Layer:** L1/TestBackend (`src/ui.rs`).
 - **Agent:** none.
-- **Asserts:** at 80 and at 120 columns, with eight agents in every status, the whole frame shows, on full-width rows above the button bar, the sentence the desktop's banner shows: that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again; the counts keep their own bar; with the forward up nothing is added.
+- **Asserts:** at 80 and at 120 columns, with eight agents in every status, the whole frame shows, on full-width rows below the button bar, the sentence the desktop's banner shows: that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again; the counts keep their own bar; with the forward up nothing is added.
 - **Does not assert:** `connect` itself, which prints a failed open, a missing `kubectl` included, before the TUI starts (`cluster/link/005`).
 - **Platform coverage:** mac+linux.
 

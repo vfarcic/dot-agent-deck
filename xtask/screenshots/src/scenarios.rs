@@ -412,7 +412,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "cluster-deck-forward-lost",
-        description: "The same deck after its kubectl port-forward failed: the TUI's lines above its button bar, and the desktop's banner with Reconnect, with what kubectl said.",
+        description: "The same deck after its kubectl port-forward failed: the TUI's lines below its button bar, and the desktop's banner with Reconnect, with what kubectl said.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -538,6 +538,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-blocked-list",
         description: "The coder's Blocked hosts list with its second site chosen, how often and when each was blocked, and both allows.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-blocked-long",
+        description: "The same list with 40 sites, scrolled to the chosen 39th, and why an allow of it was refused, both in view.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

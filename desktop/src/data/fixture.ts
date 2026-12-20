@@ -1015,8 +1015,16 @@ const SUBSTRATE_TEAM_BLOCKED = [
   { host: "docs.example.com", count: 1, last: Math.floor(Date.now() / 1000) - 300 },
 ];
 
+/** PRD #2662 M9b — `substrate-blocked=many`: 38 more sites refused after those, so the list is longer than its dialog. */
+const SUBSTRATE_TEAM_BLOCKED_MANY = [
+  ...Array.from({ length: 38 }, (_, n) => ({ host: `site-${String(n + 1).padStart(2, "0")}.example.com`, count: 1, last: Math.floor(Date.now() / 1000) - 20 })),
+  ...SUBSTRATE_TEAM_BLOCKED,
+];
+
 /** PRD #2662 M5a — what `role`'s row says about its network in the scene. */
 function substrateTeamBlocked(scene: SubstrateTeamScene, role: string): Pick<AgentSession, "blockedHosts" | "blockedLine"> {
+  const many = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("substrate-blocked") === "many";
+  if (scene === "blocked" && role === "coder" && many) return { blockedHosts: SUBSTRATE_TEAM_BLOCKED_MANY, blockedLine: "Blocked: site-01.example.com (+39 more)" };
   if (scene === "blocked" && role === "coder") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED, blockedLine: "Blocked: docs.rs (+1 more)" };
   if (scene === "missed" && role === "reviewer") return { blockedHosts: SUBSTRATE_TEAM_BLOCKED.slice(1), blockedLine: "Blocked: docs.example.com" };
   return {};

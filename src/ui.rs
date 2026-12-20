@@ -53337,7 +53337,7 @@ mod tests {
         (rows, footer.link_problem)
     }
 
-    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Above the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Below the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
     #[spec("cluster/link/008")]
     #[test]
     fn link_008_the_tui_states_an_ended_forward_at_80_and_120_columns() {
