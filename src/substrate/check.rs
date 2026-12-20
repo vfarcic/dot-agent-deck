@@ -566,14 +566,7 @@ pub fn credentials_piece(
             "The deck was installed with no credentials, so agents in Substrate get no model key or git token from it. The list is set at install: give `dot-agent-deck cluster-deck prepare` a --credential for each, then install the deck's chart again with the values file it writes.",
         );
     }
-    let lines: Vec<String> = list
-        .rows()
-        .iter()
-        .map(|row| {
-            let serves = list.serves(&row.purpose);
-            format!("{} ({}) serves {serves}", row.purpose, row.secret)
-        })
-        .collect();
+    let lines: Vec<String> = list.rows().iter().map(|row| list.describe(row)).collect();
     let serving = format!(
         "{}. Whether a provider accepts them is not checked.",
         lines.join("; ")

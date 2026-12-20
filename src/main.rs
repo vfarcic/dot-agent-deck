@@ -827,6 +827,11 @@ enum ClusterDeckAction {
         /// default when left out.
         #[arg(long)]
         storage_class: Option<String>,
+        /// A credential you will give the deck, as `prepare` takes it
+        /// (FOR=REF, repeated): whether its Secret is there with the keys it
+        /// needs.
+        #[arg(long = "credential", value_name = "FOR=REF")]
+        credentials: Vec<String>,
         /// Accept a Substrate whose version cannot be read, such as one
         /// built from source. A version that is read and not supported is
         /// still refused.
@@ -873,8 +878,9 @@ enum ClusterDeckAction {
     },
     /// Check an installed deck against what the chart renders, and write
     /// nothing: its pod runs, with one container, the chart's security
-    /// context and mounts, no Service that selects it, and link Secrets no
-    /// tool owns. Says why a pod is not running. It does not compare the
+    /// context and mounts, no Service that selects it, link Secrets no tool
+    /// owns, and a Secret for each listed credential, which the deck may use.
+    /// Says why a pod is not running. It does not compare the
     /// image, the command or the deck's roles, and does not see a network
     /// endpoint somebody made by hand.
     Verify {
@@ -6475,11 +6481,13 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
         ClusterDeckAction::Check {
             target,
             storage_class,
+            credentials,
             allow_unknown_substrate_version,
         } => {
             return report(check::run(&check::CheckOptions {
                 target: target.into_target(),
                 storage_class,
+                credentials,
                 allow_unknown_substrate_version,
             }));
         }

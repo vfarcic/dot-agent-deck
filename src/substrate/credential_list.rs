@@ -23,7 +23,7 @@ use serde::Deserialize as _;
 use super::credentials::{ANTHROPIC_HOST, GIT_BASIC_KEY, GIT_TOKEN_KEY, GITHUB_API_HOST};
 use super::credentials::{GITHUB_HOST, OPENAI_HOST};
 use super::settings::{hidden_characters_refused, validate_secret_ref};
-use super::settings::{is_credential_token, is_host_name, validate_secret_name};
+use super::settings::{is_host_name, validate_secret_name};
 
 /// The key under which a client shows the list, and the one the install file
 /// and the chart's values hold it under.
@@ -88,7 +88,7 @@ pub(super) fn git_host(host: &str) -> Result<String, String> {
         || host
             .split('.')
             .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
-        || host.split('.').any(is_credential_token)
+        || super::repository::holds_credential(host)
     {
         return Err(format!(
             "after {GIT_PREFIX} give a host name in lowercase, such as {GITHUB_HOST} or gitlab.example.com, without a scheme, port, path, wildcard or address"
@@ -135,7 +135,21 @@ impl CredentialRow {
 
     /// The namespace of the row's Secret.
     pub fn namespace(&self) -> &str {
-        self.secret.split('/').next().unwrap_or_default()
+        self.keys().0
+    }
+
+    /// The row's Secret as its namespace, its name and the keys the row
+    /// needs in it.
+    pub fn keys(&self) -> (&str, &str, Vec<&str>) {
+        let mut parts = self.secret.splitn(3, '/');
+        let mut part = || parts.next().unwrap_or_default();
+        let (namespace, name, key) = (part(), part(), part());
+        let keys = match &self.purpose {
+            CredentialFor::Git(host) if host == GITHUB_HOST => vec![GIT_BASIC_KEY, GIT_TOKEN_KEY],
+            CredentialFor::Git(_) => vec![GIT_BASIC_KEY],
+            _ => vec![key],
+        };
+        (namespace, name, keys)
     }
 }
 
@@ -235,6 +249,16 @@ impl CredentialList {
             CredentialFor::Git(host) if host == GITHUB_HOST => "every agent's git and gh",
             CredentialFor::Git(_) => "every agent's git",
         }
+    }
+
+    /// A row in words: what it is for, its Secret and whose it is.
+    pub fn describe(&self, row: &CredentialRow) -> String {
+        format!(
+            "{} ({}) serves {}",
+            row.purpose,
+            row.secret,
+            self.serves(&row.purpose)
+        )
     }
 
     /// The list as a client shows it: for each row a key, its Secret and what

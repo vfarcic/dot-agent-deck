@@ -40,6 +40,9 @@ case "$args" in
   *" get services "*) f=services ;;
   *" get ingresses.networking.k8s.io "*) f=ingresses ;;
   *" get secrets "*) f=secrets ;;
+  *" get secret "*) f="secret-$ns-$(printf '%s' "$args" | sed 's/.* get secret \([^ ]*\) .*/\1/')" ;;
+  *" get configmap k8s-credential-provider-namespace-policy "*) f=policy ;;
+  *" get configmap "*) f=install ;;
   *" get workerpools.ate.dev "*) f=pools ;;
   *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;
 esac
@@ -110,6 +113,16 @@ impl Reads {
         reads.set("set", &set.to_string());
         reads.set("pod", &pod(&set).to_string());
         reads.set("secrets", &secret_facts(ID));
+        reads.set(
+            "install",
+            "credentials = [\n  { for = \"anthropic\", secret = \"keys/anthropic/api-key\" },\n  { for = \"git:github.com\", secret = \"keys/github\" },\n]\n",
+        );
+        reads.set("secret-keys-anthropic", "there\napi-key\n");
+        reads.set("secret-keys-github", "there\nbasic\ntoken\n");
+        reads.set(
+            "policy",
+            &format!("policies:\n- atespace: dot-agent-deck-{ID}\n  allowedNamespaces: [keys]\n"),
+        );
         reads
     }
 

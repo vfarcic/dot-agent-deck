@@ -844,6 +844,181 @@ fn install_021_verify_fails_on_each_planted_deviation() {
     }
 }
 
+/// Scenario: Run `cluster-deck verify` on a deck installed with an Anthropic key and a GitHub token, whose Secrets are there and which a Substrate owner let the deck use. Then, one at a time: a Secret is missing, a key in it is missing, the owner's step is not done, the Secrets or the owner's list may not be read, the installed list is gone, and the list is empty. Each row's line says which, with the exit code it has, and `kubectl` is asked for key names only.
+#[spec("substrate/install/027")]
+#[test]
+fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
+    let set = |name: &'static str, content: &'static str| -> Box<dyn Fn(&Reads)> {
+        Box::new(move |c: &Reads| c.set(name, content))
+    };
+    let forbidden = |name: &'static str| -> Box<dyn Fn(&Reads)> {
+        Box::new(move |c: &Reads| {
+            c.fail(
+                name,
+                "Error from server (Forbidden): it is forbidden, s3cret-words",
+            )
+        })
+    };
+    // What is planted, how, its exit code, and what the two rows' lines, or
+    // the one line of a list that has no rows, say.
+    let cases: Vec<(&str, Box<dyn Fn(&Reads)>, i32, &[&str])> = vec![
+        (
+            "nothing",
+            Box::new(|_: &Reads| ()),
+            0,
+            &[
+                "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it",
+                "[ok  ] Credentials: git:github.com (keys/github) serves every agent's git and gh: its Secret holds it; the deck may use it",
+            ],
+        ),
+        (
+            "a missing Secret",
+            set("secret-keys-anthropic", ""),
+            1,
+            &[
+                "the Secret keys/anthropic does not exist; the deck may use it",
+                "[ok  ] ",
+            ],
+        ),
+        (
+            "a missing key",
+            set("secret-keys-github", "there\nbasic\npassword\n"),
+            1,
+            &["[ok  ] ", "the Secret keys/github has no key token;"],
+        ),
+        (
+            "no grant",
+            set("policy", "policies: []\n"),
+            3,
+            &[
+                "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may not use Secrets in keys until the Substrate owner's step is done",
+                "[warn] Credentials: git:github.com",
+            ],
+        ),
+        (
+            "a Secret that may not be read",
+            forbidden("secret-keys-anthropic"),
+            0,
+            &[
+                "your account may not read the Secret keys/anthropic, so it is not checked; the deck may use it",
+                "[ok  ] ",
+            ],
+        ),
+        (
+            "a policy that may not be read",
+            forbidden("policy"),
+            0,
+            &[
+                "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; whether the deck may use it is not checked",
+                "[note] ",
+            ],
+        ),
+        (
+            "no installed list",
+            set("install", ""),
+            1,
+            &[
+                "the ConfigMap dot-agent-deck-k7m2q4xa-install, which holds the list, does not exist",
+            ],
+        ),
+        (
+            "an empty list",
+            set("install", "[size]\ncpu = \"2\"\n"),
+            0,
+            &["[note] Credentials: the deck was installed with no credentials"],
+        ),
+    ];
+    for (what, change, exit, says) in cases {
+        let cluster = Reads::with_deck();
+        change(&cluster);
+        let out = cluster.cluster_deck("verify", &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{what}: {said}");
+        let rows: Vec<&str> = said
+            .lines()
+            .filter(|line| line.contains("] Credentials: "))
+            .collect();
+        assert_eq!(rows.len(), says.len(), "{what}: {said}");
+        for (row, says) in rows.iter().zip(says) {
+            assert!(row.contains(says), "{what}: {row}");
+        }
+        if what == "no grant" {
+            assert!(
+                said.contains("→ A Substrate owner runs the commands dot-agent-deck cluster-deck owner-commands --context kind-dev --namespace team-a --name team-deck prints"),
+                "{said}"
+            );
+        }
+        assert!(!said.contains("s3cret-words"), "{what}: {said}");
+        only_read(&cluster);
+        for call in cluster.calls() {
+            assert!(
+                !call.contains(" get secret ")
+                    || (call.contains("go-template=") && !call.contains("{{$value}}")),
+                "{call}"
+            );
+        }
+    }
+}
+
+/// Scenario: Run `cluster-deck check` with the `--credential` options `prepare` would be given: one whose Secret is there, one whose Secret is not created yet, and then a malformed one. The first is fine, the second is a warning that says how to create it, and the malformed one is refused before any kubectl runs, in the words `prepare` uses.
+#[spec("substrate/install/028")]
+#[test]
+fn install_028_check_looks_at_the_credentials_prepare_would_list() {
+    let cluster = Reads::new();
+    cluster.set("secret-keys-openai", "there\napi-key\n");
+    let out = cluster.cluster_deck(
+        "check",
+        &[
+            "--credential",
+            "openai=keys/openai/api-key",
+            "--credential",
+            "git:gitlab.example.com=keys/gitlab",
+        ],
+    );
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(
+        line(&said, "ok  ", "Credentials").ends_with(
+            "openai (keys/openai/api-key) serves Codex and OpenCode: its Secret holds it"
+        ),
+        "{said}"
+    );
+    assert!(
+        line(&said, "warn", "Credentials").contains("the Secret keys/gitlab does not exist"),
+        "{said}"
+    );
+    assert!(said.contains("kubectl create secret"), "{said}");
+    only_read(&cluster);
+
+    let cluster = Reads::new();
+    let refused = |command: &str, extra: &[&str]| {
+        let args = [&["--credential", "openai"][..], extra].concat();
+        let out = cluster.cluster_deck(command, &args);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        text(&out)
+    };
+    let said = refused("check", &[]);
+    assert!(
+        said.contains("--credential: credential 1: give it as FOR=REF"),
+        "{said}"
+    );
+    assert_eq!(
+        said,
+        refused(
+            "prepare",
+            &[
+                "--cpu",
+                "2",
+                "--memory",
+                "8Gi",
+                "--values-file",
+                "deck.yaml"
+            ]
+        )
+    );
+    assert!(cluster.calls().is_empty());
+}
+
 /// Scenario: Run `cluster-deck verify` where the deck's pod is missing, cannot pull its image, fits no node, or stopped because its saved state was written by a newer DOT Deck, and where no deck of that name is installed. Each run exits 1 and says the pod's own reason; the stopped deck's last words are shown, escaped, with their end kept and marked as text from outside the deck.
 #[spec("substrate/install/022")]
 #[test]
@@ -862,7 +1037,7 @@ fn install_022_verify_says_why_the_pod_does_not_run() {
         (
             "image",
             json!({"state": {"waiting": {"reason": "ImagePullBackOff", "message": "Back-off pulling image"}}, "lastState": {}}),
-            "ImagePullBackOff; [UNTRUSTED-SUBSTRATE-TEXT: Back-off pulling image :END-UNTRUSTED-SUBSTRATE-TEXT]",
+            "[UNTRUSTED-SUBSTRATE-TEXT: ImagePullBackOff :END-UNTRUSTED-SUBSTRATE-TEXT]; [UNTRUSTED-SUBSTRATE-TEXT: Back-off pulling image :END-UNTRUSTED-SUBSTRATE-TEXT]",
         ),
         (
             "newer state",
@@ -940,10 +1115,11 @@ fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
             ("--name", token.as_str()),
             ("--kubeconfig", path.as_str()),
             ("--storage-class", token.as_str()),
+            ("--credential", token.as_str()),
         ];
         for command in ["check", "verify"] {
             for (flag, value) in flags {
-                if command == "verify" && flag == "--storage-class" {
+                if command == "verify" && ["--storage-class", "--credential"].contains(&flag) {
                     continue;
                 }
                 let mut args = vec!["cluster-deck", command];
@@ -1001,6 +1177,8 @@ fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
                 });
             });
             cluster.fail("secrets", &format!("the server quoted {token}"));
+            cluster.fail("secret-keys-github", &format!("the server quoted {token}"));
+            cluster.fail("install", &format!("the server quoted {token}"));
             cluster.fail("services", &format!("the server quoted {token}."));
             let said = text(&cluster.cluster_deck("verify", &[]));
             assert!(line(&said, "FAIL", "Pod").contains("not shown"));

@@ -63,17 +63,23 @@ const LOOKS_LIKE_A_CREDENTIAL: &str = "the repository, branch or subdirectory lo
 /// PRD #2662 M9a audit 1, part-2 audit 1: whether `value` holds a known
 /// token ([`super::settings::is_credential_token`]) as one of its runs of the
 /// letters, digits, `-` and `_` tokens are made of. Every other character
-/// ends a run, so a token followed by `.git`, `/`, `.git/` or anything else a
-/// token cannot hold is found as a bare one is. Percent-escapes are decoded
-/// and the value read again, up to [`ESCAPE_ROUNDS`] times, and a value
-/// still holding escapes after that counts as one. Wider than the settings'
-/// check ([`super::settings::looks_like_credential`]), which takes a token
-/// only as a whole `/`-separated part: a repository field is sent to a git
-/// host and printed in a pane, so a token with any suffix is one too much. The
-/// cluster commands check typed values, registered decks and the cluster's own
-/// words with it ([`crate::cluster_deck_cli::outside_text`]).
-pub(crate) fn holds_credential(value: &str) -> bool {
-    let mut text = std::borrow::Cow::Borrowed(value);
+/// ends a run, so a token followed by `.git`, `/`, `.git/`, `@sha256:` or
+/// anything else a token cannot hold is found as a bare one is. A terminal's
+/// colour code or a line break written as `\n` beside it ends a run too.
+/// Percent-escapes are decoded and the value read again, up to
+/// [`ESCAPE_ROUNDS`] times, and a value still holding escapes after that
+/// counts as one.
+///
+/// It is the deck's one token check (M9c re-audit R1): every Substrate
+/// setting, credential reference and repository field is refused with it
+/// where it is accepted, and the cluster commands check typed values,
+/// registered decks and the cluster's own words with it
+/// ([`crate::cluster_deck_cli::outside_text`]).
+pub fn holds_credential(value: &str) -> bool {
+    static BESIDE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b\[[0-9;]*[A-Za-z]|\\[nrt]").expect("the pattern is valid")
+    });
+    let mut text = BESIDE.replace_all(value, " ");
     for _ in 0..=ESCAPE_ROUNDS {
         if text
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))

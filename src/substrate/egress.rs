@@ -57,13 +57,19 @@ pub struct Inputs<'a> {
 }
 
 /// `value` as a host pattern Substrate accepts: a lowercase DNS name, or one
-/// with `*` as its whole leftmost label. Answers the normalized pattern.
+/// with `*` as its whole leftmost label. Answers the normalized pattern. A
+/// refusal does not repeat the value (M9c re-audit R2): it may be a
+/// credential pasted into the wrong place, which is refused too.
 pub fn validate_pattern(value: &str) -> Result<String, String> {
+    if crate::substrate::repository::holds_credential(value) {
+        return Err(
+            "that looks like a credential (a token or a key), not a host name: give a name such as docs.example.com"
+                .into(),
+        );
+    }
     let pattern = value.trim().to_ascii_lowercase();
     let refuse = || {
-        format!(
-            "{value:?} is not a host name: give a name such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)"
-        )
+        "that is not a host name: give a name such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)".to_string()
     };
     let name = pattern.strip_prefix("*.").unwrap_or(&pattern);
     if !super::settings::is_host_name(name) || !name.contains('.') {
@@ -634,8 +640,20 @@ mod tests {
             "x.com.",
             "-x.com",
             "1.2.3.4",
+            "https://docs.example.com/fake-path-0451",
+            "glpat-Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4w.example.com",
         ] {
-            assert!(validate_pattern(bad).is_err(), "{bad:?}");
+            let why = validate_pattern(bad).unwrap_err();
+            assert!(why.contains("host name"), "{bad:?}: {why}");
+            assert!(
+                // A one-character value is in any sentence; "*" is in the example.
+                bad.len() < 2 || !why.contains(bad.trim_start_matches("https://")),
+                "{bad:?} is repeated: {why}"
+            );
+            assert!(
+                !why.contains("fake-path") && !why.contains("glpat-"),
+                "{why}"
+            );
         }
         assert_eq!(
             parse_patterns("a.com, *.b.com,a.com").unwrap(),

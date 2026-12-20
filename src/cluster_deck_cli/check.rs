@@ -1,6 +1,7 @@
 //! PRD #2662 M9c: `cluster-deck check`, whether a cluster can take a deck.
 //!
-//! Six lines, each read through the user's `kubectl`: the cluster answers,
+//! Six lines, and one for each credential it is asked about, each read through
+//! the user's `kubectl`: the cluster answers,
 //! Substrate is there and of a version this build supports, the user may
 //! create what `prepare` and the chart create, the deck's volume has a
 //! StorageClass, the name is free, and a suggested agent size from the
@@ -19,10 +20,11 @@ use super::discover::{FoundDeck, decks};
 use super::owner::SUBSTRATE_NAMESPACE;
 use super::prepare::storage_class;
 use super::{
-    Kubectl, KubectlError, Line, Report, Target, deck_ids, field, namespace_state, outside_names,
-    outside_text,
+    Kubectl, KubectlError, Line, Report, Target, credentials, deck_ids, field, namespace_state,
+    outside_name, outside_names, outside_text,
 };
 use crate::substrate::check::PieceState;
+use crate::substrate::credential_list::CredentialList;
 use crate::substrate::settings::{parse_bytes, parse_cpu_millicores};
 
 /// The Substrate majors this build works with.
@@ -45,6 +47,8 @@ const CONTROL_API_IMAGE: &str = "ateapi";
 pub struct CheckOptions {
     pub target: Target,
     pub storage_class: Option<String>,
+    /// The credentials the deck would give its agents, each as `FOR=REF`.
+    pub credentials: Vec<String>,
     pub allow_unknown_substrate_version: bool,
 }
 
@@ -70,10 +74,16 @@ pub fn run(options: &CheckOptions) -> Result<Report, String> {
     if let Some(class) = &options.storage_class {
         field("--storage-class", class, storage_class)?;
     }
-    Ok(run_with(&target.kubectl(), &target, options))
+    let wanted = CredentialList::from_flags(&options.credentials).map_err(credential_refused)?;
+    Ok(run_with(&target.kubectl(), &target, options, &wanted))
 }
 
-fn run_with(kubectl: &Kubectl, target: &Target, options: &CheckOptions) -> Report {
+fn run_with(
+    kubectl: &Kubectl,
+    target: &Target,
+    options: &CheckOptions,
+    wanted: &CredentialList,
+) -> Report {
     let cluster = cluster_line(kubectl, target);
     if cluster.state == PieceState::Fail {
         let skipped = [
@@ -94,7 +104,7 @@ fn run_with(kubectl: &Kubectl, target: &Target, options: &CheckOptions) -> Repor
             lines: std::iter::once(cluster).chain(skipped).collect(),
         };
     }
-    Report {
+    let mut report = Report {
         lines: vec![
             cluster,
             substrate_line(substrate(kubectl), options.allow_unknown_substrate_version),
@@ -103,7 +113,14 @@ fn run_with(kubectl: &Kubectl, target: &Target, options: &CheckOptions) -> Repor
             name_line(kubectl, target),
             size_line(kubectl),
         ],
-    }
+    };
+    report.lines.extend(credentials::wanted(kubectl, wanted));
+    report
+}
+
+/// Why a `--credential` was refused, for `check` and `prepare` alike.
+pub(super) fn credential_refused(why: String) -> String {
+    format!("--credential: {why}. Nothing was run.")
 }
 
 fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
@@ -117,7 +134,7 @@ fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
                 target.context,
                 version["serverVersion"]["gitVersion"]
                     .as_str()
-                    .map_or("of an unknown version".into(), outside_text)
+                    .map_or("of an unknown version".into(), outside_name)
             ),
         ),
         Err(KubectlError::Missing) => {
@@ -233,9 +250,9 @@ fn version_of<'a>(mut images: impl Iterator<Item = &'a str>) -> Substrate {
     };
     match parts.as_deref() {
         Some([major, _, _]) if SUPPORTED_MAJORS.contains(major) => {
-            Substrate::Supported(outside_text(&tag))
+            Substrate::Supported(outside_name(&tag))
         }
-        Some([_, _, _]) => Substrate::Unsupported(outside_text(&tag)),
+        Some([_, _, _]) => Substrate::Unsupported(outside_name(&tag)),
         _ => Substrate::Unknown(format!(
             "its control API's image tag {} is not a release's",
             outside_text(&tag)
@@ -482,7 +499,7 @@ fn storage_line(kubectl: &Kubectl, chosen: Option<&str>) -> Line {
                 title,
                 format!(
                     "the deck's volume uses the default StorageClass {}{several}",
-                    outside_text(&class)
+                    outside_name(&class)
                 ),
             )
         }
@@ -512,7 +529,7 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
     let (same, others): (Vec<&FoundDeck>, Vec<&FoundDeck>) =
         installed.iter().partition(|deck| &deck.name == name);
     if !same.is_empty() {
-        let ids: Vec<String> = same.iter().map(|deck| outside_text(&deck.id)).collect();
+        let ids: Vec<String> = same.iter().map(|deck| outside_name(&deck.id)).collect();
         return Line::new(
             PieceState::Fail,
             title,
@@ -543,8 +560,8 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             .map(|deck| {
                 format!(
                     "{} (id {})",
-                    outside_text(&deck.name),
-                    outside_text(&deck.id)
+                    outside_name(&deck.name),
+                    outside_name(&deck.id)
                 )
             })
             .collect();

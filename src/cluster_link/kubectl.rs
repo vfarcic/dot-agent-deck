@@ -57,6 +57,13 @@ pub const KUBECTL_MISSING: &str = "kubectl was not found. DOT Deck reaches a dec
      through kubectl, so install kubectl and make sure it is on your PATH, or set \
      DOT_AGENT_DECK_KUBECTL to its path.";
 
+/// The `kubectl` to run: [`KUBECTL_ENV`]'s, or `kubectl` on `PATH`.
+pub fn kubectl_program() -> OsString {
+    std::env::var_os(KUBECTL_ENV)
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| OsString::from("kubectl"))
+}
+
 /// How long `kubectl port-forward` has to say where it listens. A `kubectl`
 /// that closes its output without saying so and keeps running is given up on
 /// within it too; stopping it comes after.
@@ -105,7 +112,7 @@ async fn read_erasing(
 pub const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 
 /// The most of `kubectl`'s output a reason keeps.
-const REASON_LIMIT: usize = 600;
+pub(crate) const REASON_LIMIT: usize = 600;
 
 /// Why a `kubectl` command gave no answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -131,10 +138,7 @@ impl Kubectl {
     /// The `kubectl` that reaches `deck`: [`KUBECTL_ENV`]'s, or `kubectl` on
     /// `PATH`.
     pub fn for_deck(deck: &ClusterDeckEntry) -> Self {
-        let program = std::env::var_os(KUBECTL_ENV)
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| OsString::from("kubectl"));
-        Self::with_program(program, deck)
+        Self::with_program(kubectl_program(), deck)
     }
 
     /// [`Self::for_deck`] with the program named.
@@ -189,15 +193,16 @@ impl Kubectl {
             );
             Ok::<_, std::io::Error>((out?, err?.0, status?))
         };
-        let ((stdout, overflowed), stderr, status) = tokio::time::timeout(COMMAND_TIMEOUT, read)
-            .await
-            .map_err(|_| {
-                KubectlError::Failed(format!(
-                    "kubectl did not read the Secret {secret} within {} seconds",
-                    COMMAND_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|e| KubectlError::Failed(format!("kubectl could not be run: {e}")))?;
+        let read = tokio::time::timeout(COMMAND_TIMEOUT, read).await;
+        let Ok(read) = read else {
+            crate::cluster_deck_cli::stop_and_wait(&mut child).await;
+            return Err(KubectlError::Failed(format!(
+                "kubectl did not read the Secret {secret} within {} seconds",
+                COMMAND_TIMEOUT.as_secs()
+            )));
+        };
+        let ((stdout, overflowed), stderr, status) =
+            read.map_err(|e| KubectlError::Failed(format!("kubectl could not be run: {e}")))?;
         if !status.success() {
             return Err(KubectlError::Failed(secret_refusal(
                 &stderr,
@@ -219,20 +224,26 @@ impl Kubectl {
     /// its pod's labels ([`super::LABEL_NAME`], [`super::LABEL_ID`]). Reading
     /// pods is what an operator of a deck may do already.
     pub async fn deck_id_named(&self, name: &str) -> Result<String, KubectlError> {
-        let mut command = self.command();
-        command
-            .args(["get", "pods"])
-            .arg(format!("--selector={}={name}", super::LABEL_NAME))
-            .arg("--output=json")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let child = command.spawn().map_err(spawn_error)?;
-        let output = tokio::time::timeout(COMMAND_TIMEOUT, child.wait_with_output())
-            .await
-            .map_err(|_| {
-                KubectlError::Failed("kubectl did not list the deck's pods in time".into())
-            })?
-            .map_err(|e| KubectlError::Failed(format!("kubectl could not be run: {e}")))?;
+        // The cluster commands' runner, with their limits on time and output.
+        let runner = crate::cluster_deck_cli::Kubectl::with_program(
+            self.program.clone(),
+            self.kubeconfig.clone(),
+            self.context.clone(),
+        );
+        let args = [
+            format!("--namespace={}", self.namespace),
+            "get".into(),
+            "pods".into(),
+            format!("--selector={}={name}", super::LABEL_NAME),
+            "--output=json".into(),
+        ];
+        let output = runner.output(&args, None).await.map_err(|e| match e {
+            crate::cluster_deck_cli::KubectlError::Missing => KubectlError::Missing,
+            e => KubectlError::Failed(format!(
+                "kubectl could not list the pods in {}: {e}",
+                self.namespace
+            )),
+        })?;
         if !output.status.success() {
             return Err(KubectlError::Failed(format!(
                 "kubectl could not list the pods in {}: {}",

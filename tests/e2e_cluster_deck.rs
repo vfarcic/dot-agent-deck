@@ -402,7 +402,7 @@ fn link_014_a_person_tests_and_configures_a_cluster_deck_by_name() {
     );
 }
 
-/// Scenario: From a person's terminal, allow sites on a deck in a cluster with `substrate allow`, `--all-agents` and `--deck` once before the site and once after it: both sites are then in that deck's `network.allow`. Allow one for a single pane instead: the deck answers that it has no such agent, and `network.allow` stays as it was. Without a name after `--deck`, with an empty one, with neither or both of `--pane` and `--all-agents`, or with the site taken for the deck's name, the command is refused with exit 2 and no deck is asked.
+/// Scenario: From a person's terminal, allow sites on a deck in a cluster with `substrate allow`, `--all-agents` and `--deck` once before the site and once after it: both sites are then in that deck's `network.allow`. Allow one for a single pane instead: the deck answers that it has no such agent, and `network.allow` stays as it was. Without a name after `--deck`, with an empty one, with neither or both of `--pane` and `--all-agents`, or with the site taken for the deck's name, the command is refused with exit 2 and no deck is asked. A site that is a token, holds one, or is a URL is refused, and neither the deck nor the command repeats it.
 #[spec("cluster/link/016")]
 #[test]
 fn link_016_allow_reaches_the_deck_and_the_agents_it_names() {
@@ -450,9 +450,28 @@ fn link_016_allow_reaches_the_deck_and_the_agents_it_names() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", said(&out));
     }
     assert_eq!(deck.kubectl_calls(), before, "no deck was asked");
+
+    // A refused host is not repeated, by the deck or by the command: it may
+    // be a credential pasted into the wrong place.
+    let token = format!("glpat-{}", "Fk7x2m9q4w".repeat(3));
+    for host in [
+        format!("{token}.example.com"),
+        format!("https://{token}@example.com/"),
+        "https://docs.example.com/fake-path-0451".to_string(),
+    ] {
+        let out = allow(&[&host, "--all-agents", "--deck", "team-deck"]);
+        let said = said(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(
+            !said.contains(&token) && !said.contains("fake-path-0451"),
+            "{said}"
+        );
+        assert!(said.contains("host name"), "{said}");
+    }
+    assert_eq!(allowed(), "a.example.com,b.example.com");
 }
 
-/// Scenario: From an agent's pane of the deck on this computer, change a size of a deck in a cluster with `substrate set size.cpu --deck`, then try its network, its settings, its connection check and an allow. The size is changed; each of the others is refused, telling the agent to ask the person, without kubectl being run. The same requests sent to the cluster's deck itself, saying they come from an agent's pane, are refused by the deck too, sizes excepted; and where no deck runs on this computer, the pane's own variables are enough.
+/// Scenario: From an agent's pane of the deck on this computer, change a size of a deck in a cluster with `substrate set size.cpu --deck`, then try its network, its settings, its connection check, an allow, and an allow without a scope. The size is changed, the allow without a scope is refused before any deck is asked; each of the others is refused, telling the agent to ask the person, without kubectl being run. The same requests sent to the cluster's deck itself, saying they come from an agent's pane, are refused by the deck too, sizes excepted; and where no deck runs on this computer, the pane's own variables are enough.
 #[spec("cluster/link/015")]
 #[test]
 fn link_015_an_agent_of_another_deck_changes_sizes_only() {
@@ -477,6 +496,10 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
         (
             "allow-one",
             "substrate allow --deck team-deck --pane 1 pypi.org",
+        ),
+        (
+            "allow-unscoped",
+            "substrate allow pypi.org --deck team-deck",
         ),
     ];
     let results = deck.dir.path().join("results");
@@ -516,6 +539,13 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
         "the pane's commands did not finish"
     );
     let result = |name: &str| std::fs::read_to_string(results.join(name)).unwrap();
+    // Without a scope it is refused before any deck is asked.
+    assert!(
+        result("allow-unscoped").contains("--pane")
+            && result("allow-unscoped").ends_with("exit 2\n"),
+        "{}",
+        result("allow-unscoped")
+    );
     assert!(
         result("size").contains("Set size.cpu to 3.") && result("size").ends_with("exit 0\n"),
         "{}",

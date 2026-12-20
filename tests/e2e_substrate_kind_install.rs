@@ -143,7 +143,12 @@ fn kind_053_a_plain_render_passes_verify_as_a_helm_install_does() {
         let said = text(&out);
         assert_eq!(out.status.code(), Some(0), "{name}: {said}");
         let lines = String::from_utf8_lossy(&out.stdout);
-        assert!(lines.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
+        // The plain deck is installed with no credentials, which is a note.
+        assert!(
+            lines.lines().all(|l| l.starts_with("[ok  ] ")
+                || l.starts_with("[note] Credentials: the deck was installed with no credentials")),
+            "{said}"
+        );
         assert!(said.contains(id), "{name}: {said}");
     }
     install.kubectl_ok(&[

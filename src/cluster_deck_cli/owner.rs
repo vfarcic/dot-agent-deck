@@ -21,18 +21,15 @@
 //! through the user's `kubectl`.
 
 use super::{Target, existing_deck_id, shell_quote, spiffe_id, workload_name};
-use crate::substrate::cluster_deck::INSTALL_FILE;
+pub use crate::substrate::check::NAMESPACE_POLICY;
+pub use crate::substrate::control::SYSTEM_NAMESPACE as SUBSTRATE_NAMESPACE;
 use crate::substrate::credential_list::CredentialList;
 
-/// Where Substrate is installed.
-pub const SUBSTRATE_NAMESPACE: &str = "ate-system";
 /// The router's Deployment, and its container (the first).
 pub const ROUTER: &str = "atenet-router";
 /// The router's flag that allows one more identity; it may be repeated, and
 /// each takes a comma-separated list.
 pub const ALLOW_FLAG: &str = "--ingress-allowed-spiffe-ids";
-/// The credential provider's grants of Secret namespaces to atespaces.
-pub const NAMESPACE_POLICY: &str = "k8s-credential-provider-namespace-policy";
 /// The credential provider, restarted to read a changed grant.
 pub const CREDENTIAL_PROVIDER: &str = "k8s-credential-provider";
 
@@ -49,37 +46,8 @@ pub fn run(target: Target) -> Result<String, String> {
             target.name
         )
     })?;
-    let installed = installed_credentials(&target, &id)?;
+    let installed = super::credentials::installed(&target, &id)?;
     Ok(commands(&target, &id, installed.as_ref()))
-}
-
-/// The credentials list deck `id` was installed with, from its install
-/// ConfigMap; `None` when the deck is not installed yet.
-fn installed_credentials(target: &Target, id: &str) -> Result<Option<CredentialList>, String> {
-    let map = format!("{}-install", workload_name(id));
-    let text = target
-        .kubectl()
-        .run(
-            &[
-                "get".into(),
-                "configmap".into(),
-                map.clone(),
-                format!("--namespace={}", target.namespace),
-                "--ignore-not-found".into(),
-                format!(
-                    "--output=jsonpath={{.data.{}}}",
-                    INSTALL_FILE.replace('.', "\\.")
-                ),
-            ],
-            None,
-        )
-        .map_err(|e| format!("reading the deck's ConfigMap {map} failed: {e}"))?;
-    if text.trim().is_empty() {
-        return Ok(None);
-    }
-    CredentialList::from_install_file(&text)
-        .map(Some)
-        .map_err(|why| format!("the deck's ConfigMap {map} could not be read: {why}"))
 }
 
 /// The commands for deck `id` of `target`, installed with `credentials`;

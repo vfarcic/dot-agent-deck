@@ -66,8 +66,11 @@ pub fn fresh_address() -> std::io::Result<PathBuf> {
                 crate::platform::paths::current_uid()
             )),
         };
+        let address = dir.join(format!("{name}.sock"));
+        // Before anything is asked of the cluster.
+        crate::platform::ipc::check_endpoint_len(&address)?;
         crate::platform::fsperm::ensure_owner_only_dir(&dir)?;
-        Ok(dir.join(format!("{name}.sock")))
+        Ok(address)
     }
     #[cfg(windows)]
     {

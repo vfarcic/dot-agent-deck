@@ -4,7 +4,8 @@
 //!
 //! It fails on a second container, on another security context or other
 //! mounts, on a Service or Ingress that selects the pod, on a link Secret
-//! that Helm or a GitOps tool owns, and on a pod that does not run, with why.
+//! that Helm or a GitOps tool owns, on a pod that does not run, with why, and
+//! on a listed credential whose Secret or key is not there.
 //! The StatefulSet and its pod are both read: an admission webhook changes
 //! only the pod, and a changed workload may not have reached its pod yet.
 //!
@@ -23,8 +24,8 @@ use serde_json::{Value, json};
 
 use super::discover::decks;
 use super::{
-    Kubectl, KubectlError, Line, Report, Target, client_secret_name, outside_names, outside_text,
-    server_secret_name, workload_name,
+    Kubectl, KubectlError, Line, Report, Target, client_secret_name, credentials, outside_name,
+    outside_names, outside_text, server_secret_name, workload_name,
 };
 use crate::substrate::check::PieceState;
 
@@ -85,7 +86,7 @@ fn installed(kubectl: &Kubectl, target: &Target) -> Result<(String, Line), Line>
         }
         (Some(id), true) => Err(fail(format!(
             "the StatefulSet of {name} carries the id {}, which is not a deck id",
-            outside_text(&id)
+            outside_name(&id)
         ))),
         (Some(_), false) => Err(fail(format!(
             "namespace {namespace} holds more than one deck named {name}"
@@ -173,7 +174,7 @@ fn lines(kubectl: &Kubectl, target: &Target, id: &str, installed: Line) -> Vec<L
         mounts.push("the StatefulSet has volume claims other than the deck's own".into());
     }
     let labels = [&template["metadata"]["labels"], &pod["metadata"]["labels"]];
-    vec![
+    let mut lines = vec![
         installed,
         pod_line(&pod, &workload),
         deviations(
@@ -189,7 +190,9 @@ fn lines(kubectl: &Kubectl, target: &Target, id: &str, installed: Line) -> Vec<L
         deviations("Mounts", mounts, "the pod mounts what the chart mounts"),
         network_line(kubectl, &namespace, &labels),
         link_keys_line(kubectl, &namespace, id),
-    ]
+    ];
+    lines.extend(credentials::installed_lines(kubectl, target, id));
+    lines
 }
 
 /// One pod spec, the StatefulSet's or the live pod's.
@@ -213,8 +216,15 @@ impl Spec<'_> {
     }
 }
 
+/// A name in an object, as [`outside_name`] shows it.
 fn shown(value: &Value) -> String {
-    value.as_str().map_or("without a name".into(), outside_text)
+    value.as_str().map_or("without a name".into(), outside_name)
+}
+
+/// A word the cluster chose to say why, such as a reason or a phase: a
+/// diagnostic, so framed as [`outside_text`] frames it.
+fn said(value: &Value) -> String {
+    value.as_str().map_or("unknown".into(), outside_text)
 }
 
 /// A line that fails on each of `found`, or passes with `holds`.
@@ -258,7 +268,7 @@ fn pod_line(pod: &Value, workload: &str) -> Line {
             }
             _ => format!(
                 "it last ended with code {code} ({})",
-                shown(&ended["reason"])
+                said(&ended["reason"])
             ),
         }
     });
@@ -288,7 +298,7 @@ fn pod_line(pod: &Value, workload: &str) -> Line {
     }
     why.extend(ended);
     if why.is_empty() {
-        why.push(format!("its phase is {}", shown(&pod["status"]["phase"])));
+        why.push(format!("its phase is {}", said(&pod["status"]["phase"])));
     }
     Line::new(
         PieceState::Fail,
@@ -304,7 +314,7 @@ fn last_words(said: &str) -> String {
     const LIMIT: usize = 400;
     let said = said.trim();
     let cut = said.chars().count().saturating_sub(LIMIT);
-    if cut == 0 || super::holds_credential(said) {
+    if cut == 0 || crate::substrate::repository::holds_credential(said) {
         return outside_text(said);
     }
     let tail: String = said.chars().skip(cut).collect();
@@ -341,7 +351,7 @@ fn differing(expected: &Value, live: &Value) -> Vec<String> {
         .filter(|key| expected[key.as_str()] != live[key.as_str()])
         // What the API server writes in by itself.
         .filter(|key| !(key.as_str() == "procMount" && live[key.as_str()] == "Default"))
-        .map(|key| outside_text(key))
+        .map(|key| outside_name(key))
         .collect()
 }
 
@@ -473,9 +483,9 @@ fn other_fields(at: &str, expected: &Value, live: &Value, found: &mut BTreeSet<S
                         .any(|(name, value)| key == name && *live == *value);
                 if !filled_in {
                     let at = if at.is_empty() {
-                        outside_text(key)
+                        outside_name(key)
                     } else {
-                        format!("{at}.{}", outside_text(key))
+                        format!("{at}.{}", outside_name(key))
                     };
                     other_fields(&at, expected, live, found);
                 }
@@ -733,8 +743,8 @@ fn link_keys_line(kubectl: &Kubectl, namespace: &str, id: &str) -> Line {
         }
         let marks: BTreeSet<String> = mine()
             .filter_map(|(_, what, which)| match *what {
-                "owner" => Some(format!("owned by a {}", outside_text(which))),
-                "mark" if is_ownership_mark(which) => Some(outside_text(which)),
+                "owner" => Some(format!("owned by a {}", outside_name(which))),
+                "mark" if is_ownership_mark(which) => Some(outside_name(which)),
                 _ => None,
             })
             .collect();

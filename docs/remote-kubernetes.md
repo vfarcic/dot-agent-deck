@@ -24,6 +24,7 @@ The command writes nothing to the cluster. It prints one line for each of these,
 | **Storage** | The deck's own volume has a StorageClass: the cluster's default, or the one you pass with `--storage-class`. |
 | **Name** | No deck of that name is in the namespace. Other decks there are listed with their ids. |
 | **Agent size** | A CPU and memory size that lets two agents share one of the cluster's workers, as the `--cpu` and `--memory` to give `prepare`. It is a suggestion and never fails. |
+| **Credentials** | One line for each `--credential` you pass, as you will pass it to `prepare`: whether its Secret is there with the keys it needs. A Secret you have not created yet is a warning. |
 
 The exit code is 0 when no line failed, 1 when one did, and 3 when a line is a warning for you to accept or fix.
 
@@ -84,6 +85,7 @@ Run it after the install, after an upgrade, and when the deck does not answer. I
 - **Containers**, **Security context** and **Mounts**: the pod has the one container, the security context, the volumes and the mounts DOT Deck's chart gives it, whether a changed chart or something else in the cluster changed them.
 - **Network**: no Service selects the deck's pod, since the deck is reached through `kubectl port-forward` only. When one does, the line also names the Ingresses that send to it.
 - **Link keys**: the two Secrets that protect the connection exist, and no tool such as Helm, Argo CD or Flux owns them.
+- **Credentials**: one line for each credential the deck was installed with: whether its Secret is there with the keys it needs, and whether the deck may use it, which is the Substrate owner's step from `cluster-deck owner-commands`. A missing Secret or key fails, a missing owner's step is a warning that names the command, and a Secret your account may not read is noted as not checked. It reads the names of a Secret's keys, never their values.
 
 `verify` does not compare the deck's image or command, the roles its account has, or network endpoints someone made by hand without a selector.
 
@@ -112,6 +114,7 @@ Both clients say what went wrong in the same words: the TUI on up to three lines
 - **`The connection to <name> through kubectl port-forward ended: <reason>. DOT Deck is starting it again.`** The port-forward stopped, for example because the deck's pod restarted or your network dropped. DOT Deck starts it again on its own, waiting a little longer after each failed try, and the notice goes away once the deck answers.
 - **`cannot open <name>: …`** names why, such as a context that does not exist or a pod that is not running. Fix what it names: check the context and namespace with `kubectl --context <context> --namespace <namespace> get pods`. When reading the deck's link Secret is what failed, DOT Deck says why in its own words (your account may not read it, it is not in that namespace, the cluster did not accept your credentials, or `kubectl` could not reach the cluster) and does not repeat what `kubectl` said about the Secret.
 - **`… answered, but not as a deck in a cluster`**: the name or the id points at something other than a deck in a cluster. Check the registration with `dot-agent-deck remote list`.
+- **`the socket path <path> is too long`**: DOT Deck keeps a small socket for each open deck in your runtime directory, and the operating system limits how long a socket's path can be. Set `XDG_RUNTIME_DIR` to a shorter directory that only you can use, such as `/run/user/<your user id>`, then connect again.
 
 ## How the connection is protected
 

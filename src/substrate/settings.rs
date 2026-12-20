@@ -277,18 +277,6 @@ pub(crate) fn is_credential_token(text: &str) -> bool {
             .any(|(prefix, min)| text.len() >= *min && text.starts_with(prefix))
 }
 
-/// PRD #2662 MD1 fix round 3: whether `value`, or one of its `/`-separated
-/// parts, is as a whole a known token ([`is_credential_token`]). A part that
-/// only begins with a token's prefix, or holds one inside a longer name, is
-/// not. It is high-confidence, not complete: it is one more reason
-/// [`validate_value`] refuses a value, and the deck repeats no invalid value
-/// whether this recognises it or not.
-pub fn looks_like_credential(value: &str) -> bool {
-    value
-        .split('/')
-        .any(|part| is_credential_token(part.trim()))
-}
-
 /// Why a value shaped like a credential is refused. Never the value.
 const LOOKS_LIKE_A_CREDENTIAL: &str = "it looks like a credential (a token or a key), which no Substrate setting holds: put the credential in a Kubernetes Secret and name the Secret in the credentials list the deck is installed with";
 
@@ -315,7 +303,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
     match key {
         // MD1 fix round 2 (A2-1): refused for every setting, in words that
         // never repeat it.
-        _ if looks_like_credential(value) && KEYS.contains(&key) => {
+        _ if super::repository::holds_credential(value) && KEYS.contains(&key) => {
             Err(LOOKS_LIKE_A_CREDENTIAL.into())
         }
         "image" => validate_image(value).map(|()| value.to_string()),
@@ -339,7 +327,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
 /// names the Secret; it is never the key itself.
 pub fn validate_secret_ref(value: &str) -> Result<(), String> {
     // MD1 fix rounds 2 and 3: any part that is a whole known token.
-    if looks_like_credential(value) {
+    if super::repository::holds_credential(value) {
         return Err(
             "give the Secret that holds the key (namespace/secret/key), never the key itself"
                 .into(),
@@ -369,10 +357,10 @@ pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
     // MD1 fix rounds 2 and 3: a part that is a known token makes no
     // reference, so it never reaches an agent's policy.
     (parts.next().is_none()
-        && k8s_label(namespace)
+        && crate::cluster_link::registry::is_dns_label(namespace)
         && k8s_subdomain(name)
         && k8s_secret_key(key)
-        && !looks_like_credential(value))
+        && !super::repository::holds_credential(value))
     .then_some(found)
 }
 
@@ -380,7 +368,7 @@ pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
 /// knows (a git row's). Never a token itself.
 pub fn validate_secret_name(value: &str) -> Result<(), String> {
     // MD1 fix rounds 2 and 3: any part, by the rule Secret references share.
-    if looks_like_credential(value) {
+    if super::repository::holds_credential(value) {
         return Err(
             "give the Secret that holds the token (namespace/secret), never the token itself"
                 .into(),
@@ -388,7 +376,7 @@ pub fn validate_secret_name(value: &str) -> Result<(), String> {
     }
     let parts: Vec<&str> = value.split('/').collect();
     if let [namespace, name] = parts.as_slice()
-        && k8s_label(namespace)
+        && crate::cluster_link::registry::is_dns_label(namespace)
         && k8s_subdomain(name)
     {
         Ok(())
@@ -397,16 +385,6 @@ pub fn validate_secret_name(value: &str) -> Result<(), String> {
             "give it as namespace/secret, for example dad-secrets/github; the Secret holds the key basic, and for github.com the key token too; {SECRET_NAME_RULE}"
         ))
     }
-}
-
-/// A Kubernetes namespace's name: an RFC 1123 label.
-fn k8s_label(s: &str) -> bool {
-    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    s.len() <= 63
-        && edge(s.as_bytes().first())
-        && edge(s.as_bytes().last())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A Secret's name: an RFC 1123 subdomain, whose labels Kubernetes does not
@@ -1552,7 +1530,7 @@ mod credential_settings_tests {
         ];
         for probe in &probes {
             assert!(
-                !looks_like_credential(probe),
+                !super::super::repository::holds_credential(probe),
                 "{probe}: the token check misses it"
             );
         }
@@ -1576,31 +1554,61 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Check values against the token check: a whole token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one), alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
+    /// Scenario: Check values against the deck's one token check: a token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one) is found alone, as a part of a path, and beside punctuation, as in a Secret's key `<token>.v2`, an image `<registry>/<token>@sha256:…` or a host `<token>.example.com`; the same one character shorter, one run on from another word, a bare `sk-` name and a long random string are not. Each such value is refused by the setting it is typed into and by the file, and shown in no answer; ordinary names, images pinned by digest and paths are accepted.
     #[spec("substrate/creds/016")]
     #[test]
-    fn creds_016_the_token_check_takes_only_whole_known_tokens() {
+    fn creds_016_the_token_check_finds_known_tokens_beside_any_punctuation() {
+        use super::super::repository::holds_credential;
+        let digest = "0".repeat(64);
         for (prefix, min) in CREDENTIAL_TOKENS {
             let token = format!(
                 "{prefix}{}",
                 "a1B2".repeat(40).get(..min - prefix.len()).unwrap()
             );
             assert_eq!(token.len(), min);
-            assert!(looks_like_credential(&token), "{token}");
-            assert!(looks_like_credential(&format!("ns/{token}/key")), "{token}");
-            assert!(
-                looks_like_credential(&format!("/home/u/{token}")),
-                "{token}"
-            );
-            let short = &token[..min - 1];
-            assert!(!looks_like_credential(short), "{short}");
-            for inside in [
-                format!("x{token}"),
+            for found in [
+                token.clone(),
+                format!("ns/{token}/key"),
+                format!("/home/u/{token}"),
                 format!("{token}.txt"),
                 format!("{token} more"),
-                format!("ns/{token}@sha256:00"),
+                format!("ns/secret/{token}.v2"),
+                format!("ghcr.io/acme/{token}@sha256:{digest}"),
+                format!("{token}.example.com"),
             ] {
-                assert!(!looks_like_credential(&inside), "{inside}");
+                assert!(holds_credential(&found), "{found}");
+            }
+            let short = &token[..min - 1];
+            assert!(!holds_credential(short), "{short}");
+            assert!(!holds_credential(&format!("x{token}")), "run on");
+
+            let typed = [
+                ("image", format!("ghcr.io/acme/{token}@sha256:{digest}")),
+                ("image", format!("ghcr.io/{token}.io/agent@sha256:{digest}")),
+                (
+                    "network.allow",
+                    format!("docs.example.com,{token}.example.com"),
+                ),
+                ("size.memory", format!("{token}.8Gi")),
+            ];
+            for (key, value) in &typed {
+                let why = SubstrateSettings::default().apply(key, value).unwrap_err();
+                assert!(why.contains("looks like a credential"), "{key}: {why}");
+                assert!(!why.contains(&token), "{key}: {why}");
+                let saved = parse(&file_setting(key, value)).expect("the file parses");
+                assert_eq!(saved.get(key), None, "{key}: withheld");
+                for (path, said) in every_outward_path(&saved) {
+                    assert!(!said.contains(&token), "{key}: the {path} repeats it");
+                }
+                assert!(
+                    saved.problems().iter().any(|p| p.contains(key)),
+                    "{key}: {:?}",
+                    saved.problems()
+                );
+            }
+            for secret in [format!("ns/secret/{token}.v2"), format!("ns/{token}.s/key")] {
+                let why = validate_secret_ref(&secret).unwrap_err();
+                assert!(!why.contains(&token), "{why}");
             }
         }
         for name in [
@@ -1608,7 +1616,28 @@ mod credential_settings_tests {
             "sk-production-cluster-01",
             "Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1wQ7wErTy9UiOp2AsDfGh4",
         ] {
-            assert!(!looks_like_credential(name), "{name}");
+            assert!(!holds_credential(name), "{name}");
+        }
+        for (key, value) in [
+            ("image", format!("ghcr.io/acme/agent:v1.2@sha256:{digest}")),
+            (
+                "image",
+                format!("registry.example.com:5000/team/sk-tools/agent@sha256:{digest}"),
+            ),
+            (
+                "network.allow",
+                "pypi.org,*.ghp-mirror.example.com".to_string(),
+            ),
+            ("size.memory", "8Gi".to_string()),
+        ] {
+            assert_eq!(validate_value(key, &value), Ok(value.clone()), "{key}");
+        }
+        for secret in [
+            "dad-secrets/anthropic/api-key",
+            "dad-secrets/anthropic/api-key.v2",
+            "keys/github.com/token",
+        ] {
+            assert!(validate_secret_ref(secret).is_ok(), "{secret}");
         }
     }
 }

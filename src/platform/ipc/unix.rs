@@ -198,6 +198,7 @@ impl IpcStream {
     /// `PermissionDenied`, and it is the same kind `connect(2)` itself reports
     /// for a socket we may not talk to.
     pub async fn connect(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let stream = UnixStream::connect(endpoint).await?;
         refuse_foreign_peer(stream.as_raw_fd(), endpoint)?;
         Ok(Self(stream))
@@ -291,6 +292,7 @@ impl IpcListener {
     /// and a defense-in-depth 0o600 restate.
     /// The caller still owns the stale-socket probe/remove orchestration.
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let listener = crate::platform::fsperm::bind_owner_only(endpoint)?;
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
@@ -340,6 +342,7 @@ impl IpcListener {
                     ),
                 )
             })?;
+        check_endpoint_len(endpoint)?;
         crate::platform::fsperm::ensure_owner_only_dir(parent)?;
         let listener = UnixListener::bind(endpoint)?;
         crate::platform::fsperm::set_endpoint_mode_owner_only(endpoint)?;
@@ -380,6 +383,7 @@ impl IpcClient {
     ///
     /// [`connect_timeout`]: Self::connect_timeout
     pub fn connect(endpoint: &Path) -> io::Result<Self> {
+        check_endpoint_len(endpoint)?;
         let stream = std::os::unix::net::UnixStream::connect(endpoint)?;
         refuse_foreign_peer(stream.as_raw_fd(), endpoint)?;
         Ok(Self(stream))
@@ -643,6 +647,25 @@ pub(crate) fn max_endpoint_path_len() -> usize {
     addr.sun_path.len() - 1
 }
 
+/// Refuse a socket path longer than [`max_endpoint_path_len`], in words a
+/// person can act on. The system's own error names neither the path nor what
+/// to do ("path must be shorter than SUN_LEN").
+pub(crate) fn check_endpoint_len(endpoint: &Path) -> io::Result<()> {
+    let (bytes, limit) = (endpoint.as_os_str().len(), max_endpoint_path_len());
+    if bytes <= limit {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "the socket path {} is too long: {bytes} bytes, and this system allows {limit}. \
+             Set XDG_RUNTIME_DIR to a shorter directory, or, where DOT_AGENT_DECK_SOCKET or \
+             DOT_AGENT_DECK_ATTACH_SOCKET names the socket, name a shorter path there",
+            endpoint.display()
+        ),
+    ))
+}
+
 /// Encode `endpoint` as a filesystem `AF_UNIX` address, returning the address
 /// and the exact `socklen_t` to pass to `connect(2)`/`bind(2)`.
 ///
@@ -667,18 +690,13 @@ pub(crate) fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, lib
             "socket path contains an interior NUL byte",
         ));
     }
-    // `<` and not `<=`: `sun_path` must still hold the terminating NUL.
-    if bytes.len() >= addr.sun_path.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "socket path is longer than the platform's sun_path limit",
-        ));
-    }
-    // SAFETY: `bytes.len()` is strictly less than `sun_path`'s length (checked
-    // above), the two regions cannot overlap (`addr` is a fresh stack local),
-    // and `sun_path` is a byte array whose element type is `c_char` — written
-    // through a `u8` pointer to avoid a same-width cast that flips signedness
-    // between targets.
+    check_endpoint_len(endpoint)?;
+    // SAFETY: `bytes.len()` is strictly less than `sun_path`'s length, since
+    // `check_endpoint_len` leaves room for the terminating NUL, the two
+    // regions cannot overlap (`addr` is a fresh stack local), and `sun_path`
+    // is a byte array whose element type is `c_char` — written through a `u8`
+    // pointer to avoid a same-width cast that flips signedness between
+    // targets.
     unsafe {
         std::ptr::copy_nonoverlapping(
             bytes.as_ptr(),
@@ -698,6 +716,40 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    /// A path no socket can have is named, with what to do, wherever the deck
+    /// would open or listen on it; the system's own words are not shown.
+    #[tokio::test]
+    async fn a_socket_path_that_is_too_long_is_named_with_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("x".repeat(max_endpoint_path_len()));
+        let budget = Duration::from_secs(1);
+        for (what, said) in [
+            ("bind", IpcListener::bind(&long).err()),
+            (
+                "bind in a private directory",
+                IpcListener::bind_in_owner_only_dir(&long).err(),
+            ),
+            ("connect", IpcStream::connect(&long).await.err()),
+            ("blocking connect", IpcClient::connect(&long).err()),
+            (
+                "bounded connect",
+                IpcClient::connect_timeout(&long, budget).err(),
+            ),
+        ] {
+            let said = said.unwrap_or_else(|| panic!("{what} took the path"));
+            assert_eq!(said.kind(), io::ErrorKind::InvalidInput, "{what}");
+            let said = said.to_string();
+            assert!(said.contains(long.to_str().unwrap()), "{what}: {said}");
+            assert!(said.contains("is too long"), "{what}: {said}");
+            assert!(
+                said.contains("Set XDG_RUNTIME_DIR to a shorter directory"),
+                "{what}: {said}"
+            );
+        }
+        let fits = "/".repeat(max_endpoint_path_len());
+        assert!(check_endpoint_len(Path::new(&fits)).is_ok());
+    }
 
     /// How long the reproduction waits for a connect to come back before
     /// declaring it hung. Comfortably above [`CONNECT_BUDGET`] so a slow CI box

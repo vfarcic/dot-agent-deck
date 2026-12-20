@@ -103,7 +103,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         field("--storage-class", class, storage_class)?;
     }
     let credentials = CredentialList::from_flags(&options.credentials)
-        .map_err(|why| format!("--credential: {why}. Nothing was run."))?;
+        .map_err(super::check::credential_refused)?;
     field(
         "--values-file",
         &options.values_file.to_string_lossy(),
@@ -254,6 +254,11 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         "Wrote the values file {}.",
         options.values_file.display()
     ));
+    for row in credentials.rows() {
+        prepared
+            .done
+            .push(format!("Listed {}.", credentials.describe(row)));
+    }
 
     let chart = match &options.chart {
         Some(chart) => shell_quote(chart),

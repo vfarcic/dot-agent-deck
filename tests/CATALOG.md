@@ -21616,6 +21616,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** what the API server or an admission webhook adds (`substrate/kind/053`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/install/027 — `verify` says what is wrong with each listed credential.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for each row of the installed list, a line with what it serves, whether its Secret holds the keys it needs and whether the deck may use that namespace's Secrets; a missing Secret, key or list fails, a missing grant warns with the owner's command, and what may not be read is a note; `kubectl` is asked for key names, and nothing it said about a Secret is repeated.
+- **Does not assert:** that a provider accepts the credential, or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/028 — `check` looks at the credentials `prepare` would list.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--credential` adds a line per row: an existing Secret passes and one not created yet warns with how to create it; a malformed row is refused before `kubectl` runs, word for word as `prepare` refuses it.
+- **Does not assert:** whether the deck may use the Secrets, which nothing can say before the deck exists.
+- **Platform coverage:** mac+linux.
+
 #### substrate/deck
 
 ##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
@@ -22560,10 +22574,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** that a provider would accept any of the probes as a credential.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/016 — The token check takes only whole tokens of known kinds, from their minimum lengths.
+##### substrate/creds/016 — The one token check finds known tokens beside any punctuation, from their minimum lengths.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
+- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is found alone, in a path, and beside a suffix, a space, a key's `.v2`, an image's `@sha256:` or a host's `.example.com`; one character shorter is not, nor is one run on from a word before it; such an image, host or size is refused by the setter and withheld from the file, the view, the problems, the connection check and a start's refusal, and such a Secret key is refused; a long bare `sk-` name, `sk-production-cluster-01`, a long mixed-case string, images pinned by digest, host names and Secret keys with dots are accepted (M9c re-audit R1).
 - **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
 - **Platform coverage:** mac+linux+windows.
 
@@ -23350,14 +23364,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/link/016 — `substrate allow` reaches the deck `--deck` names and the agents `--pane` or `--all-agents` names.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`.
 - **Agent:** none.
-- **Asserts:** with `--all-agents` and `--deck` before or after the site, the site is added to that deck's `network.allow`; with `--pane` the deck looks for that one agent and `network.allow` stays; a missing or empty deck name, neither or both scopes, and the site given as the deck's name each exit 2 without `kubectl` running.
+- **Asserts:** with `--all-agents` and `--deck` before or after the site, the site is added to that deck's `network.allow`; with `--pane` the deck looks for that one agent and `network.allow` stays; a missing or empty deck name, neither or both scopes, and the site given as the deck's name each exit 2 without `kubectl` running; a host that is a token, holds one, or is a URL is refused with exit 1, and neither the deck nor the command repeats it (M9c re-audit R2).
 - **Does not assert:** an allow reaching a running agent's network (`substrate/kind/004`), or the refusal in an agent's pane (`cluster/link/015`).
 - **Platform coverage:** mac+linux.
 
 ##### cluster/link/015 — An agent in another deck's pane changes a cluster deck's sizes only, and the deck itself holds to it.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`, with the commands run by a stand-in agent in a pane of a second spawned daemon.
 - **Agent:** shell stand-in.
-- **Asserts:** `substrate set size.cpu --deck` works; `network.allow`, `show`, `test` and `allow` are refused telling the agent to ask the person; the same requests sent raw with `from_agent_pane` are refused by the cluster's deck, sizes excepted; with no deck on the computer, the pane's variables are enough, and the refusal comes before `kubectl` runs.
+- **Asserts:** `substrate set size.cpu --deck` works; `network.allow`, `show`, `test` and `allow` are refused telling the agent to ask the person, and `allow` without a scope exits 2; the same requests sent raw with `from_agent_pane` are refused by the cluster's deck, sizes excepted; with no deck on the computer, the pane's variables are enough, and the refusal comes before `kubectl` runs.
 - **Does not assert:** an agent that hides that it is one, which a deck on another computer cannot see.
 - **Platform coverage:** mac+linux.
 

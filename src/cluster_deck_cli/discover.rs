@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Kubectl, KubectlError, LABEL_APP, LABEL_APP_VALUE, LABEL_ID, LABEL_NAME, MAX_NAME, Target,
-    dns_label, is_deck_id, outside_text, validate_cluster,
+    dns_label, is_deck_id, outside_name, validate_cluster,
 };
 use crate::cluster_link::registry::ClusterDeckEntry;
 
@@ -159,9 +159,9 @@ pub fn run(
     for deck in &found.decks {
         text.push_str(&format!(
             "  {}  namespace {}, id {}, {}\n",
-            outside_text(&deck.name),
-            outside_text(&deck.namespace),
-            outside_text(&deck.id),
+            outside_name(&deck.name),
+            outside_name(&deck.namespace),
+            outside_name(&deck.id),
             if deck.running {
                 "running"
             } else {
