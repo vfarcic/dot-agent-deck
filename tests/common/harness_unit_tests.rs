@@ -7532,10 +7532,11 @@ fn owned_env(imported: &DeckCredentials) -> Option<(&'static str, String)> {
         .map(|(name, value)| (name, value.to_string()))
 }
 
-/// Scenario: A fixture repository holds a project's own files and every file
-/// a running deck writes beside them. Committing the fixture commits the
-/// project's files alone, so a deck that replaces or removes one of its own
-/// files while git adds cannot fail the commit, and leaves the tree clean.
+/// Scenario: A fixture repository holds a project's own files, some named
+/// after the deck's, and every file a running deck writes beside them.
+/// Committing the fixture commits the project's files and none of the deck's,
+/// so a deck that replaces or removes one of its own files while git adds
+/// cannot fail the commit, and leaves the tree clean.
 #[test]
 fn a_fixture_commit_leaves_out_what_the_running_deck_writes() {
     let root = harness_tempdir().expect("fixture root");
@@ -7549,18 +7550,25 @@ fn a_fixture_commit_leaves_out_what_the_running_deck_writes() {
         String::from_utf8(out.stdout).unwrap()
     };
     git(&["init", "-q"]);
-    for file in [".dot-agent-deck.toml", "src/session.toml", "agent.sh"] {
+    // In git's order.
+    let project = [
+        ".dot-agent-deck.toml",
+        "agent.sh",
+        "deck.log.rs",
+        "hook.sock.md",
+        "schedules.toml.template",
+        "session.toml.example",
+        "src/session.toml",
+        "star-prompt-state.json.d",
+    ];
+    for file in project {
         std::fs::write(repo.join(file), "project\n").unwrap();
     }
-    for file in [
-        "home/h",
-        "state/s",
-        "session.toml.42.tmp",
-        ".star-prompt-state.json.lock",
-    ] {
+    for pattern in DECK_FILES_IN_FIXTURE {
+        let file = pattern.trim_start_matches('/').replace("[0-9]*", "42.7");
         std::fs::write(repo.join(file), "deck\n").unwrap();
     }
-    for file in DECK_FILES_IN_FIXTURE {
+    for file in ["home/h", "state/s"] {
         std::fs::write(repo.join(file), "deck\n").unwrap();
     }
 
@@ -7570,7 +7578,7 @@ fn a_fixture_commit_leaves_out_what_the_running_deck_writes() {
         git(&["ls-tree", "-r", "--name-only", "HEAD"])
             .lines()
             .collect::<Vec<_>>(),
-        [".dot-agent-deck.toml", "agent.sh", "src/session.toml"]
+        project
     );
     assert_eq!(git(&["status", "--porcelain"]), "", "nothing left over");
 }

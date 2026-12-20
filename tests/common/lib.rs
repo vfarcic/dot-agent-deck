@@ -1037,21 +1037,32 @@ pub fn fixture_git(dir: &Path, sandbox_root: &Path) -> std::process::Command {
     cmd
 }
 
-/// Files a running deck writes at the root of its fixture directory,
-/// where [`TuiDeck`] and [`DaemonProc`] point it: its saved session, reminder
-/// states, schedules, logs and sockets. [`commit_fixture_repo`] ignores each
-/// with what its name begins, with or without a leading dot: its temporary
-/// and lock files (`session.toml.<pid>.tmp`, `.star-prompt-state.json.lock`).
+/// Git ignore patterns for the files a running deck writes at the root of its
+/// fixture directory, where [`TuiDeck`] and [`DaemonProc`] point it: its saved
+/// session, reminder states, schedules, logs and sockets, and the names it
+/// gives the temporary and lock files beside them. [`commit_fixture_repo`]
+/// ignores these and no name like them, so a fixture's own
+/// `session.toml.example` is committed.
 pub(crate) const DECK_FILES_IN_FIXTURE: &[&str] = &[
-    "session.toml",
-    "star-prompt-state.json",
-    "antigravity-notice-state.json",
-    "schedules.toml",
-    "deck.log",
-    "daemon-stderr.log",
-    "hook.sock",
-    "attach.sock",
-    "attach-agent.sock",
+    "/session.toml",
+    // `SavedSession::save`: `<name>.<pid>.tmp`.
+    "/session.toml.[0-9]*.tmp",
+    "/star-prompt-state.json",
+    "/.star-prompt-state.json.lock",
+    "/antigravity-notice-state.json",
+    "/.antigravity-notice-state.json.lock",
+    // `write_config_atomically`, which saves both reminder states:
+    // `.dot-agent-deck-config.<pid>.<n>.tmp`.
+    "/.dot-agent-deck-config.[0-9]*.tmp",
+    "/.dot-agent-deck-config.lock",
+    "/schedules.toml",
+    // `schedule_cli`: `.schedules.toml.tmp.<pid>.<n>`.
+    "/.schedules.toml.tmp.[0-9]*",
+    "/deck.log",
+    "/daemon-stderr.log",
+    "/hook.sock",
+    "/attach.sock",
+    "/attach-agent.sock",
 ];
 
 /// Give a `TuiDeck` fixture repo (`deck.workdir()`) an initial commit, so a
@@ -1101,8 +1112,8 @@ pub fn commit_fixture_repo(dir: &Path) {
         .expect("create the fixture's info dir");
     let mut ignored = std::fs::read_to_string(&exclude).unwrap_or_default();
     ignored.push_str("\n/home/\n/state/\n");
-    for file in DECK_FILES_IN_FIXTURE {
-        ignored.push_str(&format!("/{file}*\n/.{file}*\n"));
+    for pattern in DECK_FILES_IN_FIXTURE {
+        ignored.push_str(&format!("{pattern}\n"));
     }
     std::fs::write(&exclude, ignored).expect("ignore the deck's own files");
     run(&["add", "-A"]);
