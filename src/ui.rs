@@ -32865,9 +32865,8 @@ pub fn render_whats_new_list_to_buffer(
 ) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let area = frame.area();
-        let dismiss =
-            button_shortcut_label(&KeybindingConfig::default(), KbAction::DismissWhatsNew);
-        whats_new_view::render_list(frame, area, notes, since, running, scroll, &dismiss);
+        let kb = KeybindingConfig::default();
+        whats_new_view::render_list(frame, area, notes, since, running, scroll, &kb);
     })
 }
 

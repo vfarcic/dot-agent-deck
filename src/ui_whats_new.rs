@@ -293,9 +293,17 @@ pub(super) fn ask_form(
     )
 }
 
+/// Whether `key` is the list's own key or the dismiss key, as configured:
+/// either one closes the open list.
+fn closes(kb: &KeybindingConfig, key: &KeyEvent) -> bool {
+    kb.matches(KbAction::WhatsNew, key) || kb.matches(KbAction::DismissWhatsNew, key)
+}
+
 /// Keys while the list is open: `j`/`k`, the arrows and PageUp/PageDown
-/// scroll, `a` asks your agent about the whole list, and Escape, `q`, the dismiss key or the list's
-/// own key close it; Ctrl+C keeps its PRD #40 safety net.
+/// scroll, `a` asks your agent about the whole list, and Escape, `q`, the
+/// dismiss key or the list's own key close it; Ctrl+C keeps its PRD #40 safety
+/// net. The two configured keys win over a fixed one they were rebound to, as
+/// in the restart notice's list.
 pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig) -> Action {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         ui.whats_new.list = None;
@@ -303,17 +311,13 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
         return Action::Continue;
     }
     match key.code {
+        _ if closes(kb, &key) => Action::CloseWhatsNew,
         KeyCode::Esc | KeyCode::Char('q') => Action::CloseWhatsNew,
         KeyCode::Down | KeyCode::Char('j') => Action::WhatsNewScroll(1),
         KeyCode::Up | KeyCode::Char('k') => Action::WhatsNewScroll(-1),
         KeyCode::PageDown => Action::WhatsNewScroll(PAGE),
         KeyCode::PageUp => Action::WhatsNewScroll(-PAGE),
         KeyCode::Char('a') => Action::AskWhatsNew,
-        _ if kb.matches(KbAction::WhatsNew, &key)
-            || kb.matches(KbAction::DismissWhatsNew, &key) =>
-        {
-            Action::CloseWhatsNew
-        }
         _ => Action::Continue,
     }
 }
@@ -322,7 +326,6 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig)
 pub(super) fn render_overlay(frame: &mut Frame, area: Rect, ui: &UiState) -> Vec<(Action, Rect)> {
     match (ui.whats_new.list.as_ref(), ui.whats_new.running.as_ref()) {
         (Some(list), Some(running)) => {
-            let dismiss = button_shortcut_label(&ui.keybindings, KbAction::DismissWhatsNew);
             let (targets, scroll) = render_list(
                 frame,
                 area,
@@ -330,7 +333,7 @@ pub(super) fn render_overlay(frame: &mut Frame, area: Rect, ui: &UiState) -> Vec
                 &list.since,
                 running,
                 list.scroll.get(),
-                &dismiss,
+                &ui.keybindings,
             );
             list.scroll.set(scroll);
             targets
@@ -399,7 +402,9 @@ fn list_rows(notes: &[ReleaseNotes], width: usize) -> Vec<Line<'static>> {
 /// and the key line offers `j/k scroll`. With no releases it says what
 /// `whats_new::empty_message` says, the words every client uses. Its buttons
 /// are `[Ask your agent a]`, offered while there is something to ask about,
-/// and `[Dismiss <dismiss>]`, `dismiss` being the dismiss key's label.
+/// and `[Dismiss <key>]`, the dismiss key in `kb`. A fixed key that `kb` gives
+/// to closing the list ([`closes`]) is not named: scrolling is offered by the
+/// next pair of keys that still scrolls, and Ask your agent by its button.
 /// Answers the buttons' click targets and the clamped scroll.
 pub(super) fn render_list(
     frame: &mut Frame,
@@ -408,7 +413,7 @@ pub(super) fn render_list(
     since: &Since,
     running: &semver::Version,
     scroll: usize,
-    dismiss: &str,
+    kb: &KeybindingConfig,
 ) -> (Vec<(Action, Rect)>, usize) {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(4));
     let inner_width = usize::from(popup_width.saturating_sub(2));
@@ -486,11 +491,21 @@ pub(super) fn render_list(
         height: 1,
         ..inner
     };
+    let free = |code| !closes(kb, &KeyEvent::new(code, KeyModifiers::NONE));
+    let scroll_keys = [
+        (KeyCode::Char('j'), KeyCode::Char('k'), "j/k scroll"),
+        (KeyCode::Down, KeyCode::Up, "\u{2193}/\u{2191} scroll"),
+        (KeyCode::PageDown, KeyCode::PageUp, "PgDn/PgUp scroll"),
+    ];
+    let ask_key = if free(KeyCode::Char('a')) { "a" } else { "" };
     let mut keys = Vec::new();
     if scrolls {
-        keys.push("j/k scroll");
+        let offered = scroll_keys
+            .into_iter()
+            .find(|(down, up, _)| free(*down) && free(*up));
+        keys.extend(offered.map(|(_, _, words)| words));
     }
-    if !notes.is_empty() {
+    if !notes.is_empty() && !ask_key.is_empty() {
         keys.push("a ask your agent");
     }
     keys.push("Esc dismiss");
@@ -499,13 +514,13 @@ pub(super) fn render_list(
     let buttons = [
         Button::new(
             "Ask your agent",
-            "a",
+            ask_key,
             Action::AskWhatsNew,
             !notes.is_empty(),
         ),
         Button::new(
             whats_new::DISMISS_LABEL,
-            dismiss,
+            button_shortcut_label(kb, KbAction::DismissWhatsNew),
             Action::CloseWhatsNew,
             true,
         ),
@@ -562,13 +577,14 @@ mod tests {
     /// your agent to press.
     #[test]
     fn whats_new_tui_001_an_empty_list_names_its_range_and_offers_dismiss() {
+        let kb = KeybindingConfig::default();
         for (since, want) in [
             (Since::After(v("1.0.0")), "Nothing new since v1.0.0."),
             (Since::RunningOnly, "Nothing new in v2.0.0."),
         ] {
             let text = screen(&draw_to_buffer(80, 12, |frame| {
                 let area = frame.area();
-                render_list(frame, area, &[], &since, &v("2.0.0"), 0, "H");
+                render_list(frame, area, &[], &since, &v("2.0.0"), 0, &kb);
             }));
             assert!(text.contains(want), "{want:?} missing:\n{text}");
             assert!(text.contains("[Dismiss H]"), "{text}");
@@ -727,5 +743,80 @@ mod tests {
         let (end, text) = press(&mut ui, KeyCode::PageDown);
         assert!(!text.contains('\u{2193}'), "nothing below the end:\n{text}");
         assert_eq!(press(&mut ui, KeyCode::Up).0, end - 1);
+    }
+
+    /// Scenario: with the dismiss key or the list's own key rebound to one of
+    /// the list's fixed keys, that key closes the list, and the key line and
+    /// the buttons no longer offer it for anything else; the other fixed keys
+    /// still work.
+    #[test]
+    fn whats_new_tui_005_a_rebound_key_wins_over_the_lists_fixed_keys() {
+        let draw = |kb: &KeybindingConfig| {
+            let mut ui = UiState::new(DashboardConfig::default(), kb.clone());
+            let mut list = one_item_list();
+            let entry = list.notes[0].entries[0].clone();
+            list.notes[0].entries = vec![entry; 20];
+            ui.whats_new.list = Some(list);
+            ui.whats_new.running = Some(v("2.0.0"));
+            ui.mode = UiMode::WhatsNew;
+            let text = screen(&draw_to_buffer(80, 20, |frame| {
+                let area = frame.area();
+                render_overlay(frame, area, &ui);
+            }));
+            (ui, text)
+        };
+        for action in ["whats_new", "dismiss_whats_new"] {
+            for (bound, code, line, ask) in [
+                (
+                    "j",
+                    KeyCode::Char('j'),
+                    " \u{2193}/\u{2191} scroll \u{00b7} a ask your agent \u{00b7} Esc dismiss",
+                    "[Ask your agent a]",
+                ),
+                (
+                    "k",
+                    KeyCode::Char('k'),
+                    " \u{2193}/\u{2191} scroll \u{00b7} a ask your agent \u{00b7} Esc dismiss",
+                    "[Ask your agent a]",
+                ),
+                (
+                    "a",
+                    KeyCode::Char('a'),
+                    " j/k scroll \u{00b7} Esc dismiss",
+                    "[Ask your agent]",
+                ),
+                (
+                    "q",
+                    KeyCode::Char('q'),
+                    " j/k scroll \u{00b7} a ask your agent \u{00b7} Esc dismiss",
+                    "[Ask your agent a]",
+                ),
+            ] {
+                // The dashboard's own `j`, `k` and `a` go first when two actions
+                // share a key, so the user has freed them.
+                let (kb, warnings) = KeybindingConfig::from_toml_str(&format!(
+                    "[dashboard]\nmove_down = \"\"\nmove_up = \"\"\nrestart_notice = \"\"\n\
+                     {action} = \"{bound}\"\n"
+                ))
+                .expect("the keys parse");
+                assert!(warnings.is_empty(), "{warnings:?}");
+                let case = format!("{action} = {bound:?}");
+                let (mut ui, text) = draw(&kb);
+                let mut press =
+                    |code| handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui, &kb);
+                assert!(matches!(press(code), Action::CloseWhatsNew), "{case}");
+                assert!(matches!(press(KeyCode::Down), Action::WhatsNewScroll(1)));
+                assert!(matches!(press(KeyCode::Esc), Action::CloseWhatsNew));
+                if bound != "a" {
+                    assert!(matches!(press(KeyCode::Char('a')), Action::AskWhatsNew));
+                }
+                assert!(text.contains(line), "{case}:\n{text}");
+                assert!(text.contains(ask), "{case}:\n{text}");
+                if action == "dismiss_whats_new" {
+                    assert!(text.contains("[Dismiss "), "{case}:\n{text}");
+                    assert!(!text.contains("[Dismiss H]"), "{case}:\n{text}");
+                }
+            }
+        }
     }
 }
