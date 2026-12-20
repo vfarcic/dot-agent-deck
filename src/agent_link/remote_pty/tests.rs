@@ -4854,6 +4854,211 @@ fn start_010_a_failed_starts_reason_outlives_a_client_of_another_size() {
     registry.close_agent(&id).expect("it closes");
 }
 
+/// An agent opened as `pane` in `registry`, on `launch`.
+fn opened(
+    registry: &Arc<crate::agent_pty::AgentPtyRegistry>,
+    launch: RemoteLaunch,
+    pane: &str,
+    command: &str,
+) -> String {
+    registry.run_next_agent_on(launch);
+    registry
+        .spawn_agent(crate::agent_pty::SpawnOptions {
+            command: Some(command),
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
+            ..Default::default()
+        })
+        .expect("the pane opens")
+}
+
+/// What a client whose pane is `size` is sent when it attaches.
+fn shown_at(registry: &crate::agent_pty::AgentPtyRegistry, id: &str, size: (u16, u16)) -> String {
+    let attached = registry
+        .subscribe_with_viewport(id, Some(size), true)
+        .expect("a client attaches");
+    assert_eq!((attached.pty_rows, attached.pty_cols), size);
+    registry.release_viewer(id, attached.viewer.as_deref().expect("a viewer"));
+    String::from_utf8_lossy(&attached.snapshot).into_owned()
+}
+
+/// Scenario: A client of another size attaches to an agent that is still starting, and just as its size is being applied Substrate refuses the sandbox and the pane's line says why. The client is still sent that line, and so is one of a third size that attaches after it.
+#[spec("substrate/start/011")]
+#[test]
+fn start_011_a_start_that_fails_while_a_client_resizes_still_says_why() {
+    use crate::agent_pty::AgentPtyRegistry;
+    let open = Arc::new(AtomicBool::new(false));
+    let launch = RemoteLaunch::new(
+        Arc::new(RefusedOnce(Arc::clone(&open))),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let id = opened(&registry, launch, "s011", "exec cat");
+    registry.before_next_resize(&id, move |bus| {
+        open.store(true, Ordering::SeqCst);
+        wait_for("the pane's line", || {
+            String::from_utf8_lossy(&bus.snapshot()).contains("no room")
+        });
+    });
+    let first = shown_at(&registry, &id, (30, 90));
+    assert!(first.contains("no room"), "the resizing client: {first:?}");
+    wait_for("the failed start is listed", || {
+        !registry.failed_start_records().is_empty()
+    });
+    let second = shown_at(&registry, &id, (45, 160));
+    assert!(second.contains("no room"), "the next client: {second:?}");
+    registry.close_agent(&id).expect("it closes");
+}
+
+/// A transport whose host is refused once the test allows it.
+#[derive(Debug)]
+struct RefusedOnce(Arc<AtomicBool>);
+
+impl crate::agent_link::transport::LinkTransport for RefusedOnce {
+    fn prepare(&self) -> crate::agent_link::transport::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            while !self.0.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err("the cluster has no room for the agent".into())
+        })
+    }
+
+    fn dial(
+        &self,
+    ) -> crate::agent_link::transport::BoxFuture<
+        '_,
+        std::io::Result<Box<dyn crate::agent_link::transport::LinkIo>>,
+    > {
+        Box::pin(async { Err(std::io::Error::other("never dialled")) })
+    }
+
+    fn describe(&self) -> String {
+        "refused once allowed".into()
+    }
+}
+
+/// Scenario: An agent's command does not exist on its host, so its start fails and its pane says so; restarting the pane with a command that does exist runs the agent in the same host. The clients are then told the agent is running rather than that its start failed, with no reason left, and a client of another size is sent none of what the agent drew at the old one. A second missing command after the first reads as a failed start again, with its own reason.
+#[spec("substrate/start/012")]
+#[test]
+fn start_012_a_restart_that_runs_is_no_longer_a_failed_start() {
+    use crate::agent_pty::{AgentPtyRegistry, LinkView};
+    let served = serve_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let registry = Arc::new(AgentPtyRegistry::new());
+    opened(&registry, launch, "s012", "/no/such/first");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let failed = |command: &str| {
+        wait_for("the failed start is listed", || {
+            !registry.failed_start_records().is_empty()
+        });
+        let record = registry.failed_start_records().remove(0);
+        let placement = record.placement.expect("its placement");
+        assert_eq!(placement.link, LinkView::StartFailed);
+        let why = placement.start_error.expect("its reason");
+        assert!(why.contains(command), "{why}");
+    };
+    failed("/no/such/first");
+    runtime
+        .block_on(registry.respawn_agent_for_pane("s012", "/no/such/second"))
+        .expect("the pane restarts");
+    failed("/no/such/second");
+
+    let id = runtime
+        .block_on(registry.respawn_agent_for_pane("s012", "echo drawn-at-24x80; exec cat"))
+        .expect("the pane restarts");
+    wait_for("the agent runs", || {
+        String::from_utf8_lossy(&registry.snapshot(&id).unwrap()).contains("drawn-at-24x80")
+    });
+    assert!(registry.failed_start_records().is_empty());
+    let record = registry.agent_records().remove(0);
+    assert_eq!(record.id, id);
+    let placement = record.placement.expect("its placement");
+    assert_eq!(placement.link, LinkView::Connected);
+    assert_eq!(placement.start_error, None);
+    assert_eq!(placement.start_failed_line(), None);
+    let resized = shown_at(&registry, &id, (30, 90));
+    assert!(!resized.contains("drawn-at-24x80"), "{resized:?}");
+    registry.shutdown_all();
+}
+
+/// Scenario: An agent runs and prints, and then its host reports that it ended but not how, because asking failed. Its pane says the agent ended, not that it did not start, its placement is not a failed start, and a client of another size is sent the deck's line without what the agent drew at the old size.
+#[spec("substrate/start/013")]
+#[test]
+fn start_013_an_agent_that_ran_and_ended_with_an_error_did_start() {
+    use crate::agent_pty::AgentPtyRegistry;
+    let served = serve_host();
+    let launch = RemoteLaunch::new(
+        Arc::new(DirectTransport::Unix(served.socket.clone())),
+        false,
+        None,
+        Box::new(|| {}),
+    );
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let id = opened(&registry, launch, "s013", "echo drawn-at-24x80; exec cat");
+    let launch = registry.remote_launch_of(&id).expect("its launch");
+    let shown = || String::from_utf8_lossy(&registry.snapshot(&id).unwrap()).into_owned();
+    wait_for("the agent runs", || shown().contains("drawn-at-24x80"));
+    let core = Arc::clone(&launch.live_session().expect("its session").core);
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(core.exited(1, None, None, Some("No child processes".into())));
+    wait_for("the pane's line", || shown().contains("No child processes"));
+    let whole = shown();
+    assert!(!whole.contains("did not start"), "{whole:?}");
+    assert_eq!(launch.start_error(), None);
+    assert_eq!(launch.link_state(), super::LinkState::Connected);
+    let resized = shown_at(&registry, &id, (30, 90));
+    assert!(!resized.contains("drawn-at-24x80"), "{resized:?}");
+    assert!(resized.contains("No child processes"), "{resized:?}");
+    registry.shutdown_all();
+}
+
+/// Scenario: Substrate refuses an agent's sandbox so early that the link has already told every pane it knew of when this agent's pane is registered, and the link's end then closes what is left. The pane still gets the one line saying why, and reads that its start failed.
+#[spec("substrate/start/014")]
+#[test]
+fn start_014_a_pane_registered_as_its_link_ends_is_told_why() {
+    use super::StartStep;
+    use std::sync::atomic::AtomicU8;
+    const NO_ROOM: &str = "the cluster has no room for the agent";
+    // 1: the link ended; 2: the generation is registered; 3: the link's end
+    // closed it. Each side waits for the other's step.
+    let at = Arc::new(AtomicU8::new(0));
+    let reached = {
+        let at = Arc::clone(&at);
+        move |step: u8| wait_for("the other side", || at.load(Ordering::SeqCst) >= step)
+    };
+    let launch = RemoteLaunch::new(Arc::new(Refused(NO_ROOM)), false, None, Box::new(|| {}))
+        .with_start_steps(Arc::new(move |step| match step {
+            StartStep::Registering => reached(1),
+            StartStep::Registered => {
+                at.store(2, Ordering::SeqCst);
+                reached(3);
+            }
+            StartStep::LinkEnded => {
+                at.store(1, Ordering::SeqCst);
+                reached(2);
+            }
+            StartStep::Swept => at.store(3, Ordering::SeqCst),
+        }));
+    let mut pty = launch.start(start_command("true")).unwrap();
+    let mut shown = String::new();
+    pty.reader.read_to_string(&mut shown).unwrap();
+    assert_eq!(shown.matches(NO_ROOM).count(), 1, "{shown:?}");
+    assert!(pty.child.try_wait().unwrap().is_some(), "it ended");
+    assert_eq!(launch.link_state(), super::LinkState::StartFailed);
+}
+
 /// A transport that dials only once `open` is set, letting the test act
 /// before the host greets (recheck 6 of M9a, R1).
 #[derive(Debug)]

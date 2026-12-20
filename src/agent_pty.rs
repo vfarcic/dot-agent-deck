@@ -1106,6 +1106,11 @@ pub struct AgentPty {
     pub master: Box<dyn portable_pty::MasterPty + Send>,
     pub writer: Box<dyn std::io::Write + Send>,
     pub reader: Box<dyn std::io::Read + Send>,
+    /// PRD #2662 M9b: set while what `reader` last gave is not the agent's
+    /// output but the deck's last line for it, saying why it ended, which
+    /// nobody draws again. `None` for an agent on this machine, whose reader
+    /// gives its output and nothing else.
+    pub reads_last_line: Option<Arc<AtomicBool>>,
     /// PRD #163 M3 — the OS grouping that makes "tear down the agent *and*
     /// everything it spawned" possible, established at spawn and handed to every
     /// teardown helper. Zero-sized on Unix (the child is already its own process
@@ -3041,6 +3046,7 @@ fn spawn_with_dir(
         master: pair.master,
         writer,
         reader,
+        reads_last_line: None,
         process_group,
         argv,
         #[cfg(target_os = "linux")]
@@ -3103,6 +3109,10 @@ pub struct AgentBus {
     /// clear (`inbox/doorbell/034`).
     #[cfg(test)]
     between_resize_and_clear: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test seam: run once as [`AgentBus::resize_and_clear`] begins, before
+    /// it takes the output lock.
+    #[cfg(test)]
+    before_resize: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test hook run once by the next push that moves the release capture,
     /// as soon as its output is published (`inbox/probe/076`).
     #[cfg(test)]
@@ -3118,6 +3128,9 @@ pub struct AgentBus {
     /// The agent the generation was spawned as, whose release alone sets its
     /// input grammar (Q83); `None` keeps it strict.
     spawned_as: Option<AgentType>,
+    /// PRD #2662 M9b: whether what the reader pushes now is the deck's last
+    /// line ([`AgentPty::reads_last_line`]).
+    reads_last_line: Option<Arc<AtomicBool>>,
     /// PRD #211 (review): when the hook loop read the line of the latest
     /// event attested to this generation. An OSC 7501 signal its
     /// reader read before then is older than that event, and is not applied
@@ -3156,6 +3169,10 @@ struct PushCost {
 
 struct AgentBusState {
     scrollback: VecDeque<u8>,
+    /// PRD #2662 M9b: the deck's last line, when it is what the ring ends
+    /// with ([`AgentPty::reads_last_line`]). Kept when a resize clears the
+    /// ring, since no agent is left to draw it at the new size.
+    last_line: Vec<u8>,
     /// Issue #1537 — the terminal modes in force after the last byte pushed.
     live_modes: ReplayModes,
     /// Issue #1537 — the terminal modes in force at the ring's FIRST byte,
@@ -3253,6 +3270,7 @@ impl AgentBusState {
         // Issue #1537: the ring now starts where the stream is, so it starts in
         // whatever modes the stream is in.
         self.ring_start_modes = self.live_modes.clone();
+        self.scrollback.extend(&self.last_line);
     }
 }
 
@@ -3303,6 +3321,7 @@ impl AgentBus {
             ended: tokio::sync::watch::Sender::new(false),
             state: Mutex::new(AgentBusState {
                 scrollback: VecDeque::new(),
+                last_line: Vec::new(),
                 live_modes: ReplayModes::default(),
                 ring_start_modes: ReplayModes::default(),
                 evidence: crate::evidence_state::EvidenceState::new(profile, rows, cols),
@@ -3320,13 +3339,32 @@ impl AgentBus {
             #[cfg(test)]
             between_resize_and_clear: Mutex::new(None),
             #[cfg(test)]
+            before_resize: Mutex::new(None),
+            #[cfg(test)]
             after_latch_published: Mutex::new(None),
             input,
             composer_bell,
             spawned_as: None,
+            reads_last_line: None,
             hook_receipt: Mutex::new(None),
             hook_applied: Mutex::new(None),
         }
+    }
+
+    /// PRD #2662 M9b: the bus for a generation whose reader says in `flag`
+    /// when it gives the deck's last line. The thread that reads is the one
+    /// that pushes, so the flag speaks of the bytes being pushed.
+    fn marking_last_line(self, flag: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            reads_last_line: flag,
+            ..self
+        }
+    }
+
+    fn reading_last_line(&self) -> bool {
+        self.reads_last_line
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
     /// The bus for a generation spawned as `agent` (Q83). PRD #211: an agent
@@ -3544,6 +3582,14 @@ impl AgentBus {
     }
 
     #[cfg(test)]
+    fn run_before_resize(&self) {
+        let hook = self.before_resize.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(test)]
     fn run_between_resize_and_clear(&self) {
         let hook = self.between_resize_and_clear.lock().unwrap().take();
         if let Some(hook) = hook {
@@ -3609,6 +3655,11 @@ impl AgentBus {
             None => false,
         };
         state.output_total += arc.len() as u64;
+        if self.reading_last_line() {
+            state.last_line.extend_from_slice(&arc);
+        } else {
+            state.last_line.clear();
+        }
         for &b in arc.iter() {
             state.scrollback.push_back(b);
         }
@@ -3818,6 +3869,11 @@ impl AgentBus {
     /// still land after the clear, as they always did: the ring is one epoch
     /// from the ioctl on, best-effort for what was already in flight.
     ///
+    /// PRD #2662 M9b: the deck's last line for an agent that is gone stays
+    /// ([`AgentPty::reads_last_line`]), since nothing draws it again. It is
+    /// marked as it is pushed, so whichever of the two takes the mutex first,
+    /// the line is in the ring afterwards.
+    ///
     /// A concurrent `subscribe` either sees the full pre-resize snapshot (and
     /// the live receiver picks up post-resize bytes) or sees an empty
     /// snapshot and the receiver picks up everything — no torn read.
@@ -3827,6 +3883,8 @@ impl AgentBus {
         cols: u16,
         resize: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
+        #[cfg(test)]
+        self.run_before_resize();
         let mut state = self.state.lock().unwrap();
         resize()?;
         #[cfg(test)]
@@ -17537,6 +17595,7 @@ impl AgentPtyRegistry {
             master,
             writer,
             reader,
+            reads_last_line,
             process_group,
             argv,
             #[cfg(target_os = "linux")]
@@ -17575,7 +17634,8 @@ impl AgentPtyRegistry {
         let profile = standin.as_ref().map(|(_, profile)| *profile).or(profile);
         let bus = Arc::new(
             AgentBus::for_generation(&preallocated_id, profile, captured_rows, captured_cols)
-                .spawned_as(spawn_agent_type.clone()),
+                .spawned_as(spawn_agent_type.clone())
+                .marking_last_line(reads_last_line),
         );
         let bus_for_thread = bus.clone();
         let exited = Arc::new(AtomicBool::new(false));
@@ -20777,27 +20837,17 @@ impl AgentPtyRegistry {
         // the ioctl so the agent's repaint for the new size is kept. See
         // `AgentBus::resize_and_clear` for the residual best-effort gap.
         let master = &agent.master;
-        let resize = || {
-            master.resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
+        agent
+            .bus
+            .resize_and_clear(rows, cols, || {
+                master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
             })
-        };
-        // PRD #2662 M9b: an agent that never started repaints nothing, so its
-        // ring, the line saying why, is kept for whoever attaches next.
-        if Self::never_started(agent) {
-            agent.bus.resize_and_mark_edge(
-                crate::evidence_state::EdgeReason::Resize,
-                rows,
-                cols,
-                resize,
-            )
-        } else {
-            agent.bus.resize_and_clear(rows, cols, resize)
-        }
-        .map_err(|e| AgentPtyError::Resize(e.to_string()))?;
+            .map_err(|e| AgentPtyError::Resize(e.to_string()))?;
         agent.pty_rows = rows;
         agent.pty_cols = cols;
         agent.geometry_changes += 1;
@@ -22368,6 +22418,21 @@ impl AgentPtyRegistry {
         records
     }
 
+    /// Test seam: run `hook` with `agent_id`'s bus as its next resize begins,
+    /// before that takes the output lock.
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn before_next_resize(
+        &self,
+        agent_id: &str,
+        hook: impl FnOnce(&AgentBus) + Send + 'static,
+    ) {
+        let bus = Arc::clone(&self.inner.lock().agents[agent_id].bus);
+        let weak = Arc::downgrade(&bus);
+        *bus.before_resize.lock().unwrap() =
+            Some(Box::new(move || hook(&weak.upgrade().expect("its bus"))));
+    }
+
     /// PRD #2662 M9a: whether `agent_id`'s agent never started
     /// ([`LinkView::StartFailed`]).
     fn start_failed(&self, agent_id: &str) -> bool {
@@ -22375,15 +22440,7 @@ impl AgentPtyRegistry {
             .lock()
             .agents
             .get(agent_id)
-            .is_some_and(Self::never_started)
-    }
-
-    /// PRD #2662 M9a: whether `agent` never started
-    /// ([`LinkView::StartFailed`]).
-    fn never_started(agent: &RunningAgent) -> bool {
-        agent
-            .placement
-            .as_ref()
+            .and_then(|agent| agent.placement.as_ref())
             .is_some_and(|placement| placement.view().link == LinkView::StartFailed)
     }
 

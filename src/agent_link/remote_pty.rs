@@ -50,7 +50,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -206,7 +206,9 @@ pub enum LinkState {
     WakeFailed = 6,
     /// PRD #2662 M9a: the agent never started: its host could not be made,
     /// reached or greeted before its first attach (the cluster had no room
-    /// for it, say). Ends the session for good, as [`Self::Failed`] does.
+    /// for it, say), or the host could not run it. Not kept as the link's
+    /// own state: it is what [`RemoteLaunch::link_state`] says while
+    /// [`RemoteLaunch::start_error`] is set.
     StartFailed = 7,
 }
 
@@ -233,7 +235,6 @@ impl LinkState {
             4 => LinkState::Asleep,
             5 => LinkState::Waking,
             6 => LinkState::WakeFailed,
-            7 => LinkState::StartFailed,
             _ => LinkState::Starting,
         }
     }
@@ -290,15 +291,18 @@ pub struct RemoteLaunch {
     /// PRD #2662 M9a: set once the agent this launch adopts was taken back
     /// ([`Self::restarted`]); shared with its session.
     restarted: Restarted,
-    /// PRD #2662 M9a: why the agent never started, once its session ended
-    /// for good before its first attach ([`LinkState::StartFailed`]). Kept
-    /// here, past the session, so an ended pane still says it.
+    /// PRD #2662 M9a: why the agent never started, while it is true
+    /// ([`LinkState::StartFailed`]): a new run of it clears it. Kept here,
+    /// past the session, so an ended pane still says it.
     start_failure: StartFailure,
     /// PRD #2662 M9a: asked before the agent is closed ([`Self::may_close`]).
     close_gate: Mutex<Option<CloseGate>>,
     /// Test seam ([`Self::hold_registration`]).
     #[cfg(test)]
     before_registration: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test seam ([`StartStep`]).
+    #[cfg(test)]
+    start_steps: Option<StartSteps>,
     /// PRD #2662 M9a (final audit, F1): the cleanup a session that ended on
     /// its own did not run, because what [`Self::before_cleanup`] added
     /// refused it; [`Self::end_withheld`] runs it once the agent is closed.
@@ -308,6 +312,24 @@ pub struct RemoteLaunch {
 /// PRD #2662 M9a: where a session records why its agent never started
 /// ([`RemoteLaunch::start_error`]).
 type StartFailure = Arc<Mutex<Option<String>>>;
+
+/// Test seam: the points at which a generation's registration and the end of
+/// its session can overlap, told as each is reached.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartStep {
+    /// The generation is about to be registered.
+    Registering,
+    /// It is registered, and the session's failure not yet looked at.
+    Registered,
+    /// The session's link ended, and its open generations not yet ended.
+    LinkEnded,
+    /// They are ended.
+    Swept,
+}
+
+#[cfg(test)]
+type StartSteps = Arc<dyn Fn(StartStep) + Send + Sync>;
 
 /// PRD #2662 M4 (audit A7-3): whether any work for the agent (queued mail,
 /// a batch handed to its inbox waiter, an open typed delivery) still needs
@@ -410,6 +432,8 @@ impl RemoteLaunch {
             close_gate: Mutex::new(None),
             #[cfg(test)]
             before_registration: Mutex::new(None),
+            #[cfg(test)]
+            start_steps: None,
             withheld: Arc::default(),
         }
     }
@@ -696,6 +720,8 @@ impl RemoteLaunch {
                 adopt_unconfirmed: self.unconfirmed.clone(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                #[cfg(test)]
+                start_steps: self.start_steps.clone(),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -727,6 +753,13 @@ impl RemoteLaunch {
             .before_registration
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(hold);
+    }
+
+    /// Test seam ([`StartStep`]).
+    #[cfg(test)]
+    fn with_start_steps(mut self, steps: StartSteps) -> Self {
+        self.start_steps = Some(steps);
+        self
     }
 
     /// PRD #2662 M5b: the agent works on a clone of `checkout`'s repository,
@@ -1143,6 +1176,8 @@ impl RemoteLaunch {
                 adopt_unconfirmed: Vec::new(),
                 restarted: Arc::clone(&self.restarted),
                 start_failure: Arc::clone(&self.start_failure),
+                #[cfg(test)]
+                start_steps: self.start_steps.clone(),
             },
         )
         .map_err(|e| AgentPtyError::Spawn(format!("cannot start the agent link: {e}")))?;
@@ -1179,6 +1214,7 @@ impl RemoteLaunch {
             checkout: self.checkout.clone(),
         };
         let reader = session.start_generation(spec, start.receipt_spool, run)?;
+        let reads_last_line = Some(Arc::clone(&reader.last_line));
         *self.terminal.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(mode::Terminal {
             mode: Arc::clone(&session.core.mode),
             core: Arc::downgrade(&session.core),
@@ -1198,6 +1234,7 @@ impl RemoteLaunch {
                 generation,
             }),
             reader: Box::new(reader),
+            reads_last_line,
             process_group: crate::platform::proc::AgentProcessGroup::adopt(None),
             argv,
             #[cfg(target_os = "linux")]
@@ -1307,10 +1344,6 @@ struct Core {
     /// deck still holds ([`RemoteChild`]) and each restart's
     /// [`SessionHold`]. The last to let go ends the session.
     keepers: Mutex<u32>,
-    /// PRD #2662 M9a: how many generations this session started, so the
-    /// host failing to start its first is told apart from a later one's
-    /// ([`Self::did_not_start`]).
-    starts: AtomicU32,
     /// Whether the host was ever attached: until then it is sent no mail
     /// ([`super::mail::MailLink`]).
     greeted: Arc<AtomicBool>,
@@ -1379,9 +1412,13 @@ struct Core {
     /// unconfirmed messages in. An adopting session attempts nothing before.
     registered: AtomicBool,
     registered_now: Notify,
-    /// PRD #2662 M9a: where [`Self::fail_for_good`] records why an agent
-    /// it never greeted did not start, for its launch to keep.
+    /// PRD #2662 M9a: why the agent never started, for its launch to keep
+    /// ([`RemoteLaunch::start_error`]). Set and cleared under [`Self::gens`]'s
+    /// lock, so it speaks of the newest generation.
     start_failure: StartFailure,
+    /// Test seam ([`StartStep`]).
+    #[cfg(test)]
+    start_steps: Option<StartSteps>,
 }
 
 /// PRD #2662 M9a: what ends an agent's host once its session ends: stops
@@ -1440,6 +1477,8 @@ struct OpenExtras {
     restarted: Restarted,
     /// Where the session records why the agent never started.
     start_failure: StartFailure,
+    #[cfg(test)]
+    start_steps: Option<StartSteps>,
 }
 
 /// PRD #2662 M9a: how long a leaving session waits for the host to take what
@@ -1614,8 +1653,11 @@ impl StatusOwner {
 
 #[derive(Default)]
 struct Gen {
-    out: Option<mpsc::Sender<Vec<u8>>>,
+    out: Option<mpsc::Sender<PaneText>>,
     exit: Option<ExitStatus>,
+    /// PRD #2662 M9b: its agent ran: the host said it started, or may have
+    /// said so among what its log lost, or this session adopted it.
+    started: bool,
     /// Identity, fixed when the generation starts (review SF-R2-1, re-audit
     /// N2): whom its relayed status events and its connections are from, the
     /// pane, the agent and the hook capability the daemon started it with.
@@ -1627,6 +1669,16 @@ struct Gen {
     /// (`claude_code`, `codex`): a relayed status event naming another is
     /// refused. `None` when the daemon named none.
     agent_type: Option<String>,
+}
+
+/// What a generation's reader is handed.
+#[derive(Debug)]
+enum PaneText {
+    /// The agent's output, or a line of the deck's beside it.
+    Output(Vec<u8>),
+    /// PRD #2662 M9b: the deck's last line, which says why the generation
+    /// ended ([`AgentPty::reads_last_line`]).
+    LastLine(Vec<u8>),
 }
 
 /// What a hook or connection the host admitted is bound to: the identity of
@@ -1734,7 +1786,6 @@ impl LinkSession {
             attach_service: Mutex::new(attach_service),
             conns: Mutex::new(HashMap::new()),
             keepers: Mutex::new(0),
-            starts: AtomicU32::new(0),
             greeted: Arc::new(AtomicBool::new(false)),
             mails: Mutex::new(HashMap::new()),
             pump_up: AtomicBool::new(false),
@@ -1756,6 +1807,8 @@ impl LinkSession {
             on_attached: Mutex::new(extras.on_attached),
             adopt_generation: extras.adopt_generation,
             start_failure: extras.start_failure,
+            #[cfg(test)]
+            start_steps: extras.start_steps,
             adopt_unconfirmed: extras.adopt_unconfirmed,
             restarted: extras.restarted,
             registered: AtomicBool::new(!adopting),
@@ -1843,20 +1896,34 @@ impl LinkSession {
             self.core.adopt_mail(spec.generation, mail);
         }
         let (tx, rx) = mpsc::channel(OUT_QUEUE);
-        self.core.starts.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        self.core.at_start_step(StartStep::Registering);
         // The generation's identity is published with it, in one insert:
         // what an earlier generation's hook or connection is bound to is
         // that generation's own, never this one's (review SF-R2-1).
-        self.core.lock_gens().insert(
-            spec.generation,
-            Gen {
-                out: Some(tx),
-                exit: None,
-                owner,
-                preparing: spec.checkout.is_some(),
-                agent_type: spec.agent_type.clone(),
-            },
-        );
+        let cleared = {
+            let mut gens = self.core.lock_gens();
+            gens.insert(
+                spec.generation,
+                Gen {
+                    out: Some(tx),
+                    exit: None,
+                    started: !run,
+                    owner,
+                    preparing: spec.checkout.is_some(),
+                    agent_type: spec.agent_type.clone(),
+                },
+            );
+            // PRD #2662 M9b: a new run of an agent that had not started is
+            // one that has not finished starting, unless the session it
+            // starts on has already failed.
+            self.core.failure().is_none() && self.core.start_failure().take().is_some()
+        };
+        if cleared {
+            self.core.poke_watcher();
+        }
+        #[cfg(test)]
+        self.core.at_start_step(StartStep::Registered);
         let generation = spec.generation;
         // PRD #2662 M9a: an adopted generation is already running.
         if run {
@@ -1872,13 +1939,7 @@ impl LinkSession {
         }
         // The session may have failed before this generation was there for
         // `fail_all` to end.
-        let failed = self
-            .core
-            .failed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(why) = failed {
+        if let Some(why) = self.core.failure() {
             self.core.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
@@ -1889,6 +1950,7 @@ impl LinkSession {
             rx,
             pending: Vec::new(),
             at: 0,
+            last_line: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -2180,7 +2242,9 @@ impl Core {
             .filter(|g| g.exit.is_none())
             .filter_map(|g| g.out.as_ref())
         {
-            taken |= out.try_send(line.as_bytes().to_vec()).is_ok();
+            taken |= out
+                .try_send(PaneText::Output(line.as_bytes().to_vec()))
+                .is_ok();
         }
         taken
     }
@@ -2473,7 +2537,29 @@ impl Core {
     }
 
     fn link_state(&self) -> LinkState {
+        if self.start_failure().is_some() {
+            return LinkState::StartFailed;
+        }
         LinkState::from_u8(self.link.load(Ordering::SeqCst))
+    }
+
+    /// Why the session ended for good, once it did.
+    fn failure(&self) -> Option<String> {
+        self.failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn start_failure(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.start_failure.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    fn at_start_step(&self, step: StartStep) {
+        if let Some(steps) = &self.start_steps {
+            steps(step);
+        }
     }
 
     /// Generation `generation`'s receipts, from now on told whether the link
@@ -2534,22 +2620,13 @@ impl Core {
     }
 
     fn set_link(&self, state: LinkState) {
-        // PRD #2662 M9a: an agent that never started stays so, whatever its
+        let before = self.link.swap(state as u8, Ordering::SeqCst);
+        let watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        // PRD #2662 M9a: an agent that never started reads so, whatever its
         // host's link does after.
-        let Ok(before) = self
-            .link
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                (now != LinkState::StartFailed as u8).then_some(state as u8)
-            })
-        else {
-            return;
-        };
         if before != state as u8
-            && let Some(watcher) = self
-                .watcher
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
+            && self.start_failure().is_none()
+            && let Some(watcher) = watcher.as_ref()
         {
             watcher(state);
         }
@@ -2603,7 +2680,7 @@ impl Core {
         if let (Some(out), Some(line)) = (generation.out.as_ref(), last_line) {
             // Never waits: a reader too far behind misses the last line, not
             // its end.
-            let _ = out.try_send(line.into_bytes());
+            let _ = out.try_send(PaneText::LastLine(line.into_bytes()));
         }
         generation.out = None;
         generation.exit = Some(status);
@@ -2697,27 +2774,38 @@ impl Core {
         )
     }
 
-    /// PRD #2662 M9a: the host could not start a generation's agent: its
-    /// clone failed, say. When that was the first this session started,
-    /// rather than one it adopted, the agent never ran, and its start failed
-    /// for good as one whose host could not be made does
+    /// PRD #2662 M9a: the host could not start `generation`'s agent: its
+    /// clone failed, say. When it is the newest and none of the session's ever
+    /// ran, the agent never started, as one whose host could not be made
     /// ([`LinkState::StartFailed`]). Told before the generation ends, so its
     /// pane's end finds it.
-    fn did_not_start(&self, why: &str) {
-        if self.adopting.load(Ordering::SeqCst) || self.starts.load(Ordering::SeqCst) != 1 {
-            return;
+    fn did_not_start(&self, generation: u32, why: &str) {
+        {
+            let gens = self.lock_gens();
+            if gens.keys().copied().max() != Some(generation) || gens.values().any(|g| g.started) {
+                return;
+            }
+            *self.start_failure() = Some(safe_reason(why));
         }
-        *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
-        self.set_link(LinkState::StartFailed);
+        self.poke_watcher();
     }
 
     fn fail_for_good(&self, why: &str) {
-        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
         // PRD #2662 M9a: a host never greeted, for an agent this session
         // started rather than adopted, never ran it: its start failed.
-        if !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst) {
-            *self.start_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(safe_reason(why));
-            self.set_link(LinkState::StartFailed);
+        // Both are set under the generations' lock (M9b), so whoever ends a
+        // generation for this failure does so with its start marked failed.
+        let never_ran =
+            !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst);
+        {
+            let _gens = self.lock_gens();
+            if never_ran {
+                *self.start_failure() = Some(safe_reason(why));
+            }
+            *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        }
+        if never_ran {
+            self.poke_watcher();
         } else {
             self.set_link(LinkState::Failed);
         }
@@ -2729,8 +2817,12 @@ impl Core {
         // PRD #2662 M5a (review R14-1): the agent's network writer ends with
         // the session, and what was queued for it is dropped.
         self.net.close();
+        #[cfg(test)]
+        self.at_start_step(StartStep::LinkEnded);
         // However the session ended, a generation still open ends with it,
-        // so its reader reads EOF and its waiters return.
+        // so its reader reads EOF and its waiters return. PRD #2662 M9b: one
+        // registered since a failure ended the others is told why as well.
+        let why = self.failure();
         let open: Vec<u32> = self
             .lock_gens()
             .iter()
@@ -2740,10 +2832,15 @@ impl Core {
         for generation in open {
             self.finish(
                 generation,
-                ExitStatus::with_signal("the agent link was closed"),
-                None,
+                match why {
+                    Some(_) => ExitStatus::with_exit_code(1),
+                    None => ExitStatus::with_signal("the agent link was closed"),
+                },
+                why.as_deref().map(pane_line),
             );
         }
+        #[cfg(test)]
+        self.at_start_step(StartStep::Swept);
     }
 
     async fn run_link(self: &Arc<Self>) {
@@ -3137,8 +3234,13 @@ impl Core {
         ));
     }
 
+    /// Whether `generation`'s agent ran ([`Gen::started`]).
+    fn ran(&self, generation: u32) -> bool {
+        self.lock_gens().get(&generation).is_some_and(|g| g.started)
+    }
+
     /// The generation's output queue, while it is open.
-    fn out_of(&self, generation: u32) -> Option<mpsc::Sender<Vec<u8>>> {
+    fn out_of(&self, generation: u32) -> Option<mpsc::Sender<PaneText>> {
         self.lock_gens()
             .get(&generation)
             .and_then(|g| g.out.clone())
@@ -3161,6 +3263,37 @@ impl Core {
         }
     }
 
+    /// The host says `generation` ended, with `error` when its agent could
+    /// not be started, or when how it ended could not be read.
+    async fn exited(
+        &self,
+        generation: u32,
+        code: Option<u32>,
+        signal: Option<String>,
+        error: Option<String>,
+    ) {
+        let status = match (code, signal) {
+            (_, Some(signal)) => ExitStatus::with_signal(&signal),
+            (Some(code), None) => ExitStatus::with_exit_code(code),
+            (None, None) => ExitStatus::with_exit_code(1),
+        };
+        if let Some(e) = &error {
+            self.did_not_start(generation, e);
+        }
+        if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
+            // PRD #2662 M9b: an agent that ran can end with an
+            // error too, when its host could not read how it ended.
+            let what = if self.ran(generation) {
+                "the agent ended, and its host could not tell how"
+            } else {
+                "the agent did not start on its host"
+            };
+            let line = format!("\r\n[dot-agent-deck] {what}: {e}\r\n");
+            let _ = out.send(PaneText::LastLine(line.into_bytes())).await;
+        }
+        self.finish(generation, status, None);
+    }
+
     async fn consume(self: Arc<Self>, inlet: Arc<Inlet>) {
         // Review R6-1: each frame is counted as it is taken, under the
         // inlet's lock, so a sleep decided under that lock sees it.
@@ -3174,7 +3307,7 @@ impl Core {
                 Inbound::Seq(Sequenced::Out { generation, bytes }) => {
                     // Waits while the reader is behind, which holds the pump.
                     if let Some(out) = self.out_of(generation) {
-                        let _ = out.send(bytes).await;
+                        let _ = out.send(PaneText::Output(bytes)).await;
                     }
                 }
                 Inbound::Seq(Sequenced::Event(Event::Started {
@@ -3186,6 +3319,7 @@ impl Core {
                     tracing::info!(generation, ?pid, ?cwd, host = %self.transport.describe(), "agent link: the agent started");
                     if let Some(g) = self.lock_gens().get_mut(&generation) {
                         g.preparing = false;
+                        g.started = true;
                     }
                     if let Some(dir) = copies {
                         let mail = self
@@ -3204,23 +3338,7 @@ impl Core {
                     code,
                     signal,
                     error,
-                })) => {
-                    let status = match (code, signal) {
-                        (_, Some(signal)) => ExitStatus::with_signal(&signal),
-                        (Some(code), None) => ExitStatus::with_exit_code(code),
-                        (None, None) => ExitStatus::with_exit_code(1),
-                    };
-                    if let Some(e) = &error {
-                        self.did_not_start(e);
-                    }
-                    if let (Some(e), Some(out)) = (error, self.out_of(generation)) {
-                        let line = format!(
-                            "\r\n[dot-agent-deck] the agent did not start on its host: {e}\r\n"
-                        );
-                        let _ = out.send(line.into_bytes()).await;
-                    }
-                    self.finish(generation, status, None);
-                }
+                })) => self.exited(generation, code, signal, error).await,
                 Inbound::Seq(Sequenced::Event(event @ Event::Hook { .. })) => {
                     self.hook_from_host(event).await
                 }
@@ -3239,14 +3357,19 @@ impl Core {
                 Inbound::Seq(Sequenced::Mail(mail)) => self.mail_from_host(mail),
                 Inbound::Seq(Sequenced::Event(Event::Gap { lost_from, lost_to })) => {
                     tracing::warn!(lost_from, lost_to, "agent link: the host's log overflowed");
-                    let open: Vec<mpsc::Sender<Vec<u8>>> = self
+                    let open: Vec<mpsc::Sender<PaneText>> = self
                         .lock_gens()
-                        .values()
+                        .values_mut()
                         .filter(|g| g.exit.is_none())
-                        .filter_map(|g| g.out.clone())
+                        .filter_map(|g| {
+                            g.started = true;
+                            g.out.clone()
+                        })
                         .collect();
                     for out in open {
-                        let _ = out.send(GAP_NOTICE.as_bytes().to_vec()).await;
+                        let _ = out
+                            .send(PaneText::Output(GAP_NOTICE.as_bytes().to_vec()))
+                            .await;
                     }
                     // A resize nudge, so a full-screen agent redraws.
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -3605,9 +3728,11 @@ async fn relay_hook(
 
 /// A generation's output, as the daemon's `pump_reader` reads it.
 pub struct RemoteReader {
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: mpsc::Receiver<PaneText>,
     pending: Vec<u8>,
     at: usize,
+    /// Whether `pending` is the deck's last line ([`AgentPty::reads_last_line`]).
+    last_line: Arc<AtomicBool>,
 }
 
 impl Read for RemoteReader {
@@ -3617,7 +3742,10 @@ impl Read for RemoteReader {
         }
         while self.at >= self.pending.len() {
             match self.rx.blocking_recv() {
-                Some(bytes) => {
+                Some(text) => {
+                    let last = matches!(text, PaneText::LastLine(_));
+                    self.last_line.store(last, Ordering::SeqCst);
+                    let (PaneText::Output(bytes) | PaneText::LastLine(bytes)) = text;
                     self.pending = bytes;
                     self.at = 0;
                 }

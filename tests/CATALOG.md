@@ -22636,6 +22636,34 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** what each client draws (`substrate/start/007`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/start/011 — A start that fails while a client resizes still says why.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level; the failure is forced between the resize's start and its taking the output lock.
+- **Agent:** none.
+- **Asserts:** the client whose attach resizes the pane is sent the line with the reason, and so is one of another size that attaches later.
+- **Does not assert:** what each client draws.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/012 — A restart that runs is no longer a failed start.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host.
+- **Agent:** none (`cat`).
+- **Asserts:** a missing command, and a second one after it, each read as a failed start with their own reason; a restart with a command that exists is listed as a live agent, connected, with no reason and no `Did not start:` line; a client of another size is sent none of what it drew at the old one.
+- **Does not assert:** either client's card.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/013 — An agent that ran and ended with an error did start.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host; the host's report of the error is made by the test.
+- **Agent:** none (`cat`).
+- **Asserts:** the pane's line says the agent ended and its host could not tell how, not that it did not start; its placement is not a failed start; after a resize a client is sent that line and nothing the agent drew.
+- **Does not assert:** a real failure to wait for the agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/014 — A pane registered as its link ends is told why.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`); the overlap is forced at four points of the start.
+- **Agent:** none.
+- **Asserts:** a pane registered after the link told the others why it failed, and before its end closed what was left, gets the reason once, ends, and reads that its start failed.
+- **Does not assert:** a client's view (`substrate/start/007`).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/007 — A start the cluster has no room for ends as failed in the TUI.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with its start refused.
 - **Agent:** none.
