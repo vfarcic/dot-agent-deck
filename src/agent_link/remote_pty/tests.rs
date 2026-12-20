@@ -3323,7 +3323,6 @@ fn sleep_021_a_sleep_decided_before_activity_is_refused() {
 }
 
 /// Wait until `cond` holds, or fail with `what`.
-#[cfg(target_os = "linux")]
 fn wait_for(what: &str, cond: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !cond() {
