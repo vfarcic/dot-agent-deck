@@ -29,7 +29,8 @@ mod inbox;
 use fixture::{Peer, WAIT, WireCapture, listener, quote, script};
 use serde_json::{Value, json};
 use spec::spec;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,11 @@ use std::time::{Duration, Instant};
 const FOREIGN_PATIENCE: Duration = Duration::from_secs(30);
 /// The reader's log line for a frontier the census left missing.
 const CENSUS_MISSING: &str = "another process may hold the master; the frontier is missing";
+/// The most frontiers the 1,000 trials ask for again past processes outside
+/// this fixture, so a machine that keeps one such process alive for most of
+/// the run fails it instead of turning every trial into a retry. Runs beside
+/// the fast tier's non-dumpable test asked again two or three times.
+const MAX_ASKED_AGAIN: usize = 100;
 
 struct Fixture {
     capture: WireCapture,
@@ -51,6 +57,10 @@ struct Fixture {
     _log_dir: tempfile::TempDir,
     /// How many [`CENSUS_MISSING`] lines a trial has accounted for.
     census_missing_seen: Cell<usize>,
+    /// The daemon, the agent and their descendants, recorded while they
+    /// lived ([`Self::record_ours`]), so one that has exited by the time the
+    /// census names it still reads as this fixture's.
+    recorded: RefCell<HashSet<u32>>,
 }
 
 impl Fixture {
@@ -107,6 +117,7 @@ impl Fixture {
             log,
             _log_dir: log_dir,
             census_missing_seen: Cell::new(0),
+            recorded: RefCell::new(HashSet::new()),
         }
     }
 
@@ -136,6 +147,7 @@ impl Fixture {
     }
 
     fn enqueue(&self) -> Value {
+        self.record_ours();
         let reply = self.control("frontier-enqueue");
         assert!(
             reply["request_id"].as_u64().is_some(),
@@ -247,8 +259,41 @@ impl Fixture {
         Err(format!("the census read {holders}"))
     }
 
-    /// Whether `pid` is this fixture's daemon or agent, or descends from one.
+    /// Records the daemon, the agent and every process now descending from
+    /// either, read from `/proc` before a request, while they live.
+    fn record_ours(&self) {
+        let parents: HashMap<u32, u32> = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                Some((pid, parent_of(pid)?))
+            })
+            .collect();
+        let mut recorded = self.recorded.borrow_mut();
+        recorded.insert(self.daemon.pid());
+        recorded.insert(self.agent.ready["pid"].as_u64().unwrap_or(0) as u32);
+        // To a fixed point: each pass adds the children of what is recorded.
+        loop {
+            let found: Vec<u32> = parents
+                .iter()
+                .filter(|(pid, parent)| recorded.contains(parent) && !recorded.contains(pid))
+                .map(|(pid, _)| *pid)
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            recorded.extend(found);
+        }
+    }
+
+    /// Whether `pid` is this fixture's daemon or agent, or descends from one:
+    /// recorded while it lived, or by its parents now.
     fn ours(&self, pid: u32) -> bool {
+        if self.recorded.borrow().contains(&pid) {
+            return true;
+        }
         let mine = [
             self.daemon.pid(),
             self.agent.ready["pid"].as_u64().unwrap_or(0) as u32,
@@ -261,13 +306,7 @@ impl Fixture {
             if mine.contains(&at) {
                 return true;
             }
-            let Some(parent) = std::fs::read_to_string(format!("/proc/{at}/stat"))
-                .ok()
-                .and_then(|stat| {
-                    let (_, rest) = stat.rsplit_once(')')?;
-                    rest.split_whitespace().nth(1)?.parse::<u32>().ok()
-                })
-            else {
+            let Some(parent) = parent_of(at) else {
                 return false;
             };
             if parent <= 1 {
@@ -315,6 +354,13 @@ fn burst(trial: usize) -> Vec<u8> {
     bytes
 }
 
+/// `pid`'s parent, from `/proc/<pid>/stat`, or `None` once it is gone.
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse::<u32>().ok()
+}
+
 fn trials(check_frontier: bool) {
     let mut fixture = Fixture::start(false);
     let mut asked_again = 0;
@@ -339,6 +385,11 @@ fn trials(check_frontier: bool) {
             let request = fixture.enqueue(); // strictly after waitpid, not a timer
             let (offset, again) = fixture.taken_past_foreign(request);
             asked_again += again;
+            assert!(
+                asked_again <= MAX_ASKED_AGAIN,
+                "trial {trial}: frontiers asked again {asked_again} times past processes outside the fixture, more than {MAX_ASKED_AGAIN}:\n{}",
+                fixture.frontier_log()
+            );
             assert_eq!(
                 offset,
                 expected.len() as u64,
@@ -371,21 +422,24 @@ fn probe_062_reaped_split_bursts_are_behind_the_reader_frontier() {
     trials(true);
 }
 
-/// Scenario: Start a quiet synthetic pane, then, outside it, a process of the same user that makes itself non-dumpable for two seconds, as the fast tier's telemetry test does, and ask for the pane's frontier. The deck leaves it missing, naming that process, and a trial asks again until the process has exited; the frontier is then taken at offset zero.
+/// Scenario: Start a quiet synthetic pane, then, outside it, a process of the same user that makes itself non-dumpable, as the fast tier's telemetry test does, and ask for the pane's frontier. The deck leaves it missing, naming that process; the test then ends the process and asks again, and the frontier is taken at offset zero.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_a_process_elsewhere_the_census_cannot_read_is_asked_past() {
     use std::io::BufRead;
     let fixture = Fixture::start(false);
+    // It lives until its stdin closes, which the test does once the deck
+    // has named it: its life follows the test, not a clock.
     let mut unreadable = std::process::Command::new("python3")
         .args([
             "-I",
             "-c",
-            "import ctypes,sys,time\n\
+            "import ctypes,sys\n\
              ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n\
              print('ready', flush=True)\n\
-             time.sleep(2)",
+             sys.stdin.read()",
         ])
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("start a non-dumpable python3");
@@ -398,21 +452,24 @@ fn probe_062_a_process_elsewhere_the_census_cannot_read_is_asked_past() {
         "ready",
         "the process made itself non-dumpable"
     );
-    let (offset, again) = fixture.taken_past_foreign(fixture.enqueue());
+    let named = format!("Unknown {{ pid: {}, step: \"fd\"", unreadable.id());
+    let missing = fixture.settled(&fixture.enqueue());
+    assert!(
+        missing.is_err(),
+        "the unreadable process must make the first frontier missing: {missing:?}\n{}",
+        fixture.frontier_log()
+    );
+    let cause = fixture.foreign_cause();
+    assert!(
+        cause.as_ref().is_ok_and(|c| c.contains(&named)),
+        "the reader names it as outside the fixture: {cause:?}\n{}",
+        fixture.frontier_log()
+    );
+    drop(unreadable.stdin.take());
     let status = unreadable.wait().unwrap();
     assert!(status.success(), "{status}");
+    let (offset, _) = fixture.taken_past_foreign(fixture.enqueue());
     assert_eq!(offset, 0, "quiet empty master starts at offset zero");
-    assert!(
-        again >= 1,
-        "the unreadable process must make the first frontier missing: {}",
-        fixture.frontier_log()
-    );
-    let named = format!("Unknown {{ pid: {}, step: \"fd\"", unreadable.id());
-    assert!(
-        fixture.frontier_log().contains(&named),
-        "the reader names it: {}",
-        fixture.frontier_log()
-    );
 }
 
 /// Scenario: Run the same 1,000 reaped-child, large split-write trials through the existing master reader without requesting a frontier. Compare every output byte after a final capture barrier and report the fixture loop's time; this is a fixture and runtime-budget control, not frontier evidence.
