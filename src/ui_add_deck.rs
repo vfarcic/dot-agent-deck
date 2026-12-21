@@ -1557,8 +1557,10 @@ mod tests {
 
     /// The overlay opened on this computer's deck, the deck's agents known.
     fn opened() -> UiState {
-        let mut ui = UiState::default();
-        ui.mode = UiMode::AddDeck;
+        let mut ui = UiState {
+            mode: UiMode::AddDeck,
+            ..UiState::default()
+        };
         ui.add_deck.agents = Some(Ok(agents()));
         ui
     }
