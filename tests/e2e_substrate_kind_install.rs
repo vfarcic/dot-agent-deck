@@ -1199,7 +1199,6 @@ fn missing_cleanup_tool() -> Option<&'static str> {
     ["timeout", "python3"].into_iter().find(|t| !has(t))
 }
 
-/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm, by hand and as the test runs it, checking each policy change with a YAML decoder before the script makes it. A failed read fails it with everything kept, other writers' changes are kept, every copy of the recorded router argument goes and the recorded policy entry goes byte for byte, while anything but those bytes as a whole entry (a comma list, a reformatted, flow-style, anchored or extended entry) and a change the check refuses (a second entry for the deck) leave the object unchanged and fail the run. A stalled read after the script fails within its budget with the script kept, a run whose restart and rollout failed is finished by the next, and a second run finds nothing to do.
 /// Scenario: On the KinD cluster, a scripted stand-in follows the brief of the agent that adds a deck in a cluster where it stores a key: it takes the brief's own command, fills in the context, a namespace of the test's own, a Secret and a key, and runs it with a made-up key in a variable, twice. The first run creates the Secret, which holds the key; the second fails because it exists. Neither run's output holds the key or its Base64.
 #[spec("substrate/kind/052")]
 #[test]
@@ -1287,6 +1286,7 @@ fn kind_052_the_briefs_key_command_never_shows_the_key() {
     );
 }
 
+/// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm, by hand and as the test runs it, checking each policy change with a YAML decoder before the script makes it. A failed read fails it with everything kept, other writers' changes are kept, every copy of the recorded router argument goes and the recorded policy entry goes byte for byte, while anything but those bytes as a whole entry (a comma list, a reformatted, flow-style, anchored or extended entry) and a change the check refuses (a second entry for the deck) leave the object unchanged and fail the run. A stalled read after the script fails within its budget with the script kept, a run whose restart and rollout failed is finished by the next, and a second run finds nothing to do.
 #[spec("substrate/kind/034")]
 #[test]
 fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {
