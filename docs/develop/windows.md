@@ -67,20 +67,20 @@ The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its w
 
 ### In Windows CI
 
-`build-windows` runs the fast tier on Windows on every pull request. It uses no real agent: stand-ins play them, mostly the test binary run again. What only Windows can get wrong is in these files:
+`build-windows` runs the fast tier on Windows on pull requests, except Renovate's that change only a devbox or a flake lock. It uses no real agent: stand-ins play them, mostly the test binary run again. Most of what Windows alone can get wrong is tested in these files, the rest beside the code, for example in `src/platform/`:
 
 | Subject | Tests |
 |---|---|
 | The daemon, Ctrl-C in a pane, processes that end with the daemon | `tests/windows_daemon.rs` |
 | Which program a command starts, npm's `.cmd` files, `TERM` | `tests/windows_agent_command.rs`, `windows_agent_start.rs`, `windows_pane_term.rs` |
-| Codex under `wrap` | `tests/windows_wrap.rs` |
+| Codex under `wrap` | `tests/windows_wrap.rs`, `src/wrap/windows.rs` |
 | Hooks of Claude Code, Antigravity and Devin | `tests/windows_hook_command.rs`, `windows_antigravity_devin_hooks.rs` |
 | Messages: receivers, the typed notice, a Reply from the card | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
 | Teams | `tests/windows_teams.rs`, `windows_team_runs.rs`, and `windows_doorbell_011` for delegating and reporting back |
 | Agents and teams after a restart | `tests/windows_restore.rs`, `windows_launch_shim.rs`, `windows_shim_arguments.rs` |
 | Disks and memory of the host | `tests/windows_host_metrics.rs` |
 
-**Not all of it passes yet** (2026-12-20, [run 50648603446](https://github.com/vfarcic/dot-agent-deck/actions/runs/50648603446)): seven of the 13 tests in `tests/windows_restore.rs` fail, and so do both in `tests/windows_team_runs.rs`, a team dispatched into a worktree and workers started on demand.
+**All of it passed on 2026-12-21** ([run 50765073036](https://github.com/vfarcic/dot-agent-deck/actions/runs/50765073036), on `2fa676f6d`): the Windows job ran 7,685 tests with 0 failures. The jobs for the other platforms passed in the same run, and so did both of `build-windows-release`.
 
 A Windows machine as the remote is played by a stand-in for `ssh` and `cmd.exe` in `tests/e2e_remote_windows_host.rs`, which lane 1 runs on Linux. `build-windows-release` is the one job that builds ARM64 and links the C runtime in, and it runs on manual dispatch only.
 
@@ -91,22 +91,45 @@ An agent went through both [checklists](#what-is-open) on a Windows Server 2025 
 - **Passed:** start, resize, copying, closing the terminal, closing agents with what they had started, upgrade's refusal, files only their owner can read, a second user shut out, `daemon install` with its refusals and a start at logon, and Ctrl-C under the logon task.
 - **Remote machines passed in both directions**, against Windows' own OpenSSH 9.5 and a Linux machine: `remote add`, `remote test`, `remote doctor`, `connect` and lost connections, after the defects of the first run were fixed.
 - **Claude Code, Codex, OpenCode and Pi ran with a stand-in for the model service**: they start, take keys and show their status. That is not the same as a real sign-in.
-- **The deck's readings of Claude Code's and Codex's screens** come from recordings made there ([Native Windows](agent-messaging.md#native-windows-prd-2828)).
+- **What the deck knows of Claude Code's and Codex's screens in a Windows pane** comes from recordings made there ([Native Windows](agent-messaging.md#native-windows-prd-2828)).
 
-**Newer than that build, so seen in CI alone:** message delivery, teams, getting agents back, the host's figures, and the fixes for what that session found (pasting several lines, the version question at start, the terminal after a killed `ssh`, the window the logon task left open with Scoop, Ctrl-Break, and plugin errors drawn over an agent).
+**Newer than that build, so on Windows seen in CI alone, with stand-ins:**
+
+- **Message delivery**: the receivers, the typed notice and typed presses, and when an agent counts as ready again after its pane changed size. That includes waiting while an agent redraws, and reading a redraw that Windows passes on in two writes.
+- **Teams**: preparing and starting one, one dispatched into a worktree, and workers started on demand.
+- **Getting agents and teams back**: the named job that proves an old agent gone, the start of the computer, saved tasks, and leaving an agent for the person to restore when others can change its folder or when only the deck runs as administrator.
+- **How an agent is started**: the deck's launcher under the agent's name, arguments handed on whole or refused with a reason, npm's Codex launcher under `wrap`, and the daemon's `PATH` in every pane.
+- **A deck that runs as administrator**, which ordinary programs cannot connect to, and `daemon stop --force`, which ends only a `dot-agent-deck` program of the same user.
+- **Figures and folders**: the host's disks and memory, token counts for telemetry, and Codex's and Pi's folders found without `CODEX_HOME` and `PI_CODING_AGENT_DIR`.
+- **The fixes for what that session found**: pasting several lines, emoji and AltGr, the version question at start, the terminal after a killed `ssh`, the window the logon task left open with Scoop, Ctrl-Break in the TUI and `connect`, and plugin errors drawn over an agent.
+- **Smaller ones**: pasting into the deck's own fields, no Ctrl-Break when an agent is closed, the dialog for a daemon that does not answer a stop, leftover temporary files of the hook setup, and the notice about OpenCode 2's shared service. How OpenCode 2 runs on Windows was read from its source, not seen.
 
 ## What is open
 
 Before publishing is turned on:
 
-- **The items above that only CI has seen**, on a Windows machine with real agents.
-- **Agents that come back after a restart**: check that each of Claude Code and Codex comes back with its conversation, that `claude doctor`, `claude update` and Codex's own update find the agent's files rather than the deck's program of the same name, and that the antivirus leaves `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin` alone. Fast Startup needs a PC, since a cloud machine does not have it.
-- **A real sign-in with each agent**, once. The stand-in shows neither the sign-in pages nor real models.
-- **Codex after a finished turn and a size change**: whether it still shows the notice the deck relies on ([Native Windows](agent-messaging.md#native-windows-prd-2828)).
-- **Antigravity and Devin**: Antigravity's hooks in the real `agy`, and the shell Devin runs its hooks with.
-- **The VM checklist**, repeated by a person on Windows 11. It is in the body of PRD #164's pull request that brought remote machines, Codex and Antigravity to Windows. Five of its items read differently now: closing the terminal leaves Codex running, as W3 says and item 10 does not; item 15 records `windows-amd64`, not `windows`; item 26 reads six SKIP, not seven; and in item 40 `remote add` gives up after the 10 seconds ssh may take to connect, while the overall time limit is `connect`'s and `remote doctor`'s.
-- **The desktop checklist**, repeated by a person on Windows 11. It is in the body of PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857), under "For a person with a Windows desktop". Its items marked (release) need a published release, so a pre-release is the way to do those.
-- **`build-windows-release` green** on a fresh dispatch. Nothing runs it in between, so this is the first step.
+**On a Windows machine, with the stand-in for the model service.** This last pass has not run: the login needed to start the test machine has to be renewed first.
+
+- **The list above, newer than `999eaa2a9`**, with the real Claude Code, Codex, OpenCode and Pi. Repeat the fixes for that session's findings in Windows Terminal and in the old console, compare the host's figures with Task Manager, and start a team on a mapped drive and on a FAT disk, which the deck has to refuse.
+- **Messages after a size change**, to an idle and to a busy agent. For Codex, whether it still shows the notice the deck relies on once a turn has finished ([Native Windows](agent-messaging.md#native-windows-prd-2828)).
+- **Agents that come back** after `daemon stop`, a killed daemon, a sign-out, a restart and a hard stop: each of the four agents with its conversation, once. Also that `claude doctor`, `claude update` and Codex's own update find the agent's files rather than the deck's program of the same name, and that the antivirus leaves `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin` alone.
+- **A deck that runs as administrator**: that an ordinary program cannot end its agents, and that hooks reach it through Git Bash.
+- **Telemetry that came with the deck's launcher**: tokens of agents that an agent started, Codex's own telemetry, and the launch mark (`src/launch_mark.rs`).
+
+**With a signed-in agent:**
+
+- **A real sign-in with each agent**, once. The stand-in shows neither the sign-in pages nor real models, nor Claude Code's auto mode, which asks the real service.
+- **Antigravity and Devin**: Antigravity's hooks in the real `agy`, whether it gets its messages after a size change (its redraw in a Windows pane was not measured), and the shell Devin runs its hooks with.
+
+**By a person on Windows 11:**
+
+- **Fast Startup**, on a PC, since a cloud machine does not have it: which agents come back after "Shut down".
+- **The VM checklist**, repeated by a person on Windows 11. It is in the body of PR [#2908](https://github.com/vfarcic/dot-agent-deck/pull/2908), which brought remote machines, Codex and Antigravity to Windows. Four of its items read differently now: closing the terminal leaves Codex running, as the desktop checklist says and item 10 does not; item 15 records `windows-amd64`, not `windows`; item 26 reads six SKIP, not seven; and in item 40 `remote add` gives up after the 10 seconds ssh may take to connect, while the overall time limit is `connect`'s and `remote doctor`'s.
+- **The desktop checklist**, repeated by a person on Windows 11. It is in the body of PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857), under "For a person with a Windows desktop". Its items marked (later) need a published release, so a pre-release is the way to do those. Claude Code's card can stay on Thinking after `Esc`, which is no Windows defect: it does so on Linux too ([#2944](https://github.com/vfarcic/dot-agent-deck/issues/2944)).
+
+**In CI:**
+
+- **`build-windows-release` green** on a fresh dispatch. It passed for x86_64 and ARM64 in the run of 2026-12-21, but no pull request or push runs it, so this is the first step of turning publishing on.
 
 ## Turning publishing on
 
@@ -228,7 +251,7 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 - **After "Shut down", agents may come back by themselves at your next sign-in.** With Fast Startup, which many PCs have turned on, Windows does not count shutting down as a restart. After **Restart** they are listed for you to restore instead. To leave them listed every time, run `dot-agent-deck config set daemon.restore_after_restart false`.
 - **`where claude` lists a program of the deck first** when you run it in one of the deck's panes. The deck starts your agents through small programs of the same name, in `%LOCALAPPDATA%\dot-agent-deck\telemetry\bin`; each one starts the agent you installed.
 - **`Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.`** on a card means that those programs are missing, for example because an antivirus program took them away. The agent itself works. Allow that folder in your antivirus program, restart the deck, and start the agent again.
-- **`not started through …: an argument holds a line break`**, **`… an argument has a quote with a blank after it`**, or that the arguments are too long, means that the agent is started by a batch file that is not npm's own (pnpm's, yarn's, an older npm's or one of your own), with text on its command line that it cannot pass on safely. A quote with a blank after it is refused because the batch file hands its arguments on as one line, and a program that splits that line with `CommandLineToArgvW` or a C runtime from before 2008 would end the argument at the blank, so the rest could add a flag of its own (audit N1 of PRD #2828). Install the agent with npm, put the agent's `.exe` on your `Path`, or put the text in a file and have the agent read that.
+- **`not started through …: an argument holds a line break`**, **`… an argument has a quote with a blank after it`**, or that the arguments are too long, means that the agent is started by a batch file that is not npm's own (pnpm's, yarn's, an older npm's or one of your own), with text on its command line that it cannot pass on safely. A quote with a blank after it could reach the agent as more than one argument. Install the agent with npm, put the agent's `.exe` on your `Path`, or put the text in a file and have the agent read that.
 - **`can be changed by Authenticated Users, so the deck did not bring this agent back on its own`** in Interrupted work means that every user of the computer can change the agent's folder. That is so for each folder made directly under `C:\`, such as `C:\shop`, until you close it. You can always restore the agent yourself. To have the deck do it, keep your projects in your user folder, or close the folder to others: `icacls C:\shop /inheritance:d`, then `icacls C:\shop /remove:g *S-1-5-11 /T`.
 - **`The deck runs as administrator, and as far as it knows this agent did not`**: a deck you start as administrator, or as an administrator over ssh, does not give that right to agents that did not have it. Restore them yourself, or start the deck as you usually do.
 
