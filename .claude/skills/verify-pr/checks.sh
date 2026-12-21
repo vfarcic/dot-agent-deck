@@ -257,7 +257,7 @@ if wanted windows-cross; then
   elif [ ! -d "${WINDOWS_CROSS_CHECK_TOOLCHAIN:-$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu}" ]; then
     skip windows-cross "no rustup stable toolchain; see docs/develop/windows-cross-check.md"
   else
-    run_step windows-cross "scripts/windows-cross-check.sh" "type-check only; CI still owns Windows clippy" || true
+    run_step windows-cross "scripts/windows-cross-check.sh" "type-check and clippy; CI still owns the Windows build and tests" || true
   fi
 else
   skip windows-cross "not in --only"

@@ -1603,9 +1603,9 @@ jobs:
   #
   # Cheap: it runs in parallel, and the critical path is build-macos, so it adds
   # ~0 wall-clock. It needs neither an MSVC toolchain (the script shims cc and
-  # lib.exe, and `cargo check` never links) nor devbox — the shims supply the
-  # toolchain rather than merely overriding devbox's CC/AR exports, so a bare
-  # runner with CC and AR unset is enough (verified).
+  # lib.exe, and neither `cargo check` nor `cargo clippy` links) nor devbox —
+  # the shims supply the toolchain rather than merely overriding devbox's CC/AR
+  # exports, so a bare runner with CC and AR unset is enough (verified).
   windows-cross-check:
     needs: changes
     if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
@@ -1618,10 +1618,11 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: x86_64-pc-windows-msvc
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - name: Type-check the workspace for Windows from Linux
+      - name: Type-check and lint the workspace for Windows from Linux
         env:
           # Issue #2850: fail on a compiler warning, as `build-windows` does.
           CARGO_BUILD_WARNINGS: deny
