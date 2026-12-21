@@ -8765,7 +8765,11 @@ pub(crate) async fn sweep_deck(
     registry: &AgentPtyRegistry,
     unanswered: &[String],
 ) -> crate::substrate::removal::DeckRemoval {
-    use crate::substrate::removal::{DeckRemoval, Left, sweep};
+    use crate::substrate::removal::sweep;
+    #[cfg(unix)]
+    use crate::substrate::removal::{DeckRemoval, Left};
+    // Only a cluster deck, which runs on unix, reaches Substrate's control API.
+    #[cfg(unix)]
     let unreachable = |atespace: String, why: String| DeckRemoval {
         left: vec![Left {
             what: format!("the sandboxes in {atespace}"),
