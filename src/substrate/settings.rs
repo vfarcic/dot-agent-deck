@@ -647,6 +647,10 @@ pub struct SubstrateSettingsView {
     /// warning (PRD #2662 M9b).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// PRD #2662 M9e: the deck is being removed and starts nothing
+    /// ([`crate::substrate::removal`]). There is no way back from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub being_removed: bool,
 }
 
 impl SubstrateSettingsView {
@@ -715,6 +719,7 @@ pub fn view(
         file: file.display().to_string(),
         entries,
         problems,
+        being_removed: false,
     }
 }
 

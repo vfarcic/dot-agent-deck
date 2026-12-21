@@ -5796,6 +5796,31 @@ impl DaemonClient {
         }
     }
 
+    /// PRD #2662 M9e: remove this deck's agents and everything in its
+    /// atespace; the answer says what is left. **Withheld unless the daemon
+    /// advertises [`crate::daemon_protocol::CAP_REMOVE_DECK`].** A person's
+    /// act: an agent caller is refused by the deck.
+    pub async fn remove_deck(
+        &self,
+    ) -> Result<GatedQuery<crate::substrate::removal::DeckRemoval>, ClientError> {
+        match self
+            .substrate_request(
+                &AttachRequest::RemoveDeck {
+                    from_agent_pane: self.from_agent_pane,
+                },
+                "remove-deck",
+                crate::daemon_protocol::CAP_REMOVE_DECK,
+            )
+            .await?
+        {
+            GatedQuery::Unsupported => Ok(GatedQuery::Unsupported),
+            GatedQuery::Answered(resp) => resp
+                .deck_removal
+                .map(GatedQuery::Answered)
+                .ok_or_else(|| ClientError::Malformed("the deck answered no removal".into())),
+        }
+    }
+
     /// Stop agent `id`. On a gated handle the request goes only to a daemon
     /// admitted on its own connection (PRD #1666 part 2): agent ids are a
     /// per-daemon counter, so a replacement the client would refuse may hold an

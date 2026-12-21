@@ -1419,6 +1419,15 @@ pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 /// not on [`DAEMON_CAPABILITIES`]; additive, so no [`PROTOCOL_VERSION`] bump.
 pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
 
+/// PRD #2662 M9e: this deck answers [`AttachRequest::RemoveDeck`]: it deletes
+/// its agents and everything in its atespace, starts nothing from then on,
+/// and shows that it is being removed
+/// ([`crate::substrate::settings::SubstrateSettingsView::being_removed`]).
+/// Advertised by a cluster deck ([`AttachResponse::for_deck`]), not on
+/// [`DAEMON_CAPABILITIES`]; a client sends the request only to a deck that
+/// names it, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_REMOVE_DECK: &str = "remove-deck";
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4026,6 +4035,21 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         from_agent_pane: bool,
     },
+    /// PRD #2662 M9e: remove this deck's agents and everything in its
+    /// atespace ([`crate::substrate::removal`]). The deck notes on its volume
+    /// that it is being removed and starts nothing again, a restart
+    /// included; it ends the starts under way, deletes its agents, sleeping
+    /// ones included, and its templates, and answers on
+    /// [`AttachResponse::deck_removal`] with what is left and why. Sent
+    /// again, it carries on from wherever the last one stopped. A person's
+    /// act: an agent caller is refused by PRD #1886's gate. **Withheld
+    /// unless the daemon advertises [`CAP_REMOVE_DECK`].**
+    RemoveDeck {
+        /// The caller says it runs in an agent's pane of another deck
+        /// ([`crate::control_plane::other_decks_agent_refusal`]): refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5373,6 +5397,10 @@ pub struct AttachResponse {
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
+    /// PRD #2662 M9e: the answer to [`AttachRequest::RemoveDeck`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_removal: Option<crate::substrate::removal::DeckRemoval>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -5786,6 +5814,7 @@ impl AttachResponse {
             capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
             capabilities.push(CAP_CLUSTER_DECK.to_string());
             capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
+            capabilities.push(CAP_REMOVE_DECK.to_string());
         }
         self
     }
@@ -7233,6 +7262,7 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
         AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
         AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
+        AttachRequest::RemoveDeck { .. } => Some(CAP_REMOVE_DECK),
         AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
@@ -7298,7 +7328,8 @@ fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
         AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection { .. } => true,
+        | AttachRequest::TestSubstrateConnection { .. }
+        | AttachRequest::RemoveDeck { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -8682,7 +8713,115 @@ fn substrate_settings_view(
     // PRD #2662 M9b review P2-6: the certificate-request warning the deck
     // found at its start or on its last readiness check.
     problems.extend(crate::substrate::check::certificate_warning());
-    Ok(settings::view(&stored, &path, install, problems))
+    let mut view = settings::view(&stored, &path, install, problems);
+    view.being_removed = crate::substrate::removal::is_removing();
+    Ok(view)
+}
+
+/// PRD #2662 M9e: [`AttachRequest::RemoveDeck`]: note the removal on the
+/// deck's volume and refuse every start from then on, wait for the creates
+/// under way, close every agent, then empty the atespace.
+async fn remove_deck(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
+) -> AttachResponse {
+    use crate::substrate::removal;
+    let Some(cluster) = registry.cluster_state() else {
+        return AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER);
+    };
+    let dir = cluster.dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || removal::begin(&dir)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => return AttachResponse::err(why),
+        Err(_) => return AttachResponse::err("Nothing was removed: the removal did not start."),
+    }
+    let unanswered = removal::wait_for_creates(removal::CREATE_WAIT).await;
+    for record in registry.agent_records() {
+        let (outcome, hold) = stop_agent_request(
+            &record.id,
+            false,
+            registry,
+            state,
+            event_tx,
+            worktree_registry,
+        )
+        .await;
+        if let Err(why) = outcome {
+            tracing::warn!(agent_id = %record.id, why, "removing the deck: an agent did not close; its sandbox is deleted with the atespace's contents");
+        }
+        drop(hold);
+    }
+    AttachResponse {
+        deck_removal: Some(sweep_deck(registry, &unanswered).await),
+        ..AttachResponse::ok()
+    }
+}
+
+/// PRD #2662 M9e: empty this deck's atespace ([`crate::substrate::removal::sweep`]),
+/// counting `unanswered` creates as left.
+pub(crate) async fn sweep_deck(
+    registry: &AgentPtyRegistry,
+    unanswered: &[String],
+) -> crate::substrate::removal::DeckRemoval {
+    use crate::substrate::removal::{DeckRemoval, Left, sweep};
+    let unreachable = |atespace: String, why: String| DeckRemoval {
+        left: vec![Left {
+            what: format!("the sandboxes in {atespace}"),
+            why: format!("the deck could not reach Substrate's control API: {why}"),
+            command: Some(format!("kubectl ate get actors -a {atespace}")),
+        }],
+        atespace,
+        deleted: 0,
+    };
+    match registry.deck_kind() {
+        #[cfg(unix)]
+        crate::substrate::cluster_deck::DeckKind::Cluster(deck) => {
+            let path = registry.deck_network().settings_path();
+            let settings = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let connection = crate::substrate::actors::Connection::for_deck(deck, &settings);
+            let atespace = connection.resolved.atespace.clone();
+            match connection.control().await {
+                Ok(control) => {
+                    let mut space = crate::substrate::control::RemovalSpace {
+                        control,
+                        atespace: atespace.clone(),
+                    };
+                    sweep(&mut space, &atespace, unanswered).await
+                }
+                Err(why) => unreachable(atespace, why),
+            }
+        }
+        // The e2e stand-in for a cluster runs its agents on this machine:
+        // nothing is left once they are closed, but an unanswered create.
+        _ => {
+            let mut nothing = NoAtespace;
+            sweep(&mut nothing, "", unanswered).await
+        }
+    }
+}
+
+/// The atespace of a deck that has none.
+struct NoAtespace;
+
+impl crate::substrate::removal::Atespace for NoAtespace {
+    async fn actors(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    async fn delete_actor(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn templates(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    async fn delete_template(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// PRD #2662: [`AttachRequest::TestSubstrateConnection`]'s answer, or why
@@ -10930,6 +11069,11 @@ async fn handle_connection(
         } => {
             // PRD #1886: an agent caller never reaches this arm.
             let resp = allow_substrate_host(&registry, id, host, scope).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::RemoveDeck { .. } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = remove_deck(&registry, &state, &event_tx, &worktree_registry).await;
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::TestSubstrateConnection { .. } => {

@@ -16260,6 +16260,27 @@ impl AgentPtyRegistry {
         };
         let registry = Arc::clone(self);
         let mut statuses = Vec::new();
+        // PRD #2662 M9e: a deck that was being removed takes no agent back:
+        // it goes on deleting, and starts nothing.
+        if crate::substrate::removal::marked(state.dir()) {
+            crate::substrate::removal::resume();
+            for saved in state.agents() {
+                let removed = crate::substrate::launch::remove_left_host(&registry, &saved);
+                state.ended(&saved.session_key, &removed);
+            }
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let sweeping = Arc::clone(self);
+                runtime.spawn(async move {
+                    let removal = crate::daemon_protocol::sweep_deck(&sweeping, &[]).await;
+                    tracing::info!(
+                        left = removal.left.len(),
+                        deleted = removal.deleted,
+                        "removing the deck: carried on after a restart"
+                    );
+                });
+            }
+            return statuses;
+        }
         adopt_or_remove(
             &state,
             |saved| crate::substrate::launch::remove_left_host(&registry, saved),

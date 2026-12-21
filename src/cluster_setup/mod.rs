@@ -24,6 +24,7 @@
 
 pub mod form;
 pub mod install;
+pub mod manage;
 pub mod readiness;
 pub mod tools;
 

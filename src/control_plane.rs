@@ -324,7 +324,8 @@ pub fn other_decks_agent_refusal(request: &AttachRequest) -> Option<&'static str
         | AttachRequest::AllowSubstrateHost {
             from_agent_pane, ..
         }
-        | AttachRequest::TestSubstrateConnection { from_agent_pane } => *from_agent_pane,
+        | AttachRequest::TestSubstrateConnection { from_agent_pane }
+        | AttachRequest::RemoveDeck { from_agent_pane } => *from_agent_pane,
         _ => false,
     };
     refused.then_some(OTHER_DECKS_AGENT_REFUSED)
@@ -415,6 +416,9 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
         | AttachRequest::TestSubstrateConnection { .. } => Refused,
+        // PRD #2662 M9e: removing the deck deletes every agent's sandbox; a
+        // person decides it, never an agent.
+        AttachRequest::RemoveDeck { .. } => Refused,
         #[cfg(feature = "e2e")]
         AttachRequest::E2eComposerControl { .. } => Refused,
     }
@@ -866,6 +870,9 @@ mod tests {
             // PRD #2662 M5a (review R11-7): an agent never widens a network.
             json!({"op":"allow-substrate-host","id":"1","host":"pypi.org","scope":"agent"}),
             json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
+            // PRD #2662 M9e: an agent never removes the deck it runs in.
+            json!({"op":"remove-deck"}),
+            json!({"op":"remove-deck","from_agent_pane":false}),
         ] {
             assert_eq!(
                 agent_access(&request(refused.clone())),
@@ -928,6 +935,8 @@ mod tests {
             json!({"op":"get-substrate-settings"}),
             json!({"op":"test-substrate-connection"}),
             json!({"op":"allow-substrate-host","host":"pypi.org","scope":"deck"}),
+            // PRD #2662 M9e: another deck's agent never removes this one.
+            json!({"op":"remove-deck"}),
         ] {
             assert_eq!(claimed(op.clone()), Some(OTHER_DECKS_AGENT_REFUSED), "{op}");
             assert_eq!(

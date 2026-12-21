@@ -23,6 +23,10 @@ pub(crate) fn build(
     {
         return Err(NOT_FOR_MODES.to_string());
     }
+    // PRD #2662 M9e: a deck being removed starts nothing.
+    if super::removal::is_removing() {
+        return Err(super::removal::BEING_REMOVED.to_string());
+    }
     let pane = opts
         .env
         .iter()

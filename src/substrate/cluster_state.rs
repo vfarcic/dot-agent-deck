@@ -534,6 +534,12 @@ impl ClusterState {
         Ok(state)
     }
 
+    /// PRD #2662 M9e: the directory the state is in, which holds the
+    /// removal's note ([`crate::substrate::removal::MARKER_FILE`]).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The id this deck's agent ids belong to, which every daemon process of
     /// the deck names its agents with: the first process's own id.
     pub fn agent_ids(&self) -> &str {

@@ -347,42 +347,16 @@ pub fn install(
 
     // 4. Start.
     report(Step::Start, StepUpdate::Running);
-    let deadline = Instant::now() + request.start_timeout;
-    let mut last_note = String::new();
-    loop {
-        let found = verify::run(&target);
-        let failing = match &found {
-            Ok(found) => found
-                .lines
-                .iter()
-                .find(|l| l.state == PieceState::Fail)
-                .map(|l| format!("{}: {}", l.title, l.message)),
-            Err(why) => Some(why.clone()),
-        };
-        let Some(failing) = failing else {
-            report(
-                Step::Start,
-                StepUpdate::Done("the deck's pod runs as the chart made it".into()),
-            );
-            break;
-        };
-        let failing = crate::untrusted_text::escape_control_and_bidi(&failing);
-        if Instant::now() >= deadline {
-            return fail(
-                &mut report,
-                Step::Start,
-                format!(
-                    "the deck did not start within {} seconds: {failing}",
-                    request.start_timeout.as_secs()
-                ),
-            );
-        }
-        if failing != last_note {
-            report(Step::Start, StepUpdate::Note(failing.clone()));
-            last_note = failing;
-        }
-        std::thread::sleep(START_POLL.min(deadline.saturating_duration_since(Instant::now())));
+    let started = wait_started(&target, request.start_timeout, &mut |note| {
+        report(Step::Start, StepUpdate::Note(note))
+    });
+    if let Err(why) = started {
+        return fail(&mut report, Step::Start, why);
     }
+    report(
+        Step::Start,
+        StepUpdate::Done("the deck's pod runs as the chart made it".into()),
+    );
 
     // 5. Add.
     report(Step::Add, StepUpdate::Running);
@@ -418,11 +392,54 @@ pub fn install(
     }
 }
 
+/// Wait until the deck of `target` runs as the chart made it, within
+/// `timeout`: each new reason it does not yet goes to `note`. PRD #2662 M9e:
+/// an upgrade and a changed credentials list wait the same way.
+pub(crate) fn wait_started(
+    target: &crate::cluster_deck_cli::Target,
+    timeout: Duration,
+    note: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let mut last_note = String::new();
+    loop {
+        let found = verify::run(target);
+        let failing = match &found {
+            Ok(found) => found
+                .lines
+                .iter()
+                .find(|l| l.state == PieceState::Fail)
+                .map(|l| format!("{}: {}", l.title, l.message)),
+            Err(why) => Some(why.clone()),
+        };
+        let Some(failing) = failing else {
+            return Ok(());
+        };
+        let failing = crate::untrusted_text::escape_control_and_bidi(&failing);
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the deck did not start within {} seconds: {failing}",
+                timeout.as_secs()
+            ));
+        }
+        if failing != last_note {
+            note(failing.clone());
+            last_note = failing;
+        }
+        std::thread::sleep(START_POLL.min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
 /// Run `helm` with `args`, within its time and output limits; what it said
 /// when it fails is shown as text from outside.
-fn run_helm(args: &[String]) -> Result<(), String> {
+pub(crate) fn run_helm(args: &[String]) -> Result<(), String> {
+    run_helm_with(&Tool::Helm.program(), args)
+}
+
+/// [`run_helm`] with `program` for `helm` (PRD #2662 M9e: a test's stand-in).
+pub(crate) fn run_helm_with(program: &std::ffi::OsStr, args: &[String]) -> Result<(), String> {
     let run = async {
-        let mut child = tokio::process::Command::new(Tool::Helm.program())
+        let mut child = tokio::process::Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

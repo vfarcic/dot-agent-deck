@@ -424,6 +424,7 @@ mod tests {
                 description: "The\u{7} image.".into(),
             }],
             problems: vec!["size.cpu: \u{1b}bad\nsecond line".into()],
+            being_removed: false,
         };
         let shown = scrubbed(view);
         // PRD #2662 M5c fix round 4 (A4-2, A4-4): escaped, never stripped. A

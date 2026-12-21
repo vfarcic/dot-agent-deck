@@ -893,6 +893,34 @@ enum ClusterDeckAction {
     OwnerCommands {
         #[command(flatten)]
         target: ClusterDeckTarget,
+        /// The commands that undo the step once the deck is removed: list
+        /// what is left in its atespace, delete the atespace, and take back
+        /// the rest.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Replace the credentials list an installed deck gives its agents,
+    /// through `helm upgrade`, keeping its other values. The deck's pod is
+    /// replaced; agents started afterwards get the new list, and running
+    /// agents keep the credentials they started with until they are
+    /// restarted.
+    Credentials {
+        #[command(flatten)]
+        target: ClusterDeckTarget,
+        /// A credential, as FOR=REF; repeat for each. The list replaces the
+        /// deck's whole list.
+        #[arg(long = "credential", value_name = "FOR=REF", conflicts_with = "none")]
+        credentials: Vec<String>,
+        /// Give the deck no credentials at all.
+        #[arg(long)]
+        none: bool,
+        /// A chart in place of the published one, such as a checkout's
+        /// `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
+        /// Do not ask for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1147,9 +1175,23 @@ enum RemoteCmd {
     /// Remove a remote from the local registry. Does not touch the remote
     /// host (the binary and hooks remain installed there until you ssh in
     /// and clean them up explicitly).
+    ///
+    /// For a deck in a cluster, `--uninstall` removes the deck itself after
+    /// one confirmation: it deletes every agent and its sandbox, uninstalls
+    /// the deck, deletes its keys and this entry, and prints what a Substrate
+    /// owner runs then. Run again, it carries on from wherever the last one
+    /// stopped. Exit status: 0 removed or forgotten; 1 refused or failed; 4
+    /// incomplete, or stopped for you to remove it from its repository.
     Remove {
         /// Friendly name of the registry entry to remove.
         name: String,
+        /// A deck in a cluster: remove the deck and its agents from the
+        /// cluster, not only this computer's entry.
+        #[arg(long)]
+        uninstall: bool,
+        /// With `--uninstall`: do not ask for confirmation.
+        #[arg(long, requires = "uninstall")]
+        yes: bool,
     },
     /// Diagnose a remote's ssh setup: reachability, the deck's install, the
     /// forwards ssh actually resolved, and the remote sshd policy behind them
@@ -1231,6 +1273,16 @@ enum RemoteCmd {
         /// stderr).
         #[arg(long)]
         json: bool,
+        /// A deck in a cluster: upgrade without asking. Its upgrade runs
+        /// `helm upgrade` to this client's version, keeping the deck's
+        /// values; someone who manages the deck through GitOps upgrades it
+        /// there instead.
+        #[arg(long)]
+        yes: bool,
+        /// A deck in a cluster: a chart in place of the published one, such
+        /// as a checkout's `charts/dot-agent-deck`.
+        #[arg(long)]
+        chart: Option<String>,
     },
 }
 
@@ -4281,7 +4333,15 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            RemoteCmd::Remove { name } => {
+            RemoteCmd::Remove {
+                name,
+                uninstall,
+                yes,
+            } => {
+                // PRD #2662 M9e: remove the deck from its cluster.
+                if uninstall {
+                    return run_cluster_remove(&name, yes);
+                }
                 // PRD #2662 M9b: a cluster deck's entry, by the same name.
                 match dot_agent_deck::cluster_link::registry::remove(
                     &dot_agent_deck::remote::default_remotes_path(),
@@ -4331,9 +4391,31 @@ fn main() -> ExitCode {
                 version,
                 no_install,
                 json,
-            } => match name {
-                Some(name) if !all => run_remote_upgrade(&name, version, no_install, json),
-                _ => run_remote_upgrade_all(json),
+                yes,
+                chart,
+            } => match name.filter(|_| !all) {
+                // PRD #2662 M9e: a deck in a cluster upgrades through Helm.
+                Some(name) => match cluster_deck_entry(&name) {
+                    Some(entry) => run_cluster_upgrade(&[entry], yes, chart),
+                    None => run_remote_upgrade(&name, version, no_install, json),
+                },
+                _ => {
+                    let remotes = run_remote_upgrade_all(json);
+                    let clusters = cluster_deck_entries();
+                    if clusters.is_empty() {
+                        remotes
+                    } else if json {
+                        eprintln!(
+                            "Decks in a cluster are not upgraded with --json: run `dot-agent-deck remote upgrade --all` without it."
+                        );
+                        remotes
+                    } else {
+                        match run_cluster_upgrade(&clusters, yes, chart) {
+                            code if code == ExitCode::SUCCESS => remotes,
+                            code => code,
+                        }
+                    }
+                }
             },
         },
         Some(Commands::Worktree { cmd }) => match cmd {
@@ -5288,6 +5370,8 @@ async fn run_connect_cluster(
         }
     }
     let publisher = connection.publish_problems();
+    // PRD #2662 M9e: what Remove deck, Upgrade and the credentials list act on.
+    dot_agent_deck::cluster_link::connection::set_attached(deck.clone());
     dot_agent_deck::features::init_and_watch(&launch_project_dir());
     let state = Arc::new(RwLock::new(AppState::default()));
     let code = run_tui_attached(attach_path, state, None).await;
@@ -6453,6 +6537,201 @@ fn run_agent_host(
 /// `dot-agent-deck substrate …` — PRD #2662. Connect-only, like `card`.
 /// PRD #2662 M9b: `cluster-deck`, run on the user's machine with their
 /// `kubectl`; it needs no daemon.
+/// PRD #2662 M9e: the cluster deck of this computer's list named `name`.
+fn cluster_deck_entry(
+    name: &str,
+) -> Option<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    cluster_deck_entries().into_iter().find(|e| e.name == name)
+}
+
+/// PRD #2662 M9e: every cluster deck on this computer's list; none when the
+/// list cannot be read.
+fn cluster_deck_entries() -> Vec<dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    use dot_agent_deck::cluster_link::registry::{ClusterDecksFile, path_beside};
+    let path = path_beside(&dot_agent_deck::remote::default_remotes_path());
+    ClusterDecksFile::load(&path)
+        .map(|file| file.decks)
+        .unwrap_or_default()
+}
+
+/// PRD #2662 M9e: ask on the terminal whether to go on past `text`; `false`
+/// with no terminal to ask on.
+fn confirm_on_terminal(text: &str, question: &str) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        eprintln!("{text}\nNo terminal to confirm on: pass --yes to go on.");
+        return false;
+    }
+    eprintln!("{text}");
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().lock().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// PRD #2662 M9e: `remote remove <name> --uninstall`.
+fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    let Some(entry) = cluster_deck_entry(name) else {
+        eprintln!(
+            "'{name}' is not a deck in a cluster on this computer's list: --uninstall removes only those. Without it, `remote remove {name}` forgets the entry."
+        );
+        return ExitCode::FAILURE;
+    };
+    let text = manage::remove_confirmation(&entry.name, manage::agent_count(&entry));
+    if !yes && !confirm_on_terminal(&text, &format!("{} {}?", manage::REMOVE_DECK, entry.name)) {
+        eprintln!("Nothing was removed.");
+        return ExitCode::FAILURE;
+    }
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    let outcome = manage::remove(
+        &manage::Programs::this_computer(),
+        &entry,
+        &remotes,
+        &mut manage::ask_deck,
+        &mut |line| match &line.done {
+            Ok(what) => eprintln!("✓ {}: {what}", line.step.label()),
+            Err(why) => eprintln!("✗ {}: {why}", line.step.label()),
+        },
+    );
+    match outcome {
+        Ok(outcome) => {
+            println!("{}", outcome.render());
+            match outcome {
+                manage::RemoveOutcome::Removed { .. }
+                | manage::RemoveOutcome::NotInCluster { .. } => ExitCode::SUCCESS,
+                manage::RemoveOutcome::NoAnswer { .. } => ExitCode::FAILURE,
+                _ => ExitCode::from(4),
+            }
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// PRD #2662 M9e: `remote upgrade` for decks in a cluster: the warning
+/// once, for all of `entries`, then each deck older than this client.
+fn run_cluster_upgrade(
+    entries: &[dot_agent_deck::cluster_link::registry::ClusterDeckEntry],
+    yes: bool,
+    chart: Option<String>,
+) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+    let text = format!(
+        "{}\nDecks in a cluster: {}.",
+        manage::UPGRADE_WARNING,
+        names.join(", ")
+    );
+    if !yes && !confirm_on_terminal(&text, "Upgrade them through Helm?") {
+        eprintln!("Nothing was upgraded.");
+        return ExitCode::FAILURE;
+    }
+    let mut failed = false;
+    for entry in entries {
+        let request = manage::ChangeRequest {
+            entry: entry.clone(),
+            change: manage::Change::Upgrade,
+            chart: chart.clone(),
+        };
+        match manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
+            eprintln!("  {}: {note}", entry.name)
+        }) {
+            Ok(done) => println!("{done}"),
+            Err(why) => {
+                println!("{}: {why}", entry.name);
+                failed |= !why.contains("already runs");
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// PRD #2662 M9e: `cluster-deck credentials`.
+fn run_cluster_credentials(
+    target: dot_agent_deck::cluster_deck_cli::Target,
+    flags: Vec<String>,
+    none: bool,
+    chart: Option<String>,
+    yes: bool,
+) -> ExitCode {
+    use dot_agent_deck::cluster_setup::manage;
+    use dot_agent_deck::substrate::credential_list::CredentialList;
+    let fail = |why: String| {
+        eprintln!("Error: {why}");
+        ExitCode::FAILURE
+    };
+    if flags.is_empty() && !none {
+        return fail(
+            "give the whole list with --credential FOR=REF for each, or --none for no credentials"
+                .into(),
+        );
+    }
+    let list = match CredentialList::from_flags(&flags) {
+        Ok(list) => list,
+        Err(why) => return fail(why),
+    };
+    let target = match target.validated() {
+        Ok(target) => target,
+        Err(why) => return fail(why),
+    };
+    let id = match dot_agent_deck::cluster_deck_cli::existing_deck_id(&target) {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            return fail(format!(
+                "namespace {} has no deck named {}",
+                target.namespace, target.name
+            ));
+        }
+        Err(why) => return fail(why),
+    };
+    let entry = dot_agent_deck::cluster_link::registry::ClusterDeckEntry {
+        name: target.name.clone(),
+        id,
+        kubeconfig: target.kubeconfig.clone(),
+        context: target.context.clone(),
+        namespace: target.namespace.clone(),
+    };
+    let rows: Vec<String> = list.rows().iter().map(|row| list.describe(row)).collect();
+    let text = format!(
+        "This replaces {}'s credentials list with {}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.\n{}",
+        entry.name,
+        if rows.is_empty() {
+            "nothing".to_string()
+        } else {
+            rows.join("; ")
+        },
+        manage::CHANGE_WARNING
+    );
+    if !yes && !confirm_on_terminal(&text, "Apply it through Helm?") {
+        eprintln!("Nothing was changed.");
+        return ExitCode::FAILURE;
+    }
+    let request = manage::ChangeRequest {
+        entry,
+        change: manage::Change::Credentials(list),
+        chart,
+    };
+    match manage::change(&manage::Programs::this_computer(), &request, &mut |note| {
+        eprintln!("  {note}")
+    }) {
+        Ok(done) => {
+            println!("{done}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => fail(why),
+    }
+}
+
 fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
     use dot_agent_deck::cluster_deck_cli::{check, owner, prepare, verify};
     let report = |result: Result<dot_agent_deck::cluster_deck_cli::Report, String>| match result {
@@ -6502,7 +6781,17 @@ fn run_cluster_deck_cli(action: ClusterDeckAction) -> ExitCode {
             allow_unknown_substrate_version,
         })
         .map(|prepared| prepared.render()),
-        ClusterDeckAction::OwnerCommands { target } => owner::run(target.into_target()),
+        ClusterDeckAction::OwnerCommands { target, remove } => match remove {
+            true => owner::run_remove(target.into_target()),
+            false => owner::run(target.into_target()),
+        },
+        ClusterDeckAction::Credentials {
+            target,
+            credentials,
+            none,
+            chart,
+            yes,
+        } => return run_cluster_credentials(target.into_target(), credentials, none, chart, yes),
     };
     match result {
         Ok(text) => {

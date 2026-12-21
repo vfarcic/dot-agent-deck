@@ -411,10 +411,16 @@ enum TokenWait {
 
 impl Connection {
     fn new(plan: &Plan) -> Self {
+        Self::for_deck(&plan.deck, &plan.settings)
+    }
+
+    /// PRD #2662 M9e: the deck's connection with `settings`, outside any
+    /// start: what a removal deletes the atespace's contents through.
+    pub fn for_deck(deck: &Arc<ClusterDeck>, settings: &SubstrateSettings) -> Self {
         Self {
-            resolved: super::settings::resolve(&plan.settings, plan.deck.install()),
-            token_file: TokenRead::new(plan.deck.control_api_token_file()),
-            deck: Arc::clone(&plan.deck),
+            resolved: super::settings::resolve(settings, deck.install()),
+            token_file: TokenRead::new(deck.control_api_token_file()),
+            deck: Arc::clone(deck),
         }
     }
 
@@ -500,11 +506,13 @@ pub async fn provision(
             .await
             .map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
     }
+    // PRD #2662 M9e: refused once the deck is being removed; a removal begun
+    // after this point waits for the answer.
+    let creating = super::removal::begin_create(actor)?;
     attempted.store(true, Ordering::SeqCst);
-    control
-        .create_actor(&r.atespace, actor, &name)
-        .await
-        .map_err(|e| e.to_string())?;
+    let created = control.create_actor(&r.atespace, actor, &name).await;
+    drop(creating);
+    created.map_err(|e| e.to_string())?;
     // PRD #2662 M5a: every actor gets a policy; one with none reaches
     // nothing at all.
     control

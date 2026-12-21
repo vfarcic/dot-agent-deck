@@ -34,6 +34,7 @@ pub mod heartbeat;
 pub mod kube;
 #[cfg(unix)]
 pub mod launch;
+pub mod removal;
 pub mod repository;
 pub mod router;
 pub mod settings;
