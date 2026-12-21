@@ -55,6 +55,12 @@ import {
  * answer it: a key or a click meant for whatever was open before cannot
  * approve or decline it unread (the star reminder's guard).
  *
+ * **A review a click opened waits too** (`review.waits`): one the New Agent
+ * dialog's Start opened with a pointer, and one re-shown because its text
+ * changed. The second click of the double click that drew it cannot approve
+ * it, whatever the webview counts that click as. One the keyboard opened
+ * answers at once, as in the TUI.
+ *
  * **A click counted as the second of a double click does not approve**, in a
  * review the user opened too: the first may have been what drew this text
  * (`freshPress`).
@@ -72,10 +78,11 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   /* On the overlay stack, so the rest of the window is fenced and `Escape` is Cancel. */
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
-  /* A review the deck opened on its own takes no answer until its text has
-     been on screen a moment (`data-keys-ready`), so a key or a click already
-     under way elsewhere cannot answer it. One the user opened answers at once. */
-  const waits = asked !== undefined;
+  /* A review the deck opened on its own, or that a click opened or a text
+     change re-drew (`review.waits`), takes no answer until its text has been
+     on screen a moment (`data-keys-ready`), so a key or a click already under
+     way elsewhere cannot answer it. One the keyboard opened answers at once. */
+  const waits = asked !== undefined || review.waits === true;
   const [armedFor, setArmedFor] = useState<string>();
   const keysReady = !waits || armedFor === token;
   useEffect(() => {
@@ -88,7 +95,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   const approveHere = (event: { detail: number }) => {
     if (freshPress(keysReady, event)) onApprove(token);
   };
-  /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing. */
+  /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing, but waits with it, as in the TUI. */
   const cancelHere = (event: { detail: number }) => {
     if (!waits || freshPress(keysReady, event)) onCancel();
   };

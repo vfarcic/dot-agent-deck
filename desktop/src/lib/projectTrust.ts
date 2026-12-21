@@ -221,6 +221,14 @@ export interface ReviewDisplay {
    * Approve rather than Approve and start.
    */
   approveOnly?: boolean;
+  /**
+   * The review opens under the pointer that opened it (a click on the New
+   * Agent dialog's Start): it takes no answer for {@link REQUEST_KEYS_ARM_MS},
+   * so the second click of a double click cannot approve it, whatever the
+   * webview counts that click as. One the keyboard opened answers at once, as
+   * in the TUI.
+   */
+  waits?: boolean;
 }
 
 /** The review on screen: what it shows, and what approving it starts. */
@@ -234,6 +242,13 @@ export interface ShownReview {
   request?: ReviewRequest;
   /** Issue #824 — approving starts nothing: the role-commands editor's review after a save. */
   approveOnly?: boolean;
+  /**
+   * Takes no answer for {@link REQUEST_KEYS_ARM_MS} after its text is drawn,
+   * as a review the deck asked for does: one a click opened
+   * ({@link ReviewDisplay.waits}), and one re-shown because its text changed,
+   * whatever opened it, as the TUI's review of the new text does.
+   */
+  waits?: boolean;
   view: ProjectTrustView;
   start: ApprovedStart;
   busy: boolean;
@@ -329,7 +344,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     if (view.state === "approved") return { kind: "approved", view };
     if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     reviewsShown += 1;
-    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), ...(display?.approveOnly ? { approveOnly: true } : {}), view, start, busy: false });
+    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), ...(display?.approveOnly ? { approveOnly: true } : {}), ...(display?.waits ? { waits: true } : {}), view, start, busy: false });
     return { kind: "review" };
   }, [runtime, show]);
 
@@ -358,7 +373,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
       }
       const { kind: _kind, ...view } = answer;
       if (view.state !== "approved") {
-        update({ ...asked, view, busy: false, notice: TRUST_TEXT_CHANGED_NOTICE });
+        update({ ...asked, view, busy: false, waits: true, notice: TRUST_TEXT_CHANGED_NOTICE });
         return;
       }
       show(undefined);
@@ -372,7 +387,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
           if (!still()) return;
           if (fresh.kind === "review") {
             const { kind: _kind, ...view } = fresh;
-            update({ ...asked, view, busy: false, notice: TRUST_TEXT_CHANGED_NOTICE });
+            update({ ...asked, view, busy: false, waits: true, notice: TRUST_TEXT_CHANGED_NOTICE });
             return;
           }
         } catch {

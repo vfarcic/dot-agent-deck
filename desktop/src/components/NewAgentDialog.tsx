@@ -1170,6 +1170,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
    * its answer; the Name is the run's title, sent only when it is not empty,
    * as the TUI sends it. The reply's `agentId` is the START role's.
    */
+  /*
+   * Whether the last press of Start was a pointer's click. Its review waits a
+   * moment before it takes an answer, as the TUI's does after a click on
+   * [Submit]: it can open under the pointer. `Enter` submits by a click with
+   * `detail` 0 (or none at all), so a review the keyboard opened answers at once.
+   */
+  const startClicked = useRef(false);
+
   const submitOrchestration = async (orchestration: DaemonOrchestration) => {
     if (!deck || orchestrations?.kind !== "project" || titleTaken) return;
     setFormError(undefined);
@@ -1182,7 +1190,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
      * user approves that text.
      */
     const launch = { deck, path: orchestrations.path, configRevision: orchestrations.configRevision, name };
-    const checked = await trust.check({ deckId: deck.deckId, path: launch.path, orchestration: orchestration.name }, (approved) => launchOrchestration(orchestration, approvedLaunch(launch, approved), true), { deckName: deck.name });
+    const checked = await trust.check({ deckId: deck.deckId, path: launch.path, orchestration: orchestration.name }, (approved) => launchOrchestration(orchestration, approvedLaunch(launch, approved), true), { deckName: deck.name, waits: startClicked.current });
     if (checked.kind === "approved") {
       await launchOrchestration(orchestration, launch, false);
       return;
@@ -1246,7 +1254,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       // PRD #1885: the deck refused it as not approved — its config changed
       // after the check. Show the text it has now; nothing was started.
       if (!afterReview && mounted.current && isNotApproved(messageOf(cause))) {
-        const checked = await trust.check({ deckId: chosen.deckId, path: launch.path, orchestration: orchestration.name }, (approved) => launchOrchestration(orchestration, approvedLaunch(launch, approved), true), { deckName: chosen.name });
+        const checked = await trust.check({ deckId: chosen.deckId, path: launch.path, orchestration: orchestration.name }, (approved) => launchOrchestration(orchestration, approvedLaunch(launch, approved), true), { deckName: chosen.name, waits: startClicked.current });
         if (checked.kind === "review") {
           runtime.clearError();
           setPhase("idle");
@@ -1691,7 +1699,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       aria-disabled={!target || undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit().finally(() => {
+          startClicked.current = false;
+        });
       }}
     >
       {!hides("directory") && <div className="new-agent-field">
@@ -1853,7 +1863,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             : <button type="button" className="button secondary" data-testid="new-agent-discard" aria-label="Discard new agent" title={starting ? STARTING_CLOSE_BLOCKED : "Close and forget what was entered in this form"} disabled={starting} onClick={requestDiscard}>
               <Trash2 size={14} /> Discard
             </button>}
-          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken}>
+          <button type="submit" form={`${titleId}-form`} className="button primary" data-testid="new-agent-start" disabled={formDisabled || titleTaken} onClick={(event) => { startClicked.current = event.detail > 0; }}>
             {phase === "idle" ? <><Plus size={14} /> {selectedOrchestration ? "Activate orchestration" : "Create agent"}</> : phase === "starting" ? "Starting…" : "Opening…"}
           </button>
         </footer>
