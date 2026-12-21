@@ -16,7 +16,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::JobObjects::{
@@ -26,7 +26,8 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, WaitForSingleObject,
 };
 
 use super::{
@@ -174,31 +175,50 @@ fn running_in(job: &OwnedHandle) -> io::Result<u32> {
     Ok(info.ActiveProcesses)
 }
 
-/// Whether the process `pid`, started at `started`, runs. An error only when
-/// Windows does not let the deck read when the process with that number
-/// started: Windows reuses numbers, and another start time says the agent's
-/// process is gone even where the deck may not wait on the one that has the
-/// number now, such as a service's (review A, PRD #2828).
+/// Whether the process `pid`, started at `started`, runs.
+///
+/// Windows reuses numbers, so the start time is read first, with the one right
+/// every account's process grants: another start time says the agent's process
+/// is gone, even where the deck may not wait on the process that has the number
+/// now, such as a service's (review A, PRD #2828). The same start time is the
+/// agent's own process, which is gone only once it is signalled: its exit code
+/// is set as soon as it starts to end, while a thread of it may still finish a
+/// write. Where the deck may not wait on it, as on one that runs as
+/// administrator, the exit code still tells a process that runs; one that has
+/// started to end is an error then, since the deck cannot see it finish.
 fn runs(pid: u32, started: u64) -> io::Result<bool> {
     let Some(process) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)? else {
         return Ok(false);
     };
     // The open handle keeps the number on this process, so the start time read
-    // through the number is this process's.
+    // through the number, and a second open, are this process's.
     let Some(now) = creation_time(pid) else {
         return Err(io::Error::other("cannot read when the process started"));
     };
     if now != started {
         return Ok(false);
     }
-    let mut code = 0;
-    // SAFETY: `process` is open with query rights, and `code` outlives the call.
-    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
-        return Err(io::Error::last_os_error());
+    match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        // SAFETY: `waitable` is open with the right to wait on it.
+        Ok(Some(waitable)) => Ok(unsafe { WaitForSingleObject(waitable.0, 0) } == WAIT_TIMEOUT),
+        Ok(None) => Ok(false),
+        Err(denied) => {
+            let mut code = 0;
+            // SAFETY: `process` is open with query rights, and `code` outlives
+            // the call.
+            if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // A process that ended with the code `STILL_ACTIVE` reads as
+            // running, which keeps the agent out rather than letting it in
+            // twice.
+            if code == STILL_ACTIVE {
+                Ok(true)
+            } else {
+                Err(denied)
+            }
+        }
     }
-    // A process that ended with the code `STILL_ACTIVE` reads as running, which
-    // keeps the agent out rather than letting it in twice.
-    Ok(code == STILL_ACTIVE)
 }
 
 /// What is left of the agent whose job is `name` and whose first process is
@@ -461,6 +481,8 @@ mod tests {
     /// process's number now may be a service's, which the deck may read but not
     /// wait on. Another start time says that the agent's process is gone; the
     /// same one, with the process running, that it runs (review A, PRD #2828).
+    /// Once it has ended the deck cannot see it finish without waiting on it,
+    /// so it cannot tell.
     #[test]
     fn a_first_process_the_deck_may_only_read_is_told_by_its_start() {
         let mut child = waits();
@@ -479,7 +501,10 @@ mod tests {
         );
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(job_state(&name, Some((pid, started)), NOW), JobState::Gone);
+        assert_eq!(
+            job_state(&name, Some((pid, started)), NOW),
+            JobState::Unknown
+        );
     }
 
     /// As its pipes: an elevated deck's job is out of reach of the same user's
