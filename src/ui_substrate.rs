@@ -692,10 +692,34 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
 /// `text` wrapped to `width` terminal cells, the first line after `first` and
 /// the rest after `rest` (both counted in the width). A word wider than that,
 /// such as a long path, is broken across lines instead of running past the
-/// border. A line is wider than `width` only when the indent leaves less room
-/// than one of its characters takes.
+/// border, between clusters (a character with the zero-width marks after it,
+/// such as an emoji's variation selector, and what a zero-width joiner joins),
+/// each measured as a whole. A line is wider than `width` only when the indent
+/// leaves less room than one of its clusters takes.
+/// `word` split where a line may break: each part a character with the
+/// zero-width characters after it (variation selectors, combining marks, a
+/// zero-width joiner), and a character a joiner joins, kept with it.
+fn clusters(word: &str) -> Vec<&str> {
+    use unicode_width::UnicodeWidthChar as _;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut joined = false;
+    for (at, c) in word.char_indices() {
+        let zero = c == '\u{200d}' || c.width() == Some(0);
+        if at > start && !zero && !joined {
+            parts.push(&word[start..at]);
+            start = at;
+        }
+        joined = c == '\u{200d}';
+    }
+    if start < word.len() {
+        parts.push(&word[start..]);
+    }
+    parts
+}
+
 pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
-    use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+    use unicode_width::UnicodeWidthStr as _;
     // Measured in terminal cells, so a wide character counts two.
     let room = width.saturating_sub(first.width().max(rest.width())).max(1);
     let mut lines: Vec<String> = Vec::new();
@@ -713,15 +737,15 @@ pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<
             lines.push(std::mem::take(&mut line));
             used = 0;
         }
-        // A word wider than the room is broken, at least one character a
+        // A word wider than the room is broken, at least one cluster a
         // line, rather than cut at the border.
-        for c in word.chars() {
-            let cell = c.width().unwrap_or(0);
+        for cluster in clusters(word) {
+            let cell = cluster.width();
             if used > 0 && used + cell > room {
                 lines.push(std::mem::take(&mut line));
                 used = 0;
             }
-            line.push(c);
+            line.push_str(cluster);
             used += cell;
         }
     }
@@ -1307,6 +1331,22 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("");
             assert!(joined.contains(&path), "{lines:?}");
+        }
+        // An emoji drawn wide by its variation selector, and one a joiner
+        // makes of several, are each one cluster of two cells.
+        for emoji in ["\u{2601}\u{fe0f}", "\u{1f469}\u{200d}\u{1f4bb}"] {
+            let word = emoji.repeat(5);
+            for width in [4, 5, 7] {
+                let lines = wrapped("", "", &word, width);
+                for line in &lines {
+                    assert!(
+                        line.width() <= width,
+                        "{line:?} is {} cells at width {width} in {lines:?}",
+                        line.width()
+                    );
+                }
+                assert_eq!(lines.concat(), word, "{lines:?}");
+            }
         }
     }
     use crate::substrate::cluster_deck::fixture::install;

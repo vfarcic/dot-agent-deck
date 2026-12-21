@@ -729,33 +729,43 @@ mod tests {
     /// names a different file from each working directory.
     #[test]
     fn a_relative_kubeconfig_is_resolved_before_it_names_a_values_file() {
-        let home = Path::new("/home/dev");
-        let (a, b) = (Path::new("/work/one"), Path::new("/work/two"));
-        let env = |v: &str| Some(std::ffi::OsString::from(v));
-        assert_ne!(
-            kubeconfig_identity(None, env("kube/config"), a, home),
-            kubeconfig_identity(None, env("kube/config"), b, home),
+        // Built with the platform's own separators and roots, so the test
+        // reads the same on Windows.
+        let root = if cfg!(windows) {
+            std::path::PathBuf::from(r"C:\")
+        } else {
+            std::path::PathBuf::from("/")
+        };
+        let home = root.join("home").join("dev");
+        let (a, b) = (root.join("work").join("one"), root.join("work").join("two"));
+        let (a, b) = (a.as_path(), b.as_path());
+        let relative = Path::new("kube").join("config");
+        let admin = root.join("etc").join("k8s").join("admin.conf");
+        let env = |v: &Path| Some(v.as_os_str().to_os_string());
+        let id = |explicit: Option<&Path>, value: Option<std::ffi::OsString>, cwd: &Path| {
+            kubeconfig_identity(explicit, value, cwd, &home)
+        };
+        assert_ne!(id(None, env(&relative), a), id(None, env(&relative), b));
+        let list = std::env::join_paths([relative.as_path(), admin.as_path()]).unwrap();
+        let listed = id(None, Some(list.clone()), a);
+        assert!(
+            listed.contains(&a.join(&relative).display().to_string()),
+            "{listed}"
         );
-        let list = std::env::join_paths(["kube/config", "/etc/k8s/admin.conf"]).unwrap();
-        let listed = kubeconfig_identity(None, Some(list.clone()), a, home);
-        assert!(listed.contains("/work/one/kube/config"), "{listed}");
-        assert!(listed.contains("/etc/k8s/admin.conf"), "{listed}");
-        assert_ne!(listed, kubeconfig_identity(None, Some(list), b, home));
-        assert_ne!(
-            kubeconfig_identity(Some(Path::new("kube/config")), None, a, home),
-            kubeconfig_identity(Some(Path::new("kube/config")), None, b, home),
-        );
+        assert!(listed.contains(&admin.display().to_string()), "{listed}");
+        assert_ne!(listed, id(None, Some(list), b));
+        assert_ne!(id(Some(&relative), None, a), id(Some(&relative), None, b));
         // The same file, however it is reached, is one identity.
         assert_eq!(
-            kubeconfig_identity(None, env("kube/config"), a, home),
-            kubeconfig_identity(None, env("/work/one/kube/config"), b, home),
+            id(None, env(&relative), a),
+            id(None, env(&a.join(&relative)), b)
         );
         // An empty or missing KUBECONFIG is kubectl's own default.
+        assert_eq!(id(None, env(Path::new("")), a), id(None, None, b));
         assert_eq!(
-            kubeconfig_identity(None, env(""), a, home),
-            kubeconfig_identity(None, None, b, home),
+            id(None, None, a),
+            home.join(".kube").join("config").display().to_string()
         );
-        assert!(kubeconfig_identity(None, None, a, home).ends_with(".kube/config"));
     }
 
     /// Decks in different targets get different values files: not two
