@@ -1006,3 +1006,35 @@ test("desktop/fleet-view/046 — the dock's dismiss button has the app's look an
   await expect(dismiss).toHaveCount(0);
   expect((await calls(page)).controls, "dismissing sends nothing").toEqual([]);
 });
+
+/// Scenario: the user moves with Tab between the page's last button and the × of a line in the dock. The app's theme changes while the page's button has the focus, and the dispatcher sends a new view while the × has it. In Chromium and WebKit the focus stays where it was, the page takes the new theme, and the next Tab goes on from there.
+test("desktop/fleet-view/046 — a new theme and a new view leave the keyboard focus where it was", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [{
+      requestId: "not-sent", sourceComponentId: "page", text: "Ship build 41", sentAt: "2026-12-01T10:00:00Z",
+      route: "typed", messageId: "t-not-sent", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input",
+    }] as never;
+    hook.push(next);
+  });
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const dismiss = page.locator(".fleet-dock").first().getByRole("button", { name: "Dismiss" });
+  await pageRead(page);
+  await dismiss.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(frame.locator("#other")).toBeFocused();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(frame.locator("html")).toHaveClass(/deck-dark/);
+  await expect(frame.locator("#other"), "a new theme keeps the page's focus").toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dismiss, "Tab goes on from there").toBeFocused();
+  await publishPage(page, `${TWO_BUTTONS}<p id="news">Build 42 is running</p>`);
+  await expect(frame.locator("#news")).toBeVisible();
+  await expect(dismiss, "a new view keeps the focus on the line's button").toBeFocused();
+});

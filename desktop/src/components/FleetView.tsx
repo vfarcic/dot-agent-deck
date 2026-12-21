@@ -1702,9 +1702,9 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const theme = useFleetPageTheme();
   const html = typeof node.html === "string" ? node.html : "";
   const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
-  /* The page the frame's document was loaded with: it is loaded again only for a new theme, or once a page over the size limit is followed by one within it. Every other page is merged into it. `brought`: the document came into a view the user already had open, so nothing says what its buttons took the place of, and the bridge holds them all back for a moment, as it does those a merge brings or moves. Those of the page the user opens Fleet on work at once. */
+  /* The page the frame's document was loaded with: another is loaded only once a page over the size limit is followed by one within it. Every other page is merged into it, and so is the same page in a new theme: loading it again would take the keyboard focus, and what the user opened or typed in it. `brought`: the document came into a view the user already had open, so nothing says what its buttons took the place of, and the bridge holds them all back for a moment, as it does those a merge brings or moves. Those of the page the user opens Fleet on work at once. */
   const [base, setBase] = useState({ html, theme, tooLarge, brought: ctx.arrived === true });
-  if (base.theme !== theme || base.tooLarge !== tooLarge) setBase({ html, theme, tooLarge, brought: true });
+  if (base.tooLarge !== tooLarge) setBase({ html, theme, tooLarge, brought: true });
   const srcdoc = useMemo(() => (base.tooLarge ? "" : fleetPageSrcdoc(base.html, node.id, base.theme, base.brought)), [base, node.id]);
   const [height, setHeight] = useState<number | undefined>(undefined);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
@@ -1805,15 +1805,18 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const pageHolds = useRef<string | undefined>(undefined);
   /* The page it held before that one: a click that landed as the new page was posted is of this one. */
   const pageBefore = useRef<string | undefined>(undefined);
+  /* The theme that document is drawn in. */
+  const themeHeld = useRef(base.theme);
   const htmlNow = useRef(html);
   htmlNow.current = html;
   const themeNow = useRef(theme);
   themeNow.current = theme;
   const postPage = () => {
     const target = frame.current?.contentWindow;
-    if (!target || pageHolds.current === undefined || pageHolds.current === htmlNow.current || fleetPageTooLarge(htmlNow.current)) return;
-    pageBefore.current = pageHolds.current;
+    if (!target || pageHolds.current === undefined || (pageHolds.current === htmlNow.current && themeHeld.current === themeNow.current) || fleetPageTooLarge(htmlNow.current)) return;
+    if (pageHolds.current !== htmlNow.current) pageBefore.current = pageHolds.current;
     pageHolds.current = htmlNow.current;
+    themeHeld.current = themeNow.current;
     target.postMessage(fleetPageUpdate(htmlNow.current, node.id, themeNow.current), "*");
   };
   const postMarks = () => {
@@ -1829,7 +1832,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   useEffect(() => {
     postPage();
     postMarks();
-  }, [html, marks]);
+  }, [html, marks, theme]);
   /* A refusal of an early press ("still waiting for the deck's answer", "was not confirmed") describes the earlier press's state: once that press stops sending or stops being uncertain, the refusal is stale and goes. */
   const pressState = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   const sending = pressState?.sending === true;
@@ -2017,6 +2020,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       if (message.kind === "ready") {
         /* A document that has just run its bridge holds the page it was loaded with: it gets the page shown now, then the deck's marks. */
         pageHolds.current = base.html;
+        themeHeld.current = base.theme;
         postPage();
         postMarks();
         return;
@@ -2109,7 +2113,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       if (again?.get(node.id) === pressAgainHere) again.delete(node.id);
       if (settledMap?.get(node.id) === settledHere) settledMap.delete(node.id);
       if (textMap?.get(node.id) === pressTextHere) textMap.delete(node.id);
-      /* A document replaced takes its Sends to preview with it. Its refusal and its confirm step stay: they are of the view, which is still shown after a theme change, and `DispatcherView` ends them with it. */
+      /* A document replaced takes its Sends to preview with it. Its refusal and its confirm step stay: they are of the view, and `DispatcherView` ends them with it. */
       latest.current.setPageHover?.(node.id, undefined);
       /* A click the page posted as its frame went arrives after it: `DispatcherView` hears it, where no page is left to. */
       if (win) latest.current.pageElements?.gone.set(node.id, { win, pages: [pageHolds.current ?? base.html, pageBefore.current] });
@@ -2300,14 +2304,16 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
           : <UncertainPress id={node.id} state={state} again={again} ctx={ctx} />}
       </div>
     )
-    : inFlight === null && drawnByStage !== undefined ? <DeliveryLine delivery={drawnByStage} controls={ctx.controls} onDismiss={dismissOf(drawnByStage)} clamp /> : null;
+    : null;
   const stage = inFlight === null && settledStage === null ? null : <>{inFlight}{settledStage}</>;
-  if (stage === null && refusal === undefined && early === undefined && kept.length === 0) return null;
+  /* The page's latest press is drawn last, in one list with the kept ones: a new view makes it a kept one, and the line stays the same element, with the user's focus on its button. */
+  const lines = drawnByStage === undefined ? kept : [...kept, drawnByStage];
+  if (stage === null && refusal === undefined && early === undefined && lines.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
       {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
-      {kept.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
+      {lines.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
       {stage}
     </div>
   );

@@ -61,19 +61,25 @@ function draw(views: FleetViews) {
 }
 const press = async (live: Live, ...how: Parameters<Live["press"]>) => { await act(async () => { live.press(...how); }); };
 
-/** The app's theme changes: the frame loads its page anew. */
+/** The app's theme changes: the page shown takes its colours in place. */
 function darken() {
   document.documentElement.dataset.theme = "dark";
   onTestFinished(() => { delete document.documentElement.dataset.theme; });
 }
-const CHANGES = ["merged in", "loaded anew"] as const;
-/** The dispatcher's next page, merged into the document shown or, with the theme changing too, loaded as a new one; `live` is the page's document then. */
+const CHANGES = ["merged in", "merged in, in a new theme", "loaded anew"] as const;
+/** The dispatcher's next page, merged into the document shown, with the app's theme changing too or not, or, after one too large to draw, loaded as a new one; `live` is the page's document then. */
 async function change(fleet: ReturnType<typeof draw>, live: Live, how: (typeof CHANGES)[number], html: string, revision = 8): Promise<Live> {
-  const before = iframe().getAttribute("srcdoc");
-  if (how === "loaded anew") darken();
-  await fleet.update(listing(page(html), revision));
-  if (how === "merged in") { expect(iframe().getAttribute("srcdoc")).toBe(before); return live; }
-  expect(iframe().getAttribute("srcdoc"), "the frame loads a new document").not.toBe(before);
+  const before = iframe();
+  const srcdoc = before.getAttribute("srcdoc");
+  if (how === "loaded anew") await fleet.update(listing(page(TOO_LARGE), revision));
+  if (how === "merged in, in a new theme") darken();
+  await fleet.update(listing(page(html), how === "loaded anew" ? revision + 1 : revision));
+  if (how !== "loaded anew") {
+    expect(iframe()).toBe(before);
+    expect(iframe().getAttribute("srcdoc")).toBe(srcdoc);
+    return live;
+  }
+  expect(iframe(), "the page is drawn in a new document").not.toBe(before);
   let next: Live;
   await act(async () => { next = held(); });
   return next!;
@@ -389,16 +395,50 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(fleet.sent()).toEqual(["Merge"]);
   });
 
-  /// Scenario: the app's theme changes with no new page, after the user had time to read the one shown. The frame draws it in a new document, where what the user had opened is closed again, so every button waits.
-  it("desktop/fleet-view/056: a page drawn again in a new document waits", async () => {
-    const fleet = draw(listing(page(one("a", "Merge"))));
-    const live = await change(fleet, held(), "loaded anew", one("a", "Merge"), 7);
-    live.paint(); live.wait(499);
-    await press(live, "#a");
-    expect(fleet.sent()).toEqual([]);
-    live.wait(1);
-    await press(live, "#a");
-    expect(fleet.sent()).toEqual(["Merge"]);
+  /// Scenario: the user opened a `<details>`, typed in a field and has the keyboard focus on the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay, and a press sends at once, since nothing moved.
+  it("desktop/fleet-view/048: a theme change keeps the page's document, with the user's focus in it", async () => {
+    const root = document.documentElement;
+    root.style.setProperty("--paper", "rgb(1, 1, 1)"); // theme-invariant: a stand-in token value, never drawn.
+    onTestFinished(() => { root.style.removeProperty("--paper"); });
+    const fleet = draw(listing(page(`<details id="d"><summary>More</summary><p>Detail</p></details><input id="field">${one("a", "Merge")}${one("b", "Hold")}`)));
+    const live = held();
+    const before = iframe();
+    const srcdoc = before.getAttribute("srcdoc");
+    const button = live.element("#b");
+    live.element<HTMLDetailsElement>("#d").open = true;
+    live.element<HTMLInputElement>("#field").value = "half a sen";
+    button.focus();
+    expect(live.doc.documentElement.classList.contains("deck-light")).toBe(true);
+    root.style.setProperty("--paper", "rgb(2, 2, 2)"); // theme-invariant: a stand-in token value, never drawn.
+    await act(async () => { darken(); });
+    expect(iframe(), "the same frame").toBe(before);
+    expect(iframe().getAttribute("srcdoc"), "loaded with the same document").toBe(srcdoc);
+    const page_ = live.doc.documentElement;
+    expect([page_.classList.contains("deck-dark"), page_.classList.contains("deck-light"), page_.style.getPropertyValue("color-scheme")]).toEqual([true, false, "dark"]);
+    expect(live.element("style[data-deck=theme]").textContent, "the new theme's colours").toContain("--deck-bg: rgb(2, 2, 2);"); // theme-invariant: the stand-in read back.
+    expect(live.doc.activeElement, "the user's place").toBe(button);
+    expect([live.element<HTMLDetailsElement>("#d").open, live.element<HTMLInputElement>("#field").value]).toEqual([true, "half a sen"]);
+    await press(live, "#b");
+    expect(fleet.sent()).toEqual(["Hold"]);
+  });
+
+  /// Scenario: the dock lists a press of the page as not sent, and the user has the keyboard focus on its ×. The deck lists it again, then the dispatcher's next view arrives, which makes the line one of an earlier view, then the app's theme changes. The line stays, with the focus on the same ×.
+  it("desktop/fleet-view/046: the × of a page's outcome keeps the focus through a new listing, a new view and a new theme", async () => {
+    const failed = (revision: number) => {
+      const views = listing(page(one("a", "Merge")), revision);
+      views.dispatchers[0].deliveries = [{ requestId: "not-sent", sourceComponentId: "page", text: "Merge", sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: "t-1", revision: 7, state: "not_delivered", typedState: "failed", failReason: "left_in_input" }] as never;
+      return views;
+    };
+    const fleet = draw(failed(7));
+    held();
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    dismiss.focus();
+    await fleet.update(failed(7));
+    expect(document.activeElement, "after a new listing").toBe(dismiss);
+    await fleet.update(failed(8));
+    expect(document.activeElement, "after a new view").toBe(dismiss);
+    await act(async () => { darken(); });
+    expect(document.activeElement, "after a new theme").toBe(dismiss);
   });
 
   /// Scenario: open Fleet on a page. Its buttons send at once: the user came to this page.
@@ -426,18 +466,18 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
 
 describe("desktop/fleet-view — what the dock says when a new page undoes a press (PRD #2737)", () => {
   const REVIEWED = one("m", "Merge", " data-fleet-review");
-  /// Scenario: the confirm step is open when the dispatcher's next view arrives: the same page, one without that button, one in a new document, one too large to draw, or no page at all. The step closes, nothing is sent, and the dock says that the dispatcher updated its view, which is true of the same page sent again too.
+  /// Scenario: the confirm step is open when the dispatcher's next view arrives: the same page, one without that button, one in a new theme, one too large to draw, or no page at all. The step closes, nothing is sent, and the dock says that the dispatcher updated its view, which is true of the same page sent again too.
   it.each([
     ["the same button", "merged in", page(REVIEWED), closed("Merge")],
     ["no such button", "merged in", page("<p>Merged</p>"), closed("Merge")],
-    ["the same button in a new document", "loaded anew", page(REVIEWED), closed("Merge")],
+    ["the same button in a new theme", "merged in, in a new theme", page(REVIEWED), closed("Merge")],
     ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new page is too large to draw."],
     ["no page", "merged in", STRUCTURED, "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new view has no page."],
   ] as const)("desktop/fleet-view/052: a new view with %s closes an open confirm step and says so", async (_name, how, next, words) => {
     const fleet = draw(listing(page(REVIEWED)));
     await press(held(), "#m");
     expect(step()).not.toBeNull();
-    if (how === "loaded anew") darken();
+    if (how === "merged in, in a new theme") darken();
     await fleet.update(listing([...next], 8));
     expect(step()).toBeNull();
     expect(fleet.sent()).toEqual([]);

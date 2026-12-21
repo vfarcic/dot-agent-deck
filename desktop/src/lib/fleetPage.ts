@@ -645,7 +645,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     }
     return own;
   }
-  /* The page's own attributes on <html> or <body> follow it; the deck's on <html> (its theme class and the page's component) stay. */
+  /* The page's own attributes on <html> or <body> follow it, and so does the deck's theme class, which each page is sent with; the page's component on <html> and the bridge's own mark stay. */
   function attributes(live, next, deckOwned) {
     for (var at = live.attributes.length - 1; at >= 0; at--) {
       var name = live.attributes[at].name;
@@ -656,12 +656,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       if (!deckOwned(attribute.name) && live.getAttribute(attribute.name) !== attribute.value) live.setAttribute(attribute.name, attribute.value);
     }
   }
-  var THEMES = ["deck-light", "deck-dark"];
   function rootAttributes(next) {
-    attributes(root, next, function (name) { return name === "data-fleet-component" || name === "data-deck-fresh" || name === "class"; });
-    var classes = (next.getAttribute("class") || "").split(/\\s+/).filter(function (word) { return word !== "" && THEMES.indexOf(word) < 0; });
-    Array.prototype.forEach.call(root.classList, function (word) { if (THEMES.indexOf(word) >= 0) classes.push(word); });
-    if ((root.getAttribute("class") || "") !== classes.join(" ")) root.setAttribute("class", classes.join(" "));
+    attributes(root, next, function (name) { return name === "data-fleet-component" || name === "data-deck-fresh"; });
   }
   var shown = [];
   /* The dispatcher's next page, merged into this document rather than loaded: what the user opened, typed, selected or focused in a part the page did not change stays as it is. */
@@ -682,9 +678,12 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     sent = page.body.innerHTML;
     rootAttributes(page.documentElement);
     if (document.body) attributes(document.body, page.body, function () { return false; });
-    /* The page's own styles follow it; the deck's policy, theme and base stay. */
+    /* The page's own styles follow it, and the deck's colours, which a new theme changes; the deck's policy and base stay. */
     var head = document.head;
     if (head && page.head) {
+      var colours = head.querySelector("style[data-deck=theme]");
+      var wanted = page.head.querySelector("style[data-deck=theme]");
+      if (colours && wanted && colours.textContent !== wanted.textContent) colours.textContent = wanted.textContent;
       var styles = function (from) { return Array.prototype.filter.call(from.children, function (el) { return el.localName === "style" && !el.hasAttribute("data-deck"); }); };
       var now = styles(head);
       var next = styles(page.head);
@@ -737,7 +736,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-TU45xjgVRA6jijb1xjwP22vF36inRY/4sMbYF6kHQ3k='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-rMhqp3x1FOheXPlIrT9xo6rVfAKZbmoN+RAdpIomsmk='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -1011,7 +1010,7 @@ export function fleetPageSrcdoc(html: string, componentId: string, theme: FleetP
 
 /**
  * PRD #2737 — what the frame posts to its page for the dispatcher's next
- * page: that page with everything the deck adds but the bridge, which merges
+ * page, or for the same one in the app's new theme: that page with everything the deck adds but the bridge, which merges
  * it into the document by section id rather than loading it, so what the user
  * opened, typed, selected or focused in a part that did not change stays.
  */

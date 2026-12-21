@@ -1261,24 +1261,20 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(screen.queryByTestId("fleet-view-page-review-page")).toHaveTextContent("Ship B");
   });
 
-  /** The two ways the frame changes to a new page: merged into the document shown, or, when the theme changes with it, loaded as a new one. */
-  const CHANGES = ["merged in", "loaded anew"] as const;
+  /** The two ways a new page is merged into the document shown: as it is, or with the app's theme changing too. */
+  const CHANGES = ["merged in", "merged in, in a new theme"] as const;
   /** The page changes to `next` (revision 8), and the frame then posts a press made on the old one, `times` over. */
   async function clickDuringChange(fleet: ReturnType<typeof draw>, change: (typeof CHANGES)[number], next: string, data: Record<string, unknown>, times = 1) {
     pageNow();
     const srcdoc = () => dispatcher().querySelector("iframe")!.getAttribute("srcdoc");
     const before = srcdoc();
-    if (change === "loaded anew") {
+    if (change === "merged in, in a new theme") {
       document.documentElement.dataset.theme = "dark";
       onTestFinished(() => { delete document.documentElement.dataset.theme; });
     }
     await fleet.update(listing(page(next), 8));
     const drawn = dispatcher().querySelector("iframe")!;
-    if (change === "loaded anew") {
-      expect(srcdoc(), "the frame loads a new document").not.toBe(before);
-      /* Its bridge is run again when the test next reads it. */
-      pages.delete(drawn);
-    }
+    expect(srcdoc(), "the page is merged into the document shown").toBe(before);
     const win = drawn.contentWindow;
     await act(async () => {
       for (let at = 0; at < times; at += 1) window.dispatchEvent(new MessageEvent("message", { source: win, origin: "null", data: { type: "dot-agent-deck:fleet-action", componentId: "page", kind: "prompt", actionId: "", ...data } }));
