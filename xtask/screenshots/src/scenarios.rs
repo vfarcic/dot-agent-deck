@@ -387,6 +387,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "test-connection-stuck-daemon",
+        description: "The desktop Daemons settings after Test connection on a remote daemon that takes the connection and never answers: the result says it did not answer in time, may be stuck and is to be restarted, rather than that none is there (PRD #2828). Desktop only: the TUI has no daemon list.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "add-deck",
         description: "The desktop Dashboard of several daemons scrolled to its foot, with the Add a deck button below the last daemon.",
         clients: &[Client::Desktop],
