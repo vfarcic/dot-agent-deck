@@ -23314,6 +23314,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** token kinds the shared detector does not know.
 - **Platform coverage:** mac+linux.
 
+##### cluster/registry/016 — A broken deck list is reported without its text.
+- **Layer:** fast unit (`src/cluster_link/registry.rs`, `src/deck_list.rs`) and CLI (`tests/deck_registry_cli.rs`, the built binary with a stub `kubectl`).
+- **Agent:** none.
+- **Asserts:** a `cluster-decks.toml` or `remotes.toml` that does not parse, holding a fabricated secret, control characters, a bidi override and a 10,000-character line, is reported by the file's name, the line and column and the kind of mistake (not valid TOML, a key there twice, a value of the wrong type, a required key missing), in the error's text and its debug form, without the secret, a control character or the long line, in under 1,000 bytes; `connect`, `connect <name>`, `remote add --kubernetes`, `remote list` and `remote remove` print the same, in under 2,000 bytes.
+- **Does not assert:** the desktop's rendering of the message (`cluster/registry/011` covers what it is given).
+- **Platform coverage:** mac+linux.
+
 #### cluster/shutdown
 
 ##### cluster/shutdown/001 — A deck in a cluster refuses every stop and restart.
@@ -23408,13 +23415,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a saved choice of a cluster deck that is no longer registered falls back as a missing ssh deck does, saying the deck is no longer configured, and is never resolved to an ssh row whose id resembles it (`cluster-<deck id>`) or to another cluster deck; a saved choice of an ssh row that is gone never resolves to the cluster deck.
 - **Does not assert:** the selector's rendering of the fallback.
 - **Platform coverage:** mac+linux+windows.
-
-##### cluster/registry/016 — A broken deck list is reported without its text.
-- **Layer:** fast unit (`src/cluster_link/registry.rs`, `src/deck_list.rs`) and CLI (`tests/deck_registry_cli.rs`, the built binary with a stub `kubectl`).
-- **Agent:** none.
-- **Asserts:** a `cluster-decks.toml` or `remotes.toml` that does not parse, holding a fabricated secret, control characters, a bidi override and a 10,000-character line, is reported by the file's name, the line and column and the kind of mistake (not valid TOML, a key there twice, a value of the wrong type, a required key missing), in the error's text and its debug form, without the secret, a control character or the long line, in under 1,000 bytes; `connect`, `connect <name>`, `remote add --kubernetes`, `remote list` and `remote remove` print the same, in under 2,000 bytes.
-- **Does not assert:** the desktop's rendering of the message (`cluster/registry/011` covers what it is given).
-- **Platform coverage:** mac+linux.
 
 ##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.
 - **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
