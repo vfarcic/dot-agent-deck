@@ -966,6 +966,11 @@ fn user_of(pid: u32) -> std::io::Result<String> {
 /// earlier process `pid` as its parent's is left out, as in
 /// [`parent_pid_of`].
 pub fn children_of(pid: u32) -> Option<Vec<(u32, u64)>> {
+    started_by(pid, named_as_children_of(pid)?)
+}
+
+/// The processes whose recorded parent is number `pid`.
+fn named_as_children_of(pid: u32) -> Option<Vec<u32>> {
     let mut named = Vec::new();
     each_process(|entry| {
         if entry.th32ParentProcessID == pid && entry.th32ProcessID != pid {
@@ -973,14 +978,24 @@ pub fn children_of(pid: u32) -> Option<Vec<(u32, u64)>> {
         }
         false
     })?;
+    Some(named)
+}
+
+/// Those of `listed` that `pid` started. One can end after it was listed and
+/// another program get its number, whose start is then read here, so it is
+/// asked again whose children they are.
+fn started_by(pid: u32, listed: Vec<u32>) -> Option<Vec<(u32, u64)>> {
     let started = creation_time(pid)?;
-    Some(
-        named
-            .into_iter()
-            .filter_map(|child| Some((child, creation_time(child)?)))
-            .filter(|(_, at)| *at >= started)
-            .collect(),
-    )
+    let mut children: Vec<_> = listed
+        .into_iter()
+        .filter_map(|child| Some((child, creation_time(child)?)))
+        .filter(|(_, at)| *at >= started)
+        .collect();
+    if !children.is_empty() {
+        let still = named_as_children_of(pid)?;
+        children.retain(|(child, _)| still.contains(child));
+    }
+    Some(children)
 }
 
 /// PRD #1666 hardening M2 (PR #1735 review): the parent of process `pid`,
@@ -1271,6 +1286,24 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn the helper process tree")
+    }
+
+    /// PRD #2828: a listed child can end and another program get its number
+    /// before the number is looked up. That program is nobody's child here,
+    /// though it started after the parent did.
+    #[test]
+    fn a_program_with_the_number_of_a_child_that_ended_is_not_a_child() {
+        let mut parent = spawn_helper_tree();
+        let mut other = spawn_helper_tree();
+        let started = creation_time(other.id()).expect("it runs");
+        let of_parent = started_by(parent.id(), vec![other.id()]);
+        let of_this = started_by(std::process::id(), vec![other.id()]);
+        for child in [&mut parent, &mut other] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(of_parent, Some(Vec::new()), "another process started it");
+        assert_eq!(of_this, Some(vec![(other.id(), started)]), "this one did");
     }
 
     /// PRD #2828: `daemon stop --force` ends a deck and nothing else, whatever

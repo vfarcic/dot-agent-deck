@@ -32,7 +32,6 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{
     OwnedHandle, STILL_ACTIVE, TEARDOWN_EXIT_CODE, children_of, creation_time, open_process,
-    parent_pid_of,
 };
 use crate::platform::{fsperm, paths};
 
@@ -113,8 +112,8 @@ pub(super) fn take_in_children_of(job: &OwnedHandle, pid: u32) -> bool {
 /// number of one that ended. Windows gives a number out again only once
 /// nobody holds the process open, so each one stays open here until all are
 /// in, and its children are its own whenever they are asked for. One that was
-/// listed can end before it is opened, so what was opened is asked again
-/// whose child it is.
+/// listed can end before it is opened, and what was opened then started at
+/// another time.
 fn take_in(
     job: &OwnedHandle,
     pid: u32,
@@ -136,12 +135,6 @@ fn take_in(
             };
             if creation_time(child) != Some(started) || in_job(process.0, job.0) {
                 continue;
-            }
-            match parent_pid_of(child) {
-                Some(of) if of == parent => {}
-                // The child ended, and this is another program with its number.
-                Some(_) => continue,
-                None => return false,
             }
             // SAFETY: both handles are open, the process with the rights that
             // joining a job asks for.
@@ -456,28 +449,6 @@ mod tests {
         started.sort_unstable();
         asked.sort_unstable();
         assert_eq!(asked, started);
-    }
-
-    /// A child that was listed can end before it is opened, and another program
-    /// get its number: that one stays out.
-    #[test]
-    fn a_program_with_the_number_of_a_child_that_ended_stays_out_of_the_job() {
-        let (job, _name) = create().unwrap();
-        let (mut parent, mut other) = (waits(), waits());
-        let (of, listed) = (parent.id(), identity(&other));
-        let whole = take_in(&job, of, |pid| {
-            Some(if pid == of { vec![listed] } else { Vec::new() })
-        });
-        let process = open_process(other.id(), PROCESS_QUERY_LIMITED_INFORMATION)
-            .unwrap()
-            .unwrap();
-        let inside = in_job(process.0, job.0);
-        for child in [&mut parent, &mut other] {
-            child.kill().unwrap();
-            child.wait().unwrap();
-        }
-        assert!(!inside, "it would end with the agent");
-        assert!(whole, "and the job still holds all of the agent");
     }
 
     /// The name became free, and somebody else took it.

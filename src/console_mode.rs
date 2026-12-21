@@ -526,10 +526,13 @@ fn inside(_child: u32, _start: u64) -> Option<((u32, u64), u32)> {
 /// The one process `parent` started, if it has exactly one.
 #[cfg(windows)]
 fn the_one_child(parent: u32, start: u64) -> Option<(u32, u64)> {
+    let children = crate::platform::proc::children_of(parent)?;
+    // Asked after the listing, so the children are this parent's and not those
+    // of a later process with its number.
     if crate::platform::proc::process_start_of(parent) != Some(start) {
         return None;
     }
-    let mut children = crate::platform::proc::children_of(parent)?
+    let mut children = children
         .into_iter()
         // The console's own host is a child of whoever made the console.
         .filter(|(pid, _)| !runs(*pid, "conhost"));
