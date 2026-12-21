@@ -32,6 +32,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{
     OwnedHandle, STILL_ACTIVE, TEARDOWN_EXIT_CODE, children_of, creation_time, open_process,
+    parent_pid_of,
 };
 use crate::platform::{fsperm, paths};
 
@@ -101,10 +102,27 @@ pub(super) fn create() -> io::Result<(OwnedHandle, String)> {
 ///
 /// A process in a job starts others in it, so this comes to an end. Asked right
 /// after `pid` joined, it misses a process only when the one that started it
-/// has ended already.
+/// has ended already. The caller holds `pid` open.
 pub(super) fn take_in_children_of(job: &OwnedHandle, pid: u32) -> bool {
+    take_in(job, pid, children_of)
+}
+
+/// [`take_in_children_of`], with `children_of` to list a process's children.
+///
+/// The job ends whatever is in it, so no other program may get in by the
+/// number of one that ended. Windows gives a number out again only once
+/// nobody holds the process open, so each one stays open here until all are
+/// in, and its children are its own whenever they are asked for. One that was
+/// listed can end before it is opened, so what was opened is asked again
+/// whose child it is.
+fn take_in(
+    job: &OwnedHandle,
+    pid: u32,
+    mut children_of: impl FnMut(u32) -> Option<Vec<(u32, u64)>>,
+) -> bool {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_TERMINATE;
     let mut joined = vec![pid];
+    let mut held = Vec::new();
     while let Some(parent) = joined.pop() {
         let Some(children) = children_of(parent) else {
             return false;
@@ -119,12 +137,19 @@ pub(super) fn take_in_children_of(job: &OwnedHandle, pid: u32) -> bool {
             if creation_time(child) != Some(started) || in_job(process.0, job.0) {
                 continue;
             }
+            match parent_pid_of(child) {
+                Some(of) if of == parent => {}
+                // The child ended, and this is another program with its number.
+                Some(_) => continue,
+                None => return false,
+            }
             // SAFETY: both handles are open, the process with the rights that
             // joining a job asks for.
             if unsafe { AssignProcessToJobObject(job.0, process.0) } == 0 {
                 return false;
             }
             joined.push(child);
+            held.push(process);
         }
     }
     true
@@ -403,6 +428,56 @@ mod tests {
             assert_eq!(job_state(&name, Some(left), SOON), JobState::Gone);
         }
         parent.wait().unwrap();
+    }
+
+    /// A process that was put in the job can end before its children are asked
+    /// for. Its number stays its own until then, so they are not another
+    /// program's.
+    #[test]
+    fn a_process_taken_in_keeps_its_number_until_its_children_are_asked_for() {
+        let (job, _name) = create().unwrap();
+        let mut running = vec![waits(), waits()];
+        let mut started: Vec<_> = running.iter().map(identity).collect();
+        let this = std::process::id();
+        let mut asked = Vec::new();
+        let whole = take_in(&job, this, |pid| {
+            if pid == this {
+                return Some(started.clone());
+            }
+            // Nobody but the walk holds them after this.
+            for mut child in running.drain(..) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            asked.push((pid, creation_time(pid).unwrap_or_default()));
+            Some(Vec::new())
+        });
+        assert!(whole);
+        started.sort_unstable();
+        asked.sort_unstable();
+        assert_eq!(asked, started);
+    }
+
+    /// A child that was listed can end before it is opened, and another program
+    /// get its number: that one stays out.
+    #[test]
+    fn a_program_with_the_number_of_a_child_that_ended_stays_out_of_the_job() {
+        let (job, _name) = create().unwrap();
+        let (mut parent, mut other) = (waits(), waits());
+        let (of, listed) = (parent.id(), identity(&other));
+        let whole = take_in(&job, of, |pid| {
+            Some(if pid == of { vec![listed] } else { Vec::new() })
+        });
+        let process = open_process(other.id(), PROCESS_QUERY_LIMITED_INFORMATION)
+            .unwrap()
+            .unwrap();
+        let inside = in_job(process.0, job.0);
+        for child in [&mut parent, &mut other] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(!inside, "it would end with the agent");
+        assert!(whole, "and the job still holds all of the agent");
     }
 
     /// The name became free, and somebody else took it.

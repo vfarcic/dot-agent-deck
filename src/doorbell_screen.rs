@@ -634,8 +634,10 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
 }
 
 /// One row of [`codex_status_line`]. `None` when something is drawn in its
-/// indent, a cell holds a control character, or a wide character isn't
-/// followed by the empty cell that is its second half.
+/// indent, a cell holds a control character, a wide character isn't followed
+/// by the empty cell that is its second half, or a mark joined a `/`, `~`, `·`
+/// or blank: reading that as unreadable would hide that a folder starts
+/// there.
 ///
 /// A cell that isn't one printable character one column wide reads as
 /// [`CODEX_UNREADABLE`], and a wide one's second half as nothing, so the text
@@ -660,14 +662,17 @@ fn codex_status_row(grid: &Grid, row: u16) -> Option<String> {
             line.push(' ');
             continue;
         };
-        if cell.text.chars().any(char::is_control) {
+        let joined = cell.text.chars().nth(1).is_some();
+        if cell.text.chars().any(char::is_control)
+            || (joined && (matches!(first, '/' | '~' | '·') || first.is_whitespace()))
+        {
             return None;
         }
         let wide = first.width() == Some(2);
         if wide && !cells_left.next().is_some_and(|half| half.text.is_empty()) {
             return None;
         }
-        if wide || first.width() != Some(1) || cell.text.chars().nth(1).is_some() {
+        if wide || first.width() != Some(1) || joined {
             unreadable = true;
             line.push(CODEX_UNREADABLE);
         } else {

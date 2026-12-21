@@ -18,7 +18,8 @@
 use std::ops::Range;
 
 use crate::platform::shell::{
-    BatchArgRisk, CmdExeLine, batch_arg_risk, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path,
+    BatchArgRisk, CmdExeLine, batch_arg_risk, batch_line_too_long, cmd_exe_batch_arg, cmd_exe_line,
+    cmd_exe_path,
 };
 
 /// A line, in the units Windows keeps it in.
@@ -193,11 +194,8 @@ pub(super) const BATCH_QUOTE_THEN_BLANK: &str = "an argument has a quote with a 
 /// How `cmd.exe` is started so that the batch file `program` hands on `args` as
 /// they are, or why it cannot be: the rule of
 /// [`crate::platform::shell::cmd_exe_batch_arg`], and none of the arguments
-/// that [`batch_arg_risk`] finds.
+/// that [`batch_arg_risk`] finds, nor more than [`batch_line_too_long`] allows.
 pub(super) fn for_batch_file(program: &str, args: &[&str]) -> Result<CmdExeLine, &'static str> {
-    /// `cmd.exe` takes lines of 8,191 characters, the batch file's own too, in
-    /// which the arguments come after the path of what it starts.
-    const MOST: usize = 8_191 - 600;
     let mut line = cmd_exe_path(program);
     for arg in args {
         match batch_arg_risk(arg) {
@@ -209,11 +207,7 @@ pub(super) fn for_batch_file(program: &str, args: &[&str]) -> Result<CmdExeLine,
         line.push_str(&cmd_exe_batch_arg(arg)?);
     }
     let line = cmd_exe_line(&line);
-    if line
-        .args
-        .iter()
-        .any(|arg| arg.encode_utf16().count() > MOST)
-    {
+    if batch_line_too_long(&line) {
         return Err(
             "the arguments are longer than a batch file can be given; put the text in a file \
              and have the agent read that",

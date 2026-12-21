@@ -23,7 +23,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -149,7 +149,10 @@ impl Reader {
     }
 
     /// Have `pane` read, as soon as the questions before it are answered.
-    fn ask(&self, pane: &Arc<PaneState>) {
+    /// `false` when nobody will: the thread that asks could not be started.
+    /// The caller holds `pane`'s readings, so this does not touch them.
+    #[must_use]
+    fn ask(&self, pane: &Arc<PaneState>) -> bool {
         let queue = self.shared.queue.get_or_init(|| {
             let (tx, rx) = channel::<Arc<PaneState>>();
             // Weak, so the thread ends with the last clone of the reader
@@ -173,13 +176,11 @@ impl Reader {
             }
             Mutex::new(tx)
         });
-        let sent = queue
+        queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .send(Arc::clone(pane));
-        if sent.is_err() {
-            pane.finish(Instant::now(), None);
-        }
+            .send(Arc::clone(pane))
+            .is_ok()
     }
 }
 
@@ -224,7 +225,6 @@ struct PaneState {
     generation: String,
     target: Target,
     readings: Mutex<Readings>,
-    changed: Condvar,
 }
 
 #[derive(Debug, Default)]
@@ -238,24 +238,24 @@ struct Readings {
     not_before: Option<Instant>,
 }
 
+impl Readings {
+    /// Note what the question that started at `started` found.
+    fn finish(&mut self, started: Instant, raw: Option<bool>) {
+        self.newest = Some(Reading { started, raw });
+        if raw.is_some() {
+            self.failed = 0;
+            self.not_before = None;
+        } else {
+            let wait = BETWEEN_STEPS.saturating_mul(1 << self.failed.min(10));
+            self.failed = self.failed.saturating_add(1);
+            self.not_before = Some(Instant::now() + wait.min(MAX_BACKOFF));
+        }
+    }
+}
+
 impl PaneState {
     fn lock(&self) -> MutexGuard<'_, Readings> {
         self.readings.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn finish(&self, started: Instant, raw: Option<bool>) {
-        let mut readings = self.lock();
-        readings.newest = Some(Reading { started, raw });
-        if raw.is_some() {
-            readings.failed = 0;
-            readings.not_before = None;
-        } else {
-            let wait = BETWEEN_STEPS.saturating_mul(1 << readings.failed.min(10));
-            readings.failed = readings.failed.saturating_add(1);
-            readings.not_before = Some(Instant::now() + wait.min(MAX_BACKOFF));
-        }
-        drop(readings);
-        self.changed.notify_all();
     }
 }
 
@@ -267,18 +267,19 @@ impl Pane {
                 generation,
                 target,
                 readings: Mutex::default(),
-                changed: Condvar::new(),
             }),
         }
     }
 
     /// Have the mode read again, unless a question already waits or the
     /// readings have been failing and the next is not due.
-    fn want(&self, readings: &mut MutexGuard<'_, Readings>) {
+    fn want(&self, readings: &mut Readings) {
         let due = readings.not_before.is_none_or(|at| Instant::now() >= at);
         if !readings.queued && due {
-            readings.queued = true;
-            self.reader.ask(&self.state);
+            readings.queued = self.reader.ask(&self.state);
+            if !readings.queued {
+                readings.finish(Instant::now(), None);
+            }
         }
     }
 
@@ -465,7 +466,7 @@ fn read_one(open: &Open, helper: &mut Option<Helper>, pane: &PaneState) {
         *helper = None;
         None
     });
-    pane.finish(started, read);
+    pane.lock().finish(started, read);
 }
 
 fn ask_one(

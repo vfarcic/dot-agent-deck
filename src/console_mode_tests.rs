@@ -254,6 +254,25 @@ fn a_helper_that_fails_gives_a_step_no_reading_and_a_better_one_after_it_does() 
     }
 }
 
+/// The thread that asks could not be started, so every question finds the
+/// queue closed. Asking then returns, and the pane says it has no reading.
+#[test]
+fn a_pane_whose_reader_has_no_thread_gets_no_reading_and_does_not_hang() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let pane = pane(&FakeHelper::that(Does::Raw));
+        let (queue, _) = std::sync::mpsc::channel();
+        assert!(pane.reader.shared.queue.set(Mutex::new(queue)).is_ok());
+        let first = pane.newest(Duration::from_secs(60));
+        let _ = done.send((first, step(&pane), step(&pane)));
+    });
+    let none = Err("input_mode_unverified");
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(20)),
+        Ok((Some(none), none, none))
+    );
+}
+
 #[test]
 fn a_helper_that_fails_after_a_good_reading_leaves_the_next_step_without_one() {
     for fails in FAILURES {

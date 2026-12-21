@@ -55,8 +55,9 @@ mod windows;
 
 /// How `cmd.exe` is started so that the batch file `program` hands the agent
 /// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):
-/// an argument [`crate::platform::shell::batch_arg_risk`] finds, or one
-/// [`crate::platform::shell::cmd_exe_batch_arg`] refuses. On Windows the
+/// an argument [`crate::platform::shell::batch_arg_risk`] finds, one
+/// [`crate::platform::shell::cmd_exe_batch_arg`] refuses, or more than
+/// [`crate::platform::shell::batch_line_too_long`] allows. On Windows the
 /// wrapper starts every batch file but npm's own launcher this way (npm's is
 /// started through its target, as the launch shim does). Plain text, so it is
 /// tested on every host.
@@ -65,7 +66,8 @@ pub fn cmd_exe_batch_file_line(
     args: &[String],
 ) -> Result<crate::platform::shell::CmdExeLine, String> {
     use crate::platform::shell::{
-        BatchArgRisk, batch_arg_risk, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path,
+        BatchArgRisk, batch_arg_risk, batch_line_too_long, cmd_exe_batch_arg, cmd_exe_line,
+        cmd_exe_path,
     };
     let mut line = cmd_exe_path(program);
     for arg in args {
@@ -89,7 +91,15 @@ pub fn cmd_exe_batch_file_line(
         line.push(' ');
         line.push_str(&cmd_exe_batch_arg(arg)?);
     }
-    Ok(cmd_exe_line(&line))
+    let line = cmd_exe_line(&line);
+    if batch_line_too_long(&line) {
+        return Err(format!(
+            "the arguments are longer than the batch file {program} can be given. Put the text \
+             in a file and have the agent read that, or start the agent's own program rather \
+             than a batch file"
+        ));
+    }
+    Ok(line)
 }
 
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
@@ -3828,6 +3838,25 @@ mod tests {
         let line = cmd_exe_batch_file_line(batch, &own(&["--model", "m", r#"say "hi"&calc"#]))
             .expect("nothing in these is split");
         assert!(!line.args.is_empty());
+    }
+
+    /// `cmd.exe` takes no longer line, and it is given a quote and a `%` as the
+    /// name of a variable, so fewer of those fit (PRD #2828).
+    #[test]
+    fn a_batch_file_the_wrapper_starts_is_not_given_more_than_cmd_exe_takes() {
+        let batch = r"C:\Users\me\AppData\Roaming\npm\codex.cmd";
+        for (text, fit, too_many) in [("a", 7_000, 8_000), ("\"", 500, 600), ("%", 780, 900)] {
+            assert!(
+                cmd_exe_batch_file_line(batch, &[text.repeat(fit)]).is_ok(),
+                "{fit} times {text}"
+            );
+            let long = cmd_exe_batch_file_line(batch, &[text.repeat(too_many)])
+                .expect_err(&format!("{too_many} times {text}"));
+            assert!(long.contains("longer than the batch file"), "{long}");
+            assert!(long.contains(batch), "{long}");
+        }
+        let many = vec!["a".repeat(100); 80];
+        assert!(cmd_exe_batch_file_line(batch, &many).is_err(), "together");
     }
 
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.

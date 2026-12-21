@@ -215,6 +215,21 @@ pub fn batch_arg_risk(arg: &str) -> Option<BatchArgRisk> {
     }
 }
 
+/// Whether `line`, which starts a batch file, is longer than it can be given.
+///
+/// `cmd.exe` takes lines of 8,191 UTF-16 units. That is the line as it is
+/// started, where each `"`, `%` and `!` is the name of a variable
+/// ([`cmd_exe_batch_arg`]), so that text is counted and not the arguments'
+/// own. It holds for the batch file's own line too, in which the arguments,
+/// shorter by then, come after the path of what it starts: 600 units are left
+/// for that, and for `cmd.exe`'s own path and switches.
+pub fn batch_line_too_long(line: &CmdExeLine) -> bool {
+    const MOST: usize = 8_191 - 600;
+    line.args
+        .iter()
+        .any(|arg| arg.encode_utf16().count() > MOST)
+}
+
 /// `arg` as one argument a batch file reads in its `%*`, written as one word of a
 /// [`cmd_exe_line`], or why it cannot be (a line break, which `cmd.exe` would
 /// end the command at, or a NUL).

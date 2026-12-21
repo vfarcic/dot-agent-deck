@@ -231,7 +231,7 @@ fn probe_103_a_status_line_wrapped_by_the_sessions_title_still_names_the_folder(
     );
 }
 
-/// Scenario: Draw status lines holding characters two columns wide, or joined from several, under Codex's empty box. In the title, or in an item before the folder, they are read past and the start folder is found, with a second folder after them still refused; in the folder's own name the line is refused, and so is a folder standing at the pane's right edge after a wide character, whose end may be cut off.
+/// Scenario: Draw status lines holding characters two columns wide, or joined from several, under Codex's empty box. In the title, or in an item before the folder, they are read past and the start folder is found, with a second folder after them still refused; in the folder's own name, or as a mark on the character it starts with or on the separator before it, the line is refused, and so is a folder standing at the pane's right edge after a wide character, whose end may be cut off.
 #[spec("inbox/probe/103")]
 #[test]
 fn probe_103_wide_characters_are_read_past_everywhere_but_in_the_folder() {
@@ -272,6 +272,12 @@ fn probe_103_wide_characters_are_read_past_everywhere_but_in_the_folder() {
         &["m low · ~/code/other · 日本 · ~/code/proj"],
         &["m low · ~/code/other · 日本 ·", "~/code/proj"],
         &["m low · 日本語"],
+        // A mark on what a folder starts with, or on what stands before it,
+        // hides neither the folder nor that it is a second one.
+        &["m low · /\u{301}q · ~/code/proj"],
+        &["m low · ~\u{301}/q · ~/code/proj"],
+        &["m low · \u{301}/srv/other · ~/code/proj"],
+        &["m low ·\u{301} /srv/other · ~/code/proj"],
     ] {
         assert_eq!(check(60, rows), Err(Hold::Footer), "{rows:?}");
     }

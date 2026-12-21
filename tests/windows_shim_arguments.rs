@@ -261,6 +261,12 @@ fn a_batch_file_is_never_given_half_of_the_arguments() {
     machine.assert_refused(&["fix it", r#"x" --flag "y"#], "Install the agent with npm");
     machine.assert_refused(&[&"a".repeat(7_600)], "longer");
     machine.assert_refused(&[&"a".repeat(20_000)], "longer");
+    // `cmd.exe` gets each of these as the name of a variable, so the limit is
+    // on what it gets and not on what the agent does.
+    machine.assert_refused(&[&"\"".repeat(600)], "longer");
+    machine.assert_refused(&[&"%".repeat(900)], "longer");
+    machine.assert_arrive(&[], &[&"\"".repeat(500)]);
+    machine.assert_arrive(&[], &[&"%".repeat(740)]);
     for length in [7_000, 7_200, 7_400] {
         let long = "a".repeat(length);
         let ran = machine.start(&[&long]);
