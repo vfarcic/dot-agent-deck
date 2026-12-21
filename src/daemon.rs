@@ -4548,43 +4548,58 @@ fn install_startup_question_end_sink(
             let Some(registry) = weak.upgrade() else {
                 return;
             };
-            let lifecycle = registry
-                .question_lifecycles()
-                .lock_lifecycle(&pane_id)
-                .await;
-            let Some(session_id) = state
-                .read()
-                .await
-                .startup_question_session(&pane_id, &agent_id)
-            else {
-                return;
-            };
-            let event = status_signal_event(
-                session_id,
-                &agent_type,
-                crate::event::EventType::Idle,
-                None,
-                &pane_id,
-                &agent_id,
-                None,
-            );
-            ingest_event_in_lifecycle(
-                &state,
-                &event_tx,
-                &registry,
-                &lifecycle,
-                event,
-                None,
-                |state| {
-                    !registry.publication_owns_pane(&pane_id, &agent_id)
-                        || state
-                            .startup_question_session(&pane_id, &agent_id)
-                            .is_none()
-                },
-            )
-            .await;
+            end_startup_question(&registry, &state, &event_tx, pane_id, agent_id, agent_type).await;
         });
     }));
+}
+
+/// PRD #2905: take generation `agent_id`'s startup question off its card on
+/// `pane_id`, its output having ended ([`install_startup_question_end_sink`]).
+/// Nothing changes unless the card is still on that generation's question and
+/// the generation still holds the pane.
+async fn end_startup_question(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    pane_id: String,
+    agent_id: String,
+    agent_type: crate::event::AgentType,
+) {
+    let lifecycle = registry
+        .question_lifecycles()
+        .lock_lifecycle(&pane_id)
+        .await;
+    let Some(session_id) = state
+        .read()
+        .await
+        .startup_question_session(&pane_id, &agent_id)
+    else {
+        return;
+    };
+    let event = status_signal_event(
+        session_id,
+        &agent_type,
+        crate::event::EventType::Idle,
+        None,
+        &pane_id,
+        &agent_id,
+        None,
+    );
+    ingest_event_in_lifecycle(
+        state,
+        event_tx,
+        registry,
+        &lifecycle,
+        event,
+        None,
+        |state| {
+            !registry.publication_owns_pane(&pane_id, &agent_id)
+                || state
+                    .startup_question_session(&pane_id, &agent_id)
+                    .is_none()
+        },
+    )
+    .await;
 }
 
 /// PRD #211: the question an Antigravity permission prompt `prompt` from
@@ -26382,13 +26397,45 @@ mod status_signal_park_tests {
                     .load(std::sync::atomic::Ordering::SeqCst)
             };
             let before = spawned();
+            // The reader scans what it reads before it hands it on, and hands
+            // its signals over before it reads the next bytes; so once a line
+            // written after the reprinted question has come back, any signal
+            // that question gave is in `handed`.
+            let handed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let queue = Arc::clone(&deck.signals);
+            let count = Arc::clone(&handed);
+            deck.registry
+                .set_status_signal_sink(Arc::new(move |signals| {
+                    count.fetch_add(signals.signals.len(), std::sync::atomic::Ordering::SeqCst);
+                    queue.push(signals);
+                }));
+            let mut output = deck.registry.subscribe(&agent).unwrap().rx;
+            let mut seen = Vec::new();
+            let mut wait_for = async |marker: &[u8]| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !seen.windows(marker.len()).any(|w| w == marker) {
+                    let chunk = tokio::time::timeout_at(deadline.into(), output.recv())
+                        .await
+                        .expect("the pane's output came back")
+                        .unwrap();
+                    seen.extend_from_slice(&chunk);
+                }
+                seen.clear();
+            };
             print().await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // The sequence itself, not a terminal's `^[` echo of it.
+            wait_for(b"\x1b]7501;state=blocked").await;
+            deck.registry
+                .write_user_bytes(PANE, &agent, b"read-it\n")
+                .await
+                .unwrap();
+            wait_for(b"read-it").await;
             assert_eq!(
-                spawned(),
-                before,
+                handed.load(std::sync::atomic::Ordering::SeqCst),
+                0,
                 "a signal was read after the session began"
             );
+            assert_eq!(spawned(), before);
             assert_eq!(shown(&deck).await, (SessionStatus::Idle, None));
         }
 
@@ -26498,8 +26545,17 @@ mod status_signal_park_tests {
             deck.panes[0].1 = second;
             signal(&deck, question(), Instant::now()).await;
             assert_eq!(shown(&deck).await, waiting());
-            sink(PANE.to_string(), first, AgentType::Codex);
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // What the sink spawns, awaited to its end.
+            let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+            end_startup_question(
+                &deck.registry,
+                &deck.state,
+                &event_tx,
+                PANE.to_string(),
+                first,
+                AgentType::Codex,
+            )
+            .await;
             assert_eq!(
                 shown(&deck).await,
                 waiting(),
