@@ -201,7 +201,9 @@ start a unit that owns it. Say in your report that this is what you did.
 
 PR: open it with the /pr-create skill, with the `cleanup` label (`--label cleanup`), a title of the
 form `refactor(<area>): ...`, `test(<area>): ...` or `docs(develop): ...`, and the body layout in
-the skill's "The PR body" section. Skip /pr-create's changelog-fragment step: no fragment. Answer
+the skill's "The PR body" section. Skip /pr-create's changelog-fragment step: no fragment. Its
+"Fix what you found in this PR" applies within your mode's files and the 300-line limit; report
+what falls outside them. Answer
 and resolve every review thread: wait for the review apps with
 `.claude/skills/pr-create/wait-reviews.sh <n>`, again after your last push (Qodo re-reviews every
 push), then read `gh api repos/<owner>/<repo>/pulls/<n>/comments --paginate` and Qodo's "Code
