@@ -188,14 +188,13 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
-/// Scenario: start the daemon of a deck installed in the KinD cluster, with
-/// the files its pod would mount. `substrate show` gives where Substrate is
-/// and the atespace as installed, and a set of one is refused. With an image
-/// set, `substrate test --json` passes every piece; the router's reach, the
-/// credentials (none named) and the snapshot note are reported as
-/// information, and neither the report nor the settings file holds key
-/// material. The same router probe without a client certificate is refused.
-/// Prints SKIP without the cluster.
+/// Scenario: start the daemon of a deck installed in the KinD cluster with the
+/// files its pod would mount; `substrate show` gives where Substrate is and the
+/// atespace as installed, and setting one of them is refused. With an image
+/// set, `substrate test --json` passes every piece, reports the router's reach,
+/// the credentials (none named) and the snapshot note as information, writes no
+/// key material to the report or the settings file, and the same router probe
+/// without a client certificate is refused. It prints SKIP without the cluster.
 #[spec("substrate/check/003")]
 #[test]
 fn check_003_substrate_test_passes_every_piece_against_kind() {

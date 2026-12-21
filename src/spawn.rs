@@ -1254,13 +1254,15 @@ async fn spawn_with_unit(
                     unit_origin,
                     req.work_id.clone(),
                 );
-                // Issue #600: an orchestration spawn is ALL-OR-NOTHING. This used
-                // to be a bare `?`, which returned the error while every role
-                // already launched stayed live in the registry — with no
-                // `SpawnHandle` returned, the caller had nothing to close them
-                // with and no tab was ever surfaced, so those children were
-                // unreachable by any close path the user has. Tear them down here
-                // instead, so `Err` from this function means "nothing is running".
+                // Issue #600: a failed orchestration spawn rolls back the roles it
+                // started. This used to be a bare `?`, which returned the error
+                // while every role already launched stayed live in the registry —
+                // with no `SpawnHandle` returned, the caller had nothing to close
+                // them with and no tab was ever surfaced, so those children were
+                // unreachable by any close path the user has. Try to close them
+                // here instead; the `Err` names each one the rollback did not
+                // close ([`LeftRunning`]): kept on purpose with a sandbox that may
+                // hold work, or whose close failed and which may still run.
                 //
                 // Chosen over returning a PARTIAL handle because a half-spawned
                 // orchestration is not a usable product: the orchestrator has been
@@ -1331,8 +1333,8 @@ async fn spawn_with_unit(
                 // started.
                 //
                 // (Issue #600 has since decided the other half: the loop no
-                // longer just `?`s out — it rolls the already-spawned roles back,
-                // so `Err` from this function means nothing is left running. This
+                // longer just `?`s out — it tries to roll the already-spawned roles
+                // back, and its `Err` names any role the rollback left. This
                 // registration is what the rollback UNDOES, and it still has to
                 // happen here rather than after the loop: the rollback tears down
                 // a role only after that role's `close_agent` has removed its
@@ -1646,10 +1648,11 @@ async fn abort_closed_orchestration(
 /// rooted in (issue #575); with the teardown in place that rollback runs against
 /// a tree nothing occupies, which is the state its comment always claimed.
 ///
-/// Best-effort by construction, and it never reports failure upwards: the caller
-/// is already returning the ORIGINAL spawn error, which is what the user needs to
-/// see. A role that somehow survives is caught downstream instead — the dispatch
-/// rollback re-asks `worktree_still_in_use` before it removes anything.
+/// It fails nothing on its own: the caller is already returning the ORIGINAL
+/// spawn error, which is what the user needs to see, and adds to it what this
+/// returns about each role it did not close ([`LeftRunning`]). Such a role is
+/// also guarded downstream — the dispatch rollback re-asks
+/// `worktree_still_in_use` before it removes anything.
 ///
 /// Uses the same close protocol as the `AttachRequest::StopAgent` handler
 /// (`begin_pane_close` → `close_agent` → `unregister_pane` → `finish_pane_close`)
