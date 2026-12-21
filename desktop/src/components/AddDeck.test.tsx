@@ -361,6 +361,33 @@ describe("Add a deck's first step", () => {
     expect(current.runAction).not.toHaveBeenCalled();
   });
 
+  /// Scenario: On Set it up by hand, press Install and click outside the dialog while it runs. The dialog stays, with the install's progress, and closes on a click outside once the install has finished.
+  it("desktop/cluster-setup/008: a click outside does not close the dialog while an install runs", async () => {
+    const base = fixtureClusterSetupApi();
+    let finish: (() => void) | undefined;
+    const setup = {
+      ...base,
+      install: (...args: Parameters<typeof base.install>) => new Promise<Awaited<ReturnType<typeof base.install>>>((resolve, reject) => { finish = () => void base.install(...args).then(resolve, reject); }),
+    };
+    const onClose = vi.fn();
+    render(<AddDeckDialog runtime={withSetup({ installedAgents: ["codex"], authoringKinds: BOTH }, setup)} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Set it up by hand/ }));
+    await screen.findByTestId("cluster-setup-found-r3v13wdk");
+    fireEvent.change(screen.getByLabelText("Deck name"), { target: { value: "team-deck" } });
+    fireEvent.change(screen.getByLabelText("Agent CPU"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Agent memory"), { target: { value: "8Gi" } });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    expect(await screen.findByTestId("cluster-setup-progress")).toBeVisible();
+    fireEvent.mouseDown(screen.getByTestId("add-deck-backdrop"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("cluster-setup-progress")).toBeVisible();
+    await act(async () => { finish?.(); await Promise.resolve(); await Promise.resolve(); });
+    expect(await screen.findByTestId("cluster-setup-added")).toBeVisible();
+    fireEvent.mouseDown(screen.getByTestId("add-deck-backdrop"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: Change install settings' Ask an agent opens Add a deck on the cluster with the sentence that says what to tell the agent.
   it("desktop/cluster-setup/001: opened from Ask an agent, it leads with what to tell the agent", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });

@@ -387,8 +387,12 @@ export function AddDeckDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const busy = phase.kind === "starting";
-  /* Closing waits while an agent is starting. */
+  /* Set it up by hand says while an install runs: a click outside must not
+     drop its progress while the install goes on. */
+  const [setupBusy, setSetupBusy] = useState(false);
+  useEffect(() => { if (!byHand) setSetupBusy(false); }, [byHand]);
+  const busy = phase.kind === "starting" || setupBusy;
+  /* Closing waits while an agent is starting or an install runs. */
   const dismiss = () => {
     if (!busy) onClose();
   };
@@ -477,7 +481,7 @@ export function AddDeckDialog({
           <h2 id="add-deck-title">{byHand ? WORDS.settingsTitle : "Add a deck"}</h2>
         </header>
         {byHand && setupApi ? (
-          <ClusterSetup api={setupApi} onBack={() => setByHand(false)} onClose={onClose} {...(onOpenDeck ? { onOpenDeck: (deck: AddedDeck) => { const problem = onOpenDeck(deck); if (!problem) onClose(); return problem; } } : {})} />
+          <ClusterSetup api={setupApi} onBack={() => setByHand(false)} onClose={onClose} onBusyChange={setSetupBusy} {...(onOpenDeck ? { onOpenDeck: (deck: AddedDeck) => { const problem = onOpenDeck(deck); if (!problem) onClose(); return problem; } } : {})} />
         ) : (
           <>
             {opening?.intro && <p className="add-daemon-lead" data-testid="add-deck-intro">{opening.intro}</p>}

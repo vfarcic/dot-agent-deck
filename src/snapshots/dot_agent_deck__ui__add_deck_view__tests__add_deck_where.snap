@@ -1,5 +1,6 @@
 ---
 source: src/ui_add_deck.rs
+assertion_line: 1814
 expression: text
 ---
                                                                                                     
@@ -18,7 +19,7 @@ expression: text
  │                                                                                                │ 
  │  Install with ◀ Claude Code ▶   or  m set it up by hand                                        │ 
  │  The agent asks which cluster, where, which credentials and what size, then runs the deck's    │ 
- │  commands, asking before each write.                                                           │ 
+ │  commands; its brief has it ask you before each one that writes.                               │ 
  │                                                                                                │ 
  │  [Start the agent Enter] [Set it up by hand m] [Cancel Esc]                                    │ 
  │  ↑/↓ choose · ◀/▶ agent · Enter start · m by hand · Esc cancel                                 │ 

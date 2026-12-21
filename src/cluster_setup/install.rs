@@ -5,8 +5,10 @@
 //! 2. **Prepare** the namespace, the deck's keys and its values file
 //!    (`cluster-deck prepare`).
 //! 3. **Install** the chart with `helm upgrade --install`, or, on the
-//!    **Show the command** route, stop and give the command and the values
-//!    file to run or commit.
+//!    **Prepare and show the command** route, stop and give the command and
+//!    the values file to run or commit. That route still writes the
+//!    namespace, the keys and the values file, so a client says what it
+//!    writes, and where, before it runs ([`show_command_writes`]).
 //! 4. **Start**: wait for `cluster-deck verify` to stop failing, as the pod
 //!    comes up.
 //! 5. **Add** the deck on this computer (`remote add --kubernetes`).
@@ -98,8 +100,9 @@ pub enum Route {
     ShowCommand,
 }
 
-/// The settings screen's main button, by what the check found and whether
-/// `helm` can run here.
+/// The settings screen's main button. It carries two answers that do not
+/// depend on each other: the route (whether `helm` can run here) and whether
+/// pressing it accepts an unread Substrate version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallButton {
@@ -107,31 +110,54 @@ pub enum InstallButton {
     /// The check's only objection is that Substrate's version could not be
     /// read; pressing it accepts that.
     InstallAnyway,
-    /// No usable `helm` here.
+    /// No usable `helm` here: prepare the cluster, then show the command.
     ShowCommand,
+    /// No usable `helm`, and Substrate's version could not be read: pressing
+    /// it accepts that, then prepares and shows the command.
+    ShowCommandAnyway,
 }
 
 impl InstallButton {
-    /// Its words, in both clients.
+    /// Every button, in the order the desktop's copy of the words lists them.
+    pub const ALL: [InstallButton; 4] = [
+        InstallButton::Install,
+        InstallButton::InstallAnyway,
+        InstallButton::ShowCommand,
+        InstallButton::ShowCommandAnyway,
+    ];
+
+    /// Its words, in both clients: what pressing it does.
     pub fn label(self) -> &'static str {
         match self {
             InstallButton::Install => "Install",
             InstallButton::InstallAnyway => "Install anyway",
-            InstallButton::ShowCommand => "Show the command",
+            InstallButton::ShowCommand => "Prepare and show the command",
+            InstallButton::ShowCommandAnyway => "Prepare and show the command anyway",
         }
     }
 
     /// The route it takes.
     pub fn route(self) -> Route {
         match self {
-            InstallButton::ShowCommand => Route::ShowCommand,
+            InstallButton::ShowCommand | InstallButton::ShowCommandAnyway => Route::ShowCommand,
             InstallButton::Install | InstallButton::InstallAnyway => Route::Helm,
         }
     }
 
     /// Whether pressing it accepts an unread Substrate version.
     pub fn accepts_unread_substrate(self) -> bool {
-        self == InstallButton::InstallAnyway
+        matches!(
+            self,
+            InstallButton::InstallAnyway | InstallButton::ShowCommandAnyway
+        )
+    }
+
+    /// The button with this route that accepts an unread version.
+    fn anyway(route: Route) -> Self {
+        match route {
+            Route::Helm => InstallButton::InstallAnyway,
+            Route::ShowCommand => InstallButton::ShowCommandAnyway,
+        }
     }
 }
 
@@ -146,13 +172,48 @@ pub fn substrate_unread(report: &Report) -> bool {
 
 /// The button for the latest check's `report`, if one ran, and `helm`.
 pub fn install_button(report: Option<&Report>, helm: &ToolState) -> InstallButton {
-    if !helm.usable() {
-        return InstallButton::ShowCommand;
+    let route = if helm.usable() {
+        Route::Helm
+    } else {
+        Route::ShowCommand
+    };
+    match (report, route) {
+        (Some(report), _) if substrate_unread(report) => InstallButton::anyway(route),
+        (_, Route::Helm) => InstallButton::Install,
+        (_, Route::ShowCommand) => InstallButton::ShowCommand,
     }
-    match report {
-        Some(report) if substrate_unread(report) => InstallButton::InstallAnyway,
-        _ => InstallButton::Install,
-    }
+}
+
+/// Why an install on `route` stops when Substrate's version could not be
+/// read and the person did not accept that: it names the button that does.
+pub fn unread_refusal(route: Route) -> String {
+    format!(
+        "Substrate's version could not be read: press {} to go on all the same",
+        InstallButton::anyway(route).label()
+    )
+}
+
+/// What **Prepare and show the command** writes, and where, said before it
+/// runs: the namespace and its label in the cluster, the deck's link Secrets
+/// in that namespace, and the values file on this computer.
+pub fn show_command_writes(form: &SetupForm, values_file: &Path) -> Vec<String> {
+    use super::words::{WRITES_NAMESPACE, WRITES_SECRETS, WRITES_VALUES, fill};
+    let target = form.target();
+    let context = crate::untrusted_text::escape_control_and_bidi(&target.context);
+    let namespace = crate::untrusted_text::escape_control_and_bidi(&target.namespace);
+    vec![
+        fill(
+            &fill(WRITES_NAMESPACE, "context", &context),
+            "namespace",
+            &namespace,
+        ),
+        fill(WRITES_SECRETS, "namespace", &namespace),
+        fill(
+            WRITES_VALUES,
+            "path",
+            &crate::untrusted_text::escape_control_and_bidi(&values_file.display().to_string()),
+        ),
+    ]
 }
 
 /// What an install is asked.
@@ -186,32 +247,55 @@ impl InstallRequest {
 }
 
 /// Where the values for the deck `form` describes are kept: a file of its
-/// own beside the remotes file, named for its namespace, name and context.
-/// It holds no secret; the keys are in the cluster's Secrets.
+/// own beside the remotes file. Its name is the namespace and the deck's name,
+/// which the form allows only as DNS labels, then a hash of the whole target:
+/// the kubeconfig (as an absolute path, or as kubectl's default resolves it),
+/// the context, the namespace and the name. So decks in different clusters
+/// get different files, however their contexts are spelled, and the same deck
+/// asked again keeps its own. It holds no secret; the keys are in the
+/// cluster's Secrets.
 pub fn values_file_for(remotes: &Path, form: &SetupForm) -> PathBuf {
-    let plain = |text: &str| -> String {
+    use sha2::{Digest as _, Sha256};
+    let label = |text: &str| -> String {
         text.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .take(60)
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(63)
             .collect()
     };
     let target = form.target();
+    let kubeconfig = match &target.kubeconfig {
+        Some(path) => std::path::absolute(path)
+            .unwrap_or_else(|_| path.clone())
+            .display()
+            .to_string(),
+        None => std::env::var("KUBECONFIG")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| {
+                crate::platform::paths::home_dir()
+                    .join(".kube")
+                    .join("config")
+                    .display()
+                    .to_string()
+            }),
+    };
+    let digest = Sha256::digest(
+        format!(
+            "dot-agent-deck values file\0{kubeconfig}\0{}\0{}\0{}",
+            target.context, target.namespace, target.name
+        )
+        .as_bytes(),
+    );
+    let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     remotes.with_file_name("cluster-values").join(format!(
-        "{}.{}.{}.yaml",
-        plain(&target.namespace),
-        plain(&target.name),
-        plain(&target.context)
+        "{}.{}.{hash}.yaml",
+        label(&target.namespace),
+        label(&target.name),
     ))
 }
 
-/// What **Show the command** gives: the command, the values file and what
-/// follows it.
+/// What **Prepare and show the command** gives: the command, the values
+/// file and what follows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownCommand {
     /// `helm upgrade --install …`, naming its context.
@@ -278,13 +362,8 @@ pub fn install(
             ),
         );
     }
-    if substrate_unread(&checked) {
-        return fail(
-            &mut report,
-            Step::Check,
-            "Substrate's version could not be read: press Install anyway to install all the same"
-                .into(),
-        );
+    if substrate_unread(&checked) && !request.allow_unknown_substrate_version {
+        return fail(&mut report, Step::Check, unread_refusal(request.route));
     }
     report(
         Step::Check,
@@ -431,7 +510,8 @@ fn run_helm(args: &[String]) -> Result<(), String> {
             .spawn()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                    "helm was not found: install it, or use Show the command".to_string()
+                    "helm was not found: install it, or use Prepare and show the command"
+                        .to_string()
                 }
                 _ => format!("helm could not be started: {e}"),
             })?;
@@ -506,10 +586,17 @@ mod tests {
             InstallButton::InstallAnyway
         );
         assert!(InstallButton::InstallAnyway.accepts_unread_substrate());
+        // Without helm, an unread version still takes the acknowledgement:
+        // the route and the acknowledgement are two answers, not one.
+        let anyway = install_button(Some(&unread), &ToolState::Missing);
+        assert_eq!(anyway, InstallButton::ShowCommandAnyway);
+        assert_eq!(anyway.route(), Route::ShowCommand);
+        assert!(anyway.accepts_unread_substrate());
         assert_eq!(
-            install_button(Some(&unread), &ToolState::Missing),
+            install_button(None, &ToolState::Missing),
             InstallButton::ShowCommand
         );
+        assert!(!InstallButton::ShowCommand.accepts_unread_substrate());
         assert_eq!(InstallButton::ShowCommand.route(), Route::ShowCommand);
         let other_warn = Report {
             lines: vec![line(PieceState::Warn, "Credentials")],
@@ -519,27 +606,123 @@ mod tests {
             InstallButton::Install
         );
         assert_eq!(InstallButton::InstallAnyway.label(), "Install anyway");
-        assert_eq!(InstallButton::ShowCommand.label(), "Show the command");
+        assert_eq!(
+            InstallButton::ShowCommand.label(),
+            "Prepare and show the command"
+        );
+        assert_eq!(
+            InstallButton::ShowCommandAnyway.label(),
+            "Prepare and show the command anyway"
+        );
     }
 
+    /// No helm and an unread Substrate version: the request the button makes
+    /// carries the acknowledgement, and the refusal without one names the
+    /// button this route has.
     #[test]
-    fn the_values_file_sits_beside_the_remotes_file_named_for_the_deck() {
+    fn no_helm_and_an_unread_version_is_not_a_dead_end() {
+        let request = InstallRequest::new(SetupForm::default(), InstallButton::ShowCommandAnyway);
+        assert_eq!(request.route, Route::ShowCommand);
+        assert!(request.allow_unknown_substrate_version);
+        assert!(
+            unread_refusal(Route::ShowCommand).contains("Prepare and show the command anyway"),
+            "{}",
+            unread_refusal(Route::ShowCommand)
+        );
+        assert!(
+            unread_refusal(Route::Helm).contains("Install anyway"),
+            "{}",
+            unread_refusal(Route::Helm)
+        );
+    }
+
+    /// What Prepare and show the command writes, said before it runs: where
+    /// in the cluster, and the file on this computer.
+    #[test]
+    fn the_show_command_route_says_what_it_writes_and_where() {
         let form = SetupForm {
-            context: "arn:aws:eks:eu-west-1:1:cluster/team".into(),
+            context: "kind-dot".into(),
             namespace: "team-a".into(),
             name: "team-deck".into(),
             ..SetupForm::default()
         };
+        let file = Path::new("/home/u/.config/dot-agent-deck/cluster-values/v.yaml");
+        let lines = show_command_writes(&form, file);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].contains("kind-dot"), "{lines:?}");
+        assert!(lines[0].contains("namespace team-a"), "{lines:?}");
+        assert!(lines[0].contains("ate.dev/api-access=true"), "{lines:?}");
+        assert!(
+            lines[1].contains("team-a") && lines[1].contains("Secrets"),
+            "{lines:?}"
+        );
+        assert!(lines[2].contains(&file.display().to_string()), "{lines:?}");
+    }
+
+    fn form(kubeconfig: &str, context: &str) -> SetupForm {
+        SetupForm {
+            kubeconfig: kubeconfig.into(),
+            context: context.into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+            ..SetupForm::default()
+        }
+    }
+
+    const REMOTES: &str = "/home/u/.config/dot-agent-deck/remotes.toml";
+
+    #[test]
+    fn the_values_file_sits_beside_the_remotes_file_named_for_the_deck() {
         let path = values_file_for(
-            Path::new("/home/u/.config/dot-agent-deck/remotes.toml"),
-            &form,
+            Path::new(REMOTES),
+            &form("/home/u/.kube/a", "arn:aws:eks:eu-west-1:1:cluster/team"),
         );
         assert_eq!(
+            path.parent(),
+            Some(Path::new("/home/u/.config/dot-agent-deck/cluster-values"))
+        );
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let hash = name
+            .strip_prefix("team-a.team-deck.")
+            .and_then(|rest| rest.strip_suffix(".yaml"))
+            .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(hash.len(), 16, "{name}");
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+        // The same deck, asked again, keeps its file.
+        assert_eq!(
             path,
-            Path::new(
-                "/home/u/.config/dot-agent-deck/cluster-values/team-a.team-deck.arn_aws_eks_eu-west-1_1_cluster_team.yaml"
+            values_file_for(
+                Path::new(REMOTES),
+                &form("/home/u/.kube/a", "arn:aws:eks:eu-west-1:1:cluster/team")
             )
         );
+    }
+
+    /// Decks in different clusters never share a values file: not two
+    /// kubeconfigs that name their contexts alike, nor contexts that differ
+    /// only in punctuation or past their sixtieth character.
+    #[test]
+    fn decks_in_different_clusters_never_share_a_values_file() {
+        let long = "x".repeat(70);
+        for (a, b) in [
+            (
+                form("/home/u/.kube/a", "prod"),
+                form("/home/u/.kube/b", "prod"),
+            ),
+            (form("", "prod"), form("/home/u/.kube/b", "prod")),
+            (form("/k", "a.b"), form("/k", "a_b")),
+            (form("/k", "a:b"), form("/k", "a/b")),
+            (
+                form("/k", &format!("{long}1")),
+                form("/k", &format!("{long}2")),
+            ),
+        ] {
+            assert_ne!(
+                values_file_for(Path::new(REMOTES), &a),
+                values_file_for(Path::new(REMOTES), &b),
+                "{a:?} and {b:?}"
+            );
+        }
     }
 
     #[test]

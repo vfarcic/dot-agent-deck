@@ -14,8 +14,11 @@
  *   cannot run;
  * - **Check** (key `c`), its lines shown in place;
  * - **Install** (key `i`), which reads **Install anyway** when the check's
- *   only objection is an unreadable Substrate version and **Show the
- *   command** when `helm` 3.14 or later is not here, with one line per step;
+ *   only objection is an unreadable Substrate version and **Prepare and show
+ *   the command** (or **… anyway**) when `helm` 3.14 or later is not here,
+ *   with one line per step; the command route first lists what it writes in
+ *   the cluster and on this computer, and writes nothing until **Write them
+ *   and show the command**;
  * - **Decks already in this cluster**, each with **Add**;
  * - once a deck is added, its readiness, asked again every 15 seconds until
  *   it is ready, and **Open it now** (key `o`), which shows the new deck.
@@ -23,7 +26,10 @@
  * A value that looks like a credential is refused and not shown in its
  * field: the deck says which fields hold one (`review`), and such a field
  * shows the shared "not shown" words in place of its value until something
- * else is typed into it.
+ * else is typed into it. Until the review has answered for what a field holds
+ * now (while it is asked, or when asking failed) the field is masked as a
+ * password field is, and Check and Install wait: the webview has no
+ * detector of its own.
  */
 import { ArrowLeft, Check as CheckIcon, Download, ExternalLink, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
@@ -40,6 +46,7 @@ import {
   type ClusterSetupApi,
   type Contexts,
   type FoundList,
+  showsCommand,
   type InstallButtonView,
   type InstallProgress,
   type Readiness,
@@ -56,6 +63,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /** What the screen shows. */
 type Screen =
   | { kind: "settings" }
+  | { kind: "confirm"; writes: string[]; button: InstallButtonView["button"] }
   | { kind: "installing"; running: boolean; failed?: string }
   | { kind: "shown"; shown: ShownCommand }
   | { kind: "added"; deck: AddedDeck };
@@ -155,11 +163,17 @@ export function ClusterDeckReadiness({ api, deckId, pollMs = DECK_READINESS_POLL
   );
 }
 
+/** The two forms are the same values. */
+function sameForm(a: SetupForm, b: SetupForm): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function ClusterSetup({
   api,
   onBack,
   onClose,
   onOpenDeck,
+  onBusyChange,
   pollMs = ADDED_READINESS_POLL_MS,
   initialForm,
 }: {
@@ -167,6 +181,8 @@ export function ClusterSetup({
   /** Back to Add a deck's first step. */
   onBack: () => void;
   onClose: () => void;
+  /** Told when an install starts and when it ends, so the dialog around it stays open meanwhile. */
+  onBusyChange?: (busy: boolean) => void;
   /** Show the added deck in the app: answers why it could not, or nothing. */
   onOpenDeck?: (deck: AddedDeck) => string | undefined;
   pollMs?: number;
@@ -177,7 +193,9 @@ export function ClusterSetup({
   const [tools, setTools] = useState<Tools | undefined>(undefined);
   const [toolsFailed, setToolsFailed] = useState<string | undefined>(undefined);
   const [contexts, setContexts] = useState<{ ok: Contexts } | { failed: string } | undefined>(undefined);
-  const [review, setReview] = useState<Review | undefined>(undefined);
+  /** The deck's latest answer, and the form it answered for. */
+  const [reviewed, setReviewed] = useState<{ form: SetupForm; answer: Review } | undefined>(undefined);
+  const [reviewFailed, setReviewFailed] = useState<string | undefined>(undefined);
   /** The refusals shown: set by a press of Check or Install, as the TUI does. */
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const [checking, setChecking] = useState(false);
@@ -220,8 +238,16 @@ export function ClusterSetup({
   const reviewRound = useRef(0);
   useEffect(() => {
     const round = ++reviewRound.current;
-    api.review(form).then((answer) => { if (mounted.current && round === reviewRound.current) setReview(answer); }, () => undefined);
+    api.review(form).then(
+      (answer) => { if (mounted.current && round === reviewRound.current) { setReviewed({ form, answer }); setReviewFailed(undefined); } },
+      (error: unknown) => { if (mounted.current && round === reviewRound.current) setReviewFailed(messageOf(error)); },
+    );
   }, [api, form]);
+  /* Check or Install pressed before the review answered, run once it does. */
+  const [waiting, setWaiting] = useState<"check" | "install" | undefined>(undefined);
+  /* Whether the review answered for the form as it stands. */
+  const reviewCurrent = reviewed !== undefined && sameForm(reviewed.form, form);
+  const review = reviewed?.answer;
 
   /* The decks already in the chosen cluster. */
   const kubectlUsable = tools?.kubectl.usable === true;
@@ -239,36 +265,68 @@ export function ClusterSetup({
     if (kubectlUsable) search();
   }, [kubectlUsable, search]);
 
-  /* A changed cluster makes the last check's lines about another one. */
-  const forgetCheck = () => {
+  /* A changed value makes the last check's lines, and an answer still on its
+     way, about another deck: the check's round fences an answer that arrives
+     after the change, as the TUI's does. */
+  const checkRound = useRef(0);
+  const forgetCheck = useCallback(() => {
+    checkRound.current += 1;
+    setChecking(false);
     setCheckLines(undefined);
     setCheckButton(undefined);
     setCheckFailed(undefined);
-  };
+  }, []);
+  /* The context can also change on its own, when the kubeconfig's contexts are read. */
+  useEffect(() => { forgetCheck(); }, [form.kubeconfig, form.context, forgetCheck]);
 
-  const change = (next: SetupForm, clusterChanged = false) => {
+  const change = (next: SetupForm) => {
     setForm(next);
     setMessage(undefined);
-    if (clusterChanged) forgetCheck();
+    forgetCheck();
   };
 
-  const hidden = (field: SetupField) => review?.hidden.fields.includes(field) === true;
+  /* Check and Install wait until the review answered for what is typed:
+     pressed meanwhile, they run when it answers; when it failed, they do not. */
+  const failedWords = (why: string) => `The values could not be checked: ${why}. Check and Install wait until they are; change a field to try again.`;
+  const reviewWaits = (action: "check" | "install"): boolean => {
+    if (reviewCurrent) return false;
+    if (reviewFailed) {
+      setWaiting(undefined);
+      setMessage(failedWords(reviewFailed));
+    } else {
+      setWaiting(action);
+      setMessage("The values are still being checked; it goes on once they are.");
+    }
+    return true;
+  };
+
+  /* How a field shows `value`: as text once the review answered for it and
+     found no credential, blank when it found one, and masked until then. */
+  const display = (value: string, reviewedValue: string | undefined, hiddenByReview: boolean): "text" | "hidden" | "masked" => {
+    if (value === "") return "text";
+    if (reviewedValue !== value) return "masked";
+    return hiddenByReview ? "hidden" : "text";
+  };
+  const fieldDisplay = (field: SetupField) => display(valueOf(form, field), reviewed ? valueOf(reviewed.form, field) : undefined, review?.hidden.fields.includes(field) === true);
   const refusalOf = (field: SetupField, row?: number) => refusals.find((r) => r.field === field && (row === undefined ? r.row === undefined : r.row === row));
 
   const check = () => {
     if (!kubectlUsable || checking) return;
+    if (reviewWaits("check")) return;
     setMessage(undefined);
-    setChecking(true);
     forgetCheck();
+    setChecking(true);
+    const round = checkRound.current;
+    const current = () => mounted.current && round === checkRound.current;
     api.check(form).then(
       (answer) => {
-        if (!mounted.current) return;
+        if (!current()) return;
         setChecking(false);
         if (answer.state === "refused") setRefusals(answer.refusals);
         else if (answer.state === "failed") { setRefusals([]); setCheckFailed(answer.why); }
         else { setRefusals([]); setCheckLines(answer.lines); setCheckButton(answer.install); }
       },
-      (error: unknown) => { if (mounted.current) { setChecking(false); setCheckFailed(messageOf(error)); } },
+      (error: unknown) => { if (current()) { setChecking(false); setCheckFailed(messageOf(error)); } },
     );
   };
 
@@ -276,6 +334,7 @@ export function ClusterSetup({
 
   const install = () => {
     if (!kubectlUsable || screen.kind !== "settings") return;
+    if (reviewWaits("install")) return;
     const stopping = review?.install ?? [];
     if (stopping.length) {
       setRefusals(stopping);
@@ -283,9 +342,22 @@ export function ClusterSetup({
     }
     setRefusals([]);
     setMessage(undefined);
+    if (showsCommand(button.button)) {
+      /* The command route writes in the cluster and on this computer: say what, and where, first. */
+      const chosen = button.button;
+      api.showCommandWrites(form).then(
+        (writes) => { if (mounted.current) setScreen({ kind: "confirm", writes, button: chosen }); },
+        (error: unknown) => { if (mounted.current) setMessage(messageOf(error)); },
+      );
+      return;
+    }
+    runInstall(button.button);
+  };
+
+  const runInstall = (chosen: InstallButtonView["button"]) => {
     setProgress([]);
     setScreen({ kind: "installing", running: true });
-    api.install(form, button.button, (line) => { if (mounted.current) setProgress((lines) => [...lines, line]); }).then(
+    api.install(form, chosen, (line) => { if (mounted.current) setProgress((lines) => [...lines, line]); }).then(
       (outcome) => {
         if (!mounted.current) return;
         if (outcome.outcome === "added") { setReadiness(undefined); setScreen({ kind: "added", deck: outcome.deck }); }
@@ -294,6 +366,24 @@ export function ClusterSetup({
       (error: unknown) => { if (mounted.current) setScreen({ kind: "installing", running: false, failed: messageOf(error) }); },
     );
   };
+
+  /* The press that waited for the review: run it once the review answers for the form, or drop it when the review fails. */
+  useEffect(() => {
+    if (!waiting) return;
+    if (reviewFailed && !reviewCurrent) {
+      setWaiting(undefined);
+      setMessage(failedWords(reviewFailed));
+      return;
+    }
+    if (!reviewCurrent) return;
+    const action = waiting;
+    setWaiting(undefined);
+    setMessage(undefined);
+    if (action === "check") check();
+    else install();
+    // Runs when the review answers; `check` and `install` are this render's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, reviewCurrent, reviewFailed]);
 
   const add = (id: string) => {
     if (found === undefined || found === "searching" || !("ok" in found)) return;
@@ -345,6 +435,7 @@ export function ClusterSetup({
       event.preventDefault();
       if (screen.kind === "settings") onBack();
       else if (screen.kind === "added") onClose();
+      else if (screen.kind === "confirm") setScreen({ kind: "settings" });
       else if (!(screen.kind === "installing" && screen.running)) setScreen({ kind: "settings" });
       return;
     }
@@ -361,6 +452,7 @@ export function ClusterSetup({
     const id = `cluster-setup-${name}`;
     const refusal = refusalOf(name);
     const value = valueOf(form, name);
+    const shown = fieldDisplay(name);
     return (
       <div className="settings-row cluster-setup-field" key={name} data-testid={`cluster-setup-row-${name}`}>
         <label htmlFor={id}>{words.label}</label>
@@ -370,12 +462,13 @@ export function ClusterSetup({
               id={id}
               className="settings-input"
               data-testid={id}
-              value={hidden(name) ? "" : value}
-              placeholder={hidden(name) ? WORDS.notShownCredential : words.placeholder}
+              type={shown === "masked" ? "password" : "text"}
+              value={shown === "hidden" ? "" : value}
+              placeholder={shown === "hidden" ? WORDS.notShownCredential : words.placeholder}
               aria-invalid={refusal ? true : undefined}
               spellCheck={false}
               autoComplete="off"
-              onChange={(event) => change(withValue(form, name, event.target.value), name === "kubeconfig")}
+              onChange={(event) => change(withValue(form, name, event.target.value))}
               onBlur={() => { if (name === "kubeconfig" && form.kubeconfig !== kubeconfigRead) setKubeconfigRead(form.kubeconfig); }}
             />
           )}
@@ -391,7 +484,7 @@ export function ClusterSetup({
     if ("failed" in contexts) return <p className="settings-error" id={id} role="alert">{`The kubeconfig's contexts could not be read: ${contexts.failed}`}</p>;
     if (contexts.ok.names.length === 0) return <p className="settings-hint" id={id}>{fieldWords("cluster").placeholder}</p>;
     return (
-      <select id={id} data-testid={id} value={form.context} onChange={(event) => change({ ...form, context: event.target.value }, true)}>
+      <select id={id} data-testid={id} value={form.context} onChange={(event) => change({ ...form, context: event.target.value })}>
         {contexts.ok.names.map((name) => <option key={name} value={name}>{name}</option>)}
       </select>
     );
@@ -419,8 +512,9 @@ export function ClusterSetup({
               <span className="settings-row-label">{fieldWords("credentials").label}</span>
               {form.credentials.length === 0 && <p className="settings-hint">{fieldWords("credentials").placeholder}</p>}
               {form.credentials.map((row, index) => {
-                const purposeHidden = review?.hidden.purposes.includes(index) === true;
-                const secretHidden = review?.hidden.secrets.includes(index) === true;
+                const before = reviewed?.form.credentials[index];
+                const purposeShown = display(row.purpose, before?.purpose, review?.hidden.purposes.includes(index) === true);
+                const secretShown = display(row.secret, before?.secret, review?.hidden.secrets.includes(index) === true);
                 const refusal = refusalOf("credentials", index);
                 const update = (next: Partial<typeof row>) => change({ ...form, credentials: form.credentials.map((current, i) => (i === index ? { ...current, ...next } : current)) });
                 return (
@@ -429,8 +523,9 @@ export function ClusterSetup({
                       className="settings-input"
                       aria-label={`What credential ${index + 1} is for`}
                       list="cluster-setup-purposes"
-                      value={purposeHidden ? "" : row.purpose}
-                      placeholder={purposeHidden ? WORDS.notShownCredential : WORDS.credentialPurposes.join(", ")}
+                      type={purposeShown === "masked" ? "password" : "text"}
+                      value={purposeShown === "hidden" ? "" : row.purpose}
+                      placeholder={purposeShown === "hidden" ? WORDS.notShownCredential : WORDS.credentialPurposes.join(", ")}
                       spellCheck={false}
                       autoComplete="off"
                       onChange={(event) => update({ purpose: event.target.value })}
@@ -438,8 +533,9 @@ export function ClusterSetup({
                     <input
                       className="settings-input"
                       aria-label={`Secret of credential ${index + 1}`}
-                      value={secretHidden ? "" : row.secret}
-                      placeholder={secretHidden ? WORDS.notShownCredential : "namespace/name/key"}
+                      type={secretShown === "masked" ? "password" : "text"}
+                      value={secretShown === "hidden" ? "" : row.secret}
+                      placeholder={secretShown === "hidden" ? WORDS.notShownCredential : "namespace/name/key"}
                       spellCheck={false}
                       autoComplete="off"
                       onChange={(event) => update({ secret: event.target.value })}
@@ -514,6 +610,16 @@ export function ClusterSetup({
     </div>
   );
 
+  const confirmView = screen.kind === "confirm" && (
+    <div className="cluster-setup-confirm" data-testid="cluster-setup-confirm-writes">
+      <p><strong>{WORDS.showCommandLead}</strong></p>
+      <ul>
+        {screen.writes.map((write) => <li key={write}>{write}</li>)}
+      </ul>
+      <p className="settings-hint">{WORDS.showCommandTail}</p>
+    </div>
+  );
+
   const shown = screen.kind === "shown" && (
     <div className="cluster-setup-shown" data-testid="cluster-setup-shown">
       <p>{WORDS.shownLead}</p>
@@ -535,9 +641,13 @@ export function ClusterSetup({
   );
 
   const busy = screen.kind === "installing" && screen.running;
+  useEffect(() => {
+    onBusyChange?.(busy);
+  }, [busy, onBusyChange]);
   return (
     <div className="cluster-setup" data-testid="cluster-setup" onKeyDown={onKeyDown}>
       {screen.kind === "settings" && settings}
+      {confirmView}
       {installing}
       {shown}
       {addedView}
@@ -549,6 +659,12 @@ export function ClusterSetup({
             <button type="button" className="button secondary" data-testid="cluster-setup-cancel" onClick={onClose}><X size={14} /> Cancel</button>
             <button type="button" className="button secondary" data-testid="cluster-setup-check-button" aria-keyshortcuts="c" disabled={!kubectlUsable || checking} onClick={check}>{WORDS.check}</button>
             <button type="button" className="button primary" data-testid="cluster-setup-install" aria-keyshortcuts="i" disabled={!kubectlUsable} onClick={install}><Download size={14} /> {button.label}</button>
+          </>
+        )}
+        {screen.kind === "confirm" && (
+          <>
+            <button type="button" className="button secondary" data-testid="cluster-setup-back" onClick={() => setScreen({ kind: "settings" })}><ArrowLeft size={14} /> Back</button>
+            <button type="button" className="button primary" data-testid="cluster-setup-confirm" onClick={() => runInstall(screen.button)}><Download size={14} /> {WORDS.confirmWrite}</button>
           </>
         )}
         {screen.kind === "installing" && (

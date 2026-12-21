@@ -20203,7 +20203,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/002 — A failed start under StrictMode remains recoverable.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime.
-- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, made without asking, shows the refusal over the agent picker with Other…, and the agent chosen there starts; opened again, the same start is tried first, and when it is refused again the picker has the agent that last started pre-selected.
+- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, chosen for the user and started with Start the agent, shows the refusal over the agent picker with Other…, and the agent chosen there starts; opened again, the dialog starts nothing by itself and has the same first choice chosen again: the configured launcher, or the agent that last started.
 - **Does not assert:** a native webview or a live daemon.
 - **Platform coverage:** jsdom on Node.
 
@@ -20252,7 +20252,7 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 ##### desktop/add-deck/010 — Add a deck opens the started agent's pane once it has stayed up.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; a stubbed runtime whose start answers with an agent id, and a fleet the test lists the agent in, with short settle and appearance bounds.
-- **Asserts:** after an accepted start of the default command, made without asking, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
+- **Asserts:** after Start the agent starts the default command and the daemon accepts, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
 - **Does not assert:** that the shell then opens the pane with the keyboard in its terminal (`desktop/add-deck/012` drives that in the real window), or the length of `ADD_DECK_SETTLE_MS`.
 - **Platform coverage:** jsdom on Node.
 
@@ -20348,7 +20348,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Test:** `desktop/driver/add-deck.test.ts`, `add_deck_012_1` to `add_deck_012_5`.
 - **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve` per case. Which agents count as installed is built per case: the inherited PATH minus every directory holding an agent binary, plus stand-in executables, and `~/.claude` in the sandbox HOME for Claude Code.
 - **Agent:** none; stand-ins named `devbox`, `deck-agent`, `claude` and `codex` that run `bash`. `add_deck_012_1`'s `devbox` sleeps a second and then fails without a devbox.json, standing in for the reporter's `devbox run agent` on a Mac, whose zsh login shell and devbox are slower to fail than this box's stub (a stub that fails within milliseconds is refused by the daemon itself, which the dialog already showed).
-- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck starts the launcher, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog starts it without asking and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, a command typed with nothing clicked first runs in it, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
+- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck and then Start the agent with the launcher chosen starts it, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog has it chosen, Start the agent starts it, and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, a command typed with nothing clicked first runs in it, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
@@ -23456,7 +23456,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/setup/073 — Enter starts the chosen agent with the kind the deck briefs.
 - **Layer:** L1 (`src/ui_add_deck.rs`).
 - **Agent:** none.
-- **Asserts:** Enter makes a new card in the home directory named "add a deck", running the agent chosen with ◀/▶, with the `add-cluster-deck` or `add-deck` kind and no seed of the TUI's own; with no agent installed nothing starts and the overlay says so.
+- **Asserts:** Enter makes a new card in the home directory named "add a deck", running the agent chosen with ◀/▶, with the `add-cluster-deck` or `add-deck` kind and no seed of the TUI's own; with no agent installed the overlay says so and offers Other, and Enter opens the command's edit instead of starting anything.
 - **Does not assert:** the daemon composing the brief (`authoring_seeds` unit tests) or a real agent.
 - **Platform coverage:** mac+linux.
 
@@ -23479,10 +23479,10 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** pasting a made-up key into every field and credential row, then `i`, refuses each field and installs nothing; neither the fields, the edit in progress nor any refusal shows the key.
 - **Platform coverage:** mac+linux.
 
-##### cluster/setup/077 — Install shows each step, and Show the command lists what to run.
+##### cluster/setup/077 — Install shows each step, and Prepare and show the command lists what to run.
 - **Layer:** L1 + insta (`src/ui_add_deck.rs`).
 - **Agent:** none.
-- **Asserts:** the installing screen lists each step's progress with Back disabled while it runs; after a failure it says nothing after the step ran and Escape goes back; Show the command lists the helm command, the values file, the add command and the owner's command.
+- **Asserts:** the installing screen lists each step's progress with Back disabled while it runs; after a failure it says nothing after the step ran and Escape goes back; Prepare and show the command, once confirmed, lists the helm command, the values file, the add command and the owner's command.
 - **Platform coverage:** mac+linux.
 
 ##### cluster/setup/078 — An added deck shows its readiness and Open it now.
@@ -23512,6 +23512,26 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a launcher that adds an option the command does not show, or an agent's own settings file; every spelling and launcher form, which `src/blanket_approval.rs`'s unit tests cover per agent with near-miss controls.
 - **Platform coverage:** mac+linux.
 
+##### cluster/setup/090 — Prepare and show the command says what it writes, and where, before it writes.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), and the shared `src/cluster_setup/install.rs` units.
+- **Agent:** none.
+- **Asserts:** without helm, `i` opens a screen listing the namespace (and its label) in the named context, the deck's link Secrets in that namespace and the values file on this computer, with no install started; it offers Write them and show the command on Enter, and Escape goes back to the settings; with the Substrate version unread the button reads Prepare and show the command anyway and its choice accepts the version, so missing helm and an unread version is not a dead end (the shared units check that `install` then goes ahead); a shown command's text is drawn with control and bidirectional characters escaped.
+- **Does not assert:** that Enter then prepares the cluster, a real cluster or helm (`cluster/setup/071`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/091 — The TUI's Where step offers Other, to type the command that starts an agent.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** ▶ reaches Other after the installed agents and wraps back to the first; Enter there opens the command's edit, and Enter in it starts that command with the `add-cluster-deck` kind, as the desktop's Other… does; a key typed as the command is not drawn.
+- **Does not assert:** the daemon's refusal of a blanket-approval option (`cluster/setup/081`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/092 — A kubeconfig field holding a key never reaches kubectl.
+- **Layer:** L1 (`src/ui_add_deck.rs`), and the shared `src/cluster_setup/form.rs` and `mod.rs` units.
+- **Agent:** none.
+- **Asserts:** a made-up key typed as the kubeconfig path leaves the contexts and the decks found refused for the Kubeconfig field, with no search started and the key drawn nowhere; the shared units check that the contexts lookup and the search refuse such a path before running kubectl, and that Add on a deck found saves the kubeconfig as an absolute path.
+- **Platform coverage:** mac+linux.
+
 ## Desktop decks in clusters (PRD #2662)
 
 ##### desktop/cluster-setup/001 — The desktop's Add a deck asks where the deck runs and starts the cluster agent with its kind.
@@ -23524,7 +23544,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### desktop/cluster-setup/002 — The desktop's Set it up by hand checks, installs, shows the command and adds a deck found.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), against the cluster setup fixture; the backend's DTOs and its refusal of keys are the desktop crate's units in `desktop/src-tauri/src/cluster_setup.rs`.
 - **Agent:** none.
-- **Asserts:** the fields with the TUI's labels and placeholders, the Cluster chosen from the kubeconfig's contexts, kubectl and helm with their versions, and Show the command without helm; a made-up key in a field or a credential row is refused and never shown on the screen or in any field; Check's lines in place; Install refuses a missing size, lists each step and keeps Escape from leaving while it runs; Show the command lists the helm command, the values file, the add command and the owner's; Add on a deck found; the Added screen's readiness, asked again, and Open it now, with its answer shown when the deck is not listed yet.
+- **Asserts:** the fields with the TUI's labels and placeholders, the Cluster chosen from the kubeconfig's contexts, kubectl and helm with their versions, and Prepare and show the command without helm; a made-up key in a field or a credential row is refused and never shown on the screen or in any field; Check's lines in place; Install refuses a missing size, lists each step and keeps Escape from leaving while it runs; Prepare and show the command, once confirmed, lists the helm command, the values file, the add command and the owner's; Add on a deck found; the Added screen's readiness, asked again, and Open it now, with its answer shown when the deck is not listed yet.
 - **Does not assert:** a real cluster, `kubectl` or `helm`, which `cluster/setup/071` drives through the TUI.
 - **Platform coverage:** jsdom on Node.
 
@@ -23540,6 +23560,32 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none; the Substrate fixture.
 - **Asserts:** a setting the install fixed offers Change install settings and no Edit; the view lists what the install fixed, read-only, and saves the agents' memory to the deck at once; Ask an agent opens Add a deck on the cluster with what to tell the agent, or, with no Add a deck around the panel, shows `dot-agent-deck remote setup --cluster`.
 - **Does not assert:** a real deck's refusal of a fixed key (the daemon's units).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/005 — The desktop's Prepare and show the command says what it writes before it writes.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`); the list itself is the backend's, from the shared library (`cluster_setup_show_command_writes`, the desktop crate's units).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** without helm, Install's place reads Prepare and show the command; pressing it lists the namespace in the named context, the link Secrets and the values file, and installs nothing; Back and Escape return to the settings, and Write them and show the command runs it; with the Substrate version unread the button reads Prepare and show the command anyway and runs with the version accepted.
+- **Does not assert:** a real cluster or helm.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/006 — A field is masked, and Check and Install wait, until the deck's review answers for it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with a review the test holds and fails.
+- **Agent:** none.
+- **Asserts:** while the review of a made-up key is pending, and after it fails, the field is a password field, and Check and Install call nothing and say why; a review that answers hides the key, and a plain value is text once reviewed.
+- **Does not assert:** the deck's detector (`src/cluster_setup/form.rs` units), which the webview does not copy.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/007 — A check for another cluster or other values is not shown.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with a check the test holds.
+- **Agent:** none.
+- **Asserts:** a check answer that arrives after the context changed is dropped, with Install's label unchanged; a finished check's lines and its Install anyway go away when another field changes.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/008 — A click outside does not close Add a deck while an install runs.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`), with an install the test holds.
+- **Agent:** none.
+- **Asserts:** during Set it up by hand's install a click on the backdrop leaves the dialog and its progress open; once the install has finished, the same click closes it.
 - **Platform coverage:** jsdom on Node.
 
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.

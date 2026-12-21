@@ -130,8 +130,10 @@ pub struct Found {
 }
 
 /// The decks in the cluster of `context`, each with whether this computer
-/// has it, as `remote list --discover` finds them.
+/// has it, as `remote list --discover` finds them. A kubeconfig or a context
+/// the form would refuse is refused first, so kubectl never runs with it.
 pub fn found_decks(kubeconfig: Option<PathBuf>, context: &str) -> Result<Found, String> {
+    form::refuse_target(kubeconfig.as_deref(), Some(context))?;
     use crate::cluster_link::registry::{ClusterDecksFile, default_path};
     let known = ClusterDecksFile::load(&default_path())
         .map(|file| file.decks)
@@ -139,8 +141,11 @@ pub fn found_decks(kubeconfig: Option<PathBuf>, context: &str) -> Result<Found, 
     discover::found(kubeconfig, context, &known)
 }
 
-/// Register `entry`, a deck the list found, on this computer: **Add**.
+/// Register `entry`, a deck the list found, on this computer: **Add**. Its
+/// kubeconfig is saved as an absolute path, as an install saves it, so the
+/// deck opens from any folder.
 pub fn add_found(entry: ClusterDeckEntry) -> Result<ClusterDeckEntry, String> {
+    let entry = with_absolute_kubeconfig(entry);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -150,4 +155,56 @@ pub fn add_found(entry: ClusterDeckEntry) -> Result<ClusterDeckEntry, String> {
             true,
             &crate::remote::default_remotes_path(),
         ))
+}
+
+/// `entry` with its kubeconfig as an absolute path.
+fn with_absolute_kubeconfig(entry: ClusterDeckEntry) -> ClusterDeckEntry {
+    ClusterDeckEntry {
+        kubeconfig: entry
+            .kubeconfig
+            .map(|path| std::path::absolute(&path).unwrap_or(path)),
+        ..entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "ghp_Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4wFk7x2m9q";
+
+    /// The search of a cluster refuses a kubeconfig or a context holding a
+    /// key before kubectl is started with it.
+    #[test]
+    fn the_search_refuses_a_kubeconfig_or_a_context_before_running_kubectl() {
+        let why =
+            found_decks(Some(PathBuf::from(format!("/home/u/{TOKEN}"))), "kind-dot").unwrap_err();
+        assert!(why.starts_with("Kubeconfig: "), "{why}");
+        assert!(!why.contains(TOKEN), "{why}");
+        let why = found_decks(None, TOKEN).unwrap_err();
+        assert!(why.starts_with("Cluster: "), "{why}");
+        assert!(!why.contains(TOKEN), "{why}");
+    }
+
+    /// **Add** saves the kubeconfig as an absolute path, so the deck opens
+    /// from any folder.
+    #[test]
+    fn add_found_saves_an_absolute_kubeconfig() {
+        let entry = ClusterDeckEntry {
+            name: "review".into(),
+            id: "p3n5r7ta".into(),
+            kubeconfig: Some("kube/team".into()),
+            context: "kind-dot".into(),
+            namespace: "team-b".into(),
+        };
+        let saved = with_absolute_kubeconfig(entry.clone());
+        let path = saved.kubeconfig.unwrap();
+        assert!(path.is_absolute(), "{path:?}");
+        assert!(path.ends_with("kube/team"), "{path:?}");
+        let none = ClusterDeckEntry {
+            kubeconfig: None,
+            ..entry
+        };
+        assert_eq!(with_absolute_kubeconfig(none.clone()), none);
+    }
 }

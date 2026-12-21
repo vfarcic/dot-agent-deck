@@ -2,7 +2,8 @@
 //!
 //! - **Open** with the `add_deck` key (default `A`) on the dashboard.
 //! - **Where should the new deck run?** `↑`/`↓` choose another machine (SSH)
-//!   or a Kubernetes cluster, `◀`/`▶` choose the agent, `Enter` starts it in a
+//!   or a Kubernetes cluster, `◀`/`▶` choose the agent (the last choice,
+//!   **Other**, takes the command typed after `Enter`), `Enter` starts it in a
 //!   new card on this deck, and, for a cluster, `m` opens the settings screen
 //!   instead (**Set it up by hand**). The agent needs this computer's ssh
 //!   keys or kubeconfig, so a TUI attached to a deck elsewhere (one in a
@@ -10,9 +11,11 @@
 //!   computer instead of starting it.
 //! - **The settings screen**: `↑`/`↓` choose a row, `Enter` edits it (and
 //!   saves the edit), `◀`/`▶` change the cluster or a credential's purpose,
-//!   `c` runs the check, `i` installs (or **Install anyway**, or **Show the
-//!   command**), `Tab` moves to the decks already in the cluster and `a` adds
-//!   the selected one, `Shift+Tab` comes back, `Esc` cancels.
+//!   `c` runs the check, `i` installs (or **Install anyway**), `Tab` moves to
+//!   the decks already in the cluster and `a` adds the selected one,
+//!   `Shift+Tab` comes back, `Esc` cancels. Without `helm`, `i` is **Prepare
+//!   and show the command**, which first says what it writes in the cluster
+//!   and on this computer, and writes nothing until `Enter`.
 //! - **After an install or an Add**, the deck's readiness lines, checked
 //!   again every few seconds until it is ready, and `o` (**Open it now**),
 //!   which leaves this TUI and opens the new deck in its place, since the TUI
@@ -31,7 +34,7 @@ use crate::cluster_deck_cli::Report;
 use crate::cluster_link::registry::ClusterDeckEntry;
 use crate::cluster_setup::form::{CREDENTIAL_PURPOSES, CredentialInput, Field, Refusal, SetupForm};
 use crate::cluster_setup::install::{
-    InstallButton, InstallRequest, Outcome, Progress, ShownCommand, StepUpdate,
+    InstallButton, InstallRequest, Outcome, Progress, Route, ShownCommand, StepUpdate,
 };
 use crate::cluster_setup::readiness::{self, Readiness};
 use crate::cluster_setup::tools::{Tool, ToolState};
@@ -83,6 +86,11 @@ pub enum Press {
 enum Screen {
     Where,
     Settings,
+    /// What **Prepare and show the command** writes, before it writes it.
+    Confirm {
+        button: InstallButton,
+        writes: Vec<String>,
+    },
     Installing,
     Shown(ShownCommand),
     Added(ClusterDeckEntry),
@@ -103,6 +111,8 @@ enum Edit {
     Field(Field),
     Secret(usize),
     Purpose(usize),
+    /// The command **Other** starts, on the first step.
+    Command,
 }
 
 /// An answer from a thread or the daemon.
@@ -134,7 +144,10 @@ pub(super) struct AddDeck {
     /// The agents the picker offers, as (label, command); `None` until the
     /// deck answers.
     agents: Option<Result<Vec<(String, String)>, String>>,
+    /// The picker's choice: one of `agents`, or, one past the last, **Other**.
     agent: usize,
+    /// The command typed for **Other**.
+    custom: String,
     /// Whether this TUI is attached to this computer's own deck, where the
     /// setup agent can run.
     here: bool,
@@ -181,6 +194,7 @@ impl Default for AddDeck {
             choice: Where::Cluster,
             agents: None,
             agent: 0,
+            custom: String::new(),
             here: true,
             on_this_computer: true,
             form: SetupForm::default(),
@@ -264,9 +278,15 @@ impl AddDeck {
             self.finding = false;
             return;
         }
+        let kubeconfig = self.form.kubeconfig_path();
+        // A kubeconfig or a context holding a key never reaches kubectl.
+        if let Err(why) = setup::form::refuse_target(kubeconfig.as_deref(), Some(&context)) {
+            self.finding = false;
+            self.found = Some(Err(why));
+            return;
+        }
         self.finding = true;
         let round = self.found_round;
-        let kubeconfig = self.form.kubeconfig_path();
         self.spawn(move || Answer::Found {
             round,
             result: setup::found_decks(kubeconfig, &context),
@@ -534,8 +554,13 @@ pub(super) fn paste(ui: &mut UiState, text: &str) {
 /// dashboard's own start path.
 pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
     let deck = &mut ui.add_deck;
-    if deck.editing.is_some() {
+    if let Some((edit, buffer)) = deck.editing.clone() {
         match press {
+            Press::Enter if edit == Edit::Command => {
+                deck.custom = buffer.trim().to_string();
+                deck.editing = None;
+                return start_agent(ui);
+            }
             Press::Enter => finish_edit(deck),
             Press::Back => deck.editing = None,
             _ => {}
@@ -555,10 +580,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
             deck.message = None;
         }
         (Screen::Where, Press::Left | Press::Right) => {
-            if let Some(Ok(agents)) = &deck.agents
-                && !agents.is_empty()
-            {
-                let n = agents.len();
+            if let Some(Ok(agents)) = &deck.agents {
+                // The agents, then Other.
+                let n = agents.len() + 1;
                 deck.agent = if press == Press::Left {
                     (deck.agent + n - 1) % n
                 } else {
@@ -579,6 +603,12 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
         (Screen::Where, Press::Back) => close(ui),
         (Screen::Where, _) => {}
         (Screen::Settings, _) => settings_press(ui, press),
+        (Screen::Confirm { button, .. }, Press::Enter) => {
+            let button = *button;
+            begin_install(deck, button);
+        }
+        (Screen::Confirm { .. }, Press::Back) => deck.screen = Screen::Settings,
+        (Screen::Confirm { .. }, _) => {}
         (Screen::Installing, Press::Back) if !deck.installing => {
             deck.screen = Screen::Settings;
         }
@@ -614,10 +644,12 @@ fn start_agent(ui: &mut UiState) -> Option<Action> {
     let command = match &deck.agents {
         Some(Ok(agents)) => match agents.get(deck.agent) {
             Some((_, command)) => command.clone(),
-            None => {
-                deck.message = Some(setup::words::NO_AGENT_INSTALLED.into());
+            // Other: the command typed for it, asked for first.
+            None if deck.custom.trim().is_empty() => {
+                deck.editing = Some((Edit::Command, deck.custom.clone()));
                 return None;
             }
+            None => deck.custom.trim().to_string(),
         },
         Some(Err(why)) => {
             deck.message = Some(format!("No agent can be started: {why}"));
@@ -784,13 +816,20 @@ fn finish_edit(deck: &mut AddDeck) {
         Edit::Field(Field::Credentials) => {}
         Edit::Secret(i) => form.credentials[i].secret = value,
         Edit::Purpose(i) => form.credentials[i].purpose = value,
+        Edit::Command => deck.custom = value,
     }
     deck.refusals.clear();
     deck.forget_check();
     if cluster_changed {
         if matches!(edit, Edit::Field(Field::Kubeconfig)) {
             let kubeconfig = deck.form.kubeconfig_path();
-            deck.spawn(move || Answer::Contexts(setup::form::contexts(kubeconfig.as_deref())));
+            // A kubeconfig holding a key never reaches kubectl's arguments:
+            // its contexts are not read, and the screen says why.
+            match setup::form::refuse_target(kubeconfig.as_deref(), None) {
+                Err(why) => deck.contexts = Some(Err(why)),
+                Ok(()) => deck
+                    .spawn(move || Answer::Contexts(setup::form::contexts(kubeconfig.as_deref()))),
+            }
         }
         deck.refresh_found();
     }
@@ -823,7 +862,8 @@ fn check(deck: &mut AddDeck) {
     });
 }
 
-/// **Install**, **Install anyway** or **Show the command**.
+/// **Install** or **Install anyway**; or **Prepare and show the command**,
+/// which first says what it writes, and where.
 fn install(deck: &mut AddDeck) {
     if deck.checking || deck.installing {
         return;
@@ -839,12 +879,28 @@ fn install(deck: &mut AddDeck) {
     }
     deck.refusals.clear();
     deck.message = None;
+    let button = deck.button();
+    if button.route() == Route::ShowCommand {
+        let values_file =
+            setup::install::values_file_for(&crate::remote::default_remotes_path(), &deck.form);
+        deck.scroll = 0;
+        deck.screen = Screen::Confirm {
+            button,
+            writes: setup::install::show_command_writes(&deck.form, &values_file),
+        };
+        return;
+    }
+    begin_install(deck, button);
+}
+
+/// Run the install `button` asks for, on a thread of its own.
+fn begin_install(deck: &mut AddDeck, button: InstallButton) {
     deck.progress.clear();
     deck.install_failed = None;
     deck.installing = true;
     deck.screen = Screen::Installing;
     deck.scroll = 0;
-    let request = InstallRequest::new(deck.form.clone(), deck.button());
+    let request = InstallRequest::new(deck.form.clone(), button);
     let tx = deck.tx.clone();
     let generation = deck.generation;
     deck.spawn(move || {
@@ -1013,11 +1069,20 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 _ if !deck.here => "an agent on your own computer".to_string(),
                 None => "… (asking the deck)".to_string(),
                 Some(Err(_)) => "no agent".to_string(),
-                Some(Ok(agents)) => match agents.get(deck.agent) {
-                    Some((label, _)) if agents.len() > 1 => format!("◀ {label} ▶"),
-                    Some((label, _)) => label.clone(),
-                    None => "no agent installed".to_string(),
-                },
+                Some(Ok(agents)) => {
+                    let label = match agents.get(deck.agent) {
+                        Some((label, _)) => label.clone(),
+                        None if deck.custom.trim().is_empty() => {
+                            "Other (Enter types the command)".to_string()
+                        }
+                        None => format!("Other: {}", shown_value(deck.custom.trim())),
+                    };
+                    if agents.is_empty() {
+                        label
+                    } else {
+                        format!("◀ {label} ▶")
+                    }
+                }
             };
             let by_hand = if deck.choice.by_hand() {
                 format!("   or  m {}", setup::BY_HAND.to_lowercase())
@@ -1025,6 +1090,21 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 String::new()
             };
             lines.push(Line::from(format!("  Install with {agent}{by_hand}")));
+            if let Some((Edit::Command, buffer)) = &deck.editing {
+                lines.push(Line::styled(
+                    substrate_view::cut(&format!("  Command: {}▏", shown_value(buffer)), width),
+                    text_primary().add_modifier(Modifier::REVERSED),
+                ));
+            }
+            if matches!(&deck.agents, Some(Ok(agents)) if agents.is_empty()) && deck.here {
+                wrap(
+                    &mut lines,
+                    "  ",
+                    "  ",
+                    setup::words::NO_AGENT_INSTALLED,
+                    dim,
+                );
+            }
             wrap(
                 &mut lines,
                 "  ",
@@ -1245,6 +1325,21 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 }
             }
         }
+        Screen::Confirm { writes, .. } => {
+            wrap(
+                &mut lines,
+                "  ",
+                "  ",
+                setup::words::SHOW_COMMAND_LEAD,
+                bold,
+            );
+            lines.push(Line::from(""));
+            for write in writes {
+                wrap(&mut lines, "  • ", "    ", write, text_primary());
+            }
+            lines.push(Line::from(""));
+            wrap(&mut lines, "  ", "  ", setup::words::SHOW_COMMAND_TAIL, dim);
+        }
         Screen::Installing => {
             for progress in &deck.progress {
                 let (mark, text, style) = match &progress.update {
@@ -1284,7 +1379,13 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 text_primary(),
             );
             lines.push(Line::from(""));
-            wrap(&mut lines, "    ", "      ", &shown.helm, bold);
+            wrap(
+                &mut lines,
+                "    ",
+                "      ",
+                &escape_control_and_bidi(&shown.helm),
+                bold,
+            );
             lines.push(Line::from(""));
             wrap(
                 &mut lines,
@@ -1299,7 +1400,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
             );
             for line in shown.values.lines().take(12) {
                 lines.push(Line::styled(
-                    substrate_view::cut(&format!("    {line}"), width),
+                    substrate_view::cut(&format!("    {}", escape_control_and_bidi(line)), width),
                     dim,
                 ));
             }
@@ -1311,7 +1412,13 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 setup::words::SHOWN_ADD,
                 text_primary(),
             );
-            wrap(&mut lines, "    ", "      ", &shown.add, bold);
+            wrap(
+                &mut lines,
+                "    ",
+                "      ",
+                &escape_control_and_bidi(&shown.add),
+                bold,
+            );
             wrap(
                 &mut lines,
                 "  ",
@@ -1319,7 +1426,13 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 setup::words::SHOWN_OWNER,
                 text_primary(),
             );
-            wrap(&mut lines, "    ", "      ", &shown.owner, bold);
+            wrap(
+                &mut lines,
+                "    ",
+                "      ",
+                &escape_control_and_bidi(&shown.owner),
+                bold,
+            );
         }
         Screen::Added(entry) => {
             wrap(
@@ -1425,6 +1538,15 @@ fn footer(deck: &AddDeck) -> (&'static str, Vec<Button>) {
     let b = |label: &str, key: &str, press: Press, enabled: bool| {
         Button::new(label, key, Action::AddDeck(press), enabled)
     };
+    if matches!(deck.editing, Some((Edit::Command, _))) {
+        return (
+            "  Enter start the agent · Ctrl+u clear · Esc cancel",
+            vec![
+                b("Start the agent", "Enter", Press::Enter, true),
+                b("Cancel", "Esc", Press::Back, true),
+            ],
+        );
+    }
     if deck.editing.is_some() {
         return (
             "  Enter keep · Ctrl+u clear · Esc cancel the edit",
@@ -1469,6 +1591,13 @@ fn footer(deck: &AddDeck) -> (&'static str, Vec<Button>) {
                 ],
             )
         }
+        Screen::Confirm { .. } => (
+            "  Enter writes them and shows the command · Esc back to the settings",
+            vec![
+                b(setup::words::CONFIRM_WRITE, "Enter", Press::Enter, true),
+                b("Back", "Esc", Press::Back, true),
+            ],
+        ),
         Screen::Installing => (
             if deck.installing {
                 "  Installing; each step is shown as it runs"
@@ -1720,13 +1849,15 @@ mod tests {
             Some(crate::authoring_seeds::AuthoringKind::AddDeck)
         );
 
-        // No agent installed: nothing starts, and the overlay says so.
+        // No agent installed: the overlay says so, and Enter asks for the
+        // command Other starts instead of starting anything.
         let mut ui = opened();
         ui.add_deck.agents = Some(Ok(vec![]));
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("No supported agent"), "{text}");
         assert!(key(&mut ui, KeyCode::Enter).is_none());
         assert_eq!(ui.mode, UiMode::AddDeck);
-        let message = ui.add_deck.message.clone().unwrap();
-        assert!(message.contains("No supported agent"), "{message}");
+        assert!(matches!(ui.add_deck.editing, Some((Edit::Command, _))));
     }
 
     /// Scenario: Open Add a deck in a TUI attached to a deck in a cluster and press Enter, then m. Nothing starts: the overlay shows the command to run on your own computer, where the kubeconfig is, for both.
@@ -1968,6 +2099,144 @@ mod tests {
             .unwrap();
         drain(&mut ui);
         assert_eq!(ui.add_deck.screen, Screen::Settings);
+    }
+
+    /// Scenario: Without helm, press i on Set it up by hand. Nothing is written yet: the screen says what Prepare and show the command writes in which cluster and namespace and on this computer, and Esc goes back; with an unread Substrate version the button says anyway and carries the acknowledgement. A shown command's text is drawn escaped.
+    #[spec("cluster/setup/090")]
+    #[test]
+    fn setup_090_prepare_and_show_the_command_says_what_it_writes_before_it_writes() {
+        let mut ui = settings();
+        ui.add_deck.helm = Some(ToolState::Missing);
+        ui.add_deck.form.namespace = "team-a".into();
+        ui.add_deck.form.cpu = "2".into();
+        ui.add_deck.form.memory = "8Gi".into();
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("Prepare and show the command"), "{text}");
+        key(&mut ui, KeyCode::Char('i'));
+        let Screen::Confirm { button, writes } = ui.add_deck.screen.clone() else {
+            panic!("i asks first: {:?}", ui.add_deck.screen);
+        };
+        assert_eq!(button, InstallButton::ShowCommand);
+        assert!(!ui.add_deck.installing, "nothing runs before Enter");
+        assert!(ui.add_deck.progress.is_empty());
+        assert_eq!(writes.len(), 3, "{writes:?}");
+        assert!(writes[2].contains("cluster-values"), "{writes:?}");
+        // The values file's path is this computer's; draw a fixed one.
+        ui.add_deck.screen = Screen::Confirm {
+            button,
+            writes: setup::install::show_command_writes(
+                &ui.add_deck.form,
+                std::path::Path::new(
+                    "/home/dev/.config/dot-agent-deck/cluster-values/team-a.team-deck.0123456789abcdef.yaml",
+                ),
+            ),
+        };
+        let (text, targets) = drawn(&ui, 100, 30);
+        insta::assert_snapshot!("add_deck_confirm_show_command", text);
+        assert!(text.contains(setup::words::SHOW_COMMAND_LEAD), "{text}");
+        assert!(text.contains("context kind-dot"), "{text}");
+        assert!(text.contains("namespace team-a"), "{text}");
+        assert!(text.contains(setup::words::CONFIRM_WRITE), "{text}");
+        assert!(
+            targets
+                .iter()
+                .any(|(a, _)| matches!(a, Action::AddDeck(Press::Enter)))
+        );
+        key(&mut ui, KeyCode::Esc);
+        assert_eq!(ui.add_deck.screen, Screen::Settings);
+        assert!(!ui.add_deck.installing);
+
+        // An unread Substrate version, still without helm: the button says
+        // anyway, and what it asks for accepts the version.
+        ui.add_deck.report = Some(Report {
+            lines: vec![CheckLine {
+                state: PieceState::Warn,
+                title: "Substrate",
+                message: "its version could not be read".into(),
+                remedy: None,
+            }],
+        });
+        let (text, _) = drawn(&ui, 100, 40);
+        assert!(
+            text.contains("Prepare and show the command anyway"),
+            "{text}"
+        );
+        key(&mut ui, KeyCode::Char('i'));
+        let Screen::Confirm { button, .. } = ui.add_deck.screen.clone() else {
+            panic!("i asks first");
+        };
+        assert!(button.accepts_unread_substrate());
+        assert_eq!(button.route(), Route::ShowCommand);
+
+        ui.add_deck.screen = Screen::Shown(ShownCommand {
+            helm: "helm upgrade --install team-deck x --kube-context kind\u{202e}dot".into(),
+            values_file: "/home/dev/v.yaml".into(),
+            values: "deck:\n  name: \u{1b}[2Jteam\n".into(),
+            add: "dot-agent-deck remote add team-deck --context kind\u{202e}dot".into(),
+            owner: "dot-agent-deck cluster-deck owner-commands --context kind\u{202e}dot".into(),
+        });
+        let (text, _) = drawn(&ui, 100, 40);
+        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+    }
+
+    /// Scenario: On the first step choose Other with Right, press Enter, type a command and press Enter. The agent that adds a deck in a cluster starts with that command, as the desktop app's Other does.
+    #[spec("cluster/setup/091")]
+    #[test]
+    fn setup_091_other_starts_the_setup_agent_with_a_typed_command() {
+        let mut ui = opened();
+        key(&mut ui, KeyCode::Right);
+        key(&mut ui, KeyCode::Right);
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(
+            text.contains("◀ Other (Enter types the command) ▶"),
+            "{text}"
+        );
+        assert!(key(&mut ui, KeyCode::Enter).is_none());
+        assert!(matches!(ui.add_deck.editing, Some((Edit::Command, _))));
+        paste(&mut ui, "devbox run claude");
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("Command: devbox run claude"), "{text}");
+        let Some(Action::SpawnPane(request)) = key(&mut ui, KeyCode::Enter) else {
+            panic!("Enter starts the agent with the command");
+        };
+        assert_eq!(request.command, "devbox run claude");
+        assert_eq!(
+            request.authoring_kind,
+            Some(crate::authoring_seeds::AuthoringKind::AddClusterDeck)
+        );
+        // Right past Other comes back to the first agent.
+        let mut ui = opened();
+        for _ in 0..3 {
+            key(&mut ui, KeyCode::Right);
+        }
+        assert_eq!(ui.add_deck.agent, 0);
+        // A key typed as the command is not drawn.
+        let mut ui = opened();
+        ui.add_deck.agent = 2;
+        key(&mut ui, KeyCode::Enter);
+        paste(&mut ui, TOKENS[0]);
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(!text.contains(TOKENS[0]), "{text}");
+    }
+
+    /// Scenario: Type a made-up key into Kubeconfig on Set it up by hand and press Enter. Its contexts and the cluster's decks are not looked up with it: the screen says the Kubeconfig field is refused, without the key.
+    #[spec("cluster/setup/092")]
+    #[test]
+    fn setup_092_a_key_in_the_kubeconfig_never_reaches_kubectl() {
+        let mut ui = settings();
+        ui.add_deck.row = 0;
+        key(&mut ui, KeyCode::Enter);
+        paste(&mut ui, &format!("/home/dev/{}", TOKENS[0]));
+        key(&mut ui, KeyCode::Enter);
+        let Some(Err(why)) = &ui.add_deck.contexts else {
+            panic!("the contexts are not read: {:?}", ui.add_deck.contexts);
+        };
+        assert!(why.starts_with("Kubeconfig: "), "{why}");
+        assert!(!why.contains(TOKENS[0]), "{why}");
+        assert!(!ui.add_deck.finding, "the cluster is not searched");
+        assert!(matches!(&ui.add_deck.found, Some(Err(why)) if why.starts_with("Kubeconfig: ")));
+        let (text, _) = drawn(&ui, 100, 40);
+        assert!(!text.contains(TOKENS[0]), "{text}");
     }
 
     #[test]

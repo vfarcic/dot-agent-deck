@@ -1098,6 +1098,9 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .cluster-setup-found h3 { margin: 0 0 4px; font-size: var(--text-base); }
 .cluster-setup-found li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cluster-setup-shown p, .cluster-setup-added p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm { display: grid; gap: 8px; }
+.cluster-setup-confirm p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: var(--text-base); line-height: 1.5; overflow-wrap: anywhere; }
 .cluster-setup-command, .cluster-setup-values { margin: 0; padding: 6px 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all; }
 .cluster-setup-values { max-height: 12em; color: var(--muted); }
 .cluster-setup-added-lead { color: var(--green); }

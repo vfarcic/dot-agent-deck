@@ -2616,6 +2616,7 @@ function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureCl
   const params = new URLSearchParams(search);
   return {
     helm: params.get("cluster-helm") === "missing" ? "missing" : "found",
+    ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
     deckReady: params.get("cluster-readiness") !== "owner",
     addedReady: params.get("cluster-added") === "ready",
   };
@@ -2652,8 +2653,9 @@ class FixtureDeckBridge implements DeckBridge {
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
    * PRD #2662 M9d — the preview's cluster setup, the TUI capture's stand-in
-   * cluster: `cluster-helm=missing` makes Install show the command,
-   * `cluster-readiness=owner` makes every cluster deck's section wait for the
+   * cluster: `cluster-helm=missing` makes the button Prepare and show the
+   * command, `cluster-substrate=unread` makes the check's Substrate line a
+   * warning, `cluster-readiness=owner` makes every cluster deck's section wait for the
    * Substrate owner's step, and `cluster-added=ready` makes a deck added by
    * hand ready at once.
    */

@@ -45,11 +45,11 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     expect(screen.getByRole("group", { name: "Credentials" })).toHaveTextContent("none");
   });
 
-  /// Scenario: helm is not on this computer. The screen says so and what to do, and Install reads Show the command.
-  it("desktop/cluster-setup/002: without helm, Install reads Show the command and says how to get helm", async () => {
+  /// Scenario: helm is not on this computer. The screen says so and what to do, and the button reads Prepare and show the command.
+  it("desktop/cluster-setup/002: without helm, the button reads Prepare and show the command and says how to get helm", async () => {
     open(fixtureClusterSetupApi({ helm: "missing" }));
     expect(await screen.findByTestId("cluster-setup-tool-helm")).toHaveTextContent(/helm was not found.*install helm 3\.14 or later/);
-    expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent("Show the command");
+    expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent("Prepare and show the command");
   });
 
   /// Scenario: Paste a made-up key into the Deck name field and into a credential's secret, then press c. The fields stop showing it and say it is not shown, Check refuses the name, and the key is nowhere on the screen or in any field.
@@ -134,17 +134,18 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     expect(await screen.findByTestId("cluster-setup-added")).toBeVisible();
   });
 
-  /// Scenario: Without helm, press Show the command: the screen lists the helm command, the values file and its contents, the command that adds the deck here and the one for the Substrate owner.
-  it("desktop/cluster-setup/002: Show the command lists what to run", async () => {
+  /// Scenario: Without helm, press Prepare and show the command, then Write them and show the command: the screen lists the helm command, the values file and its contents, the command that adds the deck here and the one for the Substrate owner.
+  it("desktop/cluster-setup/002: Prepare and show the command lists what to run", async () => {
     open(fixtureClusterSetupApi({ helm: "missing" }));
     await ready();
     fill({ "Deck name": "team-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
     await act(async () => { await Promise.resolve(); });
     fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    fireEvent.click(await screen.findByTestId("cluster-setup-confirm"));
     const shown = await screen.findByTestId("cluster-setup-shown");
     expect(shown).toHaveTextContent(WORDS.shownLead);
     expect(shown).toHaveTextContent("helm upgrade --install team-deck");
-    expect(shown).toHaveTextContent("Values file: /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml");
+    expect(shown).toHaveTextContent("Values file: /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.3f9c2a7d41e08b56.yaml");
     expect(shown).toHaveTextContent("dot-agent-deck remote add team-deck --kubernetes --context kind-dot --namespace dot-agent-deck");
     expect(shown).toHaveTextContent("dot-agent-deck cluster-deck owner-commands");
     fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "Escape" });
@@ -173,6 +174,119 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     await screen.findByTestId("cluster-setup-added");
     fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Set it up by hand, the review's and the audit's fixes (PRD #2662 M9d)", () => {
+  /// Scenario: Without helm, fill the form and press Prepare and show the command. Nothing is written yet: the screen says what it writes in which cluster and namespace and on this computer; Back returns to the settings without installing, and Write them and show the command runs it.
+  it("desktop/cluster-setup/005: Prepare and show the command says what it writes before it writes", async () => {
+    const api = fixtureClusterSetupApi({ helm: "missing" });
+    const install = vi.spyOn(api, "install");
+    open(api);
+    await ready();
+    fill({ "Deck name": "team-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "i" });
+    const confirm = await screen.findByTestId("cluster-setup-confirm-writes");
+    expect(confirm).toHaveTextContent(WORDS.showCommandLead);
+    expect(confirm).toHaveTextContent("In the cluster of context kind-dot: the namespace dot-agent-deck");
+    expect(confirm).toHaveTextContent("link Secrets");
+    expect(confirm).toHaveTextContent("On this computer: the values file /home/dev/.config/dot-agent-deck/cluster-values/");
+    expect(confirm).toHaveTextContent(WORDS.showCommandTail);
+    expect(screen.getByTestId("cluster-setup-confirm")).toHaveTextContent(WORDS.confirmWrite);
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("cluster-setup-back"));
+    expect(await screen.findByTestId("cluster-setup-fields")).toBeVisible();
+    expect(install).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    await screen.findByTestId("cluster-setup-confirm-writes");
+    fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "Escape" });
+    expect(await screen.findByTestId("cluster-setup-fields")).toBeVisible();
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    fireEvent.click(await screen.findByTestId("cluster-setup-confirm"));
+    await screen.findByTestId("cluster-setup-shown");
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "team-deck" }), "show_command", expect.any(Function));
+  });
+
+  /// Scenario: Without helm, on a cluster whose Substrate version cannot be read, press c. The button reads Prepare and show the command anyway, and what it runs accepts the version.
+  it("desktop/cluster-setup/005: without helm, an unread Substrate version is accepted through the command route", async () => {
+    const api = fixtureClusterSetupApi({ helm: "missing", substrate: "unread" });
+    const install = vi.spyOn(api, "install");
+    open(api);
+    await ready();
+    fill({ "Deck name": "team-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
+    fireEvent.click(screen.getByTestId("cluster-setup-check-button"));
+    expect(await screen.findByTestId("cluster-setup-check")).toHaveTextContent("its version could not be read");
+    expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent("Prepare and show the command anyway");
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    fireEvent.click(await screen.findByTestId("cluster-setup-confirm"));
+    await screen.findByTestId("cluster-setup-shown");
+    expect(install).toHaveBeenCalledWith(expect.anything(), "show_command_anyway", expect.any(Function));
+  });
+
+  /// Scenario: Paste a made-up key into Deck name while the deck's review has not answered, then while it fails. The field never shows it as text, and Check and Install are refused until the review answers for what is typed.
+  it("desktop/cluster-setup/006: a field is not shown as text, and Check and Install wait, until the review answers", async () => {
+    const base = fixtureClusterSetupApi();
+    let pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
+    let held = false;
+    const api: ClusterSetupApi = {
+      ...base,
+      review: (form) => (held ? new Promise((resolve, reject) => { pending = { resolve: () => void base.review(form).then(resolve), reject }; }) : base.review(form)),
+    };
+    const install = vi.spyOn(api, "install");
+    const check = vi.spyOn(api, "check");
+    open(api);
+    await ready();
+    held = true;
+    fill({ "Deck name": TOKEN });
+    expect(input("Deck name")).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByTestId("cluster-setup-check-button"));
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    expect(check).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(screen.getByTestId("cluster-setup-message")).toHaveTextContent("still being checked");
+    // The review fails: still not shown, still refused.
+    await act(async () => { pending?.reject(new Error("the window lost the app")); await Promise.resolve(); });
+    expect(input("Deck name")).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    expect(install).not.toHaveBeenCalled();
+    expect(screen.getByTestId("cluster-setup-message")).toHaveTextContent("could not be checked: the window lost the app");
+    // A review that answers hides it.
+    fill({ "Deck name": `${TOKEN}x` });
+    await act(async () => { pending?.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await waitFor(() => expect(input("Deck name")).toHaveAttribute("placeholder", WORDS.notShownCredential));
+    expect(input("Deck name").value).toBe("");
+    // A plain value is text once it is reviewed.
+    held = false;
+    fill({ "Deck name": "team-deck" });
+    await waitFor(() => expect(input("Deck name")).toHaveAttribute("type", "text"));
+    expect(input("Deck name").value).toBe("team-deck");
+  });
+
+  /// Scenario: Press c on kind-dot, then choose prod-eu before the check answers. kind-dot's lines and its Install anyway never appear beside prod-eu; a finished check is cleared by changing the deck's name too.
+  it("desktop/cluster-setup/007: a check for another cluster or other values is not shown", async () => {
+    const base = fixtureClusterSetupApi({ substrate: "unread" });
+    let finish: (() => void) | undefined;
+    const api: ClusterSetupApi = {
+      ...base,
+      check: (form) => new Promise((resolve) => { finish = () => void base.check(form).then(resolve); }),
+    };
+    open(api);
+    await ready();
+    fill({ "Deck name": "team-deck" });
+    fireEvent.click(screen.getByTestId("cluster-setup-check-button"));
+    fireEvent.change(screen.getByLabelText("Cluster"), { target: { value: "prod-eu" } });
+    await act(async () => { finish?.(); await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByTestId("cluster-setup-check")).toBeNull();
+    expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent(/^\s*Install\s*$/);
+    // A check that finishes, then a change to another field, clears it.
+    fireEvent.click(screen.getByTestId("cluster-setup-check-button"));
+    await act(async () => { finish?.(); await Promise.resolve(); await Promise.resolve(); });
+    expect(await screen.findByTestId("cluster-setup-check")).toBeVisible();
+    expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent("Install anyway");
+    fill({ "Deck name": "other-deck" });
+    expect(screen.queryByTestId("cluster-setup-check")).toBeNull();
+    expect(screen.getByTestId("cluster-setup-install")).not.toHaveTextContent("anyway");
   });
 });
 

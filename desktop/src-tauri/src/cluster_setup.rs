@@ -288,13 +288,20 @@ pub(crate) struct ShownDto {
 }
 
 impl From<ShownCommand> for ShownDto {
+    /// Escaped for display: a context or a path the registry accepted may
+    /// still hold a direction mark.
     fn from(shown: ShownCommand) -> Self {
         Self {
-            helm: shown.helm,
-            values_file: shown.values_file.display().to_string(),
-            values: shown.values,
-            add: shown.add,
-            owner: shown.owner,
+            helm: escape_control_and_bidi(&shown.helm),
+            values_file: escape_control_and_bidi(&shown.values_file.display().to_string()),
+            values: shown
+                .values
+                .lines()
+                .map(escape_control_and_bidi)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            add: escape_control_and_bidi(&shown.add),
+            owner: escape_control_and_bidi(&shown.owner),
         }
     }
 }
@@ -501,8 +508,31 @@ pub async fn cluster_setup_add_found(
     .await?
 }
 
-/// **Install**, **Install anyway** or **Show the command**: each step's
-/// progress goes to `on_progress` as it happens.
+/// What **Prepare and show the command** writes, and where, before it runs;
+/// refused, without repeating a value, when a field stops the install.
+pub(crate) fn show_command_writes(form: &SetupForm) -> Result<Vec<String>, String> {
+    let refusals = form.install_refusals();
+    if !refusals.is_empty() {
+        return Err(refused(&refusals));
+    }
+    let values_file =
+        install::values_file_for(&dot_agent_deck::remote::default_remotes_path(), form);
+    Ok(install::show_command_writes(form, &values_file))
+}
+
+/// The screen before **Prepare and show the command** writes anything.
+#[tauri::command]
+pub fn cluster_setup_show_command_writes(
+    webview: Webview,
+    form: SetupForm,
+) -> Result<Vec<String>, String> {
+    crate::ensure_main_webview(&webview)?;
+    show_command_writes(&form)
+}
+
+/// **Install**, **Install anyway**, or **Prepare and show the command** (with
+/// or without accepting an unread Substrate version): each step's progress
+/// goes to `on_progress` as it happens.
 #[tauri::command]
 pub async fn cluster_setup_install(
     webview: Webview,
@@ -719,12 +749,58 @@ mod tests {
     }
 
     #[test]
-    fn the_install_button_without_helm_shows_the_command() {
+    fn the_install_button_without_helm_prepares_and_shows_the_command() {
         let dto: ButtonDto = install::install_button(None, &ToolState::Missing).into();
         assert_eq!(dto.button, InstallButton::ShowCommand);
-        assert_eq!(dto.label, "Show the command");
+        assert_eq!(dto.label, "Prepare and show the command");
         let text = serde_json::to_string(&dto).unwrap();
         assert!(text.contains("\"show_command\""), "{text}");
+        let anyway: ButtonDto = InstallButton::ShowCommandAnyway.into();
+        let text = serde_json::to_string(&anyway).unwrap();
+        assert!(text.contains("\"show_command_anyway\""), "{text}");
+    }
+
+    /// The screen before Prepare and show the command writes names where it
+    /// writes; a form holding a key is refused without repeating it.
+    #[test]
+    fn the_writes_are_listed_before_anything_runs_and_a_key_is_refused() {
+        let form = SetupForm {
+            context: "kind-dot".into(),
+            namespace: "team-a".into(),
+            name: "team-deck".into(),
+            cpu: "2".into(),
+            memory: "8Gi".into(),
+            ..SetupForm::default()
+        };
+        let writes = show_command_writes(&form).unwrap();
+        assert_eq!(writes.len(), 3, "{writes:?}");
+        assert!(writes[0].contains("kind-dot") && writes[0].contains("team-a"));
+        assert!(writes[2].contains("cluster-values"), "{writes:?}");
+        let why = show_command_writes(&SetupForm {
+            name: TOKEN.into(),
+            ..form
+        })
+        .unwrap_err();
+        assert!(why.starts_with("Deck name: "), "{why}");
+        assert!(!why.contains(TOKEN), "{why}");
+    }
+
+    /// A shown command is drawn escaped.
+    #[test]
+    fn a_shown_command_is_escaped_for_display() {
+        let dto = ShownDto::from(ShownCommand {
+            helm: "helm --kube-context kind\u{202e}dot".into(),
+            values_file: "/home/dev/\u{202e}v.yaml".into(),
+            values: "deck:\n  name: \u{1b}[2Jteam\n".into(),
+            add: "remote add --context kind\u{202e}dot".into(),
+            owner: "owner-commands --context kind\u{202e}dot".into(),
+        });
+        let text = serde_json::to_string(&dto).unwrap();
+        assert!(
+            !text.contains('\u{202e}') && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        assert!(dto.values.starts_with("deck:\n"), "{:?}", dto.values);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 use serde::Serialize;
 
 /// What the cluster choice's agent does, under the agent picker.
-pub const CLUSTER_AGENT_EXPLAINS: &str = "The agent asks which cluster, where, which credentials and what size, then runs the deck's commands, asking before each write.";
+pub const CLUSTER_AGENT_EXPLAINS: &str = "The agent asks which cluster, where, which credentials and what size, then runs the deck's commands; its brief has it ask you before each one that writes.";
 /// What the SSH choice's agent does, under the agent picker.
 pub const SSH_AGENT_EXPLAINS: &str = "The agent asks for the machine's address, the user and a name, installs the deck there and adds it here.";
 /// The command that starts the SSH agent on the user's own computer.
@@ -22,7 +22,7 @@ pub const SSH_SETUP_COMMAND: &str = "dot-agent-deck remote setup";
 /// elsewhere.
 pub const SSH_ELSEWHERE: &str = "The agent that adds a deck on another machine runs on your own computer, where your ssh keys are, and this view is attached to a deck elsewhere. Run this in a terminal on your computer: dot-agent-deck remote setup";
 /// Said when no agent the deck supports is installed on this computer.
-pub const NO_AGENT_INSTALLED: &str = "No supported agent is installed on this computer, so none can be started. Install one (dot-agent-deck docs installation), or set it up by hand.";
+pub const NO_AGENT_INSTALLED: &str = "No supported agent is installed on this computer. Install one (dot-agent-deck docs installation), choose Other to type the command that starts yours, or set it up by hand.";
 /// What a field shows in place of a value that looks like a credential.
 pub const NOT_SHOWN_CREDENTIAL: &str = "(not shown: it looks like a credential)";
 /// The fold that holds the storage class and the credentials.
@@ -37,6 +37,19 @@ pub const FOUND_SEARCHING: &str = "… searching";
 pub const FOUND_CHOOSE: &str = "choose a cluster to search it";
 /// The found list when the cluster holds no deck.
 pub const FOUND_NONE: &str = "none";
+/// The lead of the screen before **Prepare and show the command** writes
+/// anything.
+pub const SHOW_COMMAND_LEAD: &str = "Before it shows the command, this writes:";
+/// What it writes in the cluster; `{context}` and `{namespace}` are filled in.
+pub const WRITES_NAMESPACE: &str = "In the cluster of context {context}: the namespace {namespace}, created if it is missing, and labelled ate.dev/api-access=true if it is not, so the deck can reach Substrate's control API.";
+/// The link's keys it writes in that namespace.
+pub const WRITES_SECRETS: &str = "In namespace {namespace}: the deck's two link Secrets, which hold its keys, created when neither exists yet.";
+/// The file it writes on this computer.
+pub const WRITES_VALUES: &str = "On this computer: the values file {path}, which names the deck, its size and its credentials' Secrets.";
+/// Under what it writes.
+pub const SHOW_COMMAND_TAIL: &str = "Nothing is installed: you run the command it shows, or commit the values file where your GitOps tool reads it.";
+/// The button that writes them and shows the command.
+pub const CONFIRM_WRITE: &str = "Write them and show the command";
 /// The lead of **Show the command**'s screen.
 pub const SHOWN_LEAD: &str = "The namespace, the deck's keys and its values file are ready. Install the deck with this command, or commit the values file where your GitOps tool reads it:";
 /// The values file's line on **Show the command**'s screen.
@@ -93,6 +106,9 @@ pub struct Words {
     pub found_searching: &'static str,
     pub found_choose: &'static str,
     pub found_none: &'static str,
+    pub show_command_lead: &'static str,
+    pub show_command_tail: &'static str,
+    pub confirm_write: &'static str,
     pub shown_lead: &'static str,
     pub shown_values_file: &'static str,
     pub shown_add: &'static str,
@@ -170,6 +186,9 @@ pub fn words() -> Words {
         found_searching: FOUND_SEARCHING,
         found_choose: FOUND_CHOOSE,
         found_none: FOUND_NONE,
+        show_command_lead: SHOW_COMMAND_LEAD,
+        show_command_tail: SHOW_COMMAND_TAIL,
+        confirm_write: CONFIRM_WRITE,
         shown_lead: SHOWN_LEAD,
         shown_values_file: SHOWN_VALUES_FILE,
         shown_add: SHOWN_ADD,
@@ -199,17 +218,13 @@ pub fn words() -> Words {
                 label: step.label(),
             })
             .collect(),
-        buttons: [
-            InstallButton::Install,
-            InstallButton::InstallAnyway,
-            InstallButton::ShowCommand,
-        ]
-        .into_iter()
-        .map(|button| ButtonWords {
-            button,
-            label: button.label(),
-        })
-        .collect(),
+        buttons: InstallButton::ALL
+            .into_iter()
+            .map(|button| ButtonWords {
+                button,
+                label: button.label(),
+            })
+            .collect(),
         credential_purposes: CREDENTIAL_PURPOSES.to_vec(),
         default_namespace: DEFAULT_NAMESPACE,
     }

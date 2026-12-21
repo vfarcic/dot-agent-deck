@@ -58,7 +58,12 @@ export interface ToolView {
   found?: string;
 }
 
-export type InstallButtonKind = "install" | "install_anyway" | "show_command";
+export type InstallButtonKind = "install" | "install_anyway" | "show_command" | "show_command_anyway";
+
+/** Whether the button prepares the cluster and shows the command, which first says what it writes. */
+export function showsCommand(button: InstallButtonKind): boolean {
+  return button === "show_command" || button === "show_command_anyway";
+}
 
 export interface InstallButtonView {
   button: InstallButtonKind;
@@ -162,6 +167,8 @@ export interface ClusterSetupApi {
   check(form: SetupForm): Promise<Checked>;
   found(kubeconfig: string, context: string): Promise<FoundList>;
   addFound(kubeconfig: string, context: string, id: string): Promise<AddedDeck>;
+  /** What Prepare and show the command writes, and where, before it runs; rejects with the fields that stop it. */
+  showCommandWrites(form: SetupForm): Promise<string[]>;
   install(form: SetupForm, button: InstallButtonKind, onProgress: (progress: InstallProgress) => void): Promise<Installed>;
   /** The Added screen's: the deck registered under `name`, through its link. */
   readiness(name: string): Promise<Readiness>;
@@ -207,6 +214,7 @@ export function tauriClusterSetupApi(invoke: () => Promise<Invoke>): ClusterSetu
     check: (form) => call<Checked>("cluster_setup_check", { form }),
     found: (kubeconfig, context) => call<FoundList>("cluster_setup_found", { kubeconfig, context }),
     addFound: (kubeconfig, context, id) => call<AddedDeck>("cluster_setup_add_found", { kubeconfig, context, id }),
+    showCommandWrites: (form) => call<string[]>("cluster_setup_show_command_writes", { form }),
     async install(form, button, onProgress) {
       const { Channel } = await import("@tauri-apps/api/core");
       const channel = new Channel<InstallProgress>();
@@ -231,6 +239,11 @@ const FIXTURE_TOKEN = /(ghp_|github_pat_|sk-ant-|sk-proj-)[A-Za-z0-9_-]{20,}/;
 const FIXTURE_BLANKET = /(--dangerously-[a-z-]+|--yolo|--full-auto|bypassPermissions)/;
 const FIXTURE_DNS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
+/** The fixture's values file: the shared name's shape, namespace, name and a hash of the whole target. */
+function fixtureValuesFile(form: SetupForm): string {
+  return `/home/dev/.config/dot-agent-deck/cluster-values/${form.namespace.trim()}.${form.name.trim()}.3f9c2a7d41e08b56.yaml`;
+}
+
 /** The fixture's check, in the CLI's marks and words: a cluster that passes. */
 function fixtureCheckLines(form: SetupForm): CheckLine[] {
   return [
@@ -245,12 +258,19 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
 
 /**
  * The browser preview's and the screenshots' API: the TUI capture's stand-in
- * cluster. `helm: "missing"` makes Install show the command; `deckReady`
- * makes every cluster deck's section ready (the default), and `false` waits
- * for the Substrate owner's step.
+ * cluster. `helm: "missing"` makes the button Prepare and show the command;
+ * `substrate: "unread"` makes the check's Substrate line a warning, so the
+ * button says anyway; `deckReady` makes every cluster deck's section ready
+ * (the default), and `false` waits for the Substrate owner's step.
  */
-export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; deckReady?: boolean; addedReady?: boolean } = {}): ClusterSetupApi {
+export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean } = {}): ClusterSetupApi {
   const helmFound = options.helm !== "missing";
+  const label = (button: InstallButtonKind) => WORDS.buttons.find((entry) => entry.button === button)?.label ?? button;
+  const buttonFor = (checked: boolean): InstallButtonView => {
+    const anyway = checked && options.substrate === "unread";
+    const button: InstallButtonKind = helmFound ? (anyway ? "install_anyway" : "install") : anyway ? "show_command_anyway" : "show_command";
+    return { button, label: label(button) };
+  };
   const ownerWaiting = (name: string): Readiness => ({
     ready: false,
     checked: true,
@@ -291,8 +311,8 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; de
         kubectl: { state: { state: "found", version: "v1.36.0" }, usable: true, found: "kubectl v1.36.0 found: Check, Install and the list of decks run it" },
         helm: helmFound
           ? { state: { state: "found", version: "v3.16.2+g13654a5" }, usable: true, found: "helm v3.16.2+g13654a5 found: Install runs it" }
-          : { state: { state: "missing" }, usable: false, problem: "helm was not found, so Install shows the command and the values file instead, to run or commit. To install from here, install helm 3.14 or later (https://helm.sh/docs/intro/install/) and open this screen again." },
-        install: helmFound ? { button: "install", label: "Install" } : { button: "show_command", label: "Show the command" },
+          : { state: { state: "missing" }, usable: false, problem: "helm was not found, so the button prepares the cluster and shows the command and the values file instead, to run or commit. To install from here, install helm 3.14 or later (https://helm.sh/docs/intro/install/) and open this screen again." },
+        install: buttonFor(false),
       };
     },
     async contexts() {
@@ -304,10 +324,20 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; de
     async check(form) {
       const refusals = review(form).check;
       if (refusals.length) return { state: "refused", refusals };
-      return { state: "checked", lines: fixtureCheckLines(form), install: helmFound ? { button: "install", label: "Install" } : { button: "show_command", label: "Show the command" } };
+      const lines = fixtureCheckLines(form).map((line) => (line.title === "Substrate" && options.substrate === "unread" ? { ...line, state: "warn" as const, mark: "warn", message: "its version could not be read: the image carries no version tag", remedy: `${label(helmFound ? "install_anyway" : "show_command_anyway")} goes on regardless.` } : line));
+      return { state: "checked", lines, install: buttonFor(true) };
     },
     async found() {
       return { decks: structuredClone(found) };
+    },
+    async showCommandWrites(form) {
+      const refusals = review(form).install;
+      if (refusals.length) throw new Error(refusals.map((r) => `${fieldWords(r.field).label}: ${r.message}`).join("; "));
+      return [
+        `In the cluster of context ${form.context}: the namespace ${form.namespace}, created if it is missing, and labelled ate.dev/api-access=true if it is not, so the deck can reach Substrate's control API.`,
+        `In namespace ${form.namespace}: the deck's two link Secrets, which hold its keys, created when neither exists yet.`,
+        `On this computer: the values file ${fixtureValuesFile(form)}, which names the deck, its size and its credentials' Secrets.`,
+      ];
     },
     async addFound(_kubeconfig, _context, id) {
       const deck = found.find((candidate) => candidate.id === id);
@@ -332,12 +362,12 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; de
       onProgress({ step: "prepare", update: { update: "note", text: `namespace ${form.namespace} created` } });
       onProgress({ step: "prepare", update: { update: "done", text: "deck id k7m2q4xa" } });
       const name = form.name.trim();
-      if (button === "show_command") {
+      if (showsCommand(button)) {
         return {
           outcome: "shown",
           shown: {
-            helm: `helm upgrade --install ${name} oci://ghcr.io/vfarcic/charts/dot-agent-deck --kube-context ${form.context} --namespace ${form.namespace} --values /home/dev/.config/dot-agent-deck/cluster-values/${form.namespace}.${name}.${form.context}.yaml`,
-            valuesFile: `/home/dev/.config/dot-agent-deck/cluster-values/${form.namespace}.${name}.${form.context}.yaml`,
+            helm: `helm upgrade --install ${name} oci://ghcr.io/vfarcic/charts/dot-agent-deck --kube-context ${form.context} --namespace ${form.namespace} --values ${fixtureValuesFile(form)}`,
+            valuesFile: fixtureValuesFile(form),
             values: `name: ${name}\nid: k7m2q4xa\nsize:\n  cpu: "${form.cpu}"\n  memory: ${form.memory}\n`,
             add: `dot-agent-deck remote add ${name} --kubernetes --context ${form.context} --namespace ${form.namespace}`,
             owner: `dot-agent-deck cluster-deck owner-commands --context ${form.context} --namespace ${form.namespace} --name ${name}`,
@@ -357,7 +387,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; de
     },
     async blanketApproval(command) {
       const option = FIXTURE_BLANKET.exec(command)?.[1];
-      return option ? `the agent that sets up a deck in a cluster starts without the options that let it run commands without asking, so its own prompt shows each command before it runs: start it with a command without ${option}` : undefined;
+      return option ? `the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without ${option}` : undefined;
     },
   };
 }

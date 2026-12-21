@@ -6416,6 +6416,7 @@ pub fn run() {
             cluster_setup::cluster_setup_found,
             cluster_setup::cluster_setup_add_found,
             cluster_setup::cluster_setup_install,
+            cluster_setup::cluster_setup_show_command_writes,
             cluster_setup::cluster_setup_readiness,
             cluster_setup::cluster_setup_blanket_approval,
             interrupted_work_show,
