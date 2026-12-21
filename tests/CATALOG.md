@@ -23512,11 +23512,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** Apply on the credentials, which a later slice adds.
 - **Platform coverage:** mac+linux.
 
-##### cluster/setup/081 — The setup agent never starts with an option that skips its questions.
+##### cluster/setup/081 — The setup agent is refused a start with an option the deck knows skips its questions.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_setup.rs`), raw `start-agent` requests to a spawned daemon.
 - **Agent:** none; the commands are refused before anything runs, and the one started is `cat`.
 - **Asserts:** for Claude Code (including its whole-Bash `--allowedTools`), Codex (including the joined `-anever`), OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option by its usual spelling; a command that keeps asking starts; Pi has no such option.
-- **Does not assert:** a launcher that adds an option the command does not show, or an agent's own settings file; every spelling and launcher form, which `src/blanket_approval.rs`'s unit tests cover per agent with near-miss controls.
+- **Does not assert:** a launcher that adds an option the command does not show, or an agent's own settings file; the other spellings, a shell's `-c` script, a command of more than one command or with an expansion (refused as unreadable), and an option's value that looks like an option, which `src/blanket_approval.rs`'s unit tests check for the cases they list, with near-miss controls; that those cases are every form an agent's CLI accepts.
 - **Platform coverage:** mac+linux.
 
 ##### cluster/setup/090 — Prepare and show the command says what it writes, and where, before it writes.
@@ -23593,6 +23593,12 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`), with an install the test holds.
 - **Agent:** none.
 - **Asserts:** during Set it up by hand's install a click on the backdrop leaves the dialog and its progress open; once the install has finished, the same click closes it.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/010 — `a` adds the found deck the keyboard is on, and asks an agent from Change install settings, as in the TUI.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`).
+- **Agent:** none; the cluster setup and Substrate fixtures.
+- **Asserts:** `a` with the keyboard on a found deck's Add adds that deck; in Change install settings, `a` opens Add a deck on the cluster with what to tell the agent; `a` typed into a field does neither.
 - **Platform coverage:** jsdom on Node.
 
 ##### desktop/cluster-setup/009 — A list of what the command route writes that arrives during an install leaves the install alone.

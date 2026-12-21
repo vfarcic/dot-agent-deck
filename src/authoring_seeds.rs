@@ -225,7 +225,8 @@ If ssh cannot reach the machine at all (it is not on the same network or tailnet
 /// the Substrate owner's step. It names no single agent's tools (CLAUDE.md
 /// rule 20). It enforces nothing: the agent holds the user's kubeconfig. The
 /// daemon refuses a start whose command carries an option it knows lets the
-/// agent run commands without asking ([`crate::blanket_approval`]); a
+/// agent run commands without asking, or that it cannot read as one plain
+/// agent command ([`crate::blanket_approval`]); a
 /// launcher's or the agent's own configuration can still allow some, which is
 /// why the brief asks for the user's OK itself.
 pub fn add_cluster_deck_seed_prompt() -> String {
