@@ -10570,8 +10570,8 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/connect/009 — `connect` with no name offers the cluster decks too.
 - **Layer:** CLI (`tests/deck_registry_cli.rs`), as `remote/connect/008`.
 - **Agent:** none.
-- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written, and the error that follows shows the context as the picker does; with a fabricated token in a name, a host and a context, `connect` and `remote` `add`, `remove`, `upgrade`, `test` and `doctor` print it in no message.
-- **Does not assert:** a reachable cluster or the attach itself; the messages a retried ssh connect prints (unit tests in `src/connect.rs`); `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
+- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written, and the error that follows shows the context as the picker does; with a fabricated token in a name, a host and a context, none of these prints it: `connect`'s picker, `connect` to a missing name and to the cluster deck, `remote` `remove`, `upgrade`, `test` and `doctor` for a missing name, and `remote add` for a name already taken.
+- **Does not assert:** a reachable cluster or the attach itself; what a `remote` command prints once it has found its deck (unit tests in `src/remote.rs`, `src/remote_test.rs`, `src/remote_doctor.rs` and `src/remote_tunnel.rs`); what the interactive ssh session of `connect` prints itself, which reaches the terminal unfiltered; the messages a retried ssh connect prints (unit tests in `src/connect.rs`); `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
 - **Platform coverage:** mac+linux.
 
 ### Upgrading this machine's copies (issue #1635)
@@ -22854,6 +22854,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** a shell stand-in that writes a sentinel file when it runs.
 - **Asserts:** the host greets the deck between the rollback's choice and its close, the agent is then not started, and the sandbox deleted never ran it.
 - **Does not assert:** the other order, where the agent started before the choice and is kept (`substrate/restart/067`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/070 — A rollback whose close is refused leaves the agent as it was.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling `spawn::close_started_agents` while the deck's state directory cannot be written.
+- **Agent:** none (`cat` named in a start whose host never greets the deck).
+- **Asserts:** the refused close is reported as its own outcome with its reason, the agent stays listed with its sandbox, its pane stays registered and takes delegations again, and no pane-closed announcement is sent; a person's close then deletes the sandbox.
+- **Does not assert:** the start's reply and the dispatch's error, which say the agent may still be running (unit tests in `src/daemon_protocol.rs` and `src/spawn.rs`), or a real cluster.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.

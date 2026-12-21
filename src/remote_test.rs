@@ -39,8 +39,8 @@ use serde::Serialize;
 use crate::daemon_protocol::{
     AttachResponse, ContractComparison, PROTOCOL_VERSION, compare_contract_breaks,
 };
+use crate::deck_list::shown_text;
 use crate::remote::RemoteEntry;
-use crate::untrusted_text::strip_control_and_bidi;
 
 /// What a `Test connection` found, as one named state.
 ///
@@ -221,7 +221,7 @@ pub fn state_from_hello(resp: &AttachResponse) -> EndpointTestState {
 /// stamps. Every byte the daemon sent is scrubbed of control and bidi
 /// characters.
 fn hello_detail(resp: &AttachResponse) -> String {
-    let scrub = |text: &str| strip_control_and_bidi(text, false);
+    let scrub = |text: &str| shown_text(text, false);
     let mut parts = Vec::new();
     if !resp.ok {
         parts.push(format!(
@@ -291,7 +291,7 @@ pub fn state_from_tunnel_error(
         TunnelError::Ssh { source, .. } => match source {
             SshError::HostKeyVerificationFailed { remedy, .. } => (
                 EndpointTestState::HostKeyUnverified,
-                Some(remedy.to_string()),
+                Some(crate::deck_list::hide_credentials(remedy)),
             ),
             SshError::ConnectionRefused { .. } => (EndpointTestState::HostUnreachable, None),
             SshError::AuthFailed { .. } => (EndpointTestState::AuthFailed, None),
@@ -357,7 +357,7 @@ pub fn discover_socket(
             return Err(DiscoveryFailure {
                 state,
                 remedy,
-                detail: Some(strip_control_and_bidi(&error.to_string(), false)),
+                detail: Some(shown_text(&error.to_string(), false)),
             });
         }
     };
@@ -378,7 +378,7 @@ pub fn discover_socket(
         &destination.host_key_remedy(),
     );
     let detail = output.stderr_text();
-    let detail = (!detail.is_empty()).then(|| strip_control_and_bidi(&detail, false));
+    let detail = (!detail.is_empty()).then(|| shown_text(&detail, false));
     let (state, remedy) = state_from_tunnel_error(&TunnelError::Ssh {
         deck: destination.describe(),
         source: classified,
@@ -665,10 +665,10 @@ fn report(
     };
     let _ = writeln!(out, "{message}");
     if let Some(remedy) = &probe.remedy {
-        let _ = writeln!(out, "Run: {remedy}");
+        let _ = writeln!(out, "Run: {}", shown_text(remedy, false));
     }
     if let Some(detail) = &probe.detail {
-        let _ = writeln!(out, "Details: {detail}");
+        let _ = writeln!(out, "Details: {}", shown_text(detail, true));
     }
 
     let mut outcome = RemoteTestOutcome {
@@ -890,7 +890,7 @@ fn tunnel_probe(
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
             return probe;
         }
     };
@@ -927,7 +927,7 @@ fn tunnel_probe(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
             return probe;
         }
     };
@@ -953,7 +953,7 @@ fn tunnel_probe(
         }
         Ok(Err(error)) => {
             probe.state = Some(EndpointTestState::DeckNotAnswering);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
         }
         Err(_) => {
             probe.state = Some(EndpointTestState::DeckNotAnswering);
@@ -1183,6 +1183,9 @@ fn run_proxy_hello(
                 .take(PROXY_STDERR_CAP)
                 .read_to_end(&mut captured)
                 .await;
+            if captured.len() as u64 >= PROXY_STDERR_CAP {
+                crate::deck_list::drop_cut_word(&mut captured);
+            }
             captured
         });
         let hello = crate::daemon_protocol::AttachRequest::Hello {
@@ -1343,7 +1346,7 @@ fn proxy_probe_with(
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
             return probe;
         }
     };
@@ -1354,7 +1357,7 @@ fn proxy_probe_with(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
             return probe;
         }
     };
@@ -1375,7 +1378,7 @@ fn proxy_probe_with(
     };
     let refused = |mut probe: Probe, refusal: &str| {
         probe.state = Some(EndpointTestState::TransportFailed);
-        probe.detail = Some(strip_control_and_bidi(refusal, false));
+        probe.detail = Some(shown_text(refusal, false));
         probe
     };
 
@@ -1415,7 +1418,7 @@ fn proxy_probe_with(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(shown_text(&error.to_string(), false));
             return probe;
         }
     };
@@ -1427,7 +1430,7 @@ fn proxy_probe_with(
         probe.detail = Some(hello_detail(&reply));
         return probe;
     }
-    let stderr = strip_control_and_bidi(&run.stderr, true).trim().to_string();
+    let stderr = crate::remote::scrub_remote_text(&run.stderr);
     let exit = classify_proxy_exit(run.status, &run.stderr);
     if exit == ProxyExit::Ssh {
         let source = crate::remote::classify_ssh_error_with_remedy(
@@ -1457,7 +1460,7 @@ fn proxy_probe_with(
     probe.remedy = remedy;
     let said = if stderr.is_empty() {
         run.error
-            .map(|error| strip_control_and_bidi(&error, false))
+            .map(|error| shown_text(&error, false))
             .unwrap_or_default()
     } else {
         stderr
@@ -1756,7 +1759,7 @@ fn probe_with(
         Err(refusal) => {
             first.state = Some(EndpointTestState::TransportFailed);
             first.remedy = None;
-            first.detail = Some(strip_control_and_bidi(&refusal, false));
+            first.detail = Some(shown_text(&refusal, false));
             return first;
         }
     };
@@ -1931,6 +1934,109 @@ mod tests {
             error.to_string().contains("Host key verification failed."),
             "the flattened string is exactly what a substring classifier would have matched"
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: `remote test` on a deck whose host
+    /// and jump host hold a token, or a token split by a bidi override in what
+    /// ssh said, prints it in no line: not in the reason, not in the command
+    /// that accepts the host key, through a tunnel or `daemon proxy-stdio`,
+    /// nor when the capture's cap cuts it short. ssh itself is given the host
+    /// as written.
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_test_never_prints_a_token_ssh_repeats() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let token = format!("ghp_{}", "F".repeat(36));
+        let mut row = entry("box", None);
+        row.host = format!("dev@{token}");
+        row.jump_host = Some(token.clone());
+        let destination = crate::deck_list::ssh_destination(&row).unwrap();
+        let (_dir, registry) = registry_with(vec![row.clone()]);
+        // The probes write ssh's generated config under `$XDG_RUNTIME_DIR`,
+        // which the test harness points at a path that cannot exist.
+        let _g = crate::config::STATE_DIR_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let runtime = crate::test_temp::tempdir().unwrap();
+        let before = std::env::var_os("XDG_RUNTIME_DIR");
+        // SAFETY: a stated residual, not a proof, as in `config`'s
+        // `attach_socket_fallback_is_per_user`: under nextest this process
+        // runs one test, and no other thread of it is running here.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", runtime.path()) };
+        let split = token.replace("FFFF", "FF\u{202e}FF");
+        let capped = |cap: usize| format!("{} {}", "x".repeat(cap - 13), token.repeat(2));
+        for said in [
+            format!("ssh: Could not resolve hostname\n{token}\nno such host"),
+            format!("ssh: Could not resolve hostname {split}: no such host"),
+            format!("{token}: Host key verification failed."),
+            // `remote_tunnel`'s probe and the proxy's child keep as much.
+            capped(PROXY_STDERR_CAP as usize),
+        ] {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let (words, args) = (dir.path().join("said"), dir.path().join("args"));
+            std::fs::write(&words, &said).unwrap();
+            let program = dir.path().join("ssh");
+            crate::test_isolation::write_script(
+                &program,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}' >&2\nexit 255\n",
+                    args.display(),
+                    words.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let ssh = crate::remote_tunnel::SshProgram::at(&program).unwrap();
+            let Err(found) = discover_socket(&ssh, &destination) else {
+                panic!("nothing is discovered");
+            };
+            let tunnelled = Probe {
+                state: Some(found.state),
+                remedy: found.remedy,
+                detail: found.detail,
+                ..Probe::default()
+            };
+            let proxied = proxy_probe_with(
+                "box",
+                &row,
+                &destination,
+                crate::remote::HostPlatform::Unix,
+                Ok(ssh),
+                HELLO_TIMEOUT,
+            );
+            assert!(args.exists(), "ssh was run: {tunnelled:?} {proxied:?}");
+            for probe in [tunnelled, proxied] {
+                let kept = format!("{probe:?}");
+                assert!(!kept.contains("FFFF"), "kept as written: {kept}");
+                let mut out = Vec::new();
+                report(
+                    "box",
+                    &row,
+                    &destination.describe(),
+                    &registry,
+                    probe,
+                    &mut out,
+                );
+                let shown = String::from_utf8(out).unwrap();
+                assert!(!shown.contains("FFFF"), "printed: {shown}");
+                assert!(
+                    !said.contains("Host key") || shown.contains("Run: ssh -J "),
+                    "the command that accepts the key is still named: {shown}"
+                );
+            }
+            let given = std::fs::read_to_string(&args).unwrap();
+            assert!(
+                given.lines().any(|arg| arg.ends_with(&token)),
+                "ssh is given the host as written: {given}"
+            );
+        }
+        // SAFETY: as above; the probes' runtimes are gone.
+        unsafe {
+            match before {
+                Some(before) => std::env::set_var("XDG_RUNTIME_DIR", before),
+                None => std::env::remove_var("XDG_RUNTIME_DIR"),
+            }
+        }
     }
 
     /// Every transport failure this build can meet maps to a distinct state,

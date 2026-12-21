@@ -9988,8 +9988,9 @@ async fn handle_connection(
                         // closes it as `StopAgent` would, generation-safely,
                         // taking its sessions and announcing the pane closed.
                         // PRD #2662 M9b: an agent in Substrate whose
-                        // sandbox may hold work is left running, listed.
-                        let kept = crate::spawn::close_started_agents(
+                        // sandbox may hold work is left running, listed, and
+                        // so may one whose close failed be (recheck 2, A1).
+                        let left = crate::spawn::close_started_agents(
                             &registry,
                             Some(&state),
                             Some(&event_tx),
@@ -10000,7 +10001,20 @@ async fn handle_connection(
                             }],
                         )
                         .await
-                        .contains(&id);
+                        .sentence();
+                        // Every attached client is shown the agent the reply
+                        // sends the person to: nothing has announced it but,
+                        // perhaps, its own hook.
+                        if left.is_some()
+                            && let Some(record) = registry.agent_record_any(&id)
+                        {
+                            crate::spawn::surface_attach_started_agent(
+                                &event_tx,
+                                &record,
+                                command.as_deref(),
+                                Some(registry.inbox()),
+                            );
+                        }
                         if let Some(identity) = title_claim.as_ref() {
                             state
                                 .write()
@@ -10012,13 +10026,7 @@ async fn handle_connection(
                             &AttachResponse::start_failed_after_spawn(format!(
                                 "start-agent: the agent's inbox refused its first prompt: \
                                  {error}. {}",
-                                if kept {
-                                    "The agent was left running in Substrate without it, with \
-                                     its sandbox: open it from the dashboard, or close it to \
-                                     delete the sandbox."
-                                } else {
-                                    "The agent was closed."
-                                }
+                                left.as_deref().unwrap_or("The agent was closed.")
                             )),
                         )
                         .await?;
@@ -16145,16 +16153,31 @@ mod tests {
         server.abort();
     }
 
-    /// PR #1735 third review, finding 1: a start whose seed is refused after
-    /// the agent's own `SessionStart` hook already surfaced its card. The hook
-    /// lands while the start is paused between its spawn and its seed post,
-    /// and the deck fills in the same window, so the post is refused. The
-    /// failed start must take the card back off every attached client — one
-    /// pane-closed announcement naming the agent — and leave nothing of the
-    /// pane registered in the daemon, the session the hook created included.
+    /// What a start whose first prompt was refused, after its agent's own hook
+    /// had surfaced its card, answered and left behind.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_start_whose_seed_is_refused_after_its_hook_surfaced_it_announces_the_pane_closed() {
+    struct RefusedSeedStart {
+        registry: Arc<AgentPtyRegistry>,
+        agent_id: String,
+        /// What the start answered.
+        error: String,
+        /// Each pane-closed announcement the attached clients were sent.
+        closures: Vec<crate::event::AgentEvent>,
+        /// Whether they were shown the agent after its start was refused.
+        shown_again: bool,
+        /// Whether the daemon still holds the pane, and how many sessions on it.
+        managed: bool,
+        sessions: usize,
+    }
+
+    /// Start an agent on `pane_id`, let its `SessionStart` hook land, fill the
+    /// deck so its first prompt is refused, and have the agent's close fail
+    /// when `close_fails`.
+    #[cfg(unix)]
+    async fn start_with_a_refused_seed(
+        pane_id: &'static str,
+        close_fails: bool,
+    ) -> RefusedSeedStart {
         use crate::daemon_client::{DaemonClient, StartAgentOptions};
 
         let dir = tempfile::tempdir().expect("tempdir for the attach socket");
@@ -16190,7 +16213,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
-        let pane_id = "seed-refused-after-hook";
         let reached = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         SEED_POST_PAUSES
@@ -16263,43 +16285,131 @@ mod tests {
                 }
             }
         }
+        if close_fails {
+            registry.fail_next_close_for_test(&agent_id);
+        }
         resume.notify_one();
         let refused = tokio::time::timeout(Duration::from_secs(15), start)
             .await
             .expect("the start answers")
             .expect("the start task");
         let error = refused.expect_err("a start that lost its seed fails");
-        assert!(
-            error.to_string().contains("first prompt"),
-            "the refusal names the first prompt: {error}"
-        );
-
-        let closures: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        let told: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .filter_map(|msg| match msg {
-                BroadcastMsg::Event(e) if e.is_daemon_pane_closed() => Some(e),
+                BroadcastMsg::Event(e) => Some(e),
                 _ => None,
             })
             .collect();
-        let [closure] = closures.as_slice() else {
-            panic!("expected exactly one pane-closed announcement, got {closures:#?}");
+        let shown_again = told.iter().any(|e| {
+            e.event_type == crate::event::EventType::SessionStart
+                && e.pane_id.as_deref() == Some(pane_id)
+        });
+        let closures = told
+            .into_iter()
+            .filter(|e| e.is_daemon_pane_closed())
+            .collect();
+        let (managed, sessions) = {
+            let guard = state.read().await;
+            (
+                guard.managed_pane_ids.contains(pane_id),
+                sessions_on_pane(&guard),
+            )
+        };
+        server.abort();
+        RefusedSeedStart {
+            registry,
+            agent_id,
+            error: error.to_string(),
+            closures,
+            shown_again,
+            managed,
+            sessions,
+        }
+    }
+
+    /// PR #1735 third review, finding 1: a start whose seed is refused after
+    /// the agent's own `SessionStart` hook already surfaced its card. The hook
+    /// lands while the start is paused between its spawn and its seed post,
+    /// and the deck fills in the same window, so the post is refused. The
+    /// failed start must take the card back off every attached client — one
+    /// pane-closed announcement naming the agent — and leave nothing of the
+    /// pane registered in the daemon, the session the hook created included.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_seed_is_refused_after_its_hook_surfaced_it_announces_the_pane_closed() {
+        let pane_id = "seed-refused-after-hook";
+        let start = start_with_a_refused_seed(pane_id, false).await;
+        assert!(
+            start.error.contains("first prompt"),
+            "the refusal names the first prompt: {}",
+            start.error
+        );
+        assert!(
+            start.error.contains("The agent was closed."),
+            "{}",
+            start.error
+        );
+        let [closure] = start.closures.as_slice() else {
+            panic!(
+                "expected exactly one pane-closed announcement, got {:#?}",
+                start.closures
+            );
         };
         assert_eq!(closure.pane_id.as_deref(), Some(pane_id));
-        assert_eq!(closure.agent_id.as_deref(), Some(agent_id.as_str()));
-        let guard = state.read().await;
+        assert_eq!(closure.agent_id.as_deref(), Some(start.agent_id.as_str()));
         assert!(
-            !guard.managed_pane_ids.contains(pane_id),
+            !start.managed,
             "the failed start leaves the pane unregistered"
         );
         assert_eq!(
-            sessions_on_pane(&guard),
-            0,
+            start.sessions, 0,
             "nor any session of the start that failed"
         );
-        drop(guard);
-        assert_eq!(registry.pane_current_agent_id(pane_id), None);
+        assert!(!start.shown_again, "a closed agent is not shown again");
+        assert_eq!(start.registry.pane_current_agent_id(pane_id), None);
+        start.registry.shutdown_all();
+    }
 
-        registry.shutdown_all();
-        server.abort();
+    /// PRD #2662 M9b recheck 2, finding A1: the same refused start when the
+    /// deck then cannot close the agent. The start says so rather than that
+    /// the agent was closed, no client is told the pane is gone, and the
+    /// daemon keeps the pane's session, because the agent still runs there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_agent_could_not_be_closed_says_it_may_still_be_running() {
+        let pane_id = "seed-refused-close-refused";
+        let start = start_with_a_refused_seed(pane_id, true).await;
+        assert_eq!(
+            start.registry.pane_current_agent_id(pane_id),
+            Some(start.agent_id.clone()),
+            "the premise: the close failed and the agent runs on"
+        );
+        assert!(
+            !start.error.contains("was closed"),
+            "a close that failed was reported as done: {}",
+            start.error
+        );
+        assert!(
+            start.error.contains("may still be running")
+                && start.error.contains("injected close failure"),
+            "the start says the agent was not closed, and why: {}",
+            start.error
+        );
+        assert!(
+            start.closures.is_empty(),
+            "clients were told a running agent's pane is gone: {:#?}",
+            start.closures
+        );
+        assert!(
+            start.shown_again,
+            "attached clients are shown the agent the reply sends the person to"
+        );
+        assert_eq!(start.sessions, 1, "the running agent keeps its session");
+        assert!(
+            !start.registry.is_pane_closing(pane_id),
+            "the pane takes delegations again"
+        );
+        start.registry.shutdown_all();
     }
 
     /// Round-3 review, blocker 1 — the same finding as the test above, one

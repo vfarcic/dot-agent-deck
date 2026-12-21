@@ -145,7 +145,7 @@ pub const HIDDEN_CREDENTIAL: &str = "(hidden: it looks like a credential)";
 /// deck reaches, `kubectl`'s context included, is the field as written.
 pub fn shown_field(value: &str) -> String {
     const MAX_CHARS: usize = 120;
-    if crate::substrate::repository::holds_credential(value) {
+    if holds_credential(value) {
         return HIDDEN_CREDENTIAL.to_string();
     }
     let shown = crate::untrusted_text::escape_control_and_bidi(value);
@@ -156,30 +156,82 @@ pub fn shown_field(value: &str) -> String {
     }
 }
 
+/// Whether `text` holds a known token
+/// ([`crate::substrate::repository::holds_credential`]), one split by the
+/// control or bidi characters a display drops or escapes included.
+fn holds_credential(text: &str) -> bool {
+    use crate::substrate::repository::holds_credential;
+    holds_credential(text)
+        || holds_credential(&crate::untrusted_text::strip_control_and_bidi(text, true))
+}
+
 /// PRD #2662 M9b (recheck 7): `text`, which another program wrote (`ssh`,
 /// `kubectl`), with each token a deck list would hide replaced by
 /// [`HIDDEN_CREDENTIAL`]: such a program repeats the host or the context it
-/// was given. A text that hides one behind percent-escapes is hidden whole.
+/// was given. A token split by control or bidi characters is hidden with
+/// them; a text that hides one behind percent-escapes is hidden whole.
+///
+/// It knows a token by its beginning and its length, so `text` is hidden
+/// before it is cut, and text already cut loses its cut word first
+/// ([`drop_cut_word`]).
 pub fn hide_credentials(text: &str) -> String {
+    use crate::substrate::settings::is_credential_token;
     let in_token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    // What may split a token and still let it be read; a line break ends one.
+    let unseen =
+        |c: char| c != '\n' && (c.is_control() || crate::untrusted_text::is_bidi_format_char(c));
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
-        let run = rest.find(|c| !in_token(c)).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(run);
-        shown.push_str(if crate::substrate::settings::is_credential_token(word) {
-            HIDDEN_CREDENTIAL
+        let run = rest
+            .find(|c| !in_token(c) && !unseen(c))
+            .unwrap_or(rest.len());
+        let (words, after) = rest.split_at(run);
+        if is_credential_token(&words.replace(unseen, "")) {
+            shown.push_str(HIDDEN_CREDENTIAL);
         } else {
-            word
-        });
-        let gap = after.find(in_token).unwrap_or(after.len());
+            for part in words.split_inclusive(unseen) {
+                let word = part.trim_end_matches(unseen);
+                shown.push_str(if is_credential_token(word) {
+                    HIDDEN_CREDENTIAL
+                } else {
+                    word
+                });
+                shown.push_str(&part[word.len()..]);
+            }
+        }
+        let gap = after
+            .find(|c| in_token(c) || unseen(c))
+            .unwrap_or(after.len());
         shown.push_str(&after[..gap]);
         rest = &after[gap..];
     }
-    if crate::substrate::repository::holds_credential(&shown) {
+    if holds_credential(&shown) {
         return HIDDEN_CREDENTIAL.to_string();
     }
     shown
+}
+
+/// PRD #2662 M9b recheck 2, A2: `text`, which another program wrote, as a
+/// client shows it: without control and bidi characters
+/// ([`crate::untrusted_text::strip_control_and_bidi`]) and without a token
+/// ([`hide_credentials`]). Looked for before and after the stripping, which
+/// can join a token to the line before it as well as join its two halves.
+pub fn shown_text(text: &str, keep_newlines: bool) -> String {
+    hide_credentials(&crate::untrusted_text::strip_control_and_bidi(
+        &hide_credentials(text),
+        keep_newlines,
+    ))
+}
+
+/// Drop the last word of `bytes`, which a capture's cap ended: the first
+/// half of a token is no longer known as one ([`hide_credentials`]).
+pub(crate) fn drop_cut_word(bytes: &mut Vec<u8>) {
+    let whole = bytes
+        .iter()
+        .rposition(u8::is_ascii_whitespace)
+        .map_or(0, |at| at + 1);
+    bytes.truncate(whole);
 }
 
 /// The longest deck name [`validate_deck_name`] accepts.
@@ -1628,6 +1680,13 @@ mod tests {
             HIDDEN_CREDENTIAL
         );
         assert_eq!(hide_credentials("no such host"), "no such host");
+        // A control or bidi character inside a token does not show the rest.
+        let split = token.replace("FFFF", "F\u{202e}F\u{7}FF");
+        assert_eq!(shown_field(&split), HIDDEN_CREDENTIAL);
+        assert_eq!(
+            hide_credentials(&format!("no host {split}\nsee\t{token}, x\u{7}y")),
+            format!("no host {HIDDEN_CREDENTIAL}\nsee\t{HIDDEN_CREDENTIAL}, x\u{7}y"),
+        );
         let long = shown_field(&"l".repeat(10_000));
         assert_eq!(long.chars().count(), 121, "{long}");
         assert!(long.ends_with('…'));

@@ -358,6 +358,10 @@ fn secret_refusal(
     }
 }
 
+/// The last [`REASON_LIMIT`] bytes of `text`, from the start of a word where
+/// one starts in them. That is for the reader; it protects no token, since a
+/// cut can still fall inside one, so `text` is hidden first
+/// ([`hide_credentials`]).
 fn tail(text: &str) -> String {
     let text = text.trim();
     if text.len() <= REASON_LIMIT {
@@ -367,10 +371,59 @@ fn tail(text: &str) -> String {
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    // Not from the middle of a word: half a token is no longer known as one.
     let cut = &text[start..];
     let whole = cut.find(char::is_whitespace).map_or(cut, |at| &cut[at..]);
     format!("…{}", whole.trim_start())
+}
+
+/// The end of what a running `kubectl` has written to standard error, for a
+/// reason to quote. A token is hidden before anything is cut, so what is
+/// kept holds no part of one (PRD #2662 M9b recheck 2, A3): each word is held
+/// as written until a space ends it, however many reads it comes in, then
+/// hidden and kept, and only hidden text is cut.
+#[derive(Default)]
+struct Said {
+    /// The whole words read, hidden, and their tail once there are many.
+    shown: String,
+    /// The word still being read, as written.
+    word: String,
+    /// The word being read is longer than is kept, so none of it is.
+    dropping: bool,
+}
+
+impl Said {
+    fn push(&mut self, text: &str) {
+        const MOST: usize = 4 * REASON_LIMIT;
+        for part in text.split_inclusive(char::is_whitespace) {
+            let word = part.trim_end();
+            if !self.dropping {
+                self.word.push_str(word);
+                if self.word.len() > MOST {
+                    self.word.clear();
+                    self.dropping = true;
+                    self.shown.push('…');
+                }
+            }
+            if word.len() < part.len() {
+                let word = std::mem::take(&mut self.word);
+                self.shown.push_str(&hide_credentials(&word));
+                self.shown.push_str(&part[part.trim_end().len()..]);
+                self.dropping = false;
+            }
+            if self.shown.len() > MOST {
+                // The space that ended the word stays: the next one is
+                // another word.
+                self.shown = format!("{} ", tail(&self.shown));
+            }
+        }
+    }
+
+    /// What it said, as a reason quotes it ([`kubectl_said`]); `None` when it
+    /// said nothing.
+    fn reason(&self) -> Option<String> {
+        let said = format!("{}{}", self.shown, self.word);
+        (!said.trim().is_empty()).then(|| kubectl_said(&said))
+    }
 }
 
 /// The fields of a Secret the link reads, each erased when dropped.
@@ -474,7 +527,7 @@ enum Outcome {
 /// A running forward: the child and what it says.
 struct Running {
     child: tokio::process::Child,
-    stderr: Arc<std::sync::Mutex<String>>,
+    stderr: Arc<std::sync::Mutex<Said>>,
 }
 
 /// Start one `kubectl port-forward` and wait until it says where it listens.
@@ -491,7 +544,7 @@ async fn run_once(
             KubectlError::Missing => Outcome::Missing,
             KubectlError::Failed(reason) => Outcome::Failed(reason),
         })?;
-    let stderr = Arc::new(std::sync::Mutex::new(String::new()));
+    let stderr = Arc::new(std::sync::Mutex::new(Said::default()));
     if let Some(mut err) = child.stderr.take() {
         let keep = Arc::clone(&stderr);
         tokio::spawn(async move {
@@ -500,20 +553,16 @@ async fn run_once(
                 if n == 0 {
                     break;
                 }
-                let mut kept = keep.lock().unwrap_or_else(|p| p.into_inner());
-                kept.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if kept.len() > 4 * REASON_LIMIT {
-                    let cut = tail(&kept);
-                    *kept = cut;
-                }
+                keep.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(&String::from_utf8_lossy(&buf[..n]));
             }
         });
     }
     let stdout = child.stdout.take().expect("stdout is piped");
     let mut lines = BufReader::new(stdout);
-    let said = |stderr: &Arc<std::sync::Mutex<String>>| {
-        let kept = stderr.lock().unwrap_or_else(|p| p.into_inner());
-        (!kept.trim().is_empty()).then(|| kubectl_said(&kept))
+    let said = |stderr: &Arc<std::sync::Mutex<Said>>| {
+        stderr.lock().unwrap_or_else(|p| p.into_inner()).reason()
     };
     // ONE deadline for reading where it listens and for the wait for an exit
     // after its output ends. Stopping a child that missed it (the kill and its
@@ -605,10 +654,11 @@ async fn supervise(
         let started = tokio::time::Instant::now();
         let status = running.child.wait().await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let said = {
-            let kept = running.stderr.lock().unwrap_or_else(|p| p.into_inner());
-            (!kept.trim().is_empty()).then(|| kubectl_said(&kept))
-        };
+        let said = running
+            .stderr
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reason();
         let mut reason = match (said, status) {
             (Some(said), _) => format!("kubectl port-forward exited; {said}"),
             (None, Ok(status)) => format!("kubectl port-forward exited with {status}"),
@@ -691,14 +741,63 @@ mod tests {
             }
             let long = format!("error: {value} {}", "x".repeat(REASON_LIMIT - 20));
             said.push(kubectl_said(&long));
-            // A flood is cut as it is read, before anything is hidden in it.
-            let flood = format!("{value} {}", "x".repeat(REASON_LIMIT - 20));
-            said.push(kubectl_said(&tail(&flood)));
+            // A flood is cut as it is read.
+            let mut flood = Said::default();
+            for _ in 0..10 {
+                flood.push(&format!("{value} {}", "x".repeat(REASON_LIMIT - 20)));
+            }
+            said.push(flood.reason().expect("it said something"));
             let raw: Vec<&String> = said
                 .iter()
                 .filter(|line| line.contains("FFFF") || line.contains('\u{202e}'))
                 .collect();
             assert!(raw.is_empty(), "printed as written: {raw:#?}");
+        }
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A3: a token in a word with no space in
+    /// it is hidden wherever the cut of a long error falls, in one read or
+    /// across several, though the cut leaves too little of it to be known as
+    /// one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_token_in_a_flood_without_spaces_is_never_shown_in_part() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let token = format!("ghp_{}", "F".repeat(36));
+        let dir = crate::test_temp::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        let deck = ClusterDeckEntry {
+            name: "team".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: None,
+            context: "ctx".into(),
+            namespace: "ns".into(),
+        };
+        // The reader keeps the end of what it read, in reads of 1024 bytes:
+        // each length puts the token somewhere else around the cut.
+        for before in (2380..2500).step_by(6).chain([1000, 1010, 3050]) {
+            let written = dir.path().join("said");
+            let text = format!(
+                "{}/{token}/{}",
+                "x".repeat(before),
+                "y".repeat(3072usize.saturating_sub(before + token.len() + 2))
+            );
+            std::fs::write(&written, &text).unwrap();
+            crate::test_isolation::write_script(
+                &program,
+                format!("#!/bin/sh\ncat '{}' >&2\nexit 1\n", written.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let kubectl = Kubectl::with_program(&program, &deck);
+            let (state, _seen) = watch::channel(ForwardState::Starting);
+            let Err(Outcome::Failed(why)) = run_once(&kubectl, "k7m2q4xa", &state).await else {
+                panic!("the forward cannot start");
+            };
+            assert!(
+                !why.contains("FFFF"),
+                "part of the token was shown (after {before} bytes): {why}"
+            );
         }
     }
 

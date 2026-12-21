@@ -562,7 +562,9 @@ pub fn classify_version_probe(
         let detail = if output.stderr.trim().is_empty() {
             format!("ssh exited with status {}", output.status)
         } else {
-            crate::untrusted_text::escape_control_and_bidi(output.stderr.trim())
+            crate::untrusted_text::escape_control_and_bidi(&crate::deck_list::hide_credentials(
+                output.stderr.trim(),
+            ))
         };
         return Err(VersionProbeFailure::Failed { detail });
     }
@@ -781,7 +783,7 @@ pub fn ssh_error_detail(err: &SshError) -> String {
         SshError::HostKeyVerificationFailed { .. } => err.to_string(),
         SshError::Other { detail, .. } => detail.clone(),
     };
-    crate::untrusted_text::escape_control_and_bidi(&raw)
+    crate::untrusted_text::escape_control_and_bidi(&crate::deck_list::hide_credentials(&raw))
 }
 
 /// The canonical fragments OpenSSH emits when a requested forward could not be
@@ -960,6 +962,15 @@ pub trait ConnectSpawner {
 /// Production spawner: builds the ssh command via [`build_connect_command`]
 /// and runs it inheriting stdin/stdout/stderr (Command::status does this by
 /// default).
+///
+/// **What ssh itself prints in this session reaches the person's terminal
+/// unfiltered**, the host it was given included, though the messages the deck
+/// writes about the connect hide a token in it (PRD #2662 M9b recheck 2). The
+/// session is the person's own and interactive (no
+/// `BatchMode`): its standard error is where ssh asks for something, such as a
+/// touch of a security key, and shows a server's banner, so it is not captured
+/// and read first. The probes before it, whose ssh nobody answers, are
+/// captured, and what the deck quotes from them is hidden.
 pub struct SystemConnectSpawner;
 
 impl SystemConnectSpawner {
@@ -3174,8 +3185,10 @@ mod tests {
 
     /// PRD #2662 M9b (recheck 7): what `connect` says about a deck after it
     /// was chosen shows the deck's name as the picker does: a name holding a
-    /// token is hidden, and a control or bidi character is escaped. Every
-    /// message a failed or retried connect prints is asked.
+    /// token is hidden, and a control or bidi character is escaped. It asks
+    /// the messages built below, which the deck writes; what the interactive
+    /// ssh session prints is ssh's own and not filtered
+    /// ([`SystemConnectSpawner`]).
     #[test]
     fn a_connect_message_never_prints_a_name_the_picker_hides() {
         let token = format!("ghp_{}", "F".repeat(36));

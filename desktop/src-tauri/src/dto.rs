@@ -2688,12 +2688,11 @@ pub(crate) fn safe_message(message: impl AsRef<str>) -> String {
 /// Bounded afterwards by [`safe_message`]'s character cap, which is a second
 /// line of defence rather than a duplicate: every endpoint field is already
 /// byte-bounded by its own newtype, but this function is the seam and the seam
-/// should not depend on that.
+/// should not depend on that. A token in `text` is hidden before that cap
+/// (`deck_list::shown_text`, PRD #2662 M9b recheck 2): ssh repeats the host it
+/// was given, and a hand-edited deck list can hold one there.
 pub(crate) fn safe_display_text(text: impl AsRef<str>) -> String {
-    safe_message(dot_agent_deck::untrusted_text::strip_control_and_bidi(
-        text.as_ref(),
-        false,
-    ))
+    safe_message(dot_agent_deck::deck_list::shown_text(text.as_ref(), false))
 }
 
 /// The deck this app is talking to, and why (PRD #741 M7).
@@ -5326,6 +5325,19 @@ mod tests {
     fn endpoint_display_text_strips_bidi_as_well_as_control_characters() {
         assert_eq!(safe_display_text("build\u{202e}xob"), "buildxob");
         assert_eq!(safe_display_text("deploy@build-box"), "deploy@build-box");
+        // PRD #2662 M9b recheck 2, finding A2: nor a token, one a bidi
+        // override splits or a line break ends included, and none in part
+        // where the length cap falls inside it.
+        let token = format!("ghp_{}", "F".repeat(36));
+        for text in [
+            format!("no host {token}: gone"),
+            format!("no host {}", token.replace("FFFF", "F\u{202e}FFF")),
+            format!("no host\n{token}\ngone"),
+            format!("{}{token}", "x ".repeat(ERROR_MESSAGE_MAX_CHARS / 2 - 5)),
+        ] {
+            let shown = safe_display_text(&text);
+            assert!(!shown.contains("FFFF"), "{shown}");
+        }
         assert!(
             safe_message("build\u{202e}xob").contains('\u{202e}'),
             "the control-only scrub is what this function exists to replace on this path"

@@ -8895,13 +8895,9 @@ mod start_timeout_tests {
 
     /// Scenario: Open an agent pane against a daemon that starts the agent
     /// and then refuses the pane's attach. On a deck whose agents run in
-    /// Substrate the pane does not stop the agent, whose sandbox may already
-    /// hold work: the start fails saying the agent was left running, to open
-    /// from the dashboard or close. When the deck does not answer where its
-    /// agents run, the agent is not stopped either, and the message says that
-    /// its place was not confirmed rather than that it is in Substrate. On a
-    /// deck on a machine the pane stops the agent it could not attach to, as
-    /// before.
+    /// Substrate, or one that does not say where they run, the start fails
+    /// saying the agent was left running and which of the two it is. On a
+    /// deck on a machine the pane stops the agent.
     #[spec("substrate/restart/068")]
     #[test]
     fn restart_068_a_pane_that_cannot_attach_leaves_an_agent_in_substrate_running() {

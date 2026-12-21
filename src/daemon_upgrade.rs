@@ -4641,6 +4641,25 @@ mod tests {
         }
         .summary("box");
         assert!(failed.contains("failed while installing") && failed.contains("download refused"));
+        // PRD #2662 M9b recheck 2, finding A2: a reason quotes what ssh said.
+        let token = format!("ghp_{}", "F".repeat(36));
+        for outcome in [
+            UpgradeOutcome::Failed {
+                stage: UpgradeStage::Restarting,
+                reason: format!("no host {token}\u{202e}"),
+                installed_version: None,
+                old_daemon_gone: false,
+                installed_binary: None,
+            },
+            UpgradeOutcome::InstalledDaemonTooOld {
+                installed_version: "0.2.0".into(),
+                daemon_version: None,
+                remedy: format!("run it on {token}"),
+            },
+        ] {
+            let text = outcome.summary("box");
+            assert!(!text.contains(&token), "{text}");
+        }
     }
 
     #[test]
