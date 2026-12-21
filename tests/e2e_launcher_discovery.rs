@@ -299,17 +299,24 @@ fn check(f: &Fixture) {
     f.stable(&sent);
 }
 
-/// Whether the daemon answered an editor helper of this generation, whatever
-/// it answered: the daemon logs each answer.
-/// The daemon's log lines refusing a helper connection, by its step.
+/// The daemon's log lines refusing a helper connection, by its step: the
+/// observer's refusals, and a capability the daemon withheld from this
+/// fixture's agent. Every hook asks for capabilities, so a withheld line
+/// counts only when it names this agent.
 fn helper_refused(f: &Fixture) -> Vec<String> {
+    let agent = format!("agent_id={} ", f.agent);
     f.log_text()
         .lines()
-        .filter(|line| line.contains("editor helper connection refused"))
+        .filter(|line| {
+            line.contains("editor helper connection refused")
+                || (line.contains("editor helper capability withheld") && line.contains(&agent))
+        })
         .map(str::to_owned)
         .collect()
 }
 
+/// Whether the daemon answered an editor helper of this generation, whatever
+/// it answered: the daemon logs each answer.
 fn helper_answered(f: &Fixture) -> bool {
     let agent = format!("agent_id={} ", f.generation);
     f.log_text()

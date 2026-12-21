@@ -9112,17 +9112,44 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
-                                DaemonMessage::HookCapabilities(_) => {
+                                DaemonMessage::HookCapabilities(question) => {
                                     // PRD #1666 part 3 (Q35-14b): the composer
                                     // capability, only to an installed
                                     // generation's helper copy, named by this
                                     // connection's `SO_PEERPIDFD` (Q81), and
                                     // only within the connection budgets.
+                                    // Every hook asks this question, so a
+                                    // capability withheld here is logged at
+                                    // debug with the step, like the observer's
+                                    // own refusals (`Observer::connect`): an
+                                    // editor helper that got no answer then
+                                    // shows why.
                                     #[cfg(target_os = "linux")]
-                                    let composer_probe = match attested_agent
-                                        .as_deref()
-                                        .and_then(|agent| pty_registry.composer_observer(agent))
-                                    {
+                                    let withheld = |step: &str| {
+                                        tracing::debug!(
+                                            target: "composer_probe",
+                                            agent_id = attested_agent.as_deref().unwrap_or("none"),
+                                            claimed_pane = %escape_id_for_log(&question.pane_id),
+                                            step,
+                                            "editor helper capability withheld"
+                                        );
+                                    };
+                                    #[cfg(target_os = "linux")]
+                                    let observer = match attested_agent.as_deref() {
+                                        None => {
+                                            withheld("unattested");
+                                            None
+                                        }
+                                        Some(agent) => {
+                                            let observer = pty_registry.composer_observer(agent);
+                                            if observer.is_none() {
+                                                withheld("no_observer");
+                                            }
+                                            observer
+                                        }
+                                    };
+                                    #[cfg(target_os = "linux")]
+                                    let composer_probe = match observer {
                                         Some(observer) => {
                                             // SAFETY: the connection's own
                                             // descriptor, owned by the halves
@@ -9135,12 +9162,17 @@ async fn run_hook_loop_with_limits(
                                             // what crosses to the blocking task.
                                             let peer =
                                                 crate::composer_probe::attest::peer_pidfd_of(socket);
-                                            composer_conn = tokio::task::spawn_blocking(move || {
-                                                observer.connect(peer)
-                                            })
+                                            composer_conn = match tokio::task::spawn_blocking(
+                                                move || observer.connect(peer),
+                                            )
                                             .await
-                                            .ok()
-                                            .flatten();
+                                            {
+                                                Ok(conn) => conn,
+                                                Err(_) => {
+                                                    withheld("connect_task");
+                                                    None
+                                                }
+                                            };
                                             composer_conn
                                                 .as_ref()
                                                 .map(|_| crate::event::COMPOSER_PROBE)
@@ -9149,6 +9181,8 @@ async fn run_hook_loop_with_limits(
                                     };
                                     #[cfg(not(target_os = "linux"))]
                                     let composer_probe = None;
+                                    #[cfg(not(target_os = "linux"))]
+                                    let _ = &question;
                                     // PRD #1666 part 3, round 5 (plan D1): the
                                     // question, answered on this connection,
                                     // which then carries the mutation.
