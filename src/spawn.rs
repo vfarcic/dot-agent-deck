@@ -3620,7 +3620,7 @@ mod tests {
         let state: crate::state::SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let (event_tx, _keep) = broadcast::channel(4096);
-        let mut events = event_tx.subscribe();
+        let events = event_tx.subscribe();
         let (reached, release) = registry.pause_at_for_test("dispatch-publication");
         let spawned = {
             let registry = registry.clone();
