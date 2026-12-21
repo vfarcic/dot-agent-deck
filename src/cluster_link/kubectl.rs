@@ -658,7 +658,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("kubectl");
         let padding = "x".repeat(REASON_LIMIT * 2);
-        std::fs::write(
+        crate::test_isolation::write_script(
             &stub,
             format!("#!/bin/sh\necho '{padding} auth helper failed with {token}' >&2\nexit 1\n"),
         )
