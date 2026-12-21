@@ -19059,6 +19059,14 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 - **Platform coverage:** linux, as `inbox/opencode/061`.
 - **Cost:** none; about 20 s.
 
+##### inbox/opencode/064 — A message reported as started and let go of on one line stays held until its receipt is written.
+- **Layer:** Fast (`src/inbox_watcher.rs`), the watcher's handling of one line of its component's.
+- **Agent:** none.
+- **Asserts:** on a line with a `committed` report and a snapshot that no longer holds the attempt, while the receipt can't be written yet, the snapshot passed on to the daemon still holds the attempt and carries no report; the report follows once the receipt is dealt with.
+- **Does not assert:** the plugin, which sends the two on separate lines; the watcher's process loop or socket (`inbox/opencode/052`).
+- **Platform coverage:** mac+linux+windows.
+- **Cost:** none.
+
 #### inbox/pi
 
 ##### inbox/pi/001 — Real idle Pi receives and acknowledges a native delegate in its attached pane.
