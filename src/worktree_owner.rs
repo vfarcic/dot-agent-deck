@@ -673,8 +673,8 @@ pub enum MarkedLaunch {
     /// trust: an older build's marker (written before the field existed),
     /// one written while the journal was disabled, a torn or unparsable
     /// document, one that is not UTF-8, an oversized one, one that could not
-    /// be opened or read, a SYMLINK (never followed, dangling or not, though
-    /// [`is_marked`] follows it), and, off Unix, every marker.
+    /// be opened or read, and a SYMLINK (never followed, dangling or not,
+    /// though [`is_marked`] follows it). On Windows a junction counts as one.
     Unnamed,
 }
 
@@ -696,9 +696,9 @@ pub enum MarkedLaunch {
 /// bytes read from that descriptor. A symlink answers `Unnamed` (the reclaim
 /// refuses as owner unconfirmed), and so does any other open or read
 /// failure; nothing at the path, or something that is not a regular file,
-/// answers `NotMarked` (refused as not owned). Off Unix, where no open
-/// refuses a symlink, a marker answers `Unnamed` rather than be trusted.
-/// Blocking, but never on a FIFO.
+/// answers `NotMarked` (refused as not owned). On Windows the open lands on
+/// a link itself rather than its target (`FILE_FLAG_OPEN_REPARSE_POINT`), and
+/// a link answers `Unnamed` there too. Blocking, but never on a FIFO.
 pub fn marked_launch_in(git_dir: &Path) -> MarkedLaunch {
     #[derive(serde::Deserialize)]
     struct Doc {

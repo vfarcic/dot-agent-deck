@@ -55,7 +55,7 @@ impl Launch {
     /// How to start `program` with `args`, or why it cannot be started.
     fn resolve(program: &str, args: &[String]) -> Result<Self, String> {
         use crate::platform::exe_lookup::{LookupStyle, is_batch_file, windows_command_program};
-        use crate::platform::shell::{cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path};
+        use crate::platform::shell::cmd_exe_line;
 
         let path = std::env::var_os("PATH");
         let cwd = std::env::current_dir().ok();
@@ -81,16 +81,10 @@ impl Launch {
             });
         }
         if is_batch_file(&found) {
-            let mut line = cmd_exe_path(
-                found
-                    .to_str()
-                    .ok_or_else(|| format!("{} is not a Unicode path", found.display()))?,
-            );
-            for arg in args {
-                line.push(' ');
-                line.push_str(&cmd_exe_batch_arg(arg)?);
-            }
-            let line = cmd_exe_line(&line);
+            let batch = found
+                .to_str()
+                .ok_or_else(|| format!("{} is not a Unicode path", found.display()))?;
+            let line = super::cmd_exe_batch_file_line(batch, args)?;
             return Ok(Self {
                 program: crate::platform::shell::default_shell(None).into(),
                 args: line.args,

@@ -165,10 +165,11 @@ impl Machine {
 }
 
 /// Whether `arg` has a quote with a blank anywhere after it, which a batch file
-/// that is not npm's launcher is not given (audit N1, PRD #2828).
+/// that is not npm's launcher is not given (audit N1, PRD #2828): the deck's
+/// own rule, so the test cannot drift from it.
 fn quote_then_blank(arg: &str) -> bool {
-    arg.find('"')
-        .is_some_and(|at| arg[at..].contains([' ', '\t']))
+    use dot_agent_deck::platform::shell::{BatchArgRisk, batch_arg_risk};
+    batch_arg_risk(arg) == Some(BatchArgRisk::QuoteThenBlank)
 }
 
 /// Every character `cmd.exe` gives a meaning to, alone, inside quotes and after

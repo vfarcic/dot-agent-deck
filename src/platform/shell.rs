@@ -184,6 +184,37 @@ pub fn cmd_exe_path(path: &str) -> String {
     format!("\"{path}\"")
 }
 
+/// What keeps an argument from reaching the program a batch file starts as the
+/// one argument it was (audit N1, PRD #2828). Each place that hands arguments
+/// to a batch file asks [`batch_arg_risk`] and words its own refusal, so the
+/// rule is in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchArgRisk {
+    /// A line break, at which `cmd.exe` would end the command.
+    LineBreak,
+    /// A `"` with a blank anywhere after it. A batch file hands on its `%*` as
+    /// it got it, and [`cmd_exe_batch_arg`] writes a quote inside an argument
+    /// as `""`. Microsoft's C runtime since 2008 reads that as a quote and stays
+    /// inside the quotes, but `CommandLineToArgvW` and older runtimes leave the
+    /// quotes there, so a blank after it ends the argument, and the text after
+    /// it could add a flag of its own.
+    QuoteThenBlank,
+}
+
+/// What of [`BatchArgRisk`] `arg` has, if anything.
+pub fn batch_arg_risk(arg: &str) -> Option<BatchArgRisk> {
+    if arg.contains(['\r', '\n']) {
+        Some(BatchArgRisk::LineBreak)
+    } else if arg
+        .find('"')
+        .is_some_and(|at| arg[at..].contains([' ', '\t']))
+    {
+        Some(BatchArgRisk::QuoteThenBlank)
+    } else {
+        None
+    }
+}
+
 /// `arg` as one argument a batch file reads in its `%*`, written as one word of a
 /// [`cmd_exe_line`], or why it cannot be (a line break, which `cmd.exe` would
 /// end the command at, or a NUL).
@@ -260,6 +291,34 @@ pub fn shell_command(shell: &str, command: &str) -> std::io::Result<std::process
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit N1: what `CommandLineToArgvW` would split after a quote, wherever
+    /// the blank is, and a line break, are found; text without them is not.
+    #[test]
+    fn what_a_batch_file_would_not_hand_on_whole_is_found() {
+        for split in [
+            r#"x" --flag "y"#,
+            r#"x"y --flag z"#,
+            "x\"\t--flag",
+            r#"" a"#,
+        ] {
+            assert_eq!(
+                batch_arg_risk(split),
+                Some(BatchArgRisk::QuoteThenBlank),
+                "{split:?}"
+            );
+        }
+        for broken in ["one\ntwo", "one\rtwo", "a \"b\nc"] {
+            assert_eq!(
+                batch_arg_risk(broken),
+                Some(BatchArgRisk::LineBreak),
+                "{broken:?}"
+            );
+        }
+        for whole in ["fix the tests", r#"say "hi"&calc"#, "a b\"c", r#""""#, ""] {
+            assert_eq!(batch_arg_risk(whole), None, "{whole:?}");
+        }
+    }
 
     /// What `cmd.exe` is asked to run, and the variables it starts with.
     fn line(command: &str) -> (String, Vec<&'static str>) {

@@ -17,7 +17,9 @@
 
 use std::ops::Range;
 
-use crate::platform::shell::{CmdExeLine, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path};
+use crate::platform::shell::{
+    BatchArgRisk, CmdExeLine, batch_arg_risk, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path,
+};
 
 /// A line, in the units Windows keeps it in.
 pub(super) type Line = Vec<u16>;
@@ -188,32 +190,20 @@ pub(super) const BATCH_QUOTE_THEN_BLANK: &str = "an argument has a quote with a 
      launcher can hand on as more than one argument. Install the agent with npm, or pass the \
      text without quotes";
 
-/// Whether `arg` has a `"` with a blank anywhere after it. A batch file hands
-/// on its `%*` as it got it, and [`cmd_exe_batch_arg`] writes a quote inside
-/// an argument as `""`. Microsoft's C runtime since 2008 reads that as a quote
-/// and stays inside the quotes, but `CommandLineToArgvW` and older runtimes
-/// leave the quotes there, so a blank after it ends the argument, and the text
-/// after it could add a flag of its own (audit N1).
-fn quote_then_blank(arg: &str) -> bool {
-    arg.find('"')
-        .is_some_and(|at| arg[at..].contains([' ', '\t']))
-}
-
 /// How `cmd.exe` is started so that the batch file `program` hands on `args` as
 /// they are, or why it cannot be: the rule of
 /// [`crate::platform::shell::cmd_exe_batch_arg`], and none of the arguments
-/// that [`quote_then_blank`] finds.
+/// that [`batch_arg_risk`] finds.
 pub(super) fn for_batch_file(program: &str, args: &[&str]) -> Result<CmdExeLine, &'static str> {
     /// `cmd.exe` takes lines of 8,191 characters, the batch file's own too, in
     /// which the arguments come after the path of what it starts.
     const MOST: usize = 8_191 - 600;
     let mut line = cmd_exe_path(program);
     for arg in args {
-        if arg.contains(['\r', '\n']) {
-            return Err(BATCH_LINE_BREAK);
-        }
-        if quote_then_blank(arg) {
-            return Err(BATCH_QUOTE_THEN_BLANK);
+        match batch_arg_risk(arg) {
+            Some(BatchArgRisk::LineBreak) => return Err(BATCH_LINE_BREAK),
+            Some(BatchArgRisk::QuoteThenBlank) => return Err(BATCH_QUOTE_THEN_BLANK),
+            None => {}
         }
         line.push(' ');
         line.push_str(&cmd_exe_batch_arg(arg)?);

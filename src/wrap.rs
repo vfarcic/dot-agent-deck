@@ -53,6 +53,44 @@ use chrono::Utc;
 #[cfg(windows)]
 mod windows;
 
+/// How `cmd.exe` is started so that the batch file `program` hands the agent
+/// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):
+/// an argument [`crate::platform::shell::batch_arg_risk`] finds, or one
+/// [`crate::platform::shell::cmd_exe_batch_arg`] refuses. On Windows the
+/// wrapper starts a batch file this way, npm's own launcher included, so the
+/// refusal does not point at npm. Plain text, so it is tested on every host.
+pub fn cmd_exe_batch_file_line(
+    program: &str,
+    args: &[String],
+) -> Result<crate::platform::shell::CmdExeLine, String> {
+    use crate::platform::shell::{
+        BatchArgRisk, batch_arg_risk, cmd_exe_batch_arg, cmd_exe_line, cmd_exe_path,
+    };
+    let mut line = cmd_exe_path(program);
+    for arg in args {
+        match batch_arg_risk(arg) {
+            Some(BatchArgRisk::LineBreak) => {
+                return Err(format!(
+                    "an argument holds a line break, which the batch file {program} cannot be \
+                     given. Pass the text without a line break, or start the agent's own \
+                     program rather than a batch file"
+                ));
+            }
+            Some(BatchArgRisk::QuoteThenBlank) => {
+                return Err(format!(
+                    "an argument has a quote with a blank after it, which the batch file \
+                     {program} can hand on as more than one argument. Pass the text without \
+                     quotes, or start the agent's own program rather than a batch file"
+                ));
+            }
+            None => {}
+        }
+        line.push(' ');
+        line.push_str(&cmd_exe_batch_arg(arg)?);
+    }
+    Ok(cmd_exe_line(&line))
+}
+
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
 use crate::event::{
     AGENT_EVENT_SCHEMA_VERSION, AgentEvent, AgentType, EventType, LiveTarget,
@@ -3771,6 +3809,25 @@ fn spawn_pipe_tee<R: Read + Send + 'static, W: Write + Send + 'static>(
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// Audit N1 (PRD #2828): the batch file the wrapper starts on Windows is not
+    /// given an argument it could hand on split after a quote, nor one with a
+    /// line break; the refusal says so in words. Other text, quotes and
+    /// `cmd.exe`'s operators included, is written for it.
+    #[test]
+    fn a_batch_file_the_wrapper_starts_is_not_given_what_it_would_split() {
+        let batch = r"C:\Users\me\AppData\Roaming\npm\codex.cmd";
+        let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let split = cmd_exe_batch_file_line(batch, &own(&["exec", r#"x" --flag "y"#])).unwrap_err();
+        assert!(split.contains("a quote with a blank after it"), "{split}");
+        assert!(split.contains(batch), "{split}");
+        let broken = cmd_exe_batch_file_line(batch, &own(&["one\ntwo"])).unwrap_err();
+        assert!(broken.contains("a line break"), "{broken}");
+        assert!(cmd_exe_batch_file_line(batch, &own(&["a\0b"])).is_err());
+        let line = cmd_exe_batch_file_line(batch, &own(&["--model", "m", r#"say "hi"&calc"#]))
+            .expect("nothing in these is split");
+        assert!(!line.args.is_empty());
+    }
 
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.
     #[test]

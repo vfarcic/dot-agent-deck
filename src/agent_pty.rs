@@ -3421,7 +3421,7 @@ impl AgentBus {
         drop(state);
         let latch_changed = !release.is_empty();
         if let Some(transition) = transition {
-            log_evidence_transition(&transition, "output");
+            log_evidence_transition(&self.label, &transition, "output");
         }
         for event in release {
             self.log_release(&event);
@@ -3620,6 +3620,7 @@ impl AgentBus {
         }
         tracing::debug!(
             target: "pane_layout",
+            agent_id = %self.label,
             edge = "resize",
             rows,
             cols,
@@ -3628,7 +3629,7 @@ impl AgentBus {
             "pane layout edge"
         );
         if let Some(transition) = transition {
-            log_evidence_transition(&transition, "resize");
+            log_evidence_transition(&self.label, &transition, "resize");
         }
         Ok(())
     }
@@ -3660,6 +3661,7 @@ impl AgentBus {
             drop(state);
             tracing::debug!(
                 target: "pane_layout",
+                agent_id = %self.label,
                 edge = reason.as_str(),
                 rows,
                 cols,
@@ -3691,6 +3693,7 @@ impl AgentBus {
         }
         tracing::debug!(
             target: "pane_layout",
+            agent_id = %self.label,
             edge = reason.as_str(),
             rows,
             cols,
@@ -3699,7 +3702,7 @@ impl AgentBus {
             "pane layout edge"
         );
         if let Some(transition) = transition {
-            log_evidence_transition(&transition, reason.as_str());
+            log_evidence_transition(&self.label, &transition, reason.as_str());
         }
         result
     }
@@ -3717,7 +3720,7 @@ impl AgentBus {
             .adopt_profile(profile.cpr_wait_end, &profile.redraw, Instant::now());
         drop(state);
         if let Some(transition) = transition {
-            log_evidence_transition(&transition, "profile_learned");
+            log_evidence_transition(&self.label, &transition, "profile_learned");
         }
     }
 
@@ -3811,9 +3814,14 @@ fn log_first_stop(agent_id: &str, stop: &crate::composer_probe::record::FirstSto
     );
 }
 
-fn log_evidence_transition(transition: &crate::evidence_state::Transition, cause: &str) {
+fn log_evidence_transition(
+    agent_id: &str,
+    transition: &crate::evidence_state::Transition,
+    cause: &str,
+) {
     tracing::debug!(
         target: "pane_layout",
+        agent_id = %agent_id,
         cause,
         from = transition.from.as_str(),
         to = transition.to.as_str(),
