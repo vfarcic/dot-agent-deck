@@ -497,6 +497,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "add-deck-confirm",
+        description: "Set it up by hand without a usable helm, `team-deck` with its size typed, after Prepare and show the command: what it writes in the cluster and on this computer, before it writes, with Write them and show the command and Back.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "change-install-settings",
         description: "Change install settings on a deck in a cluster: what the install fixed, read-only, and the agents' size to edit, with Ask an agent.",
         clients: &[Client::Tui, Client::Desktop],

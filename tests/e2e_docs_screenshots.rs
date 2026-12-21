@@ -4516,6 +4516,57 @@ fn docs_screenshot_add_deck_settings() {
     });
 }
 
+/// Scenario: Launch the deck with a stand-in kubectl and a helm too old to
+/// install with, press `A`, then `m`, type `team-deck` with 2 CPU and 8Gi, and
+/// press `i`. Capture what Prepare and show the command writes, and where,
+/// before it writes anything.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_confirm() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("stand-in tools");
+    let bin = scratch.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("kubectl", ADD_DECK_KUBECTL),
+        ("helm", "#!/bin/bash\necho v3.10.0+g0123456\n"),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let deck = launch_with(|builder| {
+        builder
+            .with_env(
+                "DOT_AGENT_DECK_KUBECTL",
+                bin.join("kubectl").to_str().unwrap(),
+            )
+            .with_env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            // The values file's path is drawn: a made-up home, never this
+            // run's temp root. Nothing is written in this scene.
+            .with_env(
+                "DOT_AGENT_DECK_REMOTES",
+                "/home/dev/.config/dot-agent-deck/remotes.toml",
+            )
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"A");
+    deck.wait_for_string("Where should the new deck run?");
+    deck.send_keys(b"m");
+    deck.wait_for_string("◀ kind-dot ▶");
+    deck.send_keys(b"\x1b[B\x1b[B\x1b[B\rteam-deck\r\x1b[B\r2\r\x1b[B\r8Gi\r");
+    deck.wait_for_string("Prepare and show the command");
+    deck.send_keys(b"i");
+    capture(&deck, "add-deck-confirm", |grid| {
+        grid.contains("Before it shows the command, this writes:")
+            && grid.contains("Write them and show the command")
+            && grid.contains("team-deck")
+    });
+}
+
 /// Scenario: Launch the deck of a deck in a cluster, press `,` and Enter on
 /// `control_api`, which its installation fixed. Capture Change install
 /// settings with what the install fixed, the agents' size and Ask an agent.

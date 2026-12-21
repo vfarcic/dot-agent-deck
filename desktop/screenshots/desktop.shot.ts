@@ -1300,6 +1300,24 @@ desktopScenario("add-deck-settings", async (page) => {
   await dialog.getByLabel("Deck name").blur();
 });
 
+// PRD #2662 M9d — Prepare and show the command, the TUI's
+// `add-deck-confirm`: without a usable helm, what it writes in the cluster
+// and on this computer, before it writes.
+desktopScenario("add-deck-confirm", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode&cluster-helm=missing");
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Agent CPU").fill("2");
+  await dialog.getByLabel("Agent memory").fill("8Gi");
+  await dialog.getByLabel("Agent memory").blur();
+  await expect(dialog.getByTestId("cluster-setup-install")).toHaveText(/Prepare and show the command/);
+  await dialog.getByTestId("cluster-setup-install").click();
+  await expect(dialog.getByTestId("cluster-setup-confirm-writes")).toContainText("Before it shows the command, this writes:");
+});
+
 // PRD #2662 M9d — Change install settings, the TUI's
 // `change-install-settings`, opened from agent_image in Settings → Substrate.
 desktopScenario("change-install-settings", async (page) => {
