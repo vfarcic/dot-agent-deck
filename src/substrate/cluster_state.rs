@@ -298,16 +298,31 @@ fn parse_format(bytes: &[u8]) -> Option<u64> {
         .or_else(|| value.as_u64())
 }
 
+/// Where the actor map cannot be parsed and why, without its words: serde's
+/// own message repeats the value it refused, which may be a credential put
+/// in the wrong field (audit F2 of the combined M9c).
+fn parse_error(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let what = match e.classify() {
+        Category::Syntax => "it is not valid JSON",
+        Category::Eof => "it ends early",
+        Category::Data => "a field holds a value of the wrong kind or an unknown name",
+        Category::Io => "it could not be read",
+    };
+    format!("{what}, at line {} column {}", e.line(), e.column())
+}
+
 fn read_map(dir: &Path) -> Result<Map, String> {
     let path = dir.join(MAP_FILE);
     match read_trusted(&path) {
         Ok(bytes) => {
             let mut map: Map = serde_json::from_slice(&bytes).map_err(|e| {
                 format!(
-                    "This deck's actor map {} cannot be read ({e}), so the agents it lists \
+                    "This deck's actor map {} cannot be read ({}), so the agents it lists \
                      cannot be found again. It was not started: restore the file, or move it \
                      away to start without them, and delete their actors yourself.",
-                    path.display()
+                    path.display(),
+                    parse_error(&e)
                 )
             })?;
             if map.format > FORMAT {
@@ -321,7 +336,9 @@ fn read_map(dir: &Path) -> Result<Map, String> {
                     .unconfirmed
                     .retain(|id| crate::inbox::is_valid_message_id(id));
                 agent.unconfirmed = crate::agent_pty::newest(&agent.unconfirmed).to_vec();
-                // A grant the deck could not have made is not given again.
+                // A grant whose host or Secret reference has a shape the
+                // deck never makes is not given again. Only the shape is
+                // checked: the map is trusted, owner-only state.
                 agent
                     .credentials
                     .retain(super::credentials::Grant::is_sound);
@@ -926,6 +943,43 @@ mod tests {
             ClusterState::open(dir.path()).unwrap().save(saved).unwrap();
             let state = ClusterState::open(dir.path()).unwrap();
             assert_eq!(state.agents()[0].credentials, made, "{kind:?}");
+        }
+    }
+
+    /// A credential put by mistake where the actor map names a credential's
+    /// kind, its host or its Secret is refused with where the map is wrong,
+    /// and none of the refused value is repeated (audit F2 of the combined
+    /// M9c).
+    #[test]
+    fn a_malformed_saved_credential_is_refused_without_its_value() {
+        let token = format!("sk-ant-api03-{}", "Fk7x2m9q4w".repeat(8));
+        for field in ["credential", "host", "secret"] {
+            let dir = tempfile::tempdir().unwrap();
+            ClusterState::open(dir.path())
+                .unwrap()
+                .save(agent("1"))
+                .unwrap();
+            let path = dir.path().join(MAP_FILE);
+            let mut map: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut grant = serde_json::json!({
+                "credential": "anthropic_key",
+                "host": "api.anthropic.com",
+                "secret": "s/anthropic/api-key",
+            });
+            grant[field] = if field == "credential" {
+                serde_json::json!(token)
+            } else {
+                serde_json::json!({"value": token})
+            };
+            map["agents"][0]["credentials"] = serde_json::json!([grant]);
+            write_owner_only(dir.path(), &path, map.to_string().as_bytes()).unwrap();
+            std::fs::remove_file(dir.path().join(LOCK_FILE)).unwrap();
+            let refused = check(dir.path()).unwrap_err();
+            assert!(refused.contains("actor map"), "{field}: {refused}");
+            assert!(refused.contains("line 1 column"), "{field}: {refused}");
+            assert!(!refused.contains("sk-ant"), "{field}: {refused}");
+            assert!(!refused.contains("Fk7x2m9q4w"), "{field}: {refused}");
         }
     }
 
