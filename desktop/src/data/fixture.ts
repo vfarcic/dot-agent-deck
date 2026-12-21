@@ -1010,7 +1010,9 @@ function substrateTeamEndedRoles(): EndedRole[] {
     displayTitle: "checkout-team",
     reason: "its Substrate link was lost",
     headline: `${seat.name} ended: its Substrate link was lost`,
-    lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it"],
+    // The pane's last line in the daemon's words (`HOST_KEPT` in
+    // `src/agent_link/remote_pty.rs`): the role ended and its sandbox was kept.
+    lastOutput: ["[dot-agent-deck] the agent host restarted, and the agent with it. Its sandbox was kept, with its clone and files. Close the agent to delete it."],
     placement: "Substrate · link lost",
   }));
 }
