@@ -5831,12 +5831,15 @@ fn restart_062_a_sandbox_that_restarted_under_its_agent_is_kept() {
         assert_eq!(deleted.load(Ordering::SeqCst), 0, "the sandbox was deleted");
         !state.not_deleted().is_empty()
     });
-    let shown = shown_in(&registry, &id);
-    assert!(
-        shown.contains("restarted") && shown.contains("sandbox was kept"),
-        "{shown:?}"
-    );
-    assert_eq!(registry.failed_start_records().len(), 1);
+    // The problem is recorded before the agent is listed as over, and before
+    // its pane says why: wait for each rather than read it once.
+    wait_for("it stays listed", || {
+        registry.failed_start_records().len() == 1
+    });
+    wait_for("its pane says why", || {
+        let shown = shown_in(&registry, &id);
+        shown.contains("restarted") && shown.contains("sandbox was kept")
+    });
     registry.close_agent(&id).expect("closed");
     wait_for("a close deletes the sandbox", || {
         deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
