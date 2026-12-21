@@ -2400,6 +2400,31 @@ fn holds_back_host(placement: &Arc<dyn PlacementSource>) -> bool {
     }
 }
 
+impl AgentPtyRegistry {
+    /// PRD #2662 M9b: whether agent `id` runs in Substrate with a sandbox
+    /// that may hold work
+    /// ([`crate::agent_link::remote_pty::RemoteLaunch::may_hold_work`]). An
+    /// automatic rollback does not close such an agent: only a person's
+    /// close deletes its sandbox.
+    pub fn may_hold_work(&self, id: &str) -> bool {
+        #[cfg(unix)]
+        {
+            self.inner
+                .lock()
+                .agents
+                .get(id)
+                .and_then(|agent| agent.placement.clone())
+                .and_then(|placement| placement.remote_launch())
+                .is_some_and(|launch| launch.may_hold_work())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
+    }
+}
+
 /// PRD #2662 M9a: settle each agent of `state` at a daemon's start: one never
 /// started, or closed with an actor that could not be deleted then or whose
 /// deletion was never confirmed ([`crate::substrate::cluster_state::SavedAgent::closing`]), is handed

@@ -90,6 +90,9 @@ struct Script {
     /// PRD #2662 M9a: every process names this id its agent ids belong to,
     /// and advertises that they outlive it, when set — a cluster deck.
     agent_ids: Option<&'static str>,
+    /// PRD #2662 M9b: a `list-agents` is answered with these records, when
+    /// set, in place of the two minimal ones.
+    agent_records: Option<Vec<dot_agent_deck::agent_pty::AgentRecord>>,
 }
 
 /// A deck whose daemon restarts at its socket as the same build. Every request
@@ -416,6 +419,14 @@ impl RestartingDeck {
                                         card_action_batch: Some(answer),
                                         ..AttachResponse::ok()
                                     }
+                                } else if let Some(records) = script
+                                    .lock()
+                                    .unwrap()
+                                    .agent_records
+                                    .clone()
+                                    .filter(|_| op == "list-agents")
+                                {
+                                    AttachResponse::agent_records(records)
                                 } else {
                                     serve(&op)
                                 };
@@ -505,6 +516,11 @@ impl RestartingDeck {
     /// agent ids belong to, as a cluster deck does.
     pub(crate) fn name_agent_ids(&self, ids: &'static str) {
         self.script.lock().unwrap().agent_ids = Some(ids);
+    }
+
+    /// PRD #2662 M9b: every `list-agents` from here on lists `records`.
+    pub(crate) fn list(&self, records: Vec<dot_agent_deck::agent_pty::AgentRecord>) {
+        self.script.lock().unwrap().agent_records = Some(records);
     }
 
     /// The daemon restarts as `next` right after the current process serves

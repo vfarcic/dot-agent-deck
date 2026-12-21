@@ -5066,10 +5066,15 @@ fn list_cluster_decks(out: &mut impl std::io::Write) -> ExitCode {
         Ok(file) => {
             let _ = writeln!(out, "\nDecks in clusters (reached through kubectl):");
             for deck in &file.decks {
+                // PRD #2662 M9b audit F2: as a deck list shows a field.
+                let shown = dot_agent_deck::deck_list::shown_field;
                 let _ = writeln!(
                     out,
                     "  {}  context {}, namespace {}, id {}",
-                    deck.name, deck.context, deck.namespace, deck.id
+                    shown(&deck.name),
+                    shown(&deck.context),
+                    shown(&deck.namespace),
+                    shown(&deck.id)
                 );
             }
             ExitCode::SUCCESS

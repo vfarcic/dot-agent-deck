@@ -133,9 +133,11 @@ fn update_of(in_force: &InForce) -> ClusterDecksUpdate {
             .iter()
             .map(|deck| ClusterDeckDto {
                 id: ClusterDeckId::of(deck).0,
-                name: deck.name.clone(),
-                context: deck.context.clone(),
-                namespace: deck.namespace.clone(),
+                // PRD #2662 M9b audit F2: shown as every deck list shows a
+                // field; kubectl is given the entry itself (`current`).
+                name: dot_agent_deck::deck_list::shown_field(&deck.name),
+                context: dot_agent_deck::deck_list::shown_field(&deck.context),
+                namespace: dot_agent_deck::deck_list::shown_field(&deck.namespace),
             })
             .collect(),
     }

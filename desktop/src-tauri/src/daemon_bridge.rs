@@ -6156,6 +6156,66 @@ mod tests {
         );
     }
 
+    /// Scenario: PRD #2662 M9b (CLAUDE.md rule 22) — a cluster deck's agent
+    /// runs, and the deck's daemon is replaced; the successor could not take
+    /// the agent back and kept its sandbox, so it lists the agent as lost with
+    /// why. The desktop's snapshot after the replacement gives that agent's
+    /// tile what the TUI's card shows: `Substrate · link lost`, Error, and the
+    /// `Ended:` line saying the sandbox was kept and that closing the agent
+    /// deletes it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kept_agent_is_shown_ended_after_the_deck_is_replaced() {
+        use crate::restart_binding_tests::RestartingDeck;
+        use dot_agent_deck::agent_pty::{
+            AgentRecord, KEPT_LEAD, KEPT_TAIL, LinkView, PlacementView,
+        };
+        let why = "the agent image's dot-agent-deck is too old to be taken back after DOT Deck restarts, so the agent cannot be taken back; rebuild the image to keep agents across restarts";
+        let record = |placement: PlacementView| -> AgentRecord {
+            let mut record: AgentRecord = serde_json::from_value(serde_json::json!({
+                "id": "1",
+                "pane_id_env": "pane-1",
+                "cwd": "/project",
+                "rows": 24,
+                "cols": 80,
+            }))
+            .expect("an agent record");
+            record.placement = Some(placement);
+            record
+        };
+        let deck = RestartingDeck::start("m9b-kept", "a");
+        deck.name_agent_ids("deck-agent-ids");
+        deck.list(vec![record(PlacementView {
+            link: LinkView::Connected,
+            ..PlacementView::default()
+        })]);
+        let links = DaemonLinks::default();
+        let before = snapshot_of(&deck.endpoint(), &links).await;
+        let running = before.agents.iter().find(|a| a.id == "1").expect("agent 1");
+        assert_eq!(running.placement.as_deref(), Some("Substrate"));
+        assert_eq!(running.kept_line, None);
+
+        deck.restart_as("b");
+        deck.list(vec![record(PlacementView {
+            link: LinkView::Failed,
+            kept: Some(why.into()),
+            ..PlacementView::default()
+        })]);
+        links.invalidate(&deck.endpoint()).await;
+        let after = snapshot_of(&deck.endpoint(), &links).await;
+        let kept = after
+            .agents
+            .iter()
+            .find(|a| a.id == "1")
+            .expect("the kept agent is still listed after the replacement");
+        assert_eq!(kept.placement.as_deref(), Some("Substrate · link lost"));
+        assert_eq!(kept.status, "error");
+        assert_eq!(
+            kept.kept_line.as_deref(),
+            Some(format!("{KEPT_LEAD}{why}. {KEPT_TAIL}").as_str())
+        );
+    }
+
     /// Scenario: a real deck with no agents is snapshotted. Its connection
     /// still names the daemon process that answered, so a restarted deck that
     /// lists nobody is told apart from the process before it; a deck that is

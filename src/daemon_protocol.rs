@@ -9987,6 +9987,9 @@ async fn handle_connection(
                         // card, before the seed is refused. So the rollback
                         // closes it as `StopAgent` would, generation-safely,
                         // taking its sessions and announcing the pane closed.
+                        // PRD #2662 M9b: an agent in Substrate whose
+                        // sandbox may hold work is left running, listed.
+                        let kept = registry.may_hold_work(&id);
                         crate::spawn::close_started_agents(
                             &registry,
                             Some(&state),
@@ -10008,7 +10011,14 @@ async fn handle_connection(
                             &mut stream,
                             &AttachResponse::start_failed_after_spawn(format!(
                                 "start-agent: the agent's inbox refused its first prompt: \
-                                 {error}. The agent was closed."
+                                 {error}. {}",
+                                if kept {
+                                    "The agent was left running in Substrate without it, with \
+                                     its sandbox: open it from the dashboard, or close it to \
+                                     delete the sandbox."
+                                } else {
+                                    "The agent was closed."
+                                }
                             )),
                         )
                         .await?;
@@ -12488,6 +12498,14 @@ async fn handle_subscribe_events_with_snapshot(
         let (rx, records) = registry.inbox().with_summaries(|summarize| {
             let rx = event_tx.subscribe();
             let mut records = registry.agent_records();
+            // PRD #2662 M9b: as `ListAgents` gives a person's client (an
+            // agent may not subscribe), the agents whose start failed or
+            // that ended with their sandbox kept, until they are closed.
+            // Without them a client resubscribing after the agent ended, a
+            // TUI across a deck restart among them, read it as gone and
+            // dropped its badge and its `Ended:` line.
+            records.extend(registry.failed_start_records());
+            records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
             guard.attach_live_sessions(&mut records);
             guard.attach_orchestrator_context_paths(&mut records);
             crate::agent_pty::attach_inbox_summaries_from(&mut records, summarize);

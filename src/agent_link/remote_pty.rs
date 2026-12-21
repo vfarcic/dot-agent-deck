@@ -677,6 +677,14 @@ impl RemoteLaunch {
         self.kept().is_some()
     }
 
+    /// PRD #2662 M9b: whether a close now would delete a sandbox whose agent
+    /// may have run ([`Fate`]): the deck keeps the host until a close, and
+    /// the agent was adopted or its host greeted the deck. An automatic
+    /// rollback leaves such an agent for a person to close.
+    pub fn may_hold_work(&self) -> bool {
+        self.fate.would_keep() && !self.fate.closed.load(Ordering::SeqCst)
+    }
+
     /// PRD #2662 M9b: why the agent ended without being closed, while its
     /// host is kept for a close to end ([`Fate`]): the deck lost it for good,
     /// or its newest generation ended by itself, with no restart holding the

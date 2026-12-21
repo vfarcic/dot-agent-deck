@@ -132,6 +132,30 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+/// PRD #2662 M9b audit F2: what a deck list shows in place of a field that
+/// holds a credential.
+pub const HIDDEN_CREDENTIAL: &str = "(hidden: it looks like a credential)";
+
+/// PRD #2662 M9b audit F2: a deck list's field (a host, a context, a
+/// namespace) as a deck list prints it. A hand-edited list can hold
+/// anything, so a field holding a known token anywhere in it
+/// ([`crate::substrate::repository::holds_credential`], the broader detector)
+/// is not printed at all; any other has its control and bidi characters
+/// escaped and is cut to 120 characters. Only the display changes: what the
+/// deck reaches, `kubectl`'s context included, is the field as written.
+pub fn shown_field(value: &str) -> String {
+    const MAX_CHARS: usize = 120;
+    if crate::substrate::repository::holds_credential(value) {
+        return HIDDEN_CREDENTIAL.to_string();
+    }
+    let shown = crate::untrusted_text::escape_control_and_bidi(value);
+    if shown.chars().count() <= MAX_CHARS {
+        shown
+    } else {
+        format!("{}…", shown.chars().take(MAX_CHARS).collect::<String>())
+    }
+}
+
 /// The longest deck name [`validate_deck_name`] accepts.
 pub const MAX_DECK_NAME_BYTES: usize = 64;
 
@@ -1548,6 +1572,22 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662 M9b audit F2: a deck list's field is shown hidden when it
+    /// holds a fabricated token anywhere in it, escaped when it holds control
+    /// or bidi characters, and cut when it is long; an ordinary field is
+    /// shown as it is.
+    #[test]
+    fn a_deck_list_field_is_shown_without_a_token_a_control_or_its_whole_length() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        assert_eq!(shown_field(&format!("{token}.prod")), HIDDEN_CREDENTIAL);
+        assert_eq!(shown_field(&format!("a/{token}")), HIDDEN_CREDENTIAL);
+        assert_eq!(shown_field("ctx-\u{202e}x\u{1b}"), "ctx-\\u{202e}x\\u{1b}");
+        let long = shown_field(&"l".repeat(10_000));
+        assert_eq!(long.chars().count(), 121, "{long}");
+        assert!(long.ends_with('…'));
+        assert_eq!(shown_field("team-context"), "team-context");
+    }
 
     /// Scenario: Break remotes.toml by hand on a line that holds a secret, control characters and a very long value, then list the remotes, add one and read the list for an edit. Each refusal names the file, the line and column and the kind of mistake, and repeats nothing the file says.
     #[spec::spec("cluster/registry/016")]

@@ -493,6 +493,10 @@ impl PaneLostReason {
 pub const START_FAILED_MESSAGE: &str =
     "The agent did not start — pane is disconnected. Close it to start over.";
 
+/// PRD #2662 M9b: what a start says when its pane could not attach to an
+/// agent in Substrate, which is then not stopped.
+pub const KEPT_AFTER_FAILED_ATTACH: &str = "The agent was left running in Substrate with its sandbox: open it from the dashboard, or close it to delete the sandbox";
+
 /// PRD #2662 M9b: what typing into the pane of an agent that ended with its
 /// sandbox kept says; the desktop's terminal says the same
 /// (`SANDBOX_KEPT_NOTICE` in its `terminalInput.ts`, CLAUDE.md rule 22).
@@ -2430,6 +2434,28 @@ impl EmbeddedPaneController {
                         ),
                     )),
                 };
+
+                // PRD #2662 M9b: on a deck whose agents run in Substrate the
+                // agent is not stopped: its sandbox may already hold work, and
+                // only a person's close deletes it. It stays listed, with a
+                // card in every client, for a person to open or close. A deck
+                // that cannot say what it is is treated as one, so nothing is
+                // deleted on a guess.
+                let in_cluster = !matches!(
+                    tokio::time::timeout(CREATE_PANE_STOP_TIMEOUT, client_for_calls.capabilities()).await,
+                    Ok(Ok(caps)) if !caps.supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+                );
+                if in_cluster {
+                    tracing::warn!(
+                        agent_id = %id,
+                        error = %attach_err,
+                        "create_stream_pane: the pane could not attach to an agent in Substrate; \
+                         it is left listed, its sandbox kept, for a person to open or close"
+                    );
+                    return Err(CreateFailure::MayHaveStarted(ClientError::Server(format!(
+                        "{attach_err}. {KEPT_AFTER_FAILED_ATTACH}"
+                    ))));
+                }
 
                 // Best-effort, bounded cleanup. On failure OR timeout we
                 // log at warn (the daemon-side agent may be leaked) but
@@ -8769,6 +8795,113 @@ mod start_timeout_tests {
             drop(controller);
         }
         START_TIMEOUT_FOR_TEST.with(|bound| bound.set(None));
+        drop(runtime);
+    }
+
+    /// A daemon that answers `Hello` (advertising a deck in its cluster when
+    /// `in_cluster`), starts every agent as `7`, refuses every attach, and
+    /// counts the `stop-agent` requests it is sent.
+    fn refusing_attach_daemon(
+        runtime: &tokio::runtime::Runtime,
+        in_cluster: bool,
+    ) -> (tempfile::TempDir, PathBuf, Arc<AtomicUsize>) {
+        static BIND_LOCK: Mutex<()> = Mutex::new(());
+        let (dir, path, listener) = {
+            let _guard = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let _runtime = runtime.enter();
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("attach-refused.sock");
+            let listener = bind_attach_listener(&path).expect("bind the attach socket");
+            (dir, path, listener)
+        };
+        let stops = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&stops);
+        runtime.spawn(async move {
+            while let Ok(mut stream) = listener.accept().await {
+                let seen = Arc::clone(&seen);
+                tokio::spawn(async move {
+                    loop {
+                        let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                            return;
+                        };
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).expect("a JSON request");
+                        let reply = match request["op"].as_str() {
+                            Some("hello") => {
+                                let mut reply =
+                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                                if in_cluster && let Some(caps) = reply.capabilities.as_mut() {
+                                    caps.push(crate::daemon_protocol::CAP_CLUSTER_DECK.into());
+                                }
+                                reply.instance_id = Some("attach-refused-067".into());
+                                reply
+                            }
+                            Some("start-agent") => AttachResponse::with_id("7".into()),
+                            Some("stop-agent") => {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                                AttachResponse::ok()
+                            }
+                            Some("attach-stream") => AttachResponse::err("refused by the test"),
+                            _ => AttachResponse::ok(),
+                        };
+                        if write_resp(&mut stream, &reply).await.is_err() {
+                            return;
+                        }
+                        if request["op"] == "hello" && request["follow_on"] != true {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (dir, path, stops)
+    }
+
+    /// Scenario: Open an agent pane against a daemon that starts the agent
+    /// and then refuses the pane's attach. On a deck whose agents run in
+    /// Substrate the pane does not stop the agent, whose sandbox may already
+    /// hold work: the start fails saying the agent was left running, to open
+    /// from the dashboard or close. On a deck on a machine the pane stops the
+    /// agent it could not attach to, as before.
+    #[spec("substrate/restart/068")]
+    #[test]
+    fn restart_068_a_pane_that_cannot_attach_leaves_an_agent_in_substrate_running() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        for in_cluster in [true, false] {
+            let (_dir, path, stops) = refusing_attach_daemon(&runtime, in_cluster);
+            let controller =
+                EmbeddedPaneController::new(path, runtime.handle().clone()).with_protocol_gate();
+            let created = controller.create_pane_with_options(
+                Some("cat"),
+                None,
+                crate::pane::AgentSpawnOptions::default(),
+            );
+            let Err(PaneError::MayHaveStarted(message)) = created else {
+                panic!(
+                    "the start must fail as may-have-started (in_cluster={in_cluster}): {created:?}"
+                );
+            };
+            if in_cluster {
+                assert_eq!(
+                    stops.load(Ordering::SeqCst),
+                    0,
+                    "the agent in Substrate was stopped"
+                );
+                assert!(message.contains(KEPT_AFTER_FAILED_ATTACH), "{message}");
+            } else {
+                assert_eq!(
+                    stops.load(Ordering::SeqCst),
+                    1,
+                    "control: the agent was not stopped"
+                );
+                assert!(!message.contains(KEPT_AFTER_FAILED_ATTACH), "{message}");
+            }
+            drop(controller);
+        }
         drop(runtime);
     }
 }

@@ -6449,6 +6449,11 @@ fn docs_screenshot_substrate_kept_sandbox() {
         "the deck lists the kept sandbox: {}",
         problems()
     );
+    // The card says so too before the form opens over it.
+    deck.wait_until_grid("the card says the agent ended, its sandbox kept", |grid| {
+        let words = words(grid);
+        words.contains("Substrate · link lost") && words.contains("Ended:")
+    });
     deck.send_keys(b"\x04");
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");

@@ -38,6 +38,7 @@ use crate::daemon_protocol::AttachResponse;
 use crate::daemon_upgrade::{
     NotRestartedReason, RestartDecider, TtyDecider, UpgradeOutcome, client_is_newer,
 };
+use crate::deck_list::shown_field;
 use crate::remote::{
     RemoteConfigError, RemoteEntry, RemoteShell, RemotesFile, SshError, SshExecutor, SshTarget,
 };
@@ -294,13 +295,14 @@ fn format_picker_row(idx: usize, deck: &PickedDeck) -> String {
         PickedDeck::Remote(entry) if entry.kind != KIND_SSH => {
             "not an ssh row; connect cannot open it".to_string()
         }
-        PickedDeck::Remote(entry) => format!("ssh, {}", entry.host),
+        PickedDeck::Remote(entry) => format!("ssh, {}", shown_field(&entry.host)),
         PickedDeck::Cluster(deck) => format!(
             "in a cluster, context {}, namespace {}",
-            deck.context, deck.namespace
+            shown_field(&deck.context),
+            shown_field(&deck.namespace)
         ),
     };
-    format!("  {idx}) {:<12} ({about})\n", deck.name())
+    format!("  {idx}) {:<12} ({about})\n", shown_field(deck.name()))
 }
 
 /// Run the env picker, over the registry at `path` and then `cluster_decks`.
@@ -330,7 +332,7 @@ pub fn pick_deck<R: BufRead, W: Write>(
     }
     if decks.len() == 1 {
         let deck = decks.remove(0).openable()?;
-        writeln!(output, "Connecting to {}...", deck.name())?;
+        writeln!(output, "Connecting to {}...", shown_field(deck.name()))?;
         return Ok(deck);
     }
 

@@ -77,7 +77,7 @@ fn connect_008_with_no_name_opens_the_only_deck_though_it_is_in_a_cluster() {
     assert!(!said.contains("No remotes configured"), "{said}");
 }
 
-/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster.
+/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster. Then hand-edit in a deck whose context holds a fabricated token inside a longer value and one whose context holds a bidi override: the picker hides the first context and escapes the second, and choosing the first still gives kubectl its context as written.
 #[spec("remote/connect/009")]
 #[test]
 fn connect_009_with_no_name_lists_cluster_decks_after_the_ssh_remotes() {
@@ -98,6 +98,46 @@ added_at = \"2026-12-20T00:00:00Z\"
         "{shown}"
     );
     assert!(asked.contains("team-context"), "{asked}\n{said}");
+
+    // A hand-edited list: a context holding a fabricated token inside a
+    // longer value, and one holding a bidi override. The picker prints
+    // neither as it is, and the deck chosen still reaches kubectl with its
+    // context as written.
+    let token = format!("ghp_{}", "F".repeat(36));
+    let decks = format!(
+        "{CLUSTER_DECK}
+[[deck]]
+name = \"token-deck\"
+id = \"bcdefghi\"
+context = \"{token}.prod\"
+namespace = \"team-namespace\"
+
+[[deck]]
+name = \"bidi-deck\"
+id = \"cdefghij\"
+context = \"ctx-\\u202eevil\"
+namespace = \"team-namespace\"
+"
+    );
+    let (shown, said, asked) = refused(&["connect"], remotes, &decks, "3\n");
+    assert!(shown.contains("3) token-deck"), "{shown}{said}");
+    assert!(
+        !shown.contains(&token),
+        "the picker printed the token: {shown}"
+    );
+    assert!(
+        shown.contains("context (hidden: it looks like a credential)"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains('\u{202e}'),
+        "the picker printed a bidi override: {shown}"
+    );
+    assert!(shown.contains("context ctx-\\u{202e}evil"), "{shown}");
+    assert!(
+        asked.contains(&format!("{token}.prod")),
+        "kubectl is given the context as written: {asked}\n{said}"
+    );
 }
 
 /// Scenario: A file of decks is edited by hand and goes wrong on a line that holds a pasted secret, terminal control characters and a very long value. Every command that reads it refuses, naming the file and the line and column, and prints nothing of what the line says, in a message of a few lines.

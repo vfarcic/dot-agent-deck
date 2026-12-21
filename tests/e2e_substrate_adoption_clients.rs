@@ -595,7 +595,7 @@ fn screen_words(deck: &common::TuiDeck) -> String {
         .join(" ")
 }
 
-/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, as an image too old to be taken back does, so its session ends. The deck keeps the sandbox and the agent listed as lost, with why, for the desktop's tile, and the TUI's Substrate connection form shows a problem saying the sandbox was kept, why, and to close the agent. With the directory writable again, closing the agent in the TUI ends its host and the problem goes away.
+/// Scenario: On a deck whose agents run in Substrate, start an agent in the TUI, then replace the daemon while the deck's state directory is read-only and the agent's host refuses the adoption for good, as an image too old to be taken back does, so its session ends. The deck keeps the sandbox and the agent listed as lost, with why, for the desktop's tile; the TUI's card says `Substrate · link lost` and `Ended:`, and its Substrate connection form shows a problem saying the sandbox was kept, why, and to close the agent. With the directory writable again, the TUI's close question warns that the sandbox will be deleted, and closing the agent ends its host and the problem goes away.
 #[spec("substrate/restart/043")]
 #[test]
 fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_deleted_by_a_close() {
@@ -657,6 +657,12 @@ fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_delet
         row.contains("\"failed\"") && row.contains("too old to be taken back"),
         "{row}"
     );
+    // The TUI's card says so too, as the desktop's tile does from the
+    // listing: the lost link, and that the sandbox was kept.
+    deck.wait_until_grid("the agent's card says it ended, its sandbox kept", |grid| {
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        words.contains("Substrate · link lost") && words.contains("Ended:")
+    });
     deck.send_keys(b"\x04"); // out of the pane, to command mode
     deck.send_keys(b",");
     deck.wait_for_string("Substrate connection");
@@ -678,6 +684,12 @@ fn restart_043_a_sandbox_kept_when_its_end_cannot_be_recorded_is_shown_and_delet
     drop(writable);
     deck.send_keys(b"\x17");
     deck.wait_for_string("Close selected agent?");
+    // The question warns the close deletes the sandbox, which it reads from
+    // the placement the deck replacement must not drop.
+    deck.wait_until_grid("the close question names the sandbox", |grid| {
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        words.contains("The agent's sandbox and everything in it will be deleted.")
+    });
     deck.send_keys(b"\x1b[B\r");
     deck.wait_for_string("No active agents");
     assert!(

@@ -5741,6 +5741,11 @@ fn restart_061_an_agent_an_upgrade_cannot_take_back_keeps_its_sandbox() {
         for words in [sandbox.as_str(), "was kept", why, "Close the agent"] {
             assert!(problem.contains(words), "{what}: no {words:?} in {problem}");
         }
+        // The problem is recorded before the agent is listed as over, and
+        // before its pane says why: wait for each rather than read it once.
+        wait_for(&format!("{what}: it stays listed"), || {
+            next.failed_start_records().len() == 1
+        });
         let listed = next.failed_start_records();
         assert_eq!(listed.len(), 1, "{what}: it stays listed");
         assert_eq!(listed[0].id, id, "{what}");
@@ -5749,10 +5754,12 @@ fn restart_061_an_agent_an_upgrade_cannot_take_back_keeps_its_sandbox() {
             Some(LinkView::Failed),
             "{what}"
         );
-        let shown = shown_in(&next, &id);
-        for words in [why, "sandbox was kept", "Close the agent"] {
-            assert!(shown.contains(words), "{what}: no {words:?} in {shown:?}");
-        }
+        wait_for(&format!("{what}: its pane says why"), || {
+            let shown = shown_in(&next, &id);
+            [why, "sandbox was kept", "Close the agent"]
+                .iter()
+                .all(|words| shown.contains(words))
+        });
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -6005,5 +6012,72 @@ fn restart_066_an_agent_the_map_cannot_keep_is_not_started() {
     wait_for("a close deletes the sandbox", || {
         deleted.load(Ordering::SeqCst) == 1
     });
+    registry.shutdown_all();
+}
+
+/// Scenario: An agent in Substrate starts and runs, and then a start's automatic rollback (the one a start-agent runs when the agent's inbox refuses its first prompt) closes the agents it started. The agent's sandbox may hold work, so the rollback leaves it running and listed with its host; a person's close then deletes the sandbox. An agent whose host never greeted the deck never ran, and the same rollback deletes its sandbox at once.
+#[spec("substrate/restart/067")]
+#[test]
+fn restart_067_a_rollback_keeps_an_agent_that_ran() {
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let way = served.dir.path().join("way.sock");
+    let ran = served.dir.path().join("ran");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, _state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &registry,
+        kept_launch(&way, &"67".repeat(32), "deck-1-p-restart-067", &deleted),
+        "r067",
+        &format!("echo x >> {}; exec cat", ran.display()),
+    );
+    std::os::unix::fs::symlink(&served.socket, &way).unwrap();
+    wait_for("the agent runs", || ran.exists());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let roll_back = |id: &str, pane: &str| {
+        runtime.block_on(crate::spawn::close_started_agents(
+            &registry,
+            None,
+            None,
+            &[crate::spawn::SpawnedAgent {
+                id: id.to_string(),
+                pane_id: pane.to_string(),
+                role_name: None,
+            }],
+        ))
+    };
+    roll_back(&id, "r067");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        deleted.load(Ordering::SeqCst),
+        0,
+        "a rollback deleted the sandbox of an agent that ran"
+    );
+    assert!(
+        registry
+            .agent_records()
+            .iter()
+            .any(|record| record.id == id),
+        "the agent the rollback kept is listed, for a person to close"
+    );
+    registry.close_agent(&id).expect("a person's close");
+    wait_for("a person's close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1
+    });
+
+    // Control: a host that never greeted the deck ran nothing.
+    let never = served.dir.path().join("never.sock");
+    let gone = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let id = opened(
+        &registry,
+        kept_launch(&never, &"68".repeat(32), "deck-1-p-restart-067b", &gone),
+        "r067b",
+        "exec cat",
+    );
+    roll_back(&id, "r067b");
+    wait_for(
+        "a rollback deletes the sandbox of an agent that never ran",
+        || gone.load(Ordering::SeqCst) == 1,
+    );
     registry.shutdown_all();
 }

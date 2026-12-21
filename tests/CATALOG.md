@@ -10570,8 +10570,8 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/connect/009 — `connect` with no name offers the cluster decks too.
 - **Layer:** CLI (`tests/deck_registry_cli.rs`), as `remote/connect/008`.
 - **Agent:** none.
-- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster.
-- **Does not assert:** a reachable cluster or the attach itself.
+- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written.
+- **Does not assert:** a reachable cluster or the attach itself; `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
 - **Platform coverage:** mac+linux.
 
 ### Upgrading this machine's copies (issue #1635)
@@ -22835,6 +22835,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a full disk in a real cluster.
 - **Platform coverage:** mac+linux.
 
+##### substrate/restart/067 — A rollback keeps an agent that ran.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling the rollback a start-agent runs when the agent's inbox refuses its first prompt (`spawn::close_started_agents`).
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** after the agent ran, the rollback leaves it listed and its sandbox not deleted, and a person's close then deletes it; an agent whose host never greeted the deck is deleted by the same rollback at once.
+- **Does not assert:** the start-agent handler's reply text, or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/068 — A pane that cannot attach leaves an agent in Substrate running.
+- **Layer:** fast unit (`src/embedded_pane.rs`), against a scripted daemon that starts the agent and refuses the pane's attach.
+- **Agent:** none (`cat` named in the start the scripted daemon answers).
+- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; on a deck on a machine it stops the agent, as before.
+- **Does not assert:** the agent's card on the dashboard afterwards (the daemon's start surfaces it in every client).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
@@ -23097,8 +23111,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/043 — A sandbox kept when its end cannot be recorded is shown, and deleted by a close.
 - **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), with the direct provisioner standing in for the cluster.
 - **Agent:** shell stand-in on an agent host.
-- **Asserts:** an adopted agent whose host refuses the adoption for good while the deck's state directory is read-only stays listed, its host keeps running, and the TUI's Substrate connection form shows the problem line (the sandbox was kept, close the agent). With the directory writable again, closing the agent in the TUI ends its host and the problem line is gone from the form.
-- **Does not assert:** the desktop's Settings › Substrate rendering of the line (a vitest in `SubstratePanel.test.tsx` covers that), or a session that gives up after the first-attach limit (restart_038 covers that in a unit test).
+- **Asserts:** an adopted agent whose host refuses the adoption for good while the deck's state directory is read-only stays listed with its placement `failed` and the reason (what the desktop's tile reads), its host keeps running, the TUI's card reads `Substrate · link lost` with its `Ended:` line after the deck was replaced (the event stream's snapshot lists the kept agent, issue found in M9b), and the TUI's Substrate connection form shows the problem line (the sandbox was kept, close the agent). With the directory writable again, the TUI's close question warns that the sandbox will be deleted, closing the agent ends its host, and the problem line is gone from the form.
+- **Does not assert:** the desktop's Settings › Substrate rendering of the line (a vitest in `SubstratePanel.test.tsx` covers that), the desktop's tile after the replacement (`a_kept_agent_is_shown_ended_after_the_deck_is_replaced` in `desktop/src-tauri/src/daemon_bridge.rs` covers that from the listing), or a session that gives up after the first-attach limit (restart_038 covers that in a unit test).
 - **Platform coverage:** Linux.
 
 ##### substrate/restart/044 — A full-screen agent does not hide the restart notice.

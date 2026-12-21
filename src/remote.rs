@@ -3504,12 +3504,14 @@ pub fn list(remotes_path: &Path, out: &mut dyn std::io::Write) -> Result<(), Rem
         .remotes
         .iter()
         .map(|e| {
+            // PRD #2662 M9b audit F2: a hand-edited list can hold
+            // anything; each field is shown as a deck list shows one.
             [
-                e.name.clone(),
-                e.kind.clone(),
-                format_host_column(e),
-                e.version.clone(),
-                format_relative_time_rfc3339(&e.added_at),
+                crate::deck_list::shown_field(&e.name),
+                crate::deck_list::shown_field(&e.kind),
+                crate::deck_list::shown_field(&format_host_column(e)),
+                crate::deck_list::shown_field(&e.version),
+                crate::deck_list::shown_field(&format_relative_time_rfc3339(&e.added_at)),
             ]
         })
         .collect();

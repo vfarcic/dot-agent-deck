@@ -1680,6 +1680,22 @@ pub(crate) async fn close_started_agents(
     event_tx: Option<&broadcast::Sender<BroadcastMsg>>,
     started: &[SpawnedAgent],
 ) {
+    // PRD #2662 M9b: an agent in Substrate whose sandbox may hold work is
+    // not closed by a rollback: it stays running and listed, its sandbox
+    // kept, for a person to open or close. Only a person's close deletes it.
+    let (kept, rest): (Vec<&SpawnedAgent>, Vec<&SpawnedAgent>) = started
+        .iter()
+        .partition(|agent| registry.may_hold_work(&agent.id));
+    for agent in &kept {
+        tracing::warn!(
+            agent_id = %agent.id,
+            pane_id = %agent.pane_id,
+            "rollback: the agent runs in Substrate and may hold work; it is left running and \
+             listed, its sandbox kept, for a person to close"
+        );
+    }
+    let rest: Vec<SpawnedAgent> = rest.into_iter().cloned().collect();
+    let started = rest.as_slice();
     if started.is_empty() {
         return;
     }
