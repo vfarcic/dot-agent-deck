@@ -1191,7 +1191,7 @@ fn doorbell_036_claude_353_light_placeholder_leaves_the_box_empty() {
     );
 }
 
-/// Scenario: On Claude Code 2.1.353's recorded light-theme empty box, draw over the placeholder what the user could have typed: text in colour 240 and in a truecolor grey, and the placeholder's own words in colour 240, in the default colour and dim, each with the cursor at its end; and move the cursor away from the real placeholder. None may read as the empty ready box. Every placeholder committed for 2.1.310 to 2.1.318, and 2.1.353's dark one, must still read as empty, so a fix for the light theme cannot loosen what counts as typed text.
+/// Scenario: On Claude Code 2.1.353's recorded light-theme empty box, draw over the placeholder what the user could have typed: text in colour 240 and in a truecolor grey, and the placeholder's own words in colour 240, in the default colour and dim, each with the cursor at its end; those words in the default colour with the cursor moved back to their start; and move the cursor away from the real placeholder. None may read as the empty ready box, while the same words in colour 240 with the cursor at their start, the placeholder as the light theme draws it, do. Every placeholder committed for 2.1.310 to 2.1.318, and 2.1.353's dark one, must still read as empty, so a fix for the light theme cannot loosen what counts as typed text.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
@@ -1245,6 +1245,26 @@ fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
             assert!(!p.placeholder_empty(&grid), "{shaped} in {what}");
         }
     }
+    // The placeholder's shape with the cursor back at its start, where Claude
+    // Code keeps it on the placeholder: only the colour tells the two apart.
+    let at_start = |style: &str| {
+        with(&format!(
+            "\x1b[{row};3H\x1b[K{style}{shaped}\x1b[0m\x1b[{row};3H",
+            row = prompt + 1
+        ))
+    };
+    let placeholder = at_start("\x1b[38;5;240m");
+    assert!(
+        p.empty_and_ready(&placeholder) && p.placeholder_empty(&placeholder),
+        "{shaped} in colour 240 with the cursor at its start is the light theme's placeholder: holds {:?}",
+        holds(p, &placeholder, shaped)
+    );
+    let typed_back = at_start("");
+    assert!(
+        !p.empty_and_ready(&typed_back) && !p.placeholder_empty(&typed_back),
+        "{shaped} in the default colour with the cursor at its start is typed text: holds {:?}",
+        holds(p, &typed_back, shaped)
+    );
     let away = with("\x1b[1;1H");
     assert!(
         !p.empty_and_ready(&away),
@@ -1281,7 +1301,7 @@ fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
     }
 }
 
-/// Scenario: Replay Claude Code 2.1.353's three light-palette menu captures at the surfaces where the user has typed into the box (`/` and `@`), and read the foreground of every character of the typed text. Each must be the terminal's default colour: only that colour tells text the user typed in the placeholder's shape, with the cursor at its start, from the tinted placeholder, so a release that colours typed text fails here before the deck types into a full box.
+/// Scenario: Replay Claude Code 2.1.353's three light-palette menu captures at the surfaces where the user has typed into the box (`/` and `@`), and read the foreground of every character of the typed text. Each must be the terminal's default colour: only that colour tells text the user typed in the placeholder's shape, with the cursor at its start, from the tinted placeholder. The recordings are fixed, so this holds 2.1.353's colours only: a later release is checked once it has been recorded and added here.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_claude_353_light_typed_text_keeps_the_default_colour() {

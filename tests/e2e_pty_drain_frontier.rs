@@ -39,11 +39,13 @@ use std::time::{Duration, Instant};
 const FOREIGN_PATIENCE: Duration = Duration::from_secs(30);
 /// The reader's log line for a frontier the census left missing.
 const CENSUS_MISSING: &str = "another process may hold the master; the frontier is missing";
-/// The most frontiers the 1,000 trials ask for again past processes outside
-/// this fixture, so a machine that keeps one such process alive for most of
-/// the run fails it instead of turning every trial into a retry. Runs beside
-/// the fast tier's non-dumpable test asked again two or three times.
-const MAX_ASKED_AGAIN: usize = 100;
+/// The most of the 1,000 trials whose frontier may be asked for again past
+/// processes outside this fixture: such a trial no longer asks right after
+/// its reap, so a run needs most of its trials without one. How often one
+/// trial asks is bounded by [`FOREIGN_PATIENCE`] instead, so a process that
+/// lives a few seconds counts once. Runs beside the fast tier's non-dumpable
+/// test asked again two or three times.
+const MAX_TRIALS_ASKED_AGAIN: usize = 100;
 
 struct Fixture {
     capture: WireCapture,
@@ -146,8 +148,11 @@ impl Fixture {
         reply["composer_frontier"].clone()
     }
 
+    /// Asks for a frontier at once: the trials' point is a request that
+    /// follows the reap while the child's last bytes may still be unread, so
+    /// nothing slow, such as [`Self::record_ours`]'s walk of `/proc`, may
+    /// stand here.
     fn enqueue(&self) -> Value {
-        self.record_ours();
         let reply = self.control("frontier-enqueue");
         assert!(
             reply["request_id"].as_u64().is_some(),
@@ -260,7 +265,9 @@ impl Fixture {
     }
 
     /// Records the daemon, the agent and every process now descending from
-    /// either, read from `/proc` before a request, while they live.
+    /// either, while they live. It reads `/proc` for every process of the
+    /// machine, so a trial calls it before its burst, never between the reap
+    /// and the request.
     fn record_ours(&self) {
         let parents: HashMap<u32, u32> = std::fs::read_dir("/proc")
             .into_iter()
@@ -363,8 +370,10 @@ fn parent_of(pid: u32) -> Option<u32> {
 
 fn trials(check_frontier: bool) {
     let mut fixture = Fixture::start(false);
-    let mut asked_again = 0;
+    // Trials whose frontier was asked for again, and how often in all.
+    let (mut trials_asked_again, mut asked_again) = (0, 0);
     if check_frontier {
+        fixture.record_ours();
         let initial = fixture.enqueue();
         let (offset, again) = fixture.taken_past_foreign(initial);
         asked_again += again;
@@ -374,6 +383,9 @@ fn trials(check_frontier: bool) {
     let mut expected = Vec::new();
     for trial in 0..1000 {
         let data = burst(trial);
+        if check_frontier {
+            fixture.record_ours();
+        }
         let reaped = fixture.agent.command("burst", &data);
         assert_eq!(
             reaped["status"], 0,
@@ -385,9 +397,10 @@ fn trials(check_frontier: bool) {
             let request = fixture.enqueue(); // strictly after waitpid, not a timer
             let (offset, again) = fixture.taken_past_foreign(request);
             asked_again += again;
+            trials_asked_again += usize::from(again > 0);
             assert!(
-                asked_again <= MAX_ASKED_AGAIN,
-                "trial {trial}: frontiers asked again {asked_again} times past processes outside the fixture, more than {MAX_ASKED_AGAIN}:\n{}",
+                trials_asked_again <= MAX_TRIALS_ASKED_AGAIN,
+                "trial {trial}: {trials_asked_again} trials asked again past processes outside the fixture, more than {MAX_TRIALS_ASKED_AGAIN}:\n{}",
                 fixture.frontier_log()
             );
             assert_eq!(
@@ -410,7 +423,7 @@ fn trials(check_frontier: bool) {
         actual.iter().zip(&expected).position(|(a, b)| a != b)
     );
     eprintln!(
-        "1000 reaped-child split-write trials, frontier={check_frontier}: {:?}; frontiers asked again past a process outside the fixture: {asked_again}",
+        "1000 reaped-child split-write trials, frontier={check_frontier}: {:?}; trials that asked again past a process outside the fixture: {trials_asked_again} ({asked_again} asks)",
         start.elapsed()
     );
 }
@@ -422,7 +435,7 @@ fn probe_062_reaped_split_bursts_are_behind_the_reader_frontier() {
     trials(true);
 }
 
-/// Scenario: Start a quiet synthetic pane, then, outside it, a process of the same user that makes itself non-dumpable, as the fast tier's telemetry test does, and ask for the pane's frontier. The deck leaves it missing, naming that process; the test then ends the process and asks again, and the frontier is taken at offset zero.
+/// Scenario: Start a quiet synthetic pane, then, outside it, a process of the same user that makes itself non-dumpable, as the fast tier's telemetry test does, and ask for the pane's frontier. The deck leaves it missing, naming that process (asked again while it names another one it can't read); the test then ends the process and asks again, and the frontier is taken at offset zero.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_a_process_elsewhere_the_census_cannot_read_is_asked_past() {
@@ -453,18 +466,31 @@ fn probe_062_a_process_elsewhere_the_census_cannot_read_is_asked_past() {
         "the process made itself non-dumpable"
     );
     let named = format!("Unknown {{ pid: {}, step: \"fd\"", unreadable.id());
-    let missing = fixture.settled(&fixture.enqueue());
-    assert!(
-        missing.is_err(),
-        "the unreadable process must make the first frontier missing: {missing:?}\n{}",
-        fixture.frontier_log()
-    );
-    let cause = fixture.foreign_cause();
-    assert!(
-        cause.as_ref().is_ok_and(|c| c.contains(&named)),
-        "the reader names it as outside the fixture: {cause:?}\n{}",
-        fixture.frontier_log()
-    );
+    fixture.record_ours();
+    // The census names one process it can't read, which may be another one
+    // of the machine's: ask until it names this test's own.
+    let deadline = Instant::now() + common::load_scaled(FOREIGN_PATIENCE);
+    loop {
+        let missing = fixture.settled(&fixture.enqueue());
+        assert!(
+            missing.is_err(),
+            "no frontier is taken while the unreadable process lives: {missing:?}\n{}",
+            fixture.frontier_log()
+        );
+        let cause = fixture.foreign_cause().unwrap_or_else(|why| {
+            panic!(
+                "the reader names a process outside the fixture: {why}\n{}",
+                fixture.frontier_log()
+            )
+        });
+        if cause.contains(&named) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the reader never named {named} within {FOREIGN_PATIENCE:?}, last {cause}"
+        );
+    }
     drop(unreadable.stdin.take());
     let status = unreadable.wait().unwrap();
     assert!(status.success(), "{status}");
@@ -505,6 +531,7 @@ fn backpressured_once() -> Result<(), String> {
     let spawned = fixture.agent.command("retain", b"");
     let mut foreign = Peer::accept(&listen, true);
     assert_eq!(foreign.ready["pid"], spawned["writer"]);
+    fixture.record_ours();
     let request = fixture.enqueue();
     for attempt in 1..=3 {
         fixture.arrived(attempt, &request);
