@@ -782,6 +782,37 @@ for (const [what, css] of [
   });
 }
 
+for (const [when, fixed] of [["the moment the frame's colour scheme changes", false], ["a system theme change while the app's theme is set to Light", true]] as const) {
+  /// Scenario: a page's own `prefers-color-scheme: dark` rule moves its button B by 200 px. The user is on the light theme and has read the page; the system turns dark, either while the app follows the system, where B is clicked in the frame the moment the frame's colour scheme changes (before the deck's theme reaches the page), or while the app's theme is set to Light, where no new theme comes and B is clicked 200 ms later. In Chromium and WebKit nothing is sent and the dock says the page changed just before; once the page could be read, B sends.
+  test(`desktop/fleet-view/056 — a button the page's own dark rule moves waits from ${when}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await dashboard(page, true);
+    if (fixed) await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `<style>@media (prefers-color-scheme: dark) { #gap { height: 200px } }</style><button id="a" data-fleet-prompt="A">A</button><div id="gap"></div><button id="b" data-fleet-prompt="B">B</button>`);
+    await pageRead(page);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+    const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+    // Clicked from inside the frame, on its own colour scheme's change: at once, or 200 ms later.
+    await child.evaluate((later) => {
+      (window as Pressing).__pressed = new Promise((done) => {
+        const scheme = matchMedia("(prefers-color-scheme: dark)");
+        const click = () => { document.getElementById("b")!.click(); done(); };
+        scheme.addEventListener("change", () => { if (later) setTimeout(click, 200); else click(); }, { once: true });
+      });
+    }, fixed);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await child.evaluate(() => (window as Pressing).__pressed);
+    await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText("Nothing was sent: the page changed just before your press of “B”. Read the page, then choose again.");
+    expect(await sent()).toEqual([]);
+    if (fixed) await expect(frame.locator("html"), "the app's theme did not change").toHaveClass(/deck-light/);
+    await pageRead(page);
+    await frame.locator("#b").click();
+    await expect.poll(sent).toEqual(["B"]);
+  });
+}
+
 /// Scenario: the pointer is on Hold 42, below section 41, when the dispatcher adds a "Working on it" line to section 41. Merge 42, which did not change, slides under the pointer. In Chromium and WebKit a click there at once sends nothing and the dock says that the page just changed, while a button above the line sends at once; once the user had time to read the page, Merge 42 sends. So with a button that was in a hidden section, a closed <details> or under `display: none` until the new page shows it.
 test("desktop/fleet-view/056 — a button that moved, or was not drawn before, sends only once it could be read", async ({ page }) => {
   await dashboard(page, true);

@@ -169,6 +169,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     });
     fresh = next;
   }
+  /* Every button waits, as in a document loaded anew: what the page shows changed in a way the places cannot tell. */
+  function holdAll() { prompts().forEach(function (els, key) { fresh.set(key, { at: null, cut: false }); }); }
   /* How far, in CSS pixels, an edge of a button may move and the button still be where it was: less than the gap between two buttons or a line of text, so a pointer on the one before is not on the next. */
   var STAYED = 4;
   /* Where each prompt button was when the page began to change, by key, until the user had time to read the page or clicked in it: from then on what moves a button is the user's doing, such as a <details> opened, or the window's. */
@@ -681,7 +683,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     var dark = root.classList.contains("deck-dark");
     rootAttributes(page.documentElement);
     /* A new theme: the page's own rules for it moved or showed what they liked before this merge could see where anything was, so every button waits, as in a document loaded anew. The focus, what the user opened and what they typed stay. */
-    if (root.classList.contains("deck-dark") !== dark) prompts().forEach(function (els, key) { fresh.set(key, { at: null, cut: false }); });
+    if (root.classList.contains("deck-dark") !== dark) holdAll();
     if (document.body) attributes(document.body, page.body, function () { return false; });
     /* The page's own styles follow it, and the deck's colours, which a new theme changes; the deck's policy and base stay. */
     var head = document.head;
@@ -729,8 +731,17 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   window.addEventListener("load", size);
   size();
   /* The frame says when the user had Fleet open before this document: what any of its buttons took the place of is not known here, so they all wait. */
-  if (root.hasAttribute("data-fleet-brought")) prompts().forEach(function (els, key) { fresh.set(key, { at: null, cut: false }); });
+  if (root.hasAttribute("data-fleet-brought")) holdAll();
   root.removeAttribute("data-fleet-brought");
+  /*
+   * The page's own prefers-color-scheme rules follow the frame's colour scheme, which changes with the system's: in WebKit
+   * before the merge that brings the deck's new theme, and with the app's theme set to Light or Dark with no merge at all.
+   * Either way they may have moved or shown any button, so every button waits from the change.
+   */
+  var scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+  var schemeChanged = function () { holdAll(); look(); };
+  if (scheme && scheme.addEventListener) scheme.addEventListener("change", schemeChanged);
+  else if (scheme && scheme.addListener) scheme.addListener(schemeChanged);
   look();
   /* The frame hears that the page is ready for its marks and for a newer page. */
   post({ type: "dot-agent-deck:fleet-ready", componentId: component });
@@ -741,7 +752,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-VIVh1Yhfvrz24xPISc1obZkYxHGvQzcRrptx8xa7KeI='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-2/gJHzw0enzTsl+P+PM7Fo47eZrSBCbBJUkBjSmLF6Q='";
 
 /**
  * The page's own content security policy, the first element of its head:
