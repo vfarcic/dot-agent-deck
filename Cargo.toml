@@ -218,11 +218,6 @@ rcgen = { version = "0.14", default-features = false, features = [
   "aws_lc_rs",
 ] }
 
-# PRD #2662 M5b: the bundle of commits a start sends an agent in Substrate is
-# kept in a file with no name (`O_TMPFILE` or an unlinked one on Unix, delete
-# on close on Windows), so it goes with the process that made it.
-tempfile = "3"
-
 # Issue #250: `build.rs` validates an injected `DAD_VERSION` with the EXACT
 # parser `src/version.rs` uses (`semver::Version::parse`), so the set of
 # versions the build script accepts is by construction the set the binary can
@@ -280,6 +275,11 @@ anyhow = "1"
 # referenced.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# PRD #2662 M5b: the agent host (`src/agent_host/repo.rs`, unix only) clones
+# a project into a directory beside the checkout, removed if the clone stops
+# halfway. Only the agent host uses it outside tests, so on Windows it is a
+# dev-dependency alone.
+tempfile = "3"
 # PRD #2662 M2: the agent host (`src/agent_host`, unix only) serves `/readyz`
 # and the `/v1/link` upgrade with hyper's HTTP/1 server; hyper 1 and
 # hyper-util are already in the graph as reqwest's, so naming them only turns
