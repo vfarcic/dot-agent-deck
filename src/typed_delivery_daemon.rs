@@ -1188,6 +1188,10 @@ async fn drive_one(
     }
     let verdict = crate::typed_delivery::admit(&read.facts);
     let reason = match verdict {
+        // PR #2918: a redraw nudge holds the pane one column narrower, and
+        // the typing would refuse it (`run_typed`): the press stays waiting,
+        // as for a busy agent, rather than flip to typing and back.
+        Admission::Type if registry.repaint_nudge_in_flight(&agent) => Some(WaitReason::AgentBusy),
         Admission::Type => None,
         Admission::Wait(WaitReason::CannotType)
             if read.refused.is_some_and(screen_unrecognised) =>

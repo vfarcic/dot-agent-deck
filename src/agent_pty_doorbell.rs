@@ -2050,11 +2050,15 @@ impl AgentPtyRegistry {
         if !(drained && marks.outstanding == 0) {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
+        if !frame.clean || frame.dialog.is_some() {
+            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
         // PR #2918: as the ring refuses (`doorbell_txn::admit`): a redraw
         // nudge holds the pane one column narrower, and the width coming back
-        // would make the screen unread around the check before Enter.
-        if !frame.clean || frame.dialog.is_some() || nudge_in_flight {
-            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        // would make the screen unread around the check before Enter. The
+        // press waits as for a busy agent: nothing the person must answer.
+        if nudge_in_flight {
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
         }
         // What the composer showed when the press was admitted, when that was
         // text a probe proved is not input (Claude Code's dim next-prompt
@@ -2148,6 +2152,22 @@ impl AgentPtyRegistry {
             registry: Arc::clone(&self),
             agent: agent.clone(),
         };
+        // PR #2918 re-check: a nudge from here on waits for the transaction
+        // (`nudge_repaint`), but one that started after the admission read
+        // (a tick's earlier decision, an integration's request) is in flight
+        // now. Nothing is written yet: the press waits for it to end.
+        if self.repaint_nudge_in_flight(&agent) {
+            tracing::info!(
+                target: "doorbell",
+                pane_id = %pane,
+                agent_id = %agent,
+                attempt,
+                "typed press: a redraw nudge started before the writer was held"
+            );
+            drop(txn_end);
+            drop(guard);
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+        }
         let outcome = self
             .typed_writes(
                 &generation,

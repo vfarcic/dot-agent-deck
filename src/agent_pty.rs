@@ -18891,13 +18891,20 @@ impl AgentPtyRegistry {
     /// real resize during the gap wins. Coalesced per agent: a request while
     /// one runs schedules at most one more after it, one gap after its restore.
     pub fn nudge_repaint(self: &Arc<Self>, agent_id: &str) {
-        if let Some(deferred) = self.doorbell_txns.lock().unwrap().get_mut(agent_id) {
-            *deferred = true;
-            tracing::debug!(target: "pane_layout", agent_id, "pane layout nudge deferred");
-            return;
-        }
-        if !self.nudge_begin(agent_id) {
-            return;
+        {
+            // Held while the nudge is registered (PR #2918 re-check): a
+            // transaction that begins after this registration sees the nudge
+            // in flight (`repaint_nudge_in_flight`), and one that began
+            // before it defers the nudge.
+            let mut txns = self.doorbell_txns.lock().unwrap();
+            if let Some(deferred) = txns.get_mut(agent_id) {
+                *deferred = true;
+                tracing::debug!(target: "pane_layout", agent_id, "pane layout nudge deferred");
+                return;
+            }
+            if !self.nudge_begin(agent_id) {
+                return;
+            }
         }
         if tokio::runtime::Handle::try_current().is_err() {
             self.repaint_nudges.lock().unwrap().remove(agent_id);
@@ -18923,6 +18930,12 @@ impl AgentPtyRegistry {
                 tokio::time::sleep(gap).await;
             }
         });
+    }
+
+    /// Whether a repaint nudge for `agent_id` is in flight: its pane may be
+    /// one column narrower, or about to be.
+    pub fn repaint_nudge_in_flight(&self, agent_id: &str) -> bool {
+        self.repaint_nudges.lock().unwrap().contains_key(agent_id)
     }
 
     /// Whether a nudge for `agent_id` should start now: `false` when one is
@@ -19006,6 +19019,7 @@ impl AgentPtyRegistry {
                     })
                 },
             );
+            tracing::debug!(target: "pane_layout", agent_id, rows, cols, "pane layout nudge restored");
         }
     }
 

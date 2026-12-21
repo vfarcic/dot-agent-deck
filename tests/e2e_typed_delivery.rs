@@ -366,7 +366,7 @@ fn grown_in_silence_with(which: &str, extra: &[(&str, &str)]) -> Fixture {
         ENV[0],
         (
             "RUST_LOG",
-            "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug",
+            "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug,pane_layout=debug",
         ),
     ];
     env.extend_from_slice(extra);
@@ -425,11 +425,11 @@ fn typed_029_a_press_after_the_pane_got_taller_is_typed() {
     assert_turns(&f, &[text]);
 }
 
-/// Scenario: Make an idle dispatcher's pane taller with nothing drawn since, hold the deck's redraw nudge one column narrower for a second and a half, and send a Fleet message. Claude redraws for the narrower width at once, but nothing is pasted while the pane is held narrower; once the width is back and Claude has redrawn, the message is typed as its own turn and ends delivered (a paste inside the nudge would have its check before Enter land on the width coming back).
+/// Scenario: Make an idle dispatcher's pane taller with nothing drawn since, hold the deck's redraw nudge one column narrower for three seconds, and send a Fleet message. Claude redraws for the narrower width at once, but nothing is pasted until the deck has put the width back; then Claude redraws and the message is typed as its own turn and ends delivered (a paste inside the nudge would have its check before Enter land on the width coming back).
 #[test]
 #[spec("fleet-view/typed/029")]
 fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower() {
-    let gap = (dot_agent_deck::agent_pty::ENV_REPAINT_NUDGE_GAP_MS, "1500");
+    let gap = (dot_agent_deck::agent_pty::ENV_REPAINT_NUDGE_GAP_MS, "3000");
     let f = grown_in_silence_with("taller", &[gap]);
     let shown = "Sent while the pane is nudged";
     let result = accepted(&request(&f, message(&f, shown), "typed-nudged"));
@@ -440,12 +440,22 @@ fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower
         delivery(&f, id),
         decisions(&f)
     );
-    // The nudge holds the pane narrower for 1.5 s from about now.
-    common::wait_until(Duration::from_secs(1), || !f.input().is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&f.input()),
-        "",
-        "nothing is pasted while the nudge holds the pane narrower"
+    // Bound to the restore, not to a time: the input is read before the
+    // log, so input seen while no restore is logged came while the pane was
+    // narrower.
+    let restored = || f.log_text().contains("pane layout nudge restored");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+            let input = f.input();
+            let done = restored();
+            assert!(
+                done || input.is_empty(),
+                "nothing is pasted while the nudge holds the pane narrower: {:?}",
+                String::from_utf8_lossy(&input)
+            );
+            done
+        }),
+        "the nudge puts the width back"
     );
     let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
     assert!(
