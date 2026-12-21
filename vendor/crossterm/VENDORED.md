@@ -40,7 +40,7 @@ cargo test --locked --manifest-path vendor/crossterm/Cargo.toml --lib event::sou
 
 CI runs that module and not upstream's whole suite: two of upstream's colour tests (`test_parse_ansi_fg`, `test_parse_ansi_bg`) read `NO_COLOR` while another test in the same process sets it, and failed in one of a dozen local runs of the suite.
 
-The deck-level checks are `resize/sigwinch/004` (`tests/e2e_resize_input.rs`) for the resize and `substrate/pane/003` (`tests/e2e_substrate_agent.rs`) for the long burst, and `pane/input/045` (`tests/e2e_pane_input.rs`) for the paste over the limit, which lane 1 runs.
+The deck-level checks are `resize/sigwinch/004` (`tests/e2e_resize_input.rs`) for the resize and `substrate/pane/003` (`tests/e2e_substrate_agent.rs`) for the long burst, and `prompt/pane-input/045` (`tests/e2e_pane_input.rs`) for the paste over the limit, which lane 1 runs.
 
 ## Keeping it applied and audited
 
@@ -53,7 +53,7 @@ The obligation that goes with the copy: when crossterm publishes a release or an
 
 ## Dropping it
 
-When a crossterm release handles the whole readiness batch goes back for input a full read left behind, and bounds an unfinished paste, delete this directory, the `[patch.crates-io]` entry, `tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh` and the CI steps that run the script and this crate's test, and keep `resize/sigwinch/004`, `substrate/pane/003` and `pane/input/045`, whose notice then needs the release's own signal in place of `Event::PasteDropped`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
+When a crossterm release handles the whole readiness batch goes back for input a full read left behind, and bounds an unfinished paste, delete this directory, the `[patch.crates-io]` entry, `tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh` and the CI steps that run the script and this crate's test, and keep `resize/sigwinch/004`, `substrate/pane/003` and `prompt/pane-input/045`, whose notice then needs the release's own signal in place of `Event::PasteDropped`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
 
 ## License
 
