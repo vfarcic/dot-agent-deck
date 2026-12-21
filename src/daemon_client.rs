@@ -476,7 +476,7 @@ impl Endpoint {
         match self {
             Self::Local(local) => local.path().to_string_lossy().into_owned(),
             Self::Remote(remote) => remote.describe(),
-            Self::Cluster(deck) => deck.name.clone(),
+            Self::Cluster(deck) => crate::deck_list::shown_field(&deck.name),
         }
     }
 

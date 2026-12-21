@@ -34,7 +34,7 @@ fn refused(
     std::fs::write(
         at("kubectl"),
         format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\necho 'stand-in: no cluster here' >&2\nexit 1\n",
+            "#!/bin/sh\necho \"$@\" >> '{}'\necho \"error: context was not found for specified context: $1\" >&2\nexit 1\n",
             at("kubectl-args").display()
         ),
     )
@@ -77,7 +77,7 @@ fn connect_008_with_no_name_opens_the_only_deck_though_it_is_in_a_cluster() {
     assert!(!said.contains("No remotes configured"), "{said}");
 }
 
-/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster. Then hand-edit in a deck whose context holds a fabricated token inside a longer value and one whose context holds a bidi override: the picker hides the first context and escapes the second, and choosing the first still gives kubectl its context as written.
+/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster. Then hand-edit in a deck whose context holds a fabricated token inside a longer value and one whose context holds a bidi override: the picker hides the first context and escapes the second, choosing either still gives kubectl its context as written, and the error that follows shows them as the picker does. No other command that names a deck of either list prints a token its name, host or context holds.
 #[spec("remote/connect/009")]
 #[test]
 fn connect_009_with_no_name_lists_cluster_decks_after_the_ssh_remotes() {
@@ -138,6 +138,77 @@ namespace = \"team-namespace\"
         asked.contains(&format!("{token}.prod")),
         "kubectl is given the context as written: {asked}\n{said}"
     );
+    // What the failed connect then says hides it too (recheck 7).
+    assert!(
+        said.contains("no context named (hidden: it looks like a credential)"),
+        "{said}"
+    );
+    assert!(
+        !said.contains(&token),
+        "the error printed the token: {said}"
+    );
+    let (_, said, asked) = refused(&["connect"], remotes, &decks, "4\n");
+    assert!(
+        asked.contains("ctx-\u{202e}evil"),
+        "kubectl is given the context as written: {asked}"
+    );
+    assert!(
+        said.contains("no context named ctx-\\u{202e}evil"),
+        "{said}"
+    );
+    assert!(
+        !said.contains('\u{202e}'),
+        "the error printed a bidi override: {said}"
+    );
+
+    // Neither does any other command that names a deck of either list.
+    let remotes = format!(
+        "[[remotes]]
+name = \"{token}\"
+type = \"ssh\"
+host = \"dev@{token}.example\"
+port = 22
+version = \"0.0.0\"
+added_at = \"2026-12-20T00:00:00Z\"
+"
+    );
+    let decks = format!(
+        "[[deck]]
+name = \"{token}.team\"
+id = \"bcdefghi\"
+context = \"{token}.prod\"
+namespace = \"team-namespace\"
+"
+    );
+    let missing = format!("{token}.missing");
+    let named = format!("{token}.team");
+    for args in [
+        &["connect"][..],
+        &["connect", &missing],
+        &["connect", &named],
+        &["remote", "remove", &missing],
+        &["remote", "upgrade", &missing],
+        &["remote", "test", &missing],
+        &["remote", "doctor", &missing],
+        &["remote", "add", &named, "dev@build-box"],
+        &["remote", "add", &token, "dev@build-box"],
+        &[
+            "remote",
+            "add",
+            &named,
+            "--kubernetes",
+            "--context",
+            "c",
+            "--namespace",
+            "n",
+        ],
+    ] {
+        let (shown, said, _) = refused(args, &remotes, &decks, "2\n");
+        assert!(
+            !shown.contains(&token) && !said.contains(&token),
+            "{args:?} printed the token: {shown}{said}"
+        );
+    }
 }
 
 /// Scenario: A file of decks is edited by hand and goes wrong on a line that holds a pasted secret, terminal control characters and a very long value. Every command that reads it refuses, naming the file and the line and column, and prints nothing of what the line says, in a message of a few lines.

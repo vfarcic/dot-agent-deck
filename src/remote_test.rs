@@ -476,7 +476,8 @@ pub enum RemoteTestError {
     #[error(transparent)]
     Lookup(#[from] crate::connect::RemoteConnectError),
     #[error(
-        "Remote '{name}' cannot be tested: {reason}. Fix it in Settings → Daemons or remove it with `dot-agent-deck remote remove {name}`."
+        "Remote '{shown_name}' cannot be tested: {reason}. Fix it in Settings → Daemons or remove it with `dot-agent-deck remote remove {shown_name}`.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     UnusableRow { name: String, reason: String },
 }
@@ -649,6 +650,8 @@ fn report(
     out: &mut dyn std::io::Write,
 ) -> RemoteTestOutcome {
     let state = probe.state.unwrap_or(EndpointTestState::TransportFailed);
+    // PRD #2662 M9b (recheck 7): printed as a deck list shows it.
+    let name = &crate::deck_list::shown_field(name);
 
     let _ = writeln!(out, "remote test {name}: {state:?}");
     // `message_for`'s TransportFailed sentence names the tunnel the desktop
@@ -1055,7 +1058,10 @@ pub fn state_from_proxy_exit(
         ),
         ProxyExit::TooOld => (
             EndpointTestState::TransportFailed,
-            Some(format!("dot-agent-deck remote upgrade {name}")),
+            Some(format!(
+                "dot-agent-deck remote upgrade {}",
+                crate::deck_list::shown_field(name)
+            )),
             Some("the remote deck is older than `daemon proxy-stdio`"),
         ),
         ProxyExit::NoDeck => (

@@ -2401,26 +2401,28 @@ fn holds_back_host(placement: &Arc<dyn PlacementSource>) -> bool {
 }
 
 impl AgentPtyRegistry {
-    /// PRD #2662 M9b: whether agent `id` runs in Substrate with a sandbox
-    /// that may hold work
-    /// ([`crate::agent_link::remote_pty::RemoteLaunch::may_hold_work`]). An
-    /// automatic rollback does not close such an agent: only a person's
-    /// close deletes its sandbox.
-    pub fn may_hold_work(&self, id: &str) -> bool {
+    /// PRD #2662 M9b (recheck 7): whether an automatic rollback may close
+    /// agent `id`. `false` when it runs in Substrate with a sandbox that may
+    /// hold work, which only a person's close deletes. `true` for one that
+    /// has not run there cancels its start, so it does not run before the
+    /// close ([`crate::agent_link::remote_pty::RemoteLaunch::cancel_start`]).
+    pub(crate) fn cancel_start_for_rollback(&self, id: &str) -> bool {
         #[cfg(unix)]
         {
-            self.inner
+            let placement = self
+                .inner
                 .lock()
                 .agents
                 .get(id)
-                .and_then(|agent| agent.placement.clone())
+                .and_then(|agent| agent.placement.clone());
+            placement
                 .and_then(|placement| placement.remote_launch())
-                .is_some_and(|launch| launch.may_hold_work())
+                .is_none_or(|launch| launch.cancel_start())
         }
         #[cfg(not(unix))]
         {
             let _ = id;
-            false
+            true
         }
     }
 }
@@ -9771,6 +9773,10 @@ pub struct AgentPtyRegistry {
     /// may still refuse it.
     #[cfg(test)]
     respawn_written: Mutex<Option<RespawnWritten>>,
+    /// PRD #2662 M9b (recheck 7) test seam: run once by the next automatic
+    /// rollback, after it chose what to close and before it closes it.
+    #[cfg(all(test, unix))]
+    rollback_decided: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// PRD #2662 test seam: the agent host the next fresh spawn runs on.
     #[cfg(all(test, unix))]
     next_launch: Mutex<HostLaunch>,
@@ -12434,6 +12440,8 @@ impl AgentPtyRegistry {
             respawn_pause: Mutex::new(None),
             #[cfg(test)]
             respawn_written: Mutex::new(None),
+            #[cfg(all(test, unix))]
+            rollback_decided: Mutex::new(None),
             #[cfg(all(test, unix))]
             next_launch: Mutex::new(None),
             #[cfg(all(test, unix))]
@@ -16485,6 +16493,22 @@ impl AgentPtyRegistry {
         hook: impl FnOnce(&AgentPtyRegistry) + Send + 'static,
     ) {
         *self.respawn_written.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// TEST: run `hook` in the next automatic rollback, between its choice of
+    /// what to close and the first close.
+    #[cfg(all(test, unix))]
+    pub(crate) fn once_a_rollback_is_decided(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.rollback_decided.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// TEST: [`Self::once_a_rollback_is_decided`]'s hook, run once.
+    #[cfg(all(test, unix))]
+    pub(crate) fn note_rollback_decided(&self) {
+        let hook = self.rollback_decided.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     /// TEST: the next fresh spawn runs its agent on `launch`'s host.

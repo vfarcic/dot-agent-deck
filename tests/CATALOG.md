@@ -10594,8 +10594,8 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/connect/009 — `connect` with no name offers the cluster decks too.
 - **Layer:** CLI (`tests/deck_registry_cli.rs`), as `remote/connect/008`.
 - **Agent:** none.
-- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written.
-- **Does not assert:** a reachable cluster or the attach itself; `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
+- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written, and the error that follows shows the context as the picker does; with a fabricated token in a name, a host and a context, `connect` and `remote` `add`, `remove`, `upgrade`, `test` and `doctor` print it in no message.
+- **Does not assert:** a reachable cluster or the attach itself; the messages a retried ssh connect prints (unit tests in `src/connect.rs`); `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
 - **Platform coverage:** mac+linux.
 
 ### Upgrading this machine's copies (issue #1635)
@@ -22869,8 +22869,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/068 — A pane that cannot attach leaves an agent in Substrate running.
 - **Layer:** fast unit (`src/embedded_pane.rs`), against a scripted daemon that starts the agent and refuses the pane's attach.
 - **Agent:** none (`cat` named in the start the scripted daemon answers).
-- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; on a deck on a machine it stops the agent, as before.
+- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; a daemon that does not answer where its agents run is sent no stop either, and the failure says that where the agent runs was not confirmed and how to close it, not that it is in Substrate; on a deck on a machine it stops the agent, as before.
 - **Does not assert:** the agent's card on the dashboard afterwards (the daemon's start surfaces it in every client).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/069 — A rollback never deletes the sandbox of an agent that started.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling `spawn::close_started_agents` with the host's first attach held open until the rollback has chosen what to close.
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** the host greets the deck between the rollback's choice and its close, the agent is then not started, and the sandbox deleted never ran it.
+- **Does not assert:** the other order, where the agent started before the choice and is kept (`substrate/restart/067`), or a real cluster.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.

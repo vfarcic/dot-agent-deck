@@ -664,12 +664,16 @@ impl SshDestination {
     /// control-character handling before being rendered. Every byte of this
     /// string came through a validated ASCII charset, so there is nothing here
     /// to escape.
+    ///
+    /// Shown as a deck list shows a host ([`crate::deck_list::shown_field`]):
+    /// a host holding a token is hidden (PRD #2662 M9b). What ssh is given is
+    /// [`Self::user_host`].
     pub fn describe(&self) -> String {
-        if self.port == crate::remote::DEFAULT_SSH_PORT {
+        crate::deck_list::shown_field(&if self.port == crate::remote::DEFAULT_SSH_PORT {
             self.user_host()
         } else {
             format!("{}:{}", self.user_host(), self.port)
-        }
+        })
     }
 
     /// The command a user should run in a terminal to evaluate this host's key

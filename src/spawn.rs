@@ -1674,18 +1674,25 @@ async fn roll_back_partial_orchestration(
 /// only while no other generation claims the pane, and then the pane's
 /// sessions go and its closure is announced to every attached client
 /// (`event_tx`). The unit the agent belonged to ends as a stop ends it.
+///
+/// Answers the ids of the agents it did not close: those in Substrate whose
+/// sandbox may hold work, left running for a person to close.
 pub(crate) async fn close_started_agents(
     registry: &Arc<AgentPtyRegistry>,
     state: Option<&crate::state::SharedState>,
     event_tx: Option<&broadcast::Sender<BroadcastMsg>>,
     started: &[SpawnedAgent],
-) {
+) -> Vec<String> {
     // PRD #2662 M9b: an agent in Substrate whose sandbox may hold work is
     // not closed by a rollback: it stays running and listed, its sandbox
     // kept, for a person to open or close. Only a person's close deletes it.
-    let (kept, rest): (Vec<&SpawnedAgent>, Vec<&SpawnedAgent>) = started
+    // One that has not run has its start cancelled as this decides, so it
+    // cannot start before its close below (recheck 7).
+    let (rest, kept): (Vec<&SpawnedAgent>, Vec<&SpawnedAgent>) = started
         .iter()
-        .partition(|agent| registry.may_hold_work(&agent.id));
+        .partition(|agent| registry.cancel_start_for_rollback(&agent.id));
+    #[cfg(all(test, unix))]
+    registry.note_rollback_decided();
     for agent in &kept {
         tracing::warn!(
             agent_id = %agent.id,
@@ -1696,8 +1703,9 @@ pub(crate) async fn close_started_agents(
     }
     let rest: Vec<SpawnedAgent> = rest.into_iter().cloned().collect();
     let started = rest.as_slice();
+    let kept: Vec<String> = kept.into_iter().map(|agent| agent.id.clone()).collect();
     if started.is_empty() {
-        return;
+        return kept;
     }
 
     let records: Vec<Option<crate::agent_pty::AgentRecord>> = started
@@ -1808,6 +1816,7 @@ pub(crate) async fn close_started_agents(
         .await;
     }
     drop(holds);
+    kept
 }
 
 /// Spawn one pane via the existing registry path, tagging it with `pane_id` (so

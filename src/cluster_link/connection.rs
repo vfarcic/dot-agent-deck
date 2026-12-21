@@ -19,10 +19,11 @@ pub use super::kubectl::KUBECTL_MISSING;
 use super::kubectl::{Forward, ForwardState, Kubectl, KubectlError};
 use super::registry::ClusterDeckEntry;
 use super::relay::Relay;
+use crate::deck_list::shown_field;
 
 /// Why a deck in a cluster could not be opened.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("cannot open {deck}: {reason}")]
+#[error("cannot open {}: {reason}", shown_field(deck))]
 pub struct OpenError {
     /// The deck's name.
     pub deck: String,
@@ -34,6 +35,7 @@ pub struct OpenError {
 
 /// What a client shows while the forward to `deck` is down.
 pub fn forward_down_message(deck: &str, reason: &str) -> String {
+    let deck = shown_field(deck);
     format!(
         "The connection to {deck} through kubectl port-forward ended: {reason}. DOT Deck is starting it again."
     )
@@ -171,7 +173,10 @@ pub fn current_problem() -> Option<String> {
 pub fn problem_of(name: &str, state: &ForwardState) -> Option<String> {
     match state {
         ForwardState::Up { .. } => None,
-        ForwardState::Starting => Some(format!("Starting kubectl port-forward to {name} again.")),
+        ForwardState::Starting => Some(format!(
+            "Starting kubectl port-forward to {} again.",
+            shown_field(name)
+        )),
         ForwardState::Down { reason } => Some(forward_down_message(name, reason)),
     }
 }
@@ -235,6 +240,37 @@ pub(crate) mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(listener.serve());
         TestDeck { addr, _dir: dir }
+    }
+
+    /// PRD #2662 M9b (recheck 7): why a deck in a cluster could not be opened,
+    /// and that its forward ended, name the deck as the deck list shows it.
+    #[test]
+    fn a_link_problem_never_prints_a_name_the_list_hides() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        for (name, shown) in [
+            (format!("{token}.prod"), crate::deck_list::HIDDEN_CREDENTIAL),
+            ("deck-\u{202e}evil".to_string(), "deck-\\u{202e}evil"),
+        ] {
+            let error = OpenError {
+                deck: name.clone(),
+                reason: "no way there".into(),
+                kubectl_missing: false,
+            };
+            let down = ForwardState::Down {
+                reason: "it ended".into(),
+            };
+            for said in [
+                error.to_string(),
+                problem_of(&name, &ForwardState::Starting).unwrap(),
+                problem_of(&name, &down).unwrap(),
+            ] {
+                assert!(said.contains(shown), "{said}");
+                assert!(
+                    !said.contains(&token) && !said.contains('\u{202e}'),
+                    "{said}"
+                );
+            }
+        }
     }
 
     /// The sentences the docs screenshots show for a deck that cannot be

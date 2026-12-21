@@ -181,6 +181,7 @@ impl UpgradeOutcome {
     /// is printed to (PRD #1487 audit A3). The outcome itself keeps the raw
     /// values.
     pub fn summary(&self, deck: &str) -> String {
+        let deck = &crate::deck_list::shown_field(deck);
         match self {
             Self::Restarted {
                 from_version,
@@ -573,6 +574,7 @@ impl<R: BufRead, W: Write> TtyDecider<R, W> {
 impl<R: BufRead, W: Write> RestartDecider for TtyDecider<R, W> {
     fn decide(&self, deck: &str, at_stake: &RestartStopSet, stale: bool) -> RestartChoice {
         let mut out = self.output.borrow_mut();
+        let deck = crate::deck_list::shown_field(deck);
         let changed = if stale {
             format!("What is running on '{deck}' changed since you were asked.\n")
         } else {
@@ -1067,6 +1069,7 @@ fn old_daemon_answers(daemon: &dyn DaemonPort, from: &OldDaemon) -> bool {
 
 /// The remedy for a daemon too old to be asked to restart.
 fn too_old_remedy(deck: &str) -> String {
+    let deck = crate::deck_list::shown_field(deck);
     format!(
         "Its agents keep running on the old build. To switch, connect with `dot-agent-deck connect {deck}` and accept its restart prompt, or run `dot-agent-deck daemon restart` on that machine."
     )
@@ -1074,6 +1077,7 @@ fn too_old_remedy(deck: &str) -> String {
 
 /// The remedy when the installed build is too old to restart the daemon.
 fn installed_too_old_remedy(deck: &str, installed_version: &str) -> String {
+    let deck = crate::deck_list::shown_field(deck);
     format!(
         "To switch to {installed_version}, run `dot-agent-deck connect {deck}`: the TUI on that machine restarts the daemon onto it, asking first when agents are running."
     )

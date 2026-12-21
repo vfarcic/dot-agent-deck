@@ -4203,7 +4203,8 @@ fn main() -> ExitCode {
                 ) {
                     Ok(true) => {
                         println!(
-                            "Removed cluster deck '{name}' from this computer's list. The deck and its agents keep running in the cluster."
+                            "Removed cluster deck '{}' from this computer's list. The deck and its agents keep running in the cluster.",
+                            dot_agent_deck::deck_list::shown_field(&name)
                         );
                         return ExitCode::SUCCESS;
                     }
@@ -4226,7 +4227,8 @@ fn main() -> ExitCode {
                             format!("rm {}", dot_agent_deck::remote::REMOTE_INSTALL_PATH)
                         };
                         println!(
-                            "Removed remote '{name}' from local registry. The dot-agent-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `dot-agent-deck hooks uninstall` and `{uninstall}`."
+                            "Removed remote '{shown}' from local registry. The dot-agent-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `dot-agent-deck hooks uninstall` and `{uninstall}`.",
+                            shown = dot_agent_deck::deck_list::shown_field(&name)
                         );
                         ExitCode::SUCCESS
                     }
@@ -5123,7 +5125,7 @@ async fn run_remote_add_cluster(
         Ok(Some(_)) => {
             eprintln!(
                 "remote add: a deck is already named {}: names are unique across remote decks and decks in clusters",
-                entry.name
+                dot_agent_deck::deck_list::shown_field(&entry.name)
             );
             return ExitCode::FAILURE;
         }
@@ -5154,14 +5156,14 @@ async fn run_remote_add_cluster(
         Ok(_) => {
             eprintln!(
                 "remote add: {} answered, but not as a deck in a cluster",
-                entry.name
+                dot_agent_deck::deck_list::shown_field(&entry.name)
             );
             return ExitCode::FAILURE;
         }
         Err(e) => {
             eprintln!(
                 "remote add: {} did not answer through the link: {e}",
-                entry.name
+                dot_agent_deck::deck_list::shown_field(&entry.name)
             );
             return ExitCode::FAILURE;
         }
@@ -5169,10 +5171,7 @@ async fn run_remote_add_cluster(
     drop(connection);
     match registry::add(&remotes, entry.clone()) {
         Ok(()) => {
-            println!(
-                "Added {} (deck {}, context {}, namespace {}). Open it with `dot-agent-deck connect {}`.",
-                entry.name, entry.id, entry.context, entry.namespace, entry.name
-            );
+            println!("{}", entry.added_line());
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -5204,12 +5203,15 @@ async fn run_connect_cluster(
         Ok(_) => {
             eprintln!(
                 "cannot open {}: it answered, but not as a deck in a cluster",
-                deck.name
+                dot_agent_deck::deck_list::shown_field(&deck.name)
             );
             return ExitCode::FAILURE;
         }
         Err(e) => {
-            eprintln!("cannot open {}: {e}", deck.name);
+            eprintln!(
+                "cannot open {}: {e}",
+                dot_agent_deck::deck_list::shown_field(&deck.name)
+            );
             return ExitCode::FAILURE;
         }
     }
@@ -5610,14 +5612,18 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
     } else {
         &NoDecider
     };
-    let result = run_plan(
+    let mut result = run_plan(
         &decks,
         &plan,
         decider,
         &|| false,
         &mut |event| match event {
             BatchEvent::Started { deck, .. } => {
-                let _ = writeln!(out, "\nUpgrading '{deck}'…");
+                let _ = writeln!(
+                    out,
+                    "\nUpgrading '{}'…",
+                    dot_agent_deck::deck_list::shown_field(&deck)
+                );
             }
             BatchEvent::Progress { deck, progress, .. } => {
                 dot_agent_deck::connect::print_upgrade_progress(&deck, &progress, &mut *out)
@@ -5633,6 +5639,9 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
     );
 
     if json {
+        for report in &mut result.decks {
+            report.deck = dot_agent_deck::deck_list::shown_field(&report.deck);
+        }
         match serde_json::to_string(&result) {
             Ok(line) => println!("{line}"),
             Err(e) => {

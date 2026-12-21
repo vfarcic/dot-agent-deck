@@ -305,7 +305,11 @@ impl BatchPlan {
             self.to_upgrade()
         );
         for planned in &self.decks {
-            text.push_str(&format!("\n  {}: {}", shown(&planned.deck), planned.line()));
+            text.push_str(&format!(
+                "\n  {}: {}",
+                crate::deck_list::shown_field(&planned.deck),
+                planned.line()
+            ));
         }
         text
     }
@@ -451,7 +455,11 @@ impl BatchReport {
     pub fn summary(&self) -> String {
         let mut text = self.headline();
         for deck in &self.decks {
-            text.push_str(&format!("\n  {}: {}", shown(&deck.deck), deck.line));
+            text.push_str(&format!(
+                "\n  {}: {}",
+                crate::deck_list::shown_field(&deck.deck),
+                deck.line
+            ));
         }
         text
     }

@@ -2111,11 +2111,11 @@ fn render(
     checks: &[CheckResult],
     overall: Verdict,
 ) -> io::Result<()> {
-    let safe_name = escape_control_and_bidi(name);
+    let safe_name = crate::deck_list::shown_field(name);
     writeln!(
         out,
         "Diagnosing remote '{safe_name}' at {}:{} (read-only)",
-        escape_control_and_bidi(&target.user_host()),
+        crate::deck_list::shown_field(&target.user_host()),
         target.port
     )?;
     if let Some(detail) = &observations.ssh_detail {
@@ -2125,7 +2125,10 @@ fn render(
         // to several characters cannot smuggle bytes past the cap.
         let first = detail.lines().next().unwrap_or_default().trim();
         if !first.is_empty() {
-            let quoted: String = first.chars().take(200).collect();
+            let quoted: String = crate::deck_list::hide_credentials(first)
+                .chars()
+                .take(200)
+                .collect();
             writeln!(out, "ssh itself said: {}", escape_control_and_bidi(&quoted))?;
         }
     }
