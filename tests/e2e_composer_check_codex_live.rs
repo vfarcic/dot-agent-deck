@@ -801,7 +801,42 @@ fn resize_burst_trial(trial: usize) -> bool {
 // inbox/probe/103
 // ---------------------------------------------------------------------------
 
-/// Scenario: In real interactive Codex in an installed pane, type `/cd` into a sibling project whose `.codex/config.toml` moves Codex's editor from Ctrl+G to F6, so Ctrl+G no longer opens the deck's check, then queue a sentinel task. Codex's status line names the new folder, the deck refuses its check because Codex moved to another folder, the TUI card and the desktop tile get the existing `the deck can't check this agent's input box` hold, and for the rest of the wait the deck types nothing into the pane, rings nothing and the task stays queued.
+/// Wait for Codex to finish starting. It draws its box while it still starts,
+/// and an Enter pressed then waits for the start and may be dropped, leaving
+/// the line in the box (Codex 0.178.0). Once it has started, its status line
+/// names the folder it runs in and the row below reads `← for agents`.
+fn wait_started(codex: &Installed) {
+    let folder = format!("· {}", codex_installed::project_dir(&codex.deck).display());
+    assert!(
+        common::wait_until(BUDGET, || {
+            let screen = codex.screen();
+            screen.contains("← for agents")
+                && screen.lines().any(|row| row.trim_end().ends_with(&folder))
+        }),
+        "Codex must finish starting in its folder; {}",
+        codex.evidence()
+    );
+}
+
+/// Type `line` and press Enter, pressing it again while Codex still shows the
+/// line in its box, up to five times. Codex 0.178.0, started and idle, left the
+/// line there after an Enter pressed as soon as it was drawn (10 of 10 runs)
+/// and took the next one.
+fn submit(codex: &Installed, person: &mut common::AttachInput, line: &str) {
+    person.write(line);
+    codex.expect_composer(line);
+    let taken = (1..=5).any(|press| {
+        person.write("\r");
+        let taken = common::wait_until(Duration::from_secs(3), || {
+            codex.composer().as_deref() != Some(line)
+        });
+        eprintln!("Enter {press} on {line:?}: taken={taken}");
+        taken
+    });
+    assert!(taken, "Codex must take the line; {}", codex.evidence());
+}
+
+/// Scenario: Once real interactive Codex in an installed pane has finished starting, type `/cd` into a sibling project whose `.codex/config.toml` moves Codex's editor from Ctrl+G to F6, so Ctrl+G no longer opens the deck's check, then queue a sentinel task. Codex's status line names the new folder, the deck refuses its check because Codex moved to another folder, the TUI card and the desktop tile get the existing `the deck can't check this agent's input box` hold, and for the rest of the wait the deck types nothing into the pane, rings nothing and the task stays queued.
 #[spec("inbox/probe/103")]
 #[test]
 fn probe_103_live_a_codex_moved_by_cd_is_not_checked() {
@@ -822,9 +857,8 @@ fn probe_103_live_a_codex_moved_by_cd_is_not_checked() {
     let since = codex.log().len();
     let mut person = codex.input();
     let line = format!("/cd {}", moved.display());
-    person.write(&line);
-    codex.expect_composer(&line);
-    person.write("\r");
+    wait_started(&codex);
+    submit(&codex, &mut person, &line);
     let shown = format!("· {}", moved.display());
     assert!(
         common::wait_until(Duration::from_secs(15), || {
