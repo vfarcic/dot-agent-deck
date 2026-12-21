@@ -1,8 +1,8 @@
 # Daemons
 
-The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put the deck on another machine and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
+The desktop app of DOT Deck (`dot-agent-deck`) can watch several daemons at once: the one on this machine and remote ones reached over ssh. To put a deck on another machine or in a Kubernetes cluster and add it, press **Add a deck** at the bottom of the Dashboard; this page also covers starting, stopping and upgrading a daemon from the app.
 
-The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature. [Add a deck](#add-a-deck-on-another-machine) is in the TUI too, under `A`, where it also adds a deck in a Kubernetes cluster ([Add a deck in a cluster](../remote-kubernetes.md#add-a-deck-in-a-cluster)); from a terminal, `dot-agent-deck remote setup` starts the same agent. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
+The TUI attaches to one daemon at a time and reaches a remote one with `dot-agent-deck connect` ([Remote Environments](../remote-environments.md)), so watching several daemons on one dashboard is a desktop app feature. [Add a deck](#add-a-deck-on-another-machine) is in the TUI too, under `A`, with the same first step; a deck in a Kubernetes cluster is covered in [Add a deck in a cluster](../remote-kubernetes.md#add-a-deck-in-a-cluster); from a terminal, `dot-agent-deck remote setup` starts the same agent. The app shares its list of remote daemons with the CLI: both read and write `remotes.toml` in `~/.config/dot-agent-deck/` (or the file `DOT_AGENT_DECK_REMOTES` names). A host registered with `dot-agent-deck remote add <name> <user@host>` appears in the app within a few seconds, and a daemon added in the app is listed by `dot-agent-deck remote list`. The app shows only `ssh` entries.
 
 The **Add a deck** button and the selector's **Add a deck…** entry use *deck* for a whole installation on a machine; elsewhere the app calls the process that runs your agents a *daemon*, as this page does.
 
@@ -18,12 +18,14 @@ Its last entry, **Add a deck…**, does what the Dashboard's **Add a deck** butt
 
 ## Add a deck on another machine
 
-Press **Add a deck** at the bottom of the Dashboard (it is always there). It opens no form: it starts an agent in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Which agent starts:
+Press **Add a deck** at the bottom of the Dashboard (it is always there). Its first step asks **Where should the new deck run?**: **Another machine (SSH)** or **Kubernetes cluster (Substrate)**, which is chosen when it opens, as in the TUI. Choose **Another machine (SSH)** for a deck on another machine; [Add a deck in a cluster](../remote-kubernetes.md#add-a-deck-in-a-cluster) covers the other choice and its **Set it up by hand** (`m`).
+
+Under it, choose the agent and press **Start the agent**: it starts in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Nothing starts until you press it. The agents offered, the first one chosen:
 
 - the daemon's `default_command`, when one is set ([Configuration](../configuration.md));
-- otherwise the one agent the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi);
-- with several, a picker with one button per agent, which remembers your choice, plus **Other…** to type a command such as `devbox run agent`;
-- with none, a message pointing to installing an agent and to `dot-agent-deck remote add`.
+- the agents the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi), one button each; without a `default_command`, the one you started last is chosen, or the only one installed;
+- **Other…** to type a command such as `devbox run agent`;
+- with none installed, a message pointing to installing an agent and to `dot-agent-deck remote add`.
 
 The dialog stays on **Starting the agent…** until the agent is running, then opens the agent's pane with the keyboard in its terminal, which takes a few seconds. **Close** leaves the agent running; open it from its row on the Dashboard.
 

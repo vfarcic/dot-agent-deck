@@ -268,7 +268,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `host_metrics` | `m` | Open the Host of this deck overlay |
 | `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#set-the-deck-up-from-the-tui) form |
 | `blocked_hosts` | `b` | Open the selected agent's [Blocked hosts](substrate-credentials.md#when-an-agent-is-blocked) list, for an agent in Substrate |
-| `add_deck` | `A` | Open [Add a deck](remote-kubernetes.md#add-a-deck-from-the-tui), to add a deck on another machine or in a Kubernetes cluster |
+| `add_deck` | `A` | Open [Add a deck](remote-kubernetes.md#add-a-deck-in-a-cluster), to add a deck on another machine or in a Kubernetes cluster |
 | `restart_notice` / `dismiss_restart_notice` | `a` / `c` | Show / dismiss the restart notice |
 | `copy_mode` | `v` | Open copy mode |
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |

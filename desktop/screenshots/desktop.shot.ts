@@ -1216,14 +1216,23 @@ desktopScenario("add-deck-picker", async (page) => {
   await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
 });
 
-// Issue #2663 — Add a deck with only Codex installed and no default command:
-// pressing it starts Codex at once, with no picker. Reported 2026-12-07: the
+/** Add a deck opened on Another machine (SSH), with the first choice chosen, and Start the agent pressed (PRD #2662 M9d: nothing starts by itself). */
+async function startOnSsh(page: Page): Promise<Locator> {
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await dialog.getByTestId("add-deck-where-ssh").check();
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+  await dialog.getByTestId("add-deck-start").click();
+  return dialog;
+}
+
+// Issue #2663 — Add a deck with only Codex installed and no default command,
+// Start the agent pressed on Another machine (SSH). Reported 2026-12-07: the
 // dialog stays on Starting the agent… until the agent has stayed up, so a
 // launch that fails at once is shown rather than closed over.
 desktopScenario("add-deck-starting", async (page) => {
   await overview(page, "docs", "&installed=codex");
-  await page.getByTestId("overview-add-deck").click();
-  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  const dialog = await startOnSsh(page);
   await expect(dialog.getByTestId("add-deck-waiting")).toContainText("codex");
 });
 
@@ -1231,7 +1240,7 @@ desktopScenario("add-deck-starting", async (page) => {
 // over to the briefed `add a deck` agent's pane on this machine's daemon.
 desktopScenario("add-deck-single", async (page) => {
   await overview(page, "docs", "&installed=codex");
-  await page.getByTestId("overview-add-deck").click();
+  await startOnSsh(page);
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible({ timeout: 20_000 });
   await expect(pane).toContainText("add a deck");
@@ -1245,6 +1254,7 @@ desktopScenario("add-deck-none", async (page) => {
   await overview(page, "docs", "&installed=");
   await page.getByTestId("overview-add-deck").click();
   const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await dialog.getByTestId("add-deck-where-ssh").check();
   await expect(dialog.getByTestId("add-deck-none")).toBeVisible();
   await expect(dialog.getByRole("link", { name: "Install an agent" })).toBeVisible();
   await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "false");
@@ -1261,6 +1271,43 @@ desktopScenario("add-deck-other", async (page) => {
   await expect(dialog.getByTestId("add-deck-other")).toHaveAttribute("aria-pressed", "true");
   await expect(dialog.getByTestId("add-deck-agent-claude")).toHaveText("Claude Code");
   await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Add a deck's first step, the TUI's `add-deck-where`: the
+// cluster chosen, the agents installed here with Codex first, and Set it up
+// by hand.
+desktopScenario("add-deck-where", async (page) => {
+  await page.addInitScript(() => window.localStorage.setItem("dot-agent-deck.add-deck.agent", "codex"));
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck" });
+  await expect(dialog.getByTestId("add-deck-where-cluster")).toBeChecked();
+  await expect(dialog.getByTestId("add-deck-start")).toBeEnabled();
+  await expect(dialog.getByTestId("add-deck-by-hand")).toBeEnabled();
+});
+
+// PRD #2662 M9d — Set it up by hand, the TUI's `add-deck-settings`: the
+// fixture cluster's contexts, kubectl and helm found, the deck the cluster
+// already holds, and `team-deck` typed as the name.
+desktopScenario("add-deck-settings", async (page) => {
+  await overview(page, "docs", "&installed=claude,codex,opencode");
+  await page.getByTestId("overview-add-deck").click();
+  await page.getByRole("dialog", { name: "Add a deck" }).getByTestId("add-deck-by-hand").click();
+  const dialog = page.getByRole("dialog", { name: "Add a deck in a Kubernetes cluster" });
+  await expect(dialog.getByTestId("cluster-setup-tool-helm")).toContainText("helm v3.16.2");
+  await expect(dialog.getByTestId("cluster-setup-found-r3v13wdk")).toContainText("review");
+  await dialog.getByLabel("Deck name").fill("team-deck");
+  await dialog.getByLabel("Deck name").blur();
+});
+
+// PRD #2662 M9d — Change install settings, the TUI's
+// `change-install-settings`, opened from agent_image in Settings → Substrate.
+desktopScenario("change-install-settings", async (page) => {
+  const panel = await openSubstrateSettings(page);
+  await panel.getByRole("button", { name: "Change install settings: agent_image" }).click();
+  const view = panel.getByTestId("substrate-install-settings");
+  await expect(view.getByTestId("substrate-install-row-agent_image")).toContainText("set at install");
+  await expect(view.getByTestId("substrate-row-size.memory")).toBeVisible();
 });
 
 // Issue #2663 — what Add a deck leaves behind: the deck the agent registered

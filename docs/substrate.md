@@ -23,7 +23,7 @@ The settings belong to the deck's daemon, which keeps them in `substrate.toml` b
 
 1. Open **Settings** in the rail, then **Substrate**.
 2. The section opens on the deck selected in the **Daemon** selector. When the app shows several decks in clusters, choose one in **Deck**. Each deck has its own settings.
-3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was, until you press **Save**: from then until the deck answers, the edit cannot be cancelled, because the deck may already have saved it. An empty value clears the setting.
+3. Press the pencil beside a setting, type its value, and press **Save** or `Enter`. **Cancel** or `Escape` leaves it as it was, until you press **Save**: from then until the deck answers, the edit cannot be cancelled, because the deck may already have saved it. An empty value clears the setting. A setting marked **set at install** has no pencil: the button beside it opens [Change install settings](remote-kubernetes.md#change-install-settings).
 4. Press **Test connection** to run the [connection check](#the-connection-check).
 
 A refused value stays in the field with the deck's reason under it, such as `size.memory was not saved: it is not a size: give it as 4Gi, 512Mi, 20Gi or similar`, and nothing is saved. The setting being edited shows its description under the field.

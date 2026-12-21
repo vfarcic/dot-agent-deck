@@ -488,18 +488,18 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "add-deck-where",
-        description: "The TUI's Add a deck: where the new deck runs, the agent that installs it, and Set it up by hand for a cluster.",
-        clients: &[Client::Tui],
+        description: "Add a deck's first step: where the new deck runs, Kubernetes cluster (Substrate) chosen, the agent that installs it, and Set it up by hand.",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "add-deck-settings",
-        description: "The TUI's Set it up by hand for a deck in a cluster: the fields, kubectl and helm found, and a deck already in the cluster with Add.",
-        clients: &[Client::Tui],
+        description: "Set it up by hand for a deck in a cluster, `team-deck` typed as its name: the fields, kubectl and helm found, and a deck already in the cluster with Add.",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "change-install-settings",
-        description: "The TUI's Change install settings on a deck in a cluster: what the install fixed, and the agents' size to edit.",
-        clients: &[Client::Tui],
+        description: "Change install settings on a deck in a cluster: what the install fixed, read-only, and the agents' size to edit, with Ask an agent.",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "substrate-blocked",
@@ -613,22 +613,22 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "add-deck-picker",
-        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command: one button per agent and Other…, Codex pre-selected from the last time.",
+        description: "The desktop Add a deck dialog with Claude Code, Codex and OpenCode installed and no default command, on Kubernetes cluster (Substrate): one button per agent and Other…, Codex pre-selected from the last time.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-starting",
-        description: "The desktop Add a deck dialog just after it was pressed with only Codex installed and no default command: no picker, and Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
+        description: "The desktop Add a deck dialog just after Start the agent, with only Codex installed and Another machine (SSH) chosen: Starting the agent… naming `codex` and the home directory, until the agent has stayed up.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-single",
-        description: "The desktop app once Add a deck, pressed with only Codex installed and no default command, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
+        description: "The desktop app once Add a deck, with only Codex installed and Another machine (SSH) chosen, has started Codex and it stayed up: the dialog gone and the briefed add a deck agent's pane open on this machine's daemon.",
         clients: &[Client::Desktop],
     },
     Scenario {
         name: "add-deck-none",
-        description: "The desktop Add a deck dialog when no supported agent is installed: the explanation, the Install an agent link, `dot-agent-deck remote add` as the manual route, and Other….",
+        description: "The desktop Add a deck dialog on Another machine (SSH) when no supported agent is installed: the explanation, the Install an agent link, `dot-agent-deck remote add` as the manual route, and Other….",
         clients: &[Client::Desktop],
     },
     Scenario {
