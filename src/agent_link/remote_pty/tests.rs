@@ -6050,7 +6050,7 @@ fn restart_067_a_rollback_keeps_an_agent_that_ran() {
     };
     assert_eq!(
         roll_back(&id, "r067"),
-        [id.clone()],
+        vec![id.clone()],
         "the rollback says it kept the agent"
     );
     std::thread::sleep(Duration::from_millis(300));
