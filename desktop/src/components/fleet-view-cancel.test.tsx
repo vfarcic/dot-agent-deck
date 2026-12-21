@@ -25,7 +25,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
 const TEXT = "Ship B";
-const PAGE = [{ id: "page", component: "HtmlPage", html: `<button id="b" data-fleet-decision="b" data-fleet-prompt="${TEXT}">B</button><button id="h" data-fleet-decision="b" data-fleet-prompt="Hold B">H</button>` }];
+const PAGE = [{ id: "page", component: "HtmlPage", html: `<button id="b" data-fleet-decision="b" data-fleet-prompt="${TEXT}">B</button><button id="h" data-fleet-decision="b" data-fleet-prompt="Hold B">H</button><button id="c" data-fleet-prompt="Rerun CI">C</button>` }];
 const STRUCTURED = [
   { id: "card", component: "Card", children: ["b", "h"] },
   { id: "b", component: "PromptButton", agent: "dispatcher", text: TEXT },
@@ -199,6 +199,18 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     expect(store.listedAt(DECK)).toBe(arrived);
   });
 
+  /// Scenario: one press of a page waits, and the user presses another button of it, which the deck takes and has not listed yet. A minute later the first press is cancelled and no listing arrives. The second button still reads Sending: only a listing that lacks its press says anything about it.
+  it("desktop/fleet-view/050: another page press not listed yet still reads Sending after a cancel", async () => {
+    const fleet = await waitingPress("a page's button");
+    await press("a page's button", "Rerun CI");
+    expect(fleet.sent().map(({ text }) => text)).toEqual([TEXT, "Rerun CI"]);
+    expect(pageNow().element("#c")).toHaveAttribute("data-fleet-stage", "sending");
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await click(cancels()[0]);
+    expect(cancels()).toHaveLength(0);
+    expect(pageNow().element("#c")).toHaveAttribute("data-fleet-stage", "sending");
+  });
+
   /// Scenario: a press's answer is lost, and Check again hears that the deck cancelled or failed it. An older listing that still shows it waiting arrives afterwards: the button stays free.
   it.each(BOTH.flatMap((shape) => (["cancelled", "failed"] as const).map((state) => [shape, state] as const)))("desktop/fleet-view/050: %s whose press Check again says %s is not held by an older listing", async (shape, state) => {
     const fleet = draw(listing(shape));
@@ -208,6 +220,27 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
     await fleet.update(listing(shape, [delivery(fleet.sent()[0].requestId, SHAPES[shape].source, WAITING)]));
     expect(cancels()).toHaveLength(0);
+    await press(shape);
+    expect(fleet.sent()).toHaveLength(2);
+  });
+
+  /// Scenario: a press's answer is lost and the user asks Check again. While the deck answers, a listing shows the press waiting; the answer is that it was cancelled or failed, and the next listing fails or lacks the press. The button sends again, and a structured button's line still names the press, with its text and time, as cancelled or not sent.
+  it.each(BOTH.flatMap((shape) => (["cancelled", "failed"] as const).flatMap((state) => (["the next listing fails", "the next listing lacks the press"] as const).map((after) => [shape, state, after] as const))))("desktop/fleet-view/050: %s listed as waiting while Check again hears %s is free when %s", async (shape, state, after) => {
+    const fleet = draw(listing(shape));
+    fleet.runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the answer was not read", true));
+    let answer!: (status: unknown) => void;
+    fleet.runtime.typedPressStatus.mockImplementationOnce((() => new Promise((resolve) => { answer = resolve; })) as never);
+    await press(shape);
+    const { requestId } = fleet.sent()[0];
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    const waiting = [delivery(requestId, SHAPES[shape].source, WAITING)];
+    await fleet.update(listing(shape, waiting));
+    await act(async () => { answer({ outcome: "accepted", typedState: state }); });
+    await AFTER[after]({ ...fleet, requestId, waiting }, shape);
+    if (shape === "a structured button") {
+      const line = within(dispatcher()).getByTestId("fleet-view-delivery-b");
+      expect(line).toHaveTextContent(new RegExp(`^Sent \\d\\d:\\d\\d .*${state === "cancelled" ? "Cancelled: nothing was sent" : "Not sent"}.*${TEXT}`));
+    }
     await press(shape);
     expect(fleet.sent()).toHaveLength(2);
   });

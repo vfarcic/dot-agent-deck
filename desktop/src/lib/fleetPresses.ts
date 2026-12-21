@@ -207,11 +207,12 @@ export interface FleetPressStore {
   /** The deck refused a message, which it lists nowhere: no warning comes of it, and one already shown goes. */
   neverSent: (deckId: string, requestId: string) => void;
   /**
-   * The deck answered that a press or message it took was not sent (`state`: a
+   * The deck answered that it ended a press or message undelivered (`state`: a
    * successful Cancel, or Check again): it is settled now, whether or not a
    * listing ever says so, and one that shows it still on its way is older than
    * this answer and changes nothing ({@link asListed}). No warning comes of it.
-   * `listed` is its delivery as the listing showed it, when one did.
+   * `listed` is its delivery as the listing showed it, when the caller has
+   * it; without it the deck's last listing is looked up.
    */
   endedNotSent: (deckId: string, requestId: string, state: FleetNotSentState, listed?: FleetDelivery) => void;
   /** The listings as they read with every {@link endedNotSent} answer: what is drawn, and what {@link reconcile} reads. The same object while no answer changes it. */
@@ -325,7 +326,7 @@ export function createFleetPressStore(): FleetPressStore {
     lostPresses = [...lostPresses, ...fresh].slice(-LOST_KEPT);
     return true;
   };
-  /* What the deck answered was not sent. */
+  /* What the deck answered it cancelled or could not deliver. */
   const notSent = createFleetNotSent(IDS_KEPT);
   /* Each deck's last listing, as it arrived, and when. */
   const listings = new Map<string, { views: FleetViews; at: number }>();
@@ -721,15 +722,20 @@ export function createFleetPressStore(): FleetPressStore {
       notSent.hear(requestId, state);
       warnNoMore(requestId);
       dropLost(deckId, requestId);
+      /* Its delivery as the deck last listed it, so its line keeps its text and time; one no listing at hand has is made up from what was pressed. */
+      const pressed = [...pageButtons.values()].flatMap((page) => [...page.values()]).find((press) => press.requestId === requestId);
+      const known = listed ?? listings.get(deckId)?.views.dispatchers.flatMap((row) => row.deliveries).find((delivery) => delivery.requestId === requestId)
+        ?? { requestId, sourceComponentId: "", text: pressed?.text ?? "", sentAt: new Date(pressed?.sentAt ?? Date.now()).toISOString(), state: "not_delivered" as const };
+      const ended = fleetNotSentDelivery(known, state);
       /* As a listing that says so settles it (`fleetPageListing`), so it holds nothing with no listing at all. */
       changeKept(requestId, (press, page) => {
-        const stage = fleetPageListedStage(press, fleetNotSentDelivery(listed ?? { requestId, sourceComponentId: "", text: press.text, sentAt: "", state: "not_delivered" }, state));
+        const stage = fleetPageListedStage(press, ended);
         const settled: FleetPageButtonPress = { ...press, listed: true, ...(stage !== undefined ? { settled: stage } : {}) };
         const notSentView = fleetPageNotSentView(settled, pageViews.get(page) ?? "");
         return notSentView === undefined ? settled : { ...settled, notSentView };
       });
       /* A structured control's taken press marks it pressed, and holds its decision, until its non-delivery is known. */
-      if (listed !== undefined) for (const entry of taken.values()) if (entry.requestIds.includes(requestId)) entry.failures.set(requestId, fleetNotSentDelivery(listed, state));
+      for (const entry of taken.values()) if (entry.requestIds.includes(requestId)) entry.failures.set(requestId, { ...ended, sourceComponentId: entry.control.sourceComponentId });
       /* A message goes back into its field as any that was not delivered does (`reconcileFleetMessages`). */
       if (listed !== undefined) {
         for (const [key, field] of messages.snapshot()) {

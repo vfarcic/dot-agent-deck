@@ -1,14 +1,15 @@
 /*
- * PRD #2737 (issue #2876, PR #2918 review) — the presses and messages the deck answered were not sent, and what a listing
- * says of them. The deck answers so only for good: it cancels a press while that waits to be typed, and neither a
- * cancelled press nor a failed one is taken up again. So a listing that shows one still on its way is older than the
- * answer, however late it arrives, and is read as if it carried the answer. A listing that says anything else of one
- * (delivered, not confirmed) is no older one, and is believed.
+ * PRD #2737 (issue #2876, PR #2918 review) — the presses and messages the deck answered it cancelled or could not deliver,
+ * and what a listing says of them. The deck cancels a press only while that waits to be typed, so nothing of a cancelled
+ * one was sent. A failed one is less than that: its text may have been left in the input box, or handed to the agent
+ * before that exited, which is why its words ask the user to check the pane. Neither is taken up again. So a listing
+ * that shows one still on its way is older than the answer, however late it arrives, and is read as if it carried the
+ * answer. A listing that says anything else of one (delivered, not confirmed) is no older one, and is believed.
  */
 import type { FleetDelivery, FleetViews } from "../types";
 import { fleetListedWaiting } from "./fleetPageAnswer";
 
-/** How the deck ended a press or message without sending it, in its typed state's words. */
+/** How the deck ended a press or message it did not deliver, in its typed state's words. */
 export type FleetNotSentState = "cancelled" | "failed";
 
 /** `delivery` as a listing made after the deck's answer (`state`) shows it. */
@@ -51,7 +52,7 @@ export function createFleetNotSent(kept: number) {
     return now;
   };
   return {
-    /** The deck answered that `requestId` was not sent. */
+    /** The deck answered that it cancelled `requestId`, or could not deliver it. */
     hear: (requestId: string, state: FleetNotSentState) => {
       ended.set(requestId, state);
       for (const oldest of ended.keys()) {
