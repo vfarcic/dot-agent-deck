@@ -35,7 +35,7 @@ On the dashboard, press `,` to open **Substrate connection** (the `substrate_con
 | Key | Does |
 | --- | --- |
 | `Up` / `Down` (or `k` / `j`) | Select a setting |
-| `Enter` | Edit the selected setting; `Enter` again saves it |
+| `Enter` | Edit the selected setting; `Enter` again saves it. On a setting marked **set at install**, open [Change install settings](remote-kubernetes.md#change-install-settings) |
 | `Ctrl+u` | Clear what you typed |
 | Paste | Pastes the first line of the clipboard into the setting being edited |
 | `Escape` | Cancel the edit (not once `Enter` has sent it: it waits for the deck's answer); with no edit open, close the form |

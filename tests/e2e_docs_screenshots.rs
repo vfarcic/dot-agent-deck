@@ -4442,6 +4442,88 @@ fn docs_screenshot_substrate_new_agent() {
     });
 }
 
+/// Scenario: Launch the deck and press `A`. Capture Add a deck's first step:
+/// where the new deck runs, the agent that installs it, and Set it up by hand.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_where() {
+    html_dir();
+    let deck = launch();
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"A");
+    capture(&deck, "add-deck-where", |grid| {
+        grid.contains("Where should the new deck run?") && grid.contains("set it up by hand")
+    });
+}
+
+/// The stand-in `kubectl` of the Add a deck scenes: made-up contexts and one
+/// deck, so no real kubeconfig reaches an image.
+const ADD_DECK_KUBECTL: &str = r#"#!/bin/bash
+case " $* " in
+  *" version "*) echo '{"clientVersion":{"gitVersion":"v1.36.0"}}' ;;
+  *" config get-contexts "*) printf 'kind-dot\nprod-eu\n' ;;
+  *" config current-context "*) echo kind-dot ;;
+  *" get statefulsets "*) printf 'team-b\treview\tp3n5r7ta\t1\n' ;;
+  *) echo "not in this scene" >&2; exit 3 ;;
+esac
+"#;
+
+/// Scenario: Launch the deck with a stand-in kubectl and helm, press `A`, then
+/// `m`, and type `team-deck` as the deck's name. Capture Set it up by hand with
+/// both tools found, the context chosen and a deck already in the cluster.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_add_deck_settings() {
+    html_dir();
+    let scratch = common::harness_tempdir().expect("stand-in tools");
+    let bin = scratch.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("kubectl", ADD_DECK_KUBECTL),
+        ("helm", "#!/bin/bash\necho v3.16.2+g13654a5\n"),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let deck = launch_with(|builder| {
+        builder
+            .with_env(
+                "DOT_AGENT_DECK_KUBECTL",
+                bin.join("kubectl").to_str().unwrap(),
+            )
+            .with_env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+    });
+    deck.wait_for_string("No active agents");
+    deck.send_keys(b"A");
+    deck.wait_for_string("Where should the new deck run?");
+    deck.send_keys(b"m");
+    deck.wait_for_string("◀ kind-dot ▶");
+    deck.send_keys(b"\x1b[B\x1b[B\x1b[B\rteam-deck\r");
+    capture(&deck, "add-deck-settings", |grid| {
+        grid.contains("helm v3.16.2+g13654a5 found")
+            && grid.contains("review")
+            && grid.contains("team-deck")
+    });
+}
+
+/// Scenario: Launch the deck of a deck in a cluster, press `,` and Enter on
+/// `control_api`, which its installation fixed. Capture Change install
+/// settings with what the install fixed, the agents' size and Ask an agent.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_change_install_settings() {
+    html_dir();
+    let deck = open_substrate_form();
+    deck.send_keys(b"\r");
+    capture(&deck, "change-install-settings", |grid| {
+        grid.contains("Change install settings") && grid.contains("Ask an agent")
+    });
+}
+
 /// Scenario: Start an agent in Substrate and give it a task, leave its pane
 /// with Ctrl+D and press Ctrl+W. Capture the dialog saying that its sandbox
 /// and everything in it will be deleted, beside Cancel and Close.
