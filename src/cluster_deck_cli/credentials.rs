@@ -67,12 +67,7 @@ pub(super) fn installed_lines(kubectl: &Kubectl, target: &Target, id: &str) -> V
         );
     }
     let grant = grant(kubectl, &workload_name(id));
-    let owner = format!(
-        "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
-        target.cluster_flags(),
-        target.namespace,
-        target.name
-    );
+    let owner = target.owner_command();
     list.rows()
         .iter()
         .map(|row| {

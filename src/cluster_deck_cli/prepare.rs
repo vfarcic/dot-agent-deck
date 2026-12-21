@@ -58,7 +58,11 @@ pub struct PrepareOptions {
 pub struct Prepared {
     pub id: String,
     pub done: Vec<String>,
+    /// The `helm` command, as a person runs it.
     pub helm: String,
+    /// The same command's arguments after `helm`, each one value, for a
+    /// client that runs it.
+    pub helm_args: Vec<String>,
     pub owner: String,
 }
 
@@ -260,33 +264,33 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
             .push(format!("Listed {}.", credentials.describe(row)));
     }
 
-    let chart = match &options.chart {
-        Some(chart) => shell_quote(chart),
-        None => format!("{CHART} --version {}", chart_version()),
-    };
-    let kubeconfig = target
-        .kubeconfig
-        .as_ref()
-        .map(|path| format!(" --kubeconfig {}", shell_quote(&path.to_string_lossy())))
-        .unwrap_or_default();
-    prepared.helm = format!(
-        "helm upgrade --install {} {chart}{kubeconfig} --kube-context {} --namespace {} --values {}",
-        target.name,
-        shell_quote(&target.context),
-        target.namespace,
-        shell_quote(&options.values_file.to_string_lossy()),
-    );
-    prepared.owner = format!(
-        "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
-        target.cluster_flags(),
-        target.namespace,
-        target.name
-    );
+    let mut args: Vec<String> = vec!["upgrade".into(), "--install".into(), target.name.clone()];
+    match &options.chart {
+        Some(chart) => args.push(chart.clone()),
+        None => args.extend([CHART.into(), "--version".into(), chart_version()]),
+    }
+    if let Some(path) = &target.kubeconfig {
+        args.extend(["--kubeconfig".into(), path.to_string_lossy().into_owned()]);
+    }
+    args.extend([
+        "--kube-context".into(),
+        target.context.clone(),
+        "--namespace".into(),
+        target.namespace.clone(),
+        "--values".into(),
+        options.values_file.to_string_lossy().into_owned(),
+    ]);
+    prepared.helm = std::iter::once("helm".to_string())
+        .chain(args.iter().map(|arg| shell_quote(arg)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    prepared.helm_args = args;
+    prepared.owner = target.owner_command();
     Ok(prepared)
 }
 
 /// A StorageClass name: a Kubernetes subdomain name.
-pub(super) fn storage_class(value: &str) -> Result<(), String> {
+pub fn storage_class(value: &str) -> Result<(), String> {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     if value.is_empty()
         || value.len() > 253

@@ -114,6 +114,16 @@ impl Target {
         cluster_flags(self.kubeconfig.as_deref(), &self.context)
     }
 
+    /// The command that prints the Substrate owner's step for this deck.
+    pub fn owner_command(&self) -> String {
+        format!(
+            "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
+            self.cluster_flags(),
+            self.namespace,
+            self.name
+        )
+    }
+
     /// The command that registers this deck on this computer.
     pub fn add_command(&self) -> String {
         format!(
@@ -161,7 +171,7 @@ fn unsafe_char(c: char) -> bool {
 
 /// A Kubernetes name of at most `max` characters: lowercase letters, digits
 /// and `-`, starting and ending with a letter or digit.
-fn dns_label(value: &str, max: usize) -> Result<(), String> {
+pub fn dns_label(value: &str, max: usize) -> Result<(), String> {
     if value.is_empty() || value.len() > max {
         return Err(format!("give 1 to {max} characters"));
     }
@@ -184,17 +194,30 @@ pub fn field(
     value: &str,
     form: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
+    checked(value, form).map_err(|why| {
+        if why == HIDDEN_CHARACTER || why == LOOKS_LIKE_A_CREDENTIAL {
+            format!("{flag}: {why}. Nothing was run.")
+        } else {
+            format!("{flag}: {why}")
+        }
+    })
+}
+
+/// Why a value holding a control or direction character is refused.
+const HIDDEN_CHARACTER: &str = "it holds a control or direction character";
+/// Why a value that looks like a credential is refused.
+const LOOKS_LIKE_A_CREDENTIAL: &str = "that looks like a credential, not a name";
+
+/// [`field`]'s checks, for a form that names the field itself: why `value`
+/// is refused, in words that do not repeat it.
+pub fn checked(value: &str, form: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
     if value.chars().any(unsafe_char) {
-        return Err(format!(
-            "{flag}: it holds a control or direction character. Nothing was run."
-        ));
+        return Err(HIDDEN_CHARACTER.into());
     }
     if crate::substrate::repository::holds_credential(value) {
-        return Err(format!(
-            "{flag}: that looks like a credential, not a name. Nothing was run."
-        ));
+        return Err(LOOKS_LIKE_A_CREDENTIAL.into());
     }
-    form(value).map_err(|why| format!("{flag}: {why}"))
+    form(value)
 }
 
 // A value as one word of a POSIX shell command: unchanged when it holds only
@@ -372,8 +395,11 @@ impl Kubectl {
             flag.push(path);
             command.arg(flag);
         }
+        // No context only for `kubectl config`, which reaches no cluster.
+        if !self.context.is_empty() {
+            command.arg(format!("--context={}", self.context));
+        }
         command
-            .arg(format!("--context={}", self.context))
             .args(args)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
@@ -440,7 +466,7 @@ fn unfinished(e: std::io::Error) -> KubectlError {
 
 /// Everything `pipe` gives, or [`KubectlError::TooMuch`] as soon as it gave
 /// more than `limit` bytes.
-async fn read_up_to(
+pub(crate) async fn read_up_to(
     pipe: Option<impl tokio::io::AsyncRead + Unpin>,
     limit: usize,
 ) -> Result<Vec<u8>, KubectlError> {

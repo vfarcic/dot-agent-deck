@@ -9805,6 +9805,26 @@ async fn handle_connection(
                 .await?;
                 return Ok(());
             }
+            // PRD #2662 M9d: the agent that sets up a deck in a cluster runs
+            // the user's kubectl and helm, so it starts only with a command
+            // that keeps its CLI asking before each command, whichever client
+            // or kind field asked for it.
+            if authoring_kind.or(client_seeded_kind)
+                == Some(crate::authoring_seeds::AuthoringKind::AddClusterDeck)
+                && let Some(option) = command
+                    .as_deref()
+                    .and_then(|command| crate::blanket_approval::in_start(command, &env))
+            {
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::start_refused(format!(
+                        "start-agent: {}. Nothing was started.",
+                        crate::blanket_approval::refusal(&option)
+                    )),
+                )
+                .await?;
+                return Ok(());
+            }
             // PRD #1223 M7: an authoring start's seed is composed — and its
             // preconditions checked — before anything spawns, so a refusal
             // starts nothing. See `AttachRequest::StartAgent::authoring_kind`.

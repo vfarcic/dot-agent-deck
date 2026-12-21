@@ -126,17 +126,21 @@ pub(super) fn credential_refused(why: String) -> String {
 fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
     let title = "Cluster";
     match kubectl.json(&["version", "--output=json"]) {
-        Ok(version) => Line::new(
-            PieceState::Pass,
-            title,
-            format!(
+        Ok(version) => {
+            let server = version["serverVersion"]["gitVersion"].as_str();
+            let answers = format!(
                 "context {} answers, running Kubernetes {}",
                 target.context,
-                version["serverVersion"]["gitVersion"]
-                    .as_str()
-                    .map_or("of an unknown version".into(), outside_name)
-            ),
-        ),
+                server.map_or("of an unknown version".into(), outside_name)
+            );
+            let client = version["clientVersion"]["gitVersion"].as_str();
+            match client.zip(server).and_then(|(client, server)| {
+                crate::cluster_setup::tools::kubectl_skew(client, server)
+            }) {
+                Some(skew) => Line::new(PieceState::Warn, title, format!("{answers}, but {skew}")),
+                None => Line::new(PieceState::Pass, title, answers),
+            }
+        }
         Err(KubectlError::Missing) => {
             Line::new(PieceState::Fail, title, KubectlError::Missing.to_string())
         }

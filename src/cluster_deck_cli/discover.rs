@@ -141,6 +141,61 @@ fn kubeconfig_file(choice: Option<&Path>) -> Option<PathBuf> {
     Some(path.canonicalize().unwrap_or(path))
 }
 
+/// Search the cluster of `context`: each deck, whether it runs, and the name
+/// it has on this computer or what **Add** would register. `known` are the
+/// cluster decks registered here. Names are shown as [`outside_name`] shows
+/// them.
+pub fn found(
+    kubeconfig: Option<PathBuf>,
+    context: &str,
+    known: &[ClusterDeckEntry],
+) -> Result<crate::cluster_setup::Found, String> {
+    use crate::cluster_setup::{Found, FoundDeck as Row};
+    validate_cluster(kubeconfig.as_deref(), context)?;
+    let file = kubeconfig_file(kubeconfig.as_deref());
+    let searched = search(&Kubectl::new(kubeconfig.clone(), context.to_string()))?;
+    let decks = searched
+        .decks
+        .iter()
+        .map(|deck| {
+            let here = known
+                .iter()
+                .find(|entry| {
+                    entry.id == deck.id
+                        && entry.namespace == deck.namespace
+                        && entry.context == context
+                        && kubeconfig_file(entry.kubeconfig.as_deref()) == file
+                })
+                .map(|entry| entry.name.clone());
+            let addable = dns_label(&deck.name, MAX_NAME).is_ok()
+                && dns_label(&deck.namespace, 63).is_ok()
+                && is_deck_id(&deck.id);
+            Row {
+                name: outside_name(&deck.name),
+                namespace: outside_name(&deck.namespace),
+                id: outside_name(&deck.id),
+                running: deck.running,
+                here,
+                entry: addable.then(|| ClusterDeckEntry {
+                    name: deck.name.clone(),
+                    id: deck.id.clone(),
+                    kubeconfig: kubeconfig.clone(),
+                    context: context.to_string(),
+                    namespace: deck.namespace.clone(),
+                }),
+            }
+        })
+        .collect();
+    let unread = searched.unread.first().map(|(name, why)| {
+        let more = match searched.unread.len() - 1 {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        format!("Not searched, since they could not be listed: namespace {name}{more}: {why}")
+    });
+    Ok(Found { decks, unread })
+}
+
 /// Search the cluster of `context` and say what is there: each deck, whether
 /// it runs, and the name it has on this computer or the command that adds it.
 /// `known` are the cluster decks registered here.
@@ -149,9 +204,7 @@ pub fn run(
     context: &str,
     known: &[ClusterDeckEntry],
 ) -> Result<String, String> {
-    validate_cluster(kubeconfig.as_deref(), context)?;
-    let file = kubeconfig_file(kubeconfig.as_deref());
-    let found = search(&Kubectl::new(kubeconfig.clone(), context.to_string()))?;
+    let found = found(kubeconfig.clone(), context, known)?;
     let mut text = match found.decks.as_slice() {
         [] => format!("No decks found in the cluster of context {context}.\n"),
         _ => format!("Decks in the cluster of context {context}:\n"),
@@ -159,44 +212,35 @@ pub fn run(
     for deck in &found.decks {
         text.push_str(&format!(
             "  {}  namespace {}, id {}, {}\n",
-            outside_name(&deck.name),
-            outside_name(&deck.namespace),
-            outside_name(&deck.id),
+            deck.name,
+            deck.namespace,
+            deck.id,
             if deck.running {
                 "running"
             } else {
                 "not running"
             }
         ));
-        let here = known.iter().find(|entry| {
-            entry.id == deck.id
-                && entry.namespace == deck.namespace
-                && entry.context == context
-                && kubeconfig_file(entry.kubeconfig.as_deref()) == file
-        });
         let twice = found
             .decks
             .iter()
             .filter(|other| other.namespace == deck.namespace && other.name == deck.name)
             .count()
             > 1;
-        text.push_str(&match here {
-            Some(entry) => format!("    on this computer as {}\n", entry.name),
-            None if dns_label(&deck.name, MAX_NAME).is_err()
-                || dns_label(&deck.namespace, 63).is_err()
-                || !is_deck_id(&deck.id) =>
-            {
+        text.push_str(&match (&deck.here, &deck.entry) {
+            (Some(name), _) => format!("    on this computer as {name}\n"),
+            (None, None) => {
                 "    its labels are not a deck's name and id, so it cannot be added\n".to_string()
             }
-            None => {
+            (None, Some(entry)) => {
                 let target = Target {
                     kubeconfig: kubeconfig.clone(),
                     context: context.to_string(),
-                    namespace: deck.namespace.clone(),
-                    name: deck.name.clone(),
+                    namespace: entry.namespace.clone(),
+                    name: entry.name.clone(),
                 };
                 let id = if twice {
-                    format!(" --id {}", deck.id)
+                    format!(" --id {}", entry.id)
                 } else {
                     String::new()
                 };
@@ -204,14 +248,9 @@ pub fn run(
             }
         });
     }
-    if let Some((name, why)) = found.unread.first() {
-        let more = match found.unread.len() - 1 {
-            0 => String::new(),
-            n => format!(" (and {n} more)"),
-        };
-        text.push_str(&format!(
-            "Not searched, since they could not be listed: namespace {name}{more}: {why}\n"
-        ));
+    if let Some(unread) = &found.unread {
+        text.push_str(unread);
+        text.push('\n');
     }
     Ok(text)
 }

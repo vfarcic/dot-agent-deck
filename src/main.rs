@@ -1185,11 +1185,19 @@ enum RemoteCmd {
     /// Without `--command` it starts the configured `default_command`, or the
     /// one supported agent installed here; with several installed it asks you
     /// to choose with `--command`.
+    ///
+    /// With `--cluster` the agent installs the deck in a Kubernetes cluster
+    /// that runs Agent Substrate instead, with your kubeconfig, asking before
+    /// each command that changes the cluster. It starts only with a command
+    /// that keeps the agent asking before it runs a command.
     Setup {
         /// The command that starts the agent, such as `claude` or
         /// `devbox run claude`.
         #[arg(long)]
         command: Option<String>,
+        /// Add a deck in a Kubernetes cluster instead of on another machine.
+        #[arg(long)]
+        cluster: bool,
     },
     /// Install a new build on a remote and restart its daemon onto it. On a
     /// host whose deck Homebrew installed, runs `brew upgrade dot-agent-deck`
@@ -4316,7 +4324,7 @@ fn main() -> ExitCode {
             }
             RemoteCmd::Doctor { name } => run_remote_doctor(&name),
             RemoteCmd::Test { name } => run_remote_test(&name),
-            RemoteCmd::Setup { command } => run_remote_setup(command),
+            RemoteCmd::Setup { command, cluster } => run_remote_setup(command, cluster),
             RemoteCmd::Upgrade {
                 name,
                 all,
@@ -4976,7 +4984,8 @@ fn e2e_subscriber_applied(event: &dot_agent_deck::event::AgentEvent) {
 /// `dot-agent-deck remote setup` — issue #2663. Connect-only, like `close`:
 /// the agent it starts has to be in a daemon the user is watching.
 #[tokio::main]
-async fn run_remote_setup(command: Option<String>) -> ExitCode {
+async fn run_remote_setup(command: Option<String>, cluster: bool) -> ExitCode {
+    use dot_agent_deck::authoring_seeds::AuthoringKind;
     let socket = client_attach_socket_path();
     let client = DaemonClient::new(socket.clone());
     let home = dot_agent_deck::platform::paths::home_dir();
@@ -4985,6 +4994,11 @@ async fn run_remote_setup(command: Option<String>) -> ExitCode {
         &socket,
         command.as_deref(),
         &home.to_string_lossy(),
+        if cluster {
+            AuthoringKind::AddClusterDeck
+        } else {
+            AuthoringKind::AddDeck
+        },
     )
     .await;
     print!("{}", output.stdout);
@@ -5197,67 +5211,31 @@ async fn run_remote_add_cluster(
     kubeconfig: Option<std::path::PathBuf>,
     id: Option<String>,
 ) -> ExitCode {
-    use dot_agent_deck::cluster_link::{connection::ClusterConnection, kubectl::Kubectl, registry};
+    use dot_agent_deck::cluster_link::registry;
+    use dot_agent_deck::cluster_setup::readiness;
     let (Some(context), Some(namespace)) = (context, namespace) else {
         eprintln!("remote add --kubernetes: give --context and --namespace");
         return ExitCode::FAILURE;
     };
-    let mut entry = registry::ClusterDeckEntry {
+    let id_given = id.is_some();
+    let entry = registry::ClusterDeckEntry {
         name,
-        // Validated below, once the id is known.
-        id: id.clone().unwrap_or_else(|| "aaaaaaaa".into()),
+        id: id.unwrap_or_default(),
         // Read again from whatever folder a later command runs in.
         kubeconfig: kubeconfig.map(|path| std::path::absolute(&path).unwrap_or(path)),
         context,
         namespace,
     };
-    if let Err(e) = entry.validate() {
-        eprintln!("remote add: {e}");
-        return ExitCode::FAILURE;
-    }
-    if id.is_none() {
-        match Kubectl::for_deck(&entry).deck_id_named(&entry.name).await {
-            Ok(found) => entry.id = found,
-            Err(e) => {
-                eprintln!("remote add: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let connection = match ClusterConnection::open(&entry).await {
-        Ok(connection) => connection,
-        Err(e) => {
-            eprintln!("remote add: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let client = DaemonClient::new(connection.address().to_path_buf()).with_protocol_gate();
-    match client.capabilities().await {
-        Ok(caps) if caps.supports(dot_agent_deck::daemon_protocol::CAP_CLUSTER_DECK) => {}
-        Ok(_) => {
-            eprintln!(
-                "remote add: {} answered, but not as a deck in a cluster",
-                entry.name
-            );
-            return ExitCode::FAILURE;
-        }
-        Err(e) => {
-            eprintln!(
-                "remote add: {} did not answer through the link: {e}",
-                entry.name
-            );
-            return ExitCode::FAILURE;
-        }
-    }
-    drop(connection);
-    match registry::add(
-        &dot_agent_deck::remote::default_remotes_path(),
-        entry.clone(),
-    ) {
-        Ok(()) => {
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    match dot_agent_deck::cluster_link::add_deck(entry, id_given, &remotes).await {
+        Ok(entry) => {
             println!(
                 "Added {} (deck {}, context {}, namespace {}). Open it with `dot-agent-deck connect {}`.",
                 entry.name, entry.id, entry.context, entry.namespace, entry.name
+            );
+            print!(
+                "{}",
+                readiness::render(&readiness::check(&entry).await, &entry)
             );
             ExitCode::SUCCESS
         }
