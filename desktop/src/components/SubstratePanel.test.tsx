@@ -384,7 +384,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
   });
 
   /** Scenario: press Change install settings on agent_image, a setting the installation fixed: the view lists what the install fixed, read-only, then Agent size with the agents' CPU and memory; a memory typed there is saved to the deck at once and shown; Back returns to the whole list. */
-  it("cluster/setup/085: Change install settings shows the fixed values read-only and saves the size at once", async () => {
+  it("desktop/cluster-setup/004: Change install settings shows the fixed values read-only and saves the size at once", async () => {
     const api = fixtureSubstrateApi();
     const set = vi.spyOn(api, "set");
     await renderPanel(bridge(api));
@@ -409,7 +409,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
   });
 
   /** Scenario: in Change install settings, Ask an agent opens Add a deck on the cluster choice with the sentence that says what to tell the agent; in a window with no Add a deck around it, it shows the command to run on this computer instead, as the TUI does. */
-  it("cluster/setup/085: Ask an agent opens Add a deck on the cluster, or shows the command", async () => {
+  it("desktop/cluster-setup/004: Ask an agent opens Add a deck on the cluster, or shows the command", async () => {
     const opener = vi.fn();
     await act(async () => {
       render(
@@ -426,7 +426,7 @@ describe("Settings → Substrate (PRD #2662)", () => {
   });
 
   /** Scenario: with no Add a deck around the panel, Ask an agent shows the command to run on this computer and what to tell the agent. */
-  it("cluster/setup/085: without Add a deck, Ask an agent shows the command", async () => {
+  it("desktop/cluster-setup/004: without Add a deck, Ask an agent shows the command", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));
     fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
     fireEvent.click(screen.getByRole("button", { name: "Ask an agent" }));

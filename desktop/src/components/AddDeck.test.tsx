@@ -277,7 +277,7 @@ describe("Add a deck's first step", () => {
   }
 
   /// Scenario: Press Add a deck with Codex installed on a deck that can brief both setup agents. The first step asks where the deck runs, with Kubernetes cluster (Substrate) chosen, explains what the cluster agent asks, offers Set it up by hand, and Start the agent starts Codex with the cluster agent's kind in HOME.
-  it("cluster/setup/082: opens on the cluster and starts the cluster agent with its kind", async () => {
+  it("desktop/cluster-setup/001: opens on the cluster and starts the cluster agent with its kind", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
     await mount(current);
     fireEvent.click(addDeck());
@@ -296,7 +296,7 @@ describe("Add a deck's first step", () => {
   });
 
   /// Scenario: The local daemon is from before the cluster agent, so it does not list add-cluster-deck. On Kubernetes cluster (Substrate) Start the agent is off and the dialog says to upgrade the daemon or set it up by hand; Another machine (SSH) still starts the add-deck agent.
-  it("cluster/setup/082: a daemon that cannot brief the cluster agent leaves Start off on the cluster", async () => {
+  it("desktop/cluster-setup/001: a daemon that cannot brief the cluster agent leaves Start off on the cluster", async () => {
     const current = withSetup({ installedAgents: ["codex"] });
     await mount(current);
     fireEvent.click(addDeck());
@@ -311,7 +311,7 @@ describe("Add a deck's first step", () => {
   });
 
   /// Scenario: The daemon's configured command carries Claude Code's option that skips its questions. On Kubernetes cluster (Substrate) Start the agent is off before anything is asked, with the deck's sentence naming the option; choosing an installed agent without it turns Start back on, and Another machine (SSH) is not checked at all.
-  it("cluster/setup/082: a command that would skip the agent's questions is refused before the start", async () => {
+  it("desktop/cluster-setup/001: a command that would skip the agent's questions is refused before the start", async () => {
     const current = withSetup({ defaultCommand: "claude --dangerously-skip-permissions", installedAgents: ["codex"], authoringKinds: BOTH });
     await mount(current);
     fireEvent.click(addDeck());
@@ -329,7 +329,7 @@ describe("Add a deck's first step", () => {
   });
 
   /// Scenario: The deck refuses a cluster agent's start anyway (a launcher that adds the option itself). The dialog shows the daemon's sentence over the picker, and nothing else is started.
-  it("cluster/setup/082: the daemon's refusal of the start is shown", async () => {
+  it("desktop/cluster-setup/001: the daemon's refusal of the start is shown", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
     vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "the agent that sets up a deck in a cluster starts without the options that let it run commands without asking" });
     await mount(current);
@@ -344,7 +344,7 @@ describe("Add a deck's first step", () => {
   });
 
   /// Scenario: Press Add a deck, then m: the dialog becomes Add a deck in a Kubernetes cluster, the settings screen; Escape goes back to the first step with the cluster still chosen, and Set it up by hand opens it again.
-  it("cluster/setup/082: m opens Set it up by hand and Escape comes back", async () => {
+  it("desktop/cluster-setup/001: m opens Set it up by hand and Escape comes back", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
     await mount(current);
     fireEvent.click(addDeck());
@@ -362,7 +362,7 @@ describe("Add a deck's first step", () => {
   });
 
   /// Scenario: Change install settings' Ask an agent opens Add a deck on the cluster with the sentence that says what to tell the agent.
-  it("cluster/setup/082: opened from Ask an agent, it leads with what to tell the agent", async () => {
+  it("desktop/cluster-setup/001: opened from Ask an agent, it leads with what to tell the agent", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
     render(<AddDeckDialog runtime={current} onClose={vi.fn()} opening={{ where: "cluster", intro: "Start the agent that adds a deck in a cluster on this computer, then tell it the deck and the size." }} />);
     expect(await screen.findByTestId("add-deck-intro")).toHaveTextContent(/tell it the deck and the size/);

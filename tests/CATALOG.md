@@ -23512,35 +23512,35 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a launcher that adds an option the command does not show.
 - **Platform coverage:** mac+linux.
 
-##### cluster/setup/082 — The desktop's Add a deck asks where the deck runs and starts the cluster agent with its kind.
+## Desktop decks in clusters (PRD #2662)
+
+##### desktop/cluster-setup/001 — The desktop's Add a deck asks where the deck runs and starts the cluster agent with its kind.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime and the cluster setup fixture.
 - **Asserts:** the first step lists Another machine (SSH) and Kubernetes cluster (Substrate), the cluster chosen, with the shared words; Start the agent starts the chosen agent in HOME with `add-cluster-deck`, or `add-deck` on SSH; a daemon that does not list `add-cluster-deck` leaves Start off on the cluster and says so; a command with a blanket-approval option leaves Start off before anything is asked, with the deck's sentence, and the daemon's own refusal is shown when it comes; `m` and Set it up by hand open the settings screen and Escape comes back; opened from Ask an agent, it leads with what to tell the agent.
 - **Does not assert:** the daemon composing the brief, a real agent or a native webview.
 - **Platform coverage:** jsdom on Node.
 
-##### cluster/setup/083 — The desktop's Set it up by hand checks, installs, shows the command and adds a deck found.
+##### desktop/cluster-setup/002 — The desktop's Set it up by hand checks, installs, shows the command and adds a deck found.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), against the cluster setup fixture; the backend's DTOs and its refusal of keys are the desktop crate's units in `desktop/src-tauri/src/cluster_setup.rs`.
 - **Agent:** none.
 - **Asserts:** the fields with the TUI's labels and placeholders, the Cluster chosen from the kubeconfig's contexts, kubectl and helm with their versions, and Show the command without helm; a made-up key in a field or a credential row is refused and never shown on the screen or in any field; Check's lines in place; Install refuses a missing size, lists each step and keeps Escape from leaving while it runs; Show the command lists the helm command, the values file, the add command and the owner's; Add on a deck found; the Added screen's readiness, asked again, and Open it now, with its answer shown when the deck is not listed yet.
 - **Does not assert:** a real cluster, `kubectl` or `helm`, which `cluster/setup/071` drives through the TUI.
 - **Platform coverage:** jsdom on Node.
 
-##### cluster/setup/084 — A cluster deck's section on the desktop Dashboard says why it is not ready.
+##### desktop/cluster-setup/003 — A cluster deck's section on the desktop Dashboard says why it is not ready.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`, and the Dashboard in `desktop/src/App.test.tsx`).
 - **Agent:** none.
 - **Asserts:** on a Dashboard of a local deck and a cluster deck, only the cluster deck's section shows its readiness, asked of that deck alone; a ready deck and one whose readiness could not be asked show nothing; one waiting for the Substrate owner shows the headline, the failing line and the owner's command, says it is checked again every 60 seconds, and stops asking once ready.
 - **Does not assert:** the backend's check against a deck in a cluster (`substrate/kind/*`).
 - **Platform coverage:** jsdom on Node.
 
-##### cluster/setup/085 — The desktop's Change install settings shows the fixed values and saves the size at once.
+##### desktop/cluster-setup/004 — The desktop's Change install settings shows the fixed values and saves the size at once.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/SubstratePanel.test.tsx`).
 - **Agent:** none; the Substrate fixture.
 - **Asserts:** a setting the install fixed offers Change install settings and no Edit; the view lists what the install fixed, read-only, and saves the agents' memory to the deck at once; Ask an agent opens Add a deck on the cluster with what to tell the agent, or, with no Add a deck around the panel, shows `dot-agent-deck remote setup --cluster`.
 - **Does not assert:** a real deck's refusal of a fixed key (the daemon's units).
 - **Platform coverage:** jsdom on Node.
-
-## Desktop decks in clusters (PRD #2662)
 
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.
 - **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`); installs a deck as `substrate/kind/031` does, through `tests/support/cluster_install.rs` included by path, using the root crate's `target/debug/dot-agent-deck` for the client commands; self-skips without the cluster, its fixtures or that binary, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.

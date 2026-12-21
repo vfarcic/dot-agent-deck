@@ -26,7 +26,7 @@ function fill(values: Record<string, string>) {
 
 describe("Set it up by hand (PRD #2662 M9d)", () => {
   /// Scenario: Open Set it up by hand. The screen shows each field with the TUI's label and placeholder, the Cluster chosen from the kubeconfig's contexts with the current one selected, kubectl and helm found with their versions, and the deck the cluster already holds with Add.
-  it("cluster/setup/083: shows the fields, the cluster's contexts, the tools and the decks found", async () => {
+  it("desktop/cluster-setup/002: shows the fields, the cluster's contexts, the tools and the decks found", async () => {
     open();
     await ready();
     for (const field of WORDS.fields.filter((entry) => !entry.advanced && entry.field !== "cluster")) {
@@ -46,14 +46,14 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: helm is not on this computer. The screen says so and what to do, and Install reads Show the command.
-  it("cluster/setup/083: without helm, Install reads Show the command and says how to get helm", async () => {
+  it("desktop/cluster-setup/002: without helm, Install reads Show the command and says how to get helm", async () => {
     open(fixtureClusterSetupApi({ helm: "missing" }));
     expect(await screen.findByTestId("cluster-setup-tool-helm")).toHaveTextContent(/helm was not found.*install helm 3\.14 or later/);
     expect(screen.getByTestId("cluster-setup-install")).toHaveTextContent("Show the command");
   });
 
   /// Scenario: Paste a made-up key into the Deck name field and into a credential's secret, then press c. The fields stop showing it and say it is not shown, Check refuses the name, and the key is nowhere on the screen or in any field.
-  it("cluster/setup/083: a key typed into a field is refused and never shown", async () => {
+  it("desktop/cluster-setup/002: a key typed into a field is refused and never shown", async () => {
     open();
     await ready();
     fill({ "Deck name": TOKEN });
@@ -72,7 +72,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: Type a deck name and press c. The check's lines appear in place, in the CLI's marks and words.
-  it("cluster/setup/083: Check shows its lines in place", async () => {
+  it("desktop/cluster-setup/002: Check shows its lines in place", async () => {
     open();
     await ready();
     fill({ "Deck name": "team-deck" });
@@ -83,7 +83,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: Press i with no agent size: Agent CPU and Agent memory are refused and nothing installs. Give a size and press i: each step is shown done in turn, then the Added screen says the deck is on this computer, waits for the Substrate owner's step with the command to give them, asks again on its own, and Open it now shows the new deck.
-  it("cluster/setup/083: Install shows each step, then the Added screen with readiness and Open it now", async () => {
+  it("desktop/cluster-setup/002: Install shows each step, then the Added screen with readiness and Open it now", async () => {
     const api = fixtureClusterSetupApi();
     const readiness = vi.spyOn(api, "readiness");
     const install = vi.spyOn(api, "install");
@@ -113,7 +113,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: The install runs, and its steps are listed as they come, with Back off and Escape doing nothing until it ends.
-  it("cluster/setup/083: the steps are listed while it installs and Escape does not leave", async () => {
+  it("desktop/cluster-setup/002: the steps are listed while it installs and Escape does not leave", async () => {
     const api = fixtureClusterSetupApi();
     let finish: (() => void) | undefined;
     const install = api.install.bind(api);
@@ -135,7 +135,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: Without helm, press Show the command: the screen lists the helm command, the values file and its contents, the command that adds the deck here and the one for the Substrate owner.
-  it("cluster/setup/083: Show the command lists what to run", async () => {
+  it("desktop/cluster-setup/002: Show the command lists what to run", async () => {
     open(fixtureClusterSetupApi({ helm: "missing" }));
     await ready();
     fill({ "Deck name": "team-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
@@ -153,7 +153,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: Press Add on the deck the cluster already holds: it is added here and the Added screen shows it.
-  it("cluster/setup/083: Add on a deck found adds it here", async () => {
+  it("desktop/cluster-setup/002: Add on a deck found adds it here", async () => {
     const api = fixtureClusterSetupApi();
     const addFound = vi.spyOn(api, "addFound");
     open(api);
@@ -164,7 +164,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: On the settings screen, Escape goes back to Add a deck's first step; on the Added screen it closes the dialog.
-  it("cluster/setup/083: Escape goes back from the settings and closes from Added", async () => {
+  it("desktop/cluster-setup/002: Escape goes back from the settings and closes from Added", async () => {
     const { onBack, onClose } = open();
     await ready();
     fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "Escape" });
@@ -178,7 +178,7 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
 
 describe("A cluster deck's readiness on its section (PRD #2662 M9d)", () => {
   /// Scenario: A cluster deck that is ready shows nothing on its section; one waiting for the Substrate owner shows why and the owner's command, and is asked again on its own until it is ready.
-  it("cluster/setup/084: shows why a deck is not ready, asked again until it is", async () => {
+  it("desktop/cluster-setup/003: shows why a deck is not ready, asked again until it is", async () => {
     const quiet = fixtureClusterSetupApi();
     const { unmount } = render(<ClusterDeckReadiness api={quiet} deckId="cluster-k7m2q4xa" pollMs={50} />);
     await act(async () => { await Promise.resolve(); });
@@ -200,13 +200,13 @@ describe("A cluster deck's readiness on its section (PRD #2662 M9d)", () => {
   });
 
   /// Scenario: A deck waiting for the Substrate owner says it is checked again every 60 seconds.
-  it("cluster/setup/084: the section is checked again every minute", async () => {
+  it("desktop/cluster-setup/003: the section is checked again every minute", async () => {
     render(<ClusterDeckReadiness api={fixtureClusterSetupApi({ deckReady: false })} deckId="cluster-k7m2q4xa" />);
     expect(await screen.findByTestId("cluster-deck-readiness")).toHaveTextContent("Checked again every 60 seconds.");
   });
 
   /// Scenario: A deck whose readiness could not be asked shows nothing, as the TUI's bottom line does.
-  it("cluster/setup/084: an unchecked deck shows nothing", async () => {
+  it("desktop/cluster-setup/003: an unchecked deck shows nothing", async () => {
     const api = fixtureClusterSetupApi();
     api.deckReadiness = async () => ({ ready: false, checked: false, headline: "Not checked", lines: [] });
     render(<ClusterDeckReadiness api={api} deckId="cluster-k7m2q4xa" />);
