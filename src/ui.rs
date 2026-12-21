@@ -2608,6 +2608,16 @@ struct UiState {
     /// PRD #211: a notice due while the star reminder is open, shown once
     /// that closes (one dialog at a time).
     antigravity_notice_pending: bool,
+    /// When the star reminder or the Antigravity notice opened on its own, or
+    /// last ignored a key or a click: until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither, it
+    /// answers nothing ([`reminder_ignores_input`]). Each opens without being
+    /// asked for, the notice the moment the star reminder closes or a click
+    /// on [Submit] starts Antigravity, so a repeated key or the second click
+    /// of a double click was meant for what was there before, as the desktop
+    /// app's `STAR_KEYS_ARM_MS` and `NOTICE_KEYS_ARM_MS` also hold. `None`
+    /// takes an answer at once.
+    reminder_opened_at: Option<std::time::Instant>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3280,6 +3290,7 @@ impl UiState {
             antigravity_notice_resume: UiMode::PaneInput,
             quit_confirm_over_antigravity_notice: false,
             antigravity_notice_pending: false,
+            reminder_opened_at: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -9862,7 +9873,30 @@ fn report_star_save(ui: &mut UiState, saved: Result<(), String>) {
     }
 }
 
+/// Whether the open star reminder or Antigravity notice ignores a key or a
+/// click now ([`UiState::reminder_opened_at`]). Each ignored one restarts the
+/// wait, as the trust review's do.
+fn reminder_ignores_input(ui: &mut UiState) -> bool {
+    let now = std::time::Instant::now();
+    match ui.reminder_opened_at {
+        Some(at) if now.duration_since(at) < crate::trust_prompt::REQUEST_KEYS_ARM => {
+            ui.reminder_opened_at = Some(now);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Open the star reminder, which answers nothing for its first moment.
+fn open_star_prompt(ui: &mut UiState) {
+    ui.mode = UiMode::StarPrompt;
+    ui.reminder_opened_at = Some(std::time::Instant::now());
+}
+
 fn handle_star_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if reminder_ignores_input(ui) {
+        return Action::Continue;
+    }
     match key.code {
         KeyCode::Char('s') => {
             let msg = star_repo_and_report();
@@ -9920,6 +9954,7 @@ fn open_antigravity_notice(ui: &mut UiState) {
         mode => {
             ui.antigravity_notice_resume = mode;
             ui.mode = UiMode::AntigravityNotice;
+            ui.reminder_opened_at = Some(std::time::Instant::now());
         }
     }
 }
@@ -9977,6 +10012,9 @@ fn choose_antigravity_notice(ui: &mut UiState, choice: Action) {
 }
 
 fn handle_antigravity_notice_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if reminder_ignores_input(ui) {
+        return Action::Continue;
+    }
     // A key with Ctrl, Alt or a platform modifier held chooses nothing, as in
     // the desktop app: such a chord was meant for something else (`Ctrl+D` is
     // command mode's), and `d` makes a permanent choice. `Ctrl+C`'s quit flow
@@ -14985,6 +15023,16 @@ fn dispatch_action(
             ui.config_gen_agent = None;
             ui.mode = UiMode::Normal;
         }
+        // The star reminder's and the Antigravity notice's buttons take a
+        // click only once the dialog has been on screen a moment, as their
+        // keys do.
+        Action::StarConfirm
+        | Action::StarSnooze
+        | Action::StarDismiss
+        | Action::AntigravityNoticeOpen
+        | Action::AntigravityNoticeLater
+        | Action::AntigravityNoticeDismiss
+            if reminder_ignores_input(ui) => {}
         // star-prompt [Star]: open the repo and stop asking (== `s`).
         Action::StarConfirm => {
             let msg = star_repo_and_report();
@@ -20679,7 +20727,7 @@ pub fn run_tui(
     let should_show_star = star_state.increment_and_check();
     ui.star_prompt_state = star_state;
     if should_show_star {
-        ui.mode = UiMode::StarPrompt;
+        open_star_prompt(&mut ui);
     }
 
     // PRD #111: preferred landing tab after both the hydration block and the
@@ -54046,6 +54094,7 @@ mod tests {
             "a review opened under the notice"
         );
 
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(key(KeyCode::Char('l')), &mut ui);
         pass(&mut ui);
         assert_eq!(ui.mode, UiMode::TrustPrompt);
@@ -54364,6 +54413,150 @@ mod tests {
             lined_up.is_some(),
             "no terminal size put the review's approve label under [Submit]"
         );
+    }
+
+    /// The star reminder open, its keys and buttons answering, with the
+    /// Antigravity notice waiting behind it.
+    fn star_with_notice_behind(dir: &std::path::Path) -> UiState {
+        let mut ui = default_ui();
+        ui.antigravity_notice = config::AntigravityNoticeSession::new(dir.join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(dir.join("star.json"));
+        ui.mode = UiMode::StarPrompt;
+        record_antigravity_start(&mut ui);
+        assert_eq!(
+            ui.mode,
+            UiMode::StarPrompt,
+            "precondition: the notice waits"
+        );
+        draw_sized(&mut ui, 120, 40);
+        ui
+    }
+
+    /// Let the open reminder take keys and clicks, as it does once it has been
+    /// on screen for `REQUEST_KEYS_ARM`.
+    fn arm_reminder(ui: &mut UiState) {
+        let opened = ui.reminder_opened_at.as_mut().expect("a reminder is open");
+        *opened -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+    }
+
+    /// Where the open reminder draws the button for `choice`.
+    fn reminder_button(ui: &UiState, choice: &Action) -> (u16, u16) {
+        ui.modal_button_rects
+            .iter()
+            .find(|(action, _)| std::mem::discriminant(action) == std::mem::discriminant(choice))
+            .map(|(_, rect)| (rect.x + rect.width / 2, rect.y))
+            .unwrap_or_else(|| panic!("{choice:?} is drawn"))
+    }
+
+    /// Scenario: The star reminder is open and the Antigravity notice waits
+    /// behind it. `l` held down answers the star reminder, which opens the
+    /// notice; the repeats do not answer the notice, and `l` after a pause
+    /// does.
+    #[test]
+    fn reminders_001_a_held_key_on_the_star_reminder_does_not_answer_the_notice() {
+        let tmp = tempdir().expect("tempdir");
+        let mut ui = star_with_notice_behind(tmp.path());
+        let l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
+
+        handle_star_prompt_key(l, &mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice, "the notice opens");
+        draw_sized(&mut ui, 120, 40);
+        for _ in 0..3 {
+            handle_antigravity_notice_key(l, &mut ui);
+        }
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "a held `l` answered the notice unread"
+        );
+
+        arm_reminder(&mut ui);
+        handle_antigravity_notice_key(l, &mut ui);
+        assert_ne!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "after a pause `l` answers"
+        );
+    }
+
+    /// Click `choice` on the Antigravity notice the moment it is drawn, then
+    /// again after a pause: the first click answers nothing, the second does.
+    fn click_the_notice_as_it_opens(
+        mut ui: UiState,
+        choice: &Action,
+        pc: &TrustingPaneController,
+        tm: &mut TabManager,
+        what: &str,
+    ) {
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: the notice opens"
+        );
+        draw_sized(&mut ui, 120, 40);
+        let at = reminder_button(&ui, choice);
+        let click = modal_click(&ui, at).expect("a drawn button");
+        dispatch_against(click.clone(), &mut ui, pc, tm);
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: {choice:?} answered the notice unread"
+        );
+        arm_reminder(&mut ui);
+        dispatch_against(click, &mut ui, pc, tm);
+        assert_ne!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: {choice:?} after a pause"
+        );
+    }
+
+    /// Scenario: The user double-clicks the star reminder's `[Snooze]`, and the
+    /// Antigravity notice waiting behind it opens under the pointer. A click on
+    /// any of the notice's buttons the moment it is drawn answers nothing; the
+    /// same click after a pause answers.
+    #[test]
+    fn reminders_002_a_double_click_on_the_star_reminder_does_not_answer_the_notice() {
+        for choice in [
+            Action::AntigravityNoticeOpen,
+            Action::AntigravityNoticeLater,
+            Action::AntigravityNoticeDismiss,
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = star_with_notice_behind(tmp.path());
+            let snooze = reminder_button(&ui, &Action::StarSnooze);
+            let action = modal_click(&ui, snooze).expect("[Snooze]");
+            dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+            click_the_notice_as_it_opens(ui, &choice, &pc, &mut tm, "after [Snooze]");
+        }
+    }
+
+    /// Scenario: A click on the New Agent form's `[Submit]` starts Antigravity
+    /// and opens its notice. A second click landing on the notice's "don't
+    /// show again", or any of its buttons, the moment it is drawn answers
+    /// nothing, so the notice is not lost for good unread; after a pause it
+    /// answers.
+    #[test]
+    fn reminders_003_a_click_as_the_notice_opens_after_a_start_answers_nothing() {
+        for choice in [
+            Action::AntigravityNoticeDismiss,
+            Action::AntigravityNoticeLater,
+            Action::AntigravityNoticeOpen,
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            ui.antigravity_notice =
+                config::AntigravityNoticeSession::new(tmp.path().join("notice.json"));
+            ui.mode = UiMode::PaneInput;
+            record_antigravity_start(&mut ui);
+            click_the_notice_as_it_opens(ui, &choice, &pc, &mut tm, "after a start");
+        }
     }
 
     /// Scenario: A request's review opens under the pointer while the user is
@@ -61635,6 +61828,7 @@ mod tests {
             ui.mode = UiMode::PaneInput;
             record_antigravity_start(&mut ui);
             assert_eq!(ui.mode, UiMode::AntigravityNotice, "{code:?}");
+            arm_reminder(&mut ui);
             assert!(matches!(
                 handle_antigravity_notice_key(KeyEvent::from(code), &mut ui),
                 Action::Continue
@@ -61682,6 +61876,7 @@ mod tests {
         let mut ui = notice_ui(dir.path());
         ui.mode = UiMode::PaneInput;
         record_antigravity_start(&mut ui);
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         for _ in 2..=100 {
             record_antigravity_start(&mut ui);
@@ -61702,6 +61897,7 @@ mod tests {
         assert_eq!(ui.mode, UiMode::StarPrompt, "both dialogs at once");
         handle_star_prompt_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         assert_eq!(ui.mode, UiMode::AntigravityNotice);
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Esc), &mut ui);
         assert_eq!(ui.mode, UiMode::Normal, "back where the star reminder left");
     }
@@ -61722,6 +61918,7 @@ mod tests {
             ui.status_message.take().is_some(),
             "the problem was not said"
         );
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         record_antigravity_start(&mut ui);
         assert!(ui.status_message.is_none(), "the problem was said twice");
@@ -61893,6 +62090,7 @@ mod tests {
                 "{route}: the notice is not drawn:\n{}",
                 rows.join("\n")
             );
+            arm_reminder(&mut ui);
             run(&mut ui, &mut tab_manager, vec![key(KeyCode::Char('l'))]);
             assert_eq!(
                 ui.mode,

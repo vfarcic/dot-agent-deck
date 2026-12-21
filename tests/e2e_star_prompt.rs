@@ -14,6 +14,7 @@
 dot_agent_deck_test_harness::link!();
 
 use std::path::Path;
+use std::time::Duration;
 
 use common::{TuiDeck, wait_for_file_contains};
 use dot_agent_deck::config::StarPromptState;
@@ -36,6 +37,16 @@ fn tui(path: &Path) -> TuiDeck {
         .launch_with_fixture("minimal")
 }
 
+/// Wait for the star prompt, and for it to take keys: it ignores them for
+/// [`dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM`] after it opens.
+fn star_prompt(deck: &TuiDeck) {
+    deck.wait_until_grid_then_hold(
+        "the star prompt, until it takes an answer",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + Duration::from_millis(300),
+        |grid| grid.contains(TITLE),
+    );
+}
+
 /// Scenario: the desktop app has been launched nine times, so the TUI's
 /// launch is the tenth. The TUI shows the star prompt; the user presses `d`.
 /// The shared state now says "Don't ask again", and the desktop app's next
@@ -48,7 +59,7 @@ fn star_002_dont_ask_again_in_the_tui_stops_the_desktop_app() {
     desktop_launches(&path, 9);
 
     let deck = tui(&path);
-    deck.wait_for_string(TITLE);
+    star_prompt(&deck);
     deck.send_keys(b"d");
     deck.wait_for_absence(TITLE);
     wait_for_file_contains(&path, "\"permanently_dismissed\": true");
@@ -102,7 +113,7 @@ fn star_002_later_in_the_tui_delays_the_desktop_app_ten_launches() {
     desktop_launches(&path, 9);
 
     let deck = tui(&path);
-    deck.wait_for_string(TITLE);
+    star_prompt(&deck);
     deck.send_keys(b"l");
     deck.wait_for_absence(TITLE);
     wait_for_file_contains(&path, "\"last_prompt_at_launch\": 10");
