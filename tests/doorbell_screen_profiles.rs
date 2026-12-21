@@ -1134,6 +1134,148 @@ fn doorbell_036_claude_composer_over_real_frames() {
     assert_claude_corpus_decisions();
 }
 
+/// The surfaces of a menus capture and whether each must read as the empty
+/// ready composer, as `doorbell_036_live_release_menu_frames` asks.
+const CLAUDE_MENU_VERDICTS: [(&str, bool); 7] = [
+    ("empty", true),
+    ("transcript-quotation", true),
+    ("overview", false),
+    ("slash", false),
+    ("at", false),
+    ("bang", false),
+    ("exit-warning", false),
+];
+
+/// Scenario: Replay Claude Code 2.1.353's menu captures at 50×200, in the indexed dark theme and in the light theme, at each surface the live test records. The empty box must read as empty and ready in both, the light theme's placeholder included, which 2.1.353 draws in colour 240 and not dim; every other surface keeps its verdict (live run of 2026-12-20, PR #2918).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_353_light_placeholder_leaves_the_box_empty() {
+    let p = &CLAUDE_PROFILE;
+    let mut wrong = Vec::new();
+    for set in ["50x200", "light-50x200"] {
+        let trace = fixture(&format!("claude-inbox/r5wake/claude-2.1.353-menus-{set}"));
+        for (point, expected) in CLAUDE_MENU_VERDICTS {
+            let grid = trace.grid(point);
+            let ready = (p.ready)(&grid);
+            let empty_and_ready = p.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "2.1.353 menus-{set} {point}: {}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}, holds {:?}\n{}",
+                    if expected {
+                        "wrong refusal (availability)"
+                    } else {
+                        "wrong acceptance (safety)"
+                    },
+                    holds(p, &grid, "\u{0}"),
+                    trace.parser_upto(trace.points[point]).screen().contents()
+                ));
+            }
+        }
+        let empty = trace.grid("empty");
+        if !p.placeholder_empty(&empty) {
+            wrong.push(format!(
+                "2.1.353 menus-{set} empty: its `Try \"…\"` placeholder is not read as the placeholder: holds {:?}",
+                holds(p, &empty, "\u{0}")
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code 2.1.353's empty box must read as empty in every theme recorded:\n{}",
+        wrong.join("\n\n")
+    );
+}
+
+/// Scenario: On Claude Code 2.1.353's recorded light-theme empty box, draw over the placeholder what the user could have typed: text in colour 240 and in a truecolor grey, and the placeholder's own words in colour 240, in the default colour and dim, each with the cursor at its end; and move the cursor away from the real placeholder. None may read as the empty ready box. Every placeholder committed for 2.1.310 to 2.1.318, and 2.1.353's dark one, must still read as empty, so a fix for the light theme cannot loosen what counts as typed text.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
+    let p = &CLAUDE_PROFILE;
+    let trace = fixture("claude-inbox/r5wake/claude-2.1.353-menus-light-50x200");
+    let at = trace.points["empty"];
+    let prompt = (p.composer)(&trace.grid("empty"))
+        .expect("the recorded empty box")
+        .prompt_row;
+    // The recorded screen, then `extra`: the cursor starts where Claude Code
+    // left it, at the start of the placeholder.
+    let with = |extra: &str| {
+        let mut bytes = trace.bytes[..at].to_vec();
+        bytes.extend_from_slice(extra.as_bytes());
+        Grid::parse(&bytes, trace.rows, trace.cols)
+    };
+    // Erase the box's text after `❯ ` and write `text` in `style`, leaving the
+    // cursor after it.
+    let typed = |style: &str, text: &str| {
+        with(&format!("\x1b[{};3H\x1b[K{style}{text}\x1b[0m", prompt + 1))
+    };
+    let typed_line = "fix the lint errors";
+    for (what, grid) in [
+        ("colour 240", typed("\x1b[38;5;240m", typed_line)),
+        (
+            "truecolor grey",
+            typed("\x1b[38;2;102;102;102m", typed_line),
+        ),
+    ] {
+        assert_eq!(
+            holds(p, &grid, typed_line),
+            Some(ComposerText::Exact),
+            "typed text in {what} is the line the user typed"
+        );
+        assert!(!p.empty_and_ready(&grid), "typed text in {what}");
+    }
+    let shaped = "Try \"fix lint errors\"";
+    for (what, grid) in [
+        ("colour 240", typed("\x1b[38;5;240m", shaped)),
+        ("the default colour", typed("", shaped)),
+        ("dim", typed("\x1b[2m", shaped)),
+    ] {
+        assert!(
+            !p.empty_and_ready(&grid),
+            "{shaped} in {what} with the cursor at its end is typed text: holds {:?}",
+            holds(p, &grid, shaped)
+        );
+        // Dim is the placeholder's own style, which `placeholder_empty` reads
+        // without the cursor; only the empty box is refused for it.
+        if what != "dim" {
+            assert!(!p.placeholder_empty(&grid), "{shaped} in {what}");
+        }
+    }
+    let away = with("\x1b[1;1H");
+    assert!(
+        !p.empty_and_ready(&away),
+        "the placeholder with the cursor away from the box: holds {:?}",
+        holds(p, &away, "\u{0}")
+    );
+    // Every placeholder committed before 2.1.353, and 2.1.353's dark one.
+    let mut stems: Vec<String> = ["2.1.310", "2.1.312", "2.1.317", "2.1.318"]
+        .into_iter()
+        .flat_map(|release| {
+            [
+                "24x80",
+                "40x120",
+                "50x200",
+                "light-50x200",
+                "truecolor-dark-50x200",
+                "truecolor-light-50x200",
+                "dark-ansi-50x200",
+                "light-ansi-50x200",
+                "dark-daltonized-50x200",
+            ]
+            .into_iter()
+            .map(move |set| format!("claude-{release}-menus-{set}"))
+            .chain(std::iter::once(format!("claude-{release}-composer-24x80")))
+        })
+        .collect();
+    stems.push("claude-2.1.353-menus-50x200".into());
+    for stem in stems {
+        let grid = fixture(&format!("claude-inbox/r5wake/{stem}")).grid("empty");
+        assert!(
+            p.empty_and_ready(&grid) && p.placeholder_empty(&grid),
+            "{stem}: the recorded placeholder reads as the empty box"
+        );
+    }
+}
+
 /// Scenario: Replay every committed menu capture of Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 at its recorded size and palette, and read the foreground of the main composer's upper rule, the shell-mode glyph and the overview's prompt where each was drawn. Each must be the colour the live acquisition measured for that palette; the live test prints these for the installed release rather than asserting them, because the screen profile reads only which of rule and prompt is in the default colour.
 #[spec("inbox/doorbell/036")]
 #[test]

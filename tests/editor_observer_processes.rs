@@ -1009,14 +1009,21 @@ fn script_named_claude(root: &Path, name: &str, body: &str) -> PathBuf {
     dir
 }
 
-/// `pid` or its one child, whichever runs `exe`.
+/// `pid` or its one child, whichever runs `exe` with its argv set. A
+/// process inside `execve(2)` already names `exe` in `/proc/<pid>/exe`
+/// before the kernel sets its argv, and its `/proc/<pid>/cmdline` reads
+/// empty until then, a window that grows under memory pressure; the
+/// observer's walk passes over such a process and reads it on a later walk.
 fn runs(pid: u32, exe: &Path) -> Option<u32> {
     let exe = std::fs::canonicalize(exe).unwrap();
     let children =
         std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
     std::iter::once(pid)
         .chain(children.split_whitespace().filter_map(|c| c.parse().ok()))
-        .find(|p| std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|e| e == exe))
+        .find(|p| {
+            std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|e| e == exe)
+                && std::fs::read(format!("/proc/{p}/cmdline")).is_ok_and(|argv| !argv.is_empty())
+        })
 }
 
 /// `check` over every case, each on its own thread: what each reported.

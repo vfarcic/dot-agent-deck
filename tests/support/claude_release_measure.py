@@ -174,9 +174,12 @@ class Recorder:
             self.snap('exit-warning')
             self.pump(3)
             # This is a real transcript echo, blocked before any model turn.
+            # It quotes each phrase as 2.1.310 to 2.1.318 wrote it and as
+            # 2.1.353 does (`Your session moved…`, `ctrl+c again to exit`).
             quotation = ('Quoted UI phrases: Your conversation moved to the background; '
+                         'Your session moved to the background; '
                          'describe a task for a new session; Press Ctrl-C again to exit; '
-                         '/help; @file; ! shell mode.')
+                         'ctrl+c again to exit; /help; @file; ! shell mode.')
             self.lines.append(quotation)
             self.send(quotation)
             self.pump(.5)

@@ -224,7 +224,9 @@ pub struct Composer {
     pub last_row: u16,
     /// The composer's text, its rows joined by the profile's wrap rule.
     pub text: String,
-    /// Every visible cell of the text is drawn dim (the placeholder style).
+    /// The text is drawn in the agent's placeholder style: every visible
+    /// cell dim, or for Claude Code also the tinted placeholder its profile
+    /// describes ([`claude_composer`]).
     pub dim: bool,
     /// The cursor sits right after the text.
     pub cursor_at_end: bool,
@@ -841,22 +843,30 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     // (`crate::doorbell_txn::Frame::touched`).
     let mut dim = true;
     let mut any = false;
+    let mut shown = Vec::new();
     for r in prompt_row..=last_row {
         let from = if r == prompt_row { CLAUDE_INDENT } else { 0 };
         for cell in grid.cells[r as usize].iter().skip(from as usize) {
             if !cell.text.trim().is_empty() {
                 any = true;
                 dim &= cell.dim;
+                shown.push(cell);
             }
         }
     }
+    let at_start = grid.cursor == (prompt_row, CLAUDE_INDENT);
+    // Claude Code 2.1.353's light theme draws the placeholder in colour 240
+    // and not dim (recorded 2026-12-20, `claude-2.1.353-menus-light-50x200`);
+    // its dark theme and every earlier recording draw it dim.
+    let placeholder_style =
+        any && (dim || (claude_tinted(&shown) && at_start && claude_placeholder(&text)));
     let end_col = if last_row == prompt_row {
         CLAUDE_INDENT + grid.text_from(prompt_row, CLAUDE_INDENT).chars().count() as u16
     } else {
         grid.text_from(last_row, 0).chars().count() as u16
     };
-    let cursor_at_end = if text.is_empty() || (any && dim) {
-        grid.cursor == (prompt_row, CLAUDE_INDENT)
+    let cursor_at_end = if text.is_empty() || placeholder_style {
+        at_start
     } else {
         grid.cursor == (last_row, end_col)
     };
@@ -864,10 +874,26 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
         prompt_row,
         last_row,
         text,
-        dim: any && dim,
+        dim: placeholder_style,
         cursor_at_end,
         hidden: blank_line,
     })
+}
+
+/// Whether `cells`, the composer's visible text, are drawn in one colour that
+/// is not the terminal's default, with nothing else set: no background, bold,
+/// dim or inverse. Unlike dim, this style alone is not read as the
+/// placeholder: [`claude_composer`] also asks for the placeholder's words
+/// and the cursor at their start, where Claude Code keeps it while the box is
+/// empty. So a tinted text with the cursor after it reads as typed.
+fn claude_tinted(cells: &[&GridCell]) -> bool {
+    let Some(first) = cells.first() else {
+        return false;
+    };
+    first.fg != vt100::Color::Default
+        && cells.iter().all(|c| {
+            c.fg == first.fg && c.bg == vt100::Color::Default && !c.bold && !c.dim && !c.inverse
+        })
 }
 
 /// What Claude Code draws in the status row under the composer after a first
@@ -1141,8 +1167,9 @@ fn claude_width_witness(screen: &vt100::Screen, _seen: &WidthsSeen) -> bool {
     })
 }
 
-/// The suggestion Claude Code shows, dim, in an empty composer: `Try "…"`,
-/// with a different suggestion on each launch.
+/// The suggestion Claude Code shows in an empty composer: `Try "…"`, with a
+/// different suggestion on each launch, drawn dim, or in colour 240 in
+/// 2.1.353's light theme ([`claude_composer`]).
 fn claude_placeholder(text: &str) -> bool {
     text.starts_with("Try \"") && text.ends_with('"')
 }
