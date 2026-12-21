@@ -504,6 +504,103 @@ impl Control {
     }
 }
 
+/// PRD #2662 M9e: the deck's atespace as a removal sees it, through the
+/// control API: every page of each list, and deletions that treat one
+/// already gone as done.
+pub struct RemovalSpace {
+    pub control: Control,
+    pub atespace: String,
+}
+
+/// The most pages a removal reads of one list: far past any deck's agents.
+const MAX_PAGES: usize = 100;
+
+impl super::removal::Atespace for RemovalSpace {
+    async fn actors(&mut self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut page_token = String::new();
+        for _ in 0..MAX_PAGES {
+            let page = self
+                .control
+                .client
+                .list_actors(api::ListActorsRequest {
+                    atespace: self.atespace.clone(),
+                    options: Some(api::ListOptions {
+                        page_size: 1000,
+                        page_token: page_token.clone(),
+                    }),
+                })
+                .await
+                .map_err(|s| self.control.bearer.error(&s).to_string())?
+                .into_inner();
+            names.extend(
+                page.actors
+                    .into_iter()
+                    .filter_map(|a| a.metadata.map(|m| m.name)),
+            );
+            if page.next_page_token.is_empty() {
+                return Ok(names);
+            }
+            page_token = page.next_page_token;
+        }
+        Err(format!("the list had more than {MAX_PAGES} pages"))
+    }
+
+    async fn delete_actor(&mut self, name: &str) -> Result<(), String> {
+        let atespace = self.atespace.clone();
+        self.control
+            .delete_actor(&atespace, name)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn templates(&mut self) -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut page_token = String::new();
+        for _ in 0..MAX_PAGES {
+            let page = self
+                .control
+                .client
+                .list_actor_templates(api::ListActorTemplatesRequest {
+                    atespace: self.atespace.clone(),
+                    options: Some(api::ListOptions {
+                        page_size: 1000,
+                        page_token: page_token.clone(),
+                    }),
+                })
+                .await
+                .map_err(|s| self.control.bearer.error(&s).to_string())?
+                .into_inner();
+            names.extend(
+                page.actor_templates
+                    .into_iter()
+                    .filter_map(|t| t.metadata.map(|m| m.name)),
+            );
+            if page.next_page_token.is_empty() {
+                return Ok(names);
+            }
+            page_token = page.next_page_token;
+        }
+        Err(format!("the list had more than {MAX_PAGES} pages"))
+    }
+
+    async fn delete_template(&mut self, name: &str) -> Result<(), String> {
+        match self
+            .control
+            .client
+            .delete_actor_template(api::DeleteActorTemplateRequest {
+                actor_template: Some(object_ref(&self.atespace, name)),
+                options: None,
+            })
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
+            Err(s) => Err(self.control.bearer.error(&s).to_string()),
+        }
+    }
+}
+
 fn object_ref(atespace: &str, name: &str) -> api::ObjectRef {
     api::ObjectRef {
         atespace: atespace.to_string(),

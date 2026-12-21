@@ -152,12 +152,14 @@ When the user asks you to close units you dispatched, use `{bin} close <name>...
 The deck may ask you for a fleet view, your picture of the work you are running and of what needs the user; when it does, its request says how to compose and send it.";
 
 /// Issue #2663: the seed for the agent the desktop app (its **Add a deck**
-/// button and its New agent form's `add a deck` chip) and `remote setup`
-/// start, to install the deck on another machine and register it. The TUI
-/// offers no door to it (the maintainer's decision of 2026-12-06): the TUI
-/// attaches to one daemon at a time, so the deck it adds would not appear in
-/// it, and its New Agent form starts on whichever daemon it is attached to,
-/// which from a remote is the wrong machine to register a deck on.
+/// button and its New agent form's `add a deck` chip), the TUI's **Add a
+/// deck** overlay (PRD #2662 M9d) and `remote setup` start, to install the
+/// deck on another machine and register it. The TUI's New Agent form offers
+/// no door to it (the maintainer's decision of 2026-12-06), because it starts
+/// on whichever daemon the TUI is attached to, which from a remote is the
+/// wrong machine to register a deck on; the overlay starts the agent only
+/// when the TUI is attached to this computer's own deck, and otherwise shows
+/// the command to run here.
 ///
 /// Like the schedule seed, it confines the agent to the deck's own verbs for the
 /// part the deck owns (`remote add --service`, `remote test`, `remote doctor`)
@@ -210,6 +212,66 @@ If ssh cannot reach the machine at all (it is not on the same network or tailnet
 1. Run `{bin} remote test <name>`. It succeeds only when it exits with status 0 AND reports `Reachable`. It prints `Reachable` before it records where the daemon listens, so `Reachable` with any other exit status means that record failed, and the deck list may not hold the socket the desktop app connects through: read the lines after it, fix what they say and run it again. Anything else says what is wrong: fix it with the user and run it again, using `{bin} remote doctor <name>` for more detail (its HostReachable, RemoteBinary and ProtocolCompatible lines must read PASS; its other lines check an optional reverse ssh tunnel, and a FAIL on RemoteForward is expected for a host used without one). Do not tell the user the deck is added until `remote test` exits with status 0 and reports `Reachable`. If the user did not want a service, no daemon is running there yet and `remote test` says nothing answers: tell the user to run `dot-agent-deck connect <name>` once from their own terminal, which starts it, then run `remote test` again.
 2. If `remote add` said lingering is off (a Linux host), the service starts when the user logs in there, not at boot. Unless the user does not need the deck back after a reboot, give them `ssh -t <user@host> sudo loginctl enable-linger <user>` to run in their own terminal.
 3. Tell the user the deck is added and how to reach it: in the desktop app it appears on the Dashboard within a few seconds, under the name they chose (pick it in the Daemon selector, or All daemons), and Settings → Daemons is where its details can be edited later; from a terminal, `dot-agent-deck connect <name>` attaches the TUI to it. Then tell them this pane existed only to add the deck and can be closed.";
+
+/// PRD #2662 M9d: the seed for the agent that sets up a deck in a Kubernetes
+/// cluster, which both clients' **Add a deck** (its **Kubernetes cluster**
+/// choice) and `remote setup --cluster` start, and **Change install
+/// settings → Ask an agent** starts to change an installed deck's size.
+///
+/// Like the SSH seed, it confines the agent to the deck's own commands for
+/// what the deck owns (`cluster-deck check`, `prepare`, `verify`,
+/// `owner-commands`, `remote add --kubernetes`, `substrate set`) and lets it
+/// work out the rest with the user: the install route, the Secrets, who runs
+/// the Substrate owner's step. It names no single agent's tools (CLAUDE.md
+/// rule 20). It enforces nothing: the agent holds the user's kubeconfig. The
+/// start leaves out every option that would let it run commands without
+/// asking ([`crate::blanket_approval`]), so its own prompt shows each one.
+pub fn add_cluster_deck_seed_prompt() -> String {
+    with_deck_command_word(ADD_CLUSTER_DECK_SEED_PROMPT)
+}
+
+/// [`add_cluster_deck_seed_prompt`] with [`DECK_BIN_SLOT`] still in it.
+const ADD_CLUSTER_DECK_SEED_PROMPT: &str = "\
+You are helping the user add a deck in a Kubernetes cluster that runs Agent Substrate to dot-agent-deck: check the cluster, install the deck there, add it on THIS machine, and see it ready. You run on THIS machine, the one the user will reach the deck from, with the user's own kubectl and kubeconfig. If the user instead wants to change the default size of a deck already installed, skip to \"Change an installed deck\".
+
+## First, ask
+Ask the user, in conversation, for:
+- the kubeconfig and the context of the cluster (`kubectl config get-contexts` lists them);
+- the namespace for the deck (default `dot-agent-deck`, created if missing) and a name for it: 1 to 40 lowercase letters, digits or `-`, starting and ending with a letter or digit;
+- which model providers and git hosts its agents need credentials for, and which Kubernetes Secret holds or will hold each one: `anthropic`, `claude-subscription` or `openai` as `<namespace>/<secret>/<key>`, and `git:<host>` as `<namespace>/<secret>`. `{bin} docs substrate-credentials` says what each one serves and what the Secret holds;
+- how they install things in this cluster: the `helm` command run from here (the default), or a GitOps tool such as Argo CD or Flux reading a repository.
+Every command below names the context with `--context`, and the kubeconfig with `--kubeconfig` when it is not kubectl's default, so nothing lands in whatever context happens to be current.
+
+## The order
+Use the deck's own commands for each of these steps, in this order. Never improvise a replacement for them (no hand-written chart values, no Secret for the deck's link keys made by hand, no hand-edited cluster-decks.toml):
+1. `{bin} cluster-deck check --context <context> --namespace <namespace> --name <name> [--credential <for>=<secret>]...` reads the cluster and writes nothing. Settle every `[FAIL]` with the user. Ask about each `[warn]`. If Substrate's version could not be read and the user confirms the cluster runs a version this deck supports, add `--allow-unknown-substrate-version` to check and to prepare.
+2. Ask what size agents should get by default: CPU and memory. Give the check's Agent size suggestion and the numbers it came from. The user accepts it or gives others.
+3. `{bin} cluster-deck prepare --context <context> --namespace <namespace> --name <name> --cpu <cpu> --memory <memory> --values-file <file> [--credential <for>=<secret>]... [--storage-class <class>]` creates the namespace if it is missing, the deck's link keys and the values file, and prints the install command. Run it again safely: it keeps the deck id and the keys it made.
+4. Create each Secret the user wants created and does not have yet (below).
+5. Install the deck by the user's route (below).
+6. `{bin} cluster-deck verify --context <context> --namespace <namespace> --name <name>` reads what was installed and the pod's state. Fix with the user whatever it fails on, and run it again until it passes; a pod still starting needs a minute.
+7. `{bin} remote add <name> --kubernetes --context <context> --namespace <namespace>` adds the deck on this machine and prints whether it is ready.
+8. The Substrate owner's step: `{bin} cluster-deck owner-commands --context <context> --namespace <namespace> --name <name>` prints the commands. Ask Kubernetes whether the user may run the Kubernetes half (`kubectl auth can-i` with the verbs and resources the commands use). Substrate has no call that says which role the user holds, so offer to run the first command: if it is refused, nothing changed, and the user hands the commands to whoever owns Substrate. The deck checks again on its own and is ready once the step is done.
+
+## The install route is the user's
+The default is the `helm` command that prepare prints. If the user names another route, such as \"we use Argo CD, put it in this repository\", write what that tool reads there (an Argo CD `Application` or a Flux `HelmRelease`, and the values file prepare wrote), commit it once the user agrees, wait for the controller to apply it, then run verify.
+
+## Secrets
+Create a Secret with `kubectl create secret`, piping the value from the user's file or variable so it never appears on a command line, for example:
+`printf '%s' \"$<VARIABLE>\" | kubectl --context <context> --namespace <secret namespace> create secret generic <secret> --from-file=<key>=/dev/stdin`
+or, from a file, `--from-file=<key>=<path>`. `{bin} docs substrate-credentials` gives the git form. NEVER put a credential or a key in a repository, a values file, a command argument or this conversation, and never ask the user to tell you one. While storing one, never trace the shell (`set -x`), never log request bodies (`kubectl -v=8` or higher) and never print or commit the Secret's manifest (`-o yaml`, `--dry-run`): its Base64 is the value. If a variable or file the user names is not there, ask them to set it in their own terminal, outside this session.
+
+## Ask before every write
+Never run a command that writes, in the cluster, in a repository or on this machine, without the user's OK for that command. Reading commands (check, verify, `kubectl get`, `kubectl auth can-i`) need none. You were started without the options that let you run commands without asking, so your own prompt shows each command to the user too.
+
+## Stop for the user
+Some steps only the user can do. Stop, say exactly what they need to do and where, and wait for them to say it is done: a sign-in that kubectl or its cloud plugin opens in a browser or asks for in a terminal, which they run in their own terminal; a password; a change only the cluster's administrator or Substrate owner may make.
+
+## Change an installed deck
+To change the default size agents of an installed deck get, run `{bin} substrate set size.cpu <cpu> --deck <name>` or `{bin} substrate set size.memory <memory> --deck <name>`, with the user's OK. `{bin} remote list` shows the decks on this machine. The new size applies to agents started afterwards.
+
+## Finish
+Tell the user the deck is added: in the desktop app it appears on the Dashboard under its name, and from a terminal `dot-agent-deck connect <name>` opens it. Say whether it is ready, or what it waits for, as `remote add` printed. Then tell them this pane existed only to add the deck and can be closed.";
 
 /// The `add a deck` seed (issue #2663): [`add_deck_seed_prompt`] plus the
 /// directory the agent was started in, the same line the other seeds append.
@@ -305,7 +367,8 @@ pub fn compose_dispatcher_seed(working_dir: &Path) -> String {
 /// [`crate::daemon_protocol::AttachRequest::StartAgent`] asks the daemon to
 /// compose and deliver — the wire value of its `authoring_kind` field.
 ///
-/// Kebab-case on the wire (`schedule`, `dispatcher`, `add-deck`),
+/// Kebab-case on the wire (`schedule`, `dispatcher`, `add-deck`,
+/// `add-cluster-deck`),
 /// matching [`Self::as_str`] and the strings
 /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] advertises.
 /// The set is **closed on purpose**: a kind this build does not know fails the
@@ -329,18 +392,25 @@ pub enum AuthoringKind {
     /// `dot-agent-deck dispatch` verb.
     Dispatcher,
     /// Issue #2663: the desktop's **Add a deck** button and `add a deck` chip,
-    /// and `remote setup`: an agent that installs the deck on another machine
-    /// and registers it here. Not offered by the TUI.
+    /// the TUI's **Add a deck** overlay, and `remote setup`: an agent that
+    /// installs the deck on another machine and registers it here. Not
+    /// offered by the TUI's New agent form.
     AddDeck,
+    /// PRD #2662 M9d: **Add a deck**'s Kubernetes cluster choice and `remote
+    /// setup --cluster`: an agent that installs the deck in a cluster and adds
+    /// it here. Not offered by the TUI's New agent form.
+    AddClusterDeck,
 }
 
 impl AuthoringKind {
     /// Every kind this build can compose: the TUI Mode cycler's built-in
-    /// options in its order, then `add-deck`, which the cycler does not offer.
-    pub const ALL: [AuthoringKind; 3] = [
+    /// options in its order, then `add-deck` and `add-cluster-deck`, which
+    /// the cycler does not offer.
+    pub const ALL: [AuthoringKind; 4] = [
         AuthoringKind::Schedule,
         AuthoringKind::Dispatcher,
         AuthoringKind::AddDeck,
+        AuthoringKind::AddClusterDeck,
     ];
 
     /// Issue #2663: whether every daemon that decodes a kind field on
@@ -357,7 +427,7 @@ impl AuthoringKind {
     pub fn known_to_every_daemon(self) -> bool {
         match self {
             AuthoringKind::Schedule | AuthoringKind::Dispatcher => true,
-            AuthoringKind::AddDeck => false,
+            AuthoringKind::AddDeck | AuthoringKind::AddClusterDeck => false,
         }
     }
 
@@ -367,6 +437,7 @@ impl AuthoringKind {
             AuthoringKind::Schedule => "schedule",
             AuthoringKind::Dispatcher => "dispatcher",
             AuthoringKind::AddDeck => "add-deck",
+            AuthoringKind::AddClusterDeck => "add-cluster-deck",
         }
     }
 
@@ -375,13 +446,18 @@ impl AuthoringKind {
     /// as the TUI's own spawn path, so a fresh schedule or dispatcher start in
     /// the same directory gets the same text from either; the TUI's schedule
     /// Edit start passes the existing task and so adds an editing brief this
-    /// arm never does. `AddDeck` has no TUI start, and its seed is composed
-    /// here for the desktop app's and `remote setup`'s starts.
+    /// arm never does. The two add-a-deck kinds are composed only here, for
+    /// every client's start.
     pub fn compose_seed(self, working_dir: &Path) -> String {
         match self {
             AuthoringKind::Schedule => compose_schedule_seed(None, working_dir),
             AuthoringKind::Dispatcher => compose_dispatcher_seed(working_dir),
             AuthoringKind::AddDeck => compose_add_deck_seed(working_dir),
+            AuthoringKind::AddClusterDeck => format!(
+                "{seed}\n\nworking_dir: {dir} (the directory this session was started in; adding a deck does not depend on it)",
+                seed = add_cluster_deck_seed_prompt(),
+                dir = working_dir.display(),
+            ),
         }
     }
 }
@@ -618,6 +694,10 @@ mod tests {
             (AuthoringKind::Schedule, schedule_authoring_seed_prompt()),
             (AuthoringKind::Dispatcher, dispatcher_seed_prompt()),
             (AuthoringKind::AddDeck, add_deck_seed_prompt()),
+            (
+                AuthoringKind::AddClusterDeck,
+                add_cluster_deck_seed_prompt(),
+            ),
         ] {
             let seed = kind.compose_seed(dir);
             assert!(
@@ -665,6 +745,17 @@ mod tests {
                 vec![
                     "schedule add --name <name>",
                     "schedule update --name digest",
+                ],
+            ),
+            (
+                AuthoringKind::AddClusterDeck.compose_seed(dir),
+                vec![
+                    "cluster-deck check",
+                    "cluster-deck prepare",
+                    "cluster-deck verify",
+                    "cluster-deck owner-commands",
+                    "remote add <name> --kubernetes",
+                    "substrate set size.cpu",
                 ],
             ),
             (
@@ -829,7 +920,10 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(wire, ["schedule", "dispatcher", "add-deck"]);
+        assert_eq!(
+            wire,
+            ["schedule", "dispatcher", "add-deck", "add-cluster-deck"]
+        );
         for kind in AuthoringKind::ALL {
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
             let back: AuthoringKind =

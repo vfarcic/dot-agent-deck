@@ -1840,7 +1840,7 @@ desktopScenario("substrate-entry", async (page) => {
 
 desktopScenario("substrate-settings", async (page) => {
   const panel = await openSubstrateSettings(page);
-  await expect(panel.getByTestId("substrate-row-control_api")).toContainText("installed");
+  await expect(panel.getByTestId("substrate-row-control_api")).toContainText("set at install");
 });
 
 desktopScenario("substrate-edit", async (page) => {
@@ -2284,37 +2284,23 @@ desktopScenario("substrate-network-note", async (page) => {
   await expect(dialog.getByTestId("blocked-hosts-none")).toBeVisible();
 });
 
-// The Secrets and hosts the TUI captures set (`SUBSTRATE_CREDENTIALS`).
-const SUBSTRATE_CREDENTIALS: ReadonlyArray<readonly [string, string]> = [
-  ["anthropic_key_secret", "agent-secrets/anthropic/api-key"],
-  ["openai_key_secret", "agent-secrets/openai/api-key"],
-  ["git_token_secret", "agent-secrets/github"],
-  ["git_hosts", "github.com,gitlab.example.com"],
-  ["network.allow", "docs.example.com,*.example.org"],
-];
-
-desktopScenario("substrate-credentials-edit", async (page) => {
-  const panel = await openSubstrateSettings(page);
-  const [key, value] = SUBSTRATE_CREDENTIALS[0]!;
-  await panel.getByRole("button", { name: `Edit ${key}`, exact: true }).click();
-  await panel.getByLabel(`New value for ${key}`).fill(value);
-  const row = panel.getByTestId(`substrate-row-${key}`);
-  await expect(row.getByTestId("substrate-description")).toContainText("the agent itself never holds it");
-  await row.scrollIntoViewIfNeeded();
-});
-
+// The credentials the fixture deck was installed with, read-only, beside the
+// sites a person allows.
 desktopScenario("substrate-credentials", async (page) => {
   const panel = await openSubstrateSettings(page);
-  for (const [key, value] of SUBSTRATE_CREDENTIALS) await setSubstrate(panel, key, value);
-  for (const [key, value] of SUBSTRATE_CREDENTIALS) await expect(panel.getByTestId(`substrate-row-${key}`)).toContainText(value);
+  await setSubstrate(panel, "network.allow", "docs.example.com,*.example.org");
+  for (const key of ["credentials.anthropic", "credentials.git:github.com"]) {
+    const row = panel.getByTestId(`substrate-row-${key}`);
+    await expect(row).toContainText("set at install");
+    await expect(row.getByRole("button")).toHaveCount(0);
+  }
   await panel.getByTestId("substrate-row-network.defaults").scrollIntoViewIfNeeded();
 });
 
-/** The Anthropic key and the git token set, then Test connection against `report`. */
+/** Test connection against `report`, which names the fixture deck's credentials. */
 async function checkCredentials(page: Page, report: string): Promise<Locator> {
   const panel = await openSubstrateSettings(page, `&substrate-check=${report}`);
   await setSubstrate(panel, "image", SUBSTRATE_IMAGE);
-  for (const index of [0, 2]) await setSubstrate(panel, ...SUBSTRATE_CREDENTIALS[index]!);
   await panel.getByRole("button", { name: "Test connection", exact: true }).click();
   return panel.getByTestId("substrate-report");
 }

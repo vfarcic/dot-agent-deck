@@ -34,12 +34,6 @@ pub const SETTINGS_FILE: &str = "substrate.toml";
 /// them.
 pub const KEYS: &[&str] = &[
     "image",
-    "anthropic_key_secret",
-    "claude_sign_in",
-    "claude_token_secret",
-    "openai_key_secret",
-    "git_token_secret",
-    "git_hosts",
     "network.allow",
     "network.defaults",
     "size.cpu",
@@ -64,29 +58,11 @@ pub fn describe(key: &str) -> &'static str {
         "image" => {
             "A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires."
         }
-        "anthropic_key_secret" => {
-            "The Kubernetes Secret holding the Anthropic API key for OpenCode agents, and for Claude Code agents unless claude_sign_in is subscription, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to Anthropic; the agent itself never holds it."
-        }
-        "claude_sign_in" => {
-            "How Claude Code agents in Substrate sign in to Anthropic: api_key uses anthropic_key_secret; subscription uses claude_token_secret, a token made with claude setup-token. OpenCode keeps anthropic_key_secret for Anthropic models. Applies from the next agent start. Default: api_key."
-        }
-        "claude_token_secret" => {
-            "The Kubernetes Secret holding a Claude subscription token made with claude setup-token, as namespace/secret/key, for Claude Code agents when claude_sign_in is subscription. Substrate's gateway adds it to the agent's requests to Anthropic; the agent itself never holds it."
-        }
-        "openai_key_secret" => {
-            "The Kubernetes Secret holding the OpenAI API key for Codex and OpenCode agents, as namespace/secret/key. Substrate's gateway adds the key to the agent's requests to OpenAI; the agent itself never holds it."
-        }
-        "git_token_secret" => {
-            "The Kubernetes Secret holding a git token for every agent's git and gh, as namespace/secret. It holds two keys: basic, the value git sends (base64 of x-access-token:<token> for GitHub), and token, the token itself for gh. Substrate's gateway adds them to the agent's requests; the agent itself never holds them."
-        }
-        "git_hosts" => {
-            "The git hosts the git token is sent to, comma-separated (github.com, gitlab.example.com). Default: github.com."
-        }
         "network.allow" => {
             "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."
         }
         "network.defaults" => {
-            "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the credential and git hosts and network.allow. Default: on."
+            "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the hosts the deck's credentials are for and network.allow. Default: on."
         }
         "size.cpu" => {
             "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."
@@ -107,27 +83,6 @@ pub fn describe(key: &str) -> &'static str {
 pub struct SubstrateSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anthropic_key_secret: Option<String>,
-    /// PRD #2662 MD1: how Claude Code signs in, `api_key` or `subscription`
-    /// ([`claude_sign_in`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_sign_in: Option<String>,
-    /// PRD #2662 MD1: the Secret holding a Claude subscription token,
-    /// `namespace/secret/key`, for Claude Code when `claude_sign_in` is
-    /// `subscription`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_token_secret: Option<String>,
-    /// PRD #2662 M5a: the OpenAI key's Secret, `namespace/secret/key`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openai_key_secret: Option<String>,
-    /// PRD #2662 M5a: the git token's Secret, `namespace/secret`, with the
-    /// keys `basic` and `token`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_token_secret: Option<String>,
-    /// PRD #2662 M5a: the hosts git's token is sent to, comma-separated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_hosts: Option<String>,
     #[serde(default, skip_serializing_if = "SizeSettings::is_empty")]
     pub size: SizeSettings,
     /// PRD #2662 MD1 fix rounds 1 and 3: each setting whose saved value
@@ -180,12 +135,6 @@ impl SubstrateSettings {
     pub fn get(&self, key: &str) -> Option<&str> {
         match key {
             "image" => self.image.as_deref(),
-            "anthropic_key_secret" => self.anthropic_key_secret.as_deref(),
-            "claude_sign_in" => self.claude_sign_in.as_deref(),
-            "claude_token_secret" => self.claude_token_secret.as_deref(),
-            "openai_key_secret" => self.openai_key_secret.as_deref(),
-            "git_token_secret" => self.git_token_secret.as_deref(),
-            "git_hosts" => self.git_hosts.as_deref(),
             "network.allow" => self.network.allow.as_deref(),
             "network.defaults" => self.network.defaults.as_deref(),
             "size.cpu" => self.size.cpu.as_deref(),
@@ -198,12 +147,6 @@ impl SubstrateSettings {
     fn slot(&mut self, key: &str) -> Option<&mut Option<String>> {
         Some(match key {
             "image" => &mut self.image,
-            "anthropic_key_secret" => &mut self.anthropic_key_secret,
-            "claude_sign_in" => &mut self.claude_sign_in,
-            "claude_token_secret" => &mut self.claude_token_secret,
-            "openai_key_secret" => &mut self.openai_key_secret,
-            "git_token_secret" => &mut self.git_token_secret,
-            "git_hosts" => &mut self.git_hosts,
             "network.allow" => &mut self.network.allow,
             "network.defaults" => &mut self.network.defaults,
             "size.cpu" => &mut self.size.cpu,
@@ -252,13 +195,13 @@ impl SubstrateSettings {
             .collect()
     }
 
-    /// Why no running agent's network or sign-in may be written from these
-    /// settings, or `None` when they may: a saved value that decides either
-    /// is not valid. It reads as unset, whose default may be wider than what
-    /// the person meant (`network.defaults` off misspelled is on), so the
-    /// agents keep what they have until it is corrected.
+    /// Why no running agent's network may be written from these settings, or
+    /// `None` when it may: a saved value that decides it is not valid. It
+    /// reads as unset, whose default may be wider than what the person meant
+    /// (`network.defaults` off misspelled is on), so the agents keep what
+    /// they have until it is corrected.
     pub fn access_refusal(&self) -> Option<String> {
-        let problems = self.problems_with(decides_access);
+        let problems = self.problems_with(|key| key.starts_with("network."));
         (!problems.is_empty()).then(|| {
             format!(
                 "the Substrate settings need fixing first: {}",
@@ -281,18 +224,11 @@ impl SubstrateSettings {
     }
 }
 
-/// Whether the setting `key` decides what agents may reach or what they sign
-/// in with.
-fn decides_access(key: &str) -> bool {
-    key.starts_with("network.")
-        || key.ends_with("_secret")
-        || matches!(key, "git_hosts" | "claude_sign_in")
-}
-
 fn unknown_key(key: &str) -> String {
     format!(
-        "unknown Substrate setting {key:?}; the settings are: {}",
-        KEYS.join(", ")
+        "unknown Substrate setting {key:?}; the settings are: {}. The credentials agents use are set at install, in the deck's {} list",
+        KEYS.join(", "),
+        super::credential_list::CREDENTIALS_KEY
     )
 }
 
@@ -341,60 +277,8 @@ pub(crate) fn is_credential_token(text: &str) -> bool {
             .any(|(prefix, min)| text.len() >= *min && text.starts_with(prefix))
 }
 
-/// PRD #2662 MD1 fix round 3: whether `value`, or one of its `/`-separated
-/// parts, is as a whole a known token ([`is_credential_token`]). A part that
-/// only begins with a token's prefix, or holds one inside a longer name, is
-/// not. It is high-confidence, not complete: it is one more reason
-/// [`validate_value`] refuses a value, and the deck repeats no invalid value
-/// whether this recognises it or not.
-pub fn looks_like_credential(value: &str) -> bool {
-    value
-        .split('/')
-        .any(|part| is_credential_token(part.trim()))
-}
-
-/// Why a value shaped like a credential is refused, for a setting that does
-/// not name a Secret. Never the value.
-const LOOKS_LIKE_A_CREDENTIAL: &str = "it looks like a credential (a token or a key), which no Substrate setting holds: put the credential in a Kubernetes Secret and give the Secret's name in the setting for it";
-
-/// PRD #2662 MD1: how Claude Code agents in Substrate sign in to Anthropic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ClaudeSignIn {
-    /// With the API key `anthropic_key_secret` names.
-    #[default]
-    ApiKey,
-    /// With the subscription token `claude_token_secret` names.
-    Subscription,
-}
-
-/// PRD #2662 MD1: `value` as a sign-in, or why it is refused.
-pub fn parse_claude_sign_in(value: &str) -> Result<ClaudeSignIn, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "api_key" => Ok(ClaudeSignIn::ApiKey),
-        "subscription" => Ok(ClaudeSignIn::Subscription),
-        // MD1 fix round 1 (A1-2): never the value, which may be a token
-        // pasted into the wrong setting.
-        _ => Err("it takes api_key or subscription".into()),
-    }
-}
-
-/// The word `claude_sign_in` stores for `sign_in`.
-pub fn claude_sign_in_word(sign_in: ClaudeSignIn) -> &'static str {
-    match sign_in {
-        ClaudeSignIn::ApiKey => "api_key",
-        ClaudeSignIn::Subscription => "subscription",
-    }
-}
-
-/// PRD #2662 MD1: how Claude Code signs in, by `claude_sign_in`:
-/// [`ClaudeSignIn::ApiKey`] when it is unset or not valid.
-pub fn claude_sign_in(settings: &SubstrateSettings) -> ClaudeSignIn {
-    settings
-        .claude_sign_in
-        .as_deref()
-        .and_then(|v| parse_claude_sign_in(v).ok())
-        .unwrap_or_default()
-}
+/// Why a value shaped like a credential is refused. Never the value.
+const LOOKS_LIKE_A_CREDENTIAL: &str = "it looks like a credential (a token or a key), which no Substrate setting holds: put the credential in a Kubernetes Secret and name the Secret in the credentials list the deck is installed with";
 
 /// Why `value` is refused for holding a control or direction character: shown
 /// escaped it is not the value, and stripped it can name something else.
@@ -418,30 +302,11 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
     hidden_characters_refused(value)?;
     match key {
         // MD1 fix round 2 (A2-1): refused for every setting, in words that
-        // never repeat it; a Secret reference and the sign-in say so in their
-        // own words, which never repeat it either.
-        _ if looks_like_credential(value)
-            && KEYS.contains(&key)
-            && !matches!(
-                key,
-                "anthropic_key_secret"
-                    | "claude_token_secret"
-                    | "openai_key_secret"
-                    | "git_token_secret"
-                    | "claude_sign_in"
-            ) =>
-        {
+        // never repeat it.
+        _ if super::repository::holds_credential(value) && KEYS.contains(&key) => {
             Err(LOOKS_LIKE_A_CREDENTIAL.into())
         }
         "image" => validate_image(value).map(|()| value.to_string()),
-        "anthropic_key_secret" | "openai_key_secret" | "claude_token_secret" => {
-            validate_secret_ref(value).map(|()| value.to_string())
-        }
-        "claude_sign_in" => {
-            parse_claude_sign_in(value).map(|sign_in| claude_sign_in_word(sign_in).to_string())
-        }
-        "git_token_secret" => validate_secret_name(value).map(|()| value.to_string()),
-        "git_hosts" => validate_hosts(value),
         // The pattern's own refusal names the item; this one does not,
         // because the list is withheld when it is not valid (A2-1).
         "network.allow" => super::egress::parse_patterns(value)
@@ -462,7 +327,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<String, String> {
 /// names the Secret; it is never the key itself.
 pub fn validate_secret_ref(value: &str) -> Result<(), String> {
     // MD1 fix rounds 2 and 3: any part that is a whole known token.
-    if looks_like_credential(value) {
+    if super::repository::holds_credential(value) {
         return Err(
             "give the Secret that holds the key (namespace/secret/key), never the key itself"
                 .into(),
@@ -481,9 +346,10 @@ pub fn validate_secret_ref(value: &str) -> Result<(), String> {
 const SECRET_NAME_RULE: &str = "Kubernetes names a namespace and a Secret in lowercase letters, digits and -, starting and ending with a letter or digit (a Secret's name may hold dots too)";
 
 /// The namespace, Secret and key `value` (`namespace/secret/key`) names,
-/// when Kubernetes can store each: the settings' check and the credential
-/// reference the gateway resolves ([`super::egress::credential_uri`]) share
-/// it, so a setting that passes makes a reference that can.
+/// when Kubernetes can store each: the list's check
+/// ([`super::credential_list`]) and the credential reference the gateway
+/// resolves ([`super::egress::credential_uri`]) share it, so a row that
+/// passes makes a reference that can.
 pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
     let mut parts = value.split('/');
     let found = (parts.next()?, parts.next()?, parts.next()?);
@@ -491,18 +357,18 @@ pub fn secret_ref_parts(value: &str) -> Option<(&str, &str, &str)> {
     // MD1 fix rounds 2 and 3: a part that is a known token makes no
     // reference, so it never reaches an agent's policy.
     (parts.next().is_none()
-        && k8s_label(namespace)
+        && crate::cluster_link::registry::is_dns_label(namespace)
         && k8s_subdomain(name)
         && k8s_secret_key(key)
-        && !looks_like_credential(value))
+        && !super::repository::holds_credential(value))
     .then_some(found)
 }
 
 /// PRD #2662 M5a: `namespace/secret`, a Kubernetes Secret whose keys the deck
-/// knows (the git token's `basic` and `token`). Never a token itself.
+/// knows (a git row's). Never a token itself.
 pub fn validate_secret_name(value: &str) -> Result<(), String> {
     // MD1 fix rounds 2 and 3: any part, by the rule Secret references share.
-    if looks_like_credential(value) {
+    if super::repository::holds_credential(value) {
         return Err(
             "give the Secret that holds the token (namespace/secret), never the token itself"
                 .into(),
@@ -510,25 +376,15 @@ pub fn validate_secret_name(value: &str) -> Result<(), String> {
     }
     let parts: Vec<&str> = value.split('/').collect();
     if let [namespace, name] = parts.as_slice()
-        && k8s_label(namespace)
+        && crate::cluster_link::registry::is_dns_label(namespace)
         && k8s_subdomain(name)
     {
         Ok(())
     } else {
         Err(format!(
-            "give it as namespace/secret, for example dad-secrets/github; the Secret holds the keys basic and token; {SECRET_NAME_RULE}"
+            "give it as namespace/secret, for example dad-secrets/github; the Secret holds the key basic, and for github.com the key token too; {SECRET_NAME_RULE}"
         ))
     }
-}
-
-/// A Kubernetes namespace's name: an RFC 1123 label.
-fn k8s_label(s: &str) -> bool {
-    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    s.len() <= 63
-        && edge(s.as_bytes().first())
-        && edge(s.as_bytes().last())
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A Secret's name: an RFC 1123 subdomain, whose labels Kubernetes does not
@@ -556,16 +412,6 @@ fn k8s_secret_key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
-/// PRD #2662 M5a: a comma-separated list of host names, lowercased, with
-/// empty items dropped.
-pub fn parse_hosts(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(|h| h.trim().to_ascii_lowercase())
-        .filter(|h| !h.is_empty())
-        .collect()
-}
-
 /// Whether `host` is a plain DNS host name: labels of letters, digits and
 /// `-`, joined by dots, no port, scheme, path or wildcard.
 pub fn is_host_name(host: &str) -> bool {
@@ -585,28 +431,6 @@ pub fn is_host_name(host: &str) -> bool {
 /// Why `network.allow` is refused: [`super::egress::validate_pattern`]'s
 /// rule, without the item it names.
 const NETWORK_ALLOW_RULE: &str = "an item is not a host name: give names such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)";
-
-/// PRD #2662 M5a: `git_hosts` as stored: host names, comma-separated, no
-/// spaces, lowercase.
-pub fn validate_hosts(value: &str) -> Result<String, String> {
-    let hosts = parse_hosts(value);
-    if hosts.is_empty() {
-        return Err("give at least one host name, for example github.com".into());
-    }
-    // Review R11-6: each host becomes a rule of the agent's egress policy,
-    // which matches DNS names with at least one dot, so an address or a
-    // single-label name is refused here rather than by Substrate later.
-    // MD1 fix round 2 (A2-1): the refusal does not name the item, because
-    // git_hosts is withheld when it is not valid.
-    if hosts.iter().any(|h| {
-        !is_host_name(h)
-            || !h.contains('.')
-            || h.split('.').all(|l| l.bytes().all(|b| b.is_ascii_digit()))
-    }) {
-        return Err("an item is not a host name: give names only, such as github.com or gitlab.example.com, without a scheme, port, path, wildcard or address".into());
-    }
-    Ok(hosts.join(","))
-}
 
 /// How a person finds an image's digest, in the words every refusal of an
 /// unpinned image ends with.
@@ -823,6 +647,10 @@ pub struct SubstrateSettingsView {
     /// warning (PRD #2662 M9b).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// PRD #2662 M9e: the deck is being removed and starts nothing
+    /// ([`crate::substrate::removal`]). There is no way back from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub being_removed: bool,
 }
 
 impl SubstrateSettingsView {
@@ -846,9 +674,7 @@ fn default_for(key: &str, install: &Install) -> Option<String> {
         "size.cpu" => Some(install.default_size.cpu.clone()),
         "size.memory" => Some(install.default_size.memory.clone()),
         "sleep_after" => Some(DEFAULT_SLEEP_AFTER.into()),
-        "git_hosts" => Some(super::credentials::DEFAULT_GIT_HOST.into()),
         "network.defaults" => Some("on".into()),
-        "claude_sign_in" => Some(claude_sign_in_word(ClaudeSignIn::ApiKey).into()),
         _ => None,
     }
 }
@@ -862,14 +688,14 @@ pub fn view(
     mut problems: Vec<String>,
 ) -> SubstrateSettingsView {
     problems.extend(settings.problems());
-    let installed = install.entries().map(|(key, value)| SettingEntry {
-        key: key.to_string(),
-        value: Some(value.to_string()),
+    let installed = install.entries().into_iter();
+    let installed = installed.map(|(key, value, description)| SettingEntry {
+        key,
+        value: Some(value),
         source: SettingSource::Installed,
-        description: describe(key).to_string(),
+        description,
     });
     let entries = installed
-        .into_iter()
         .chain(KEYS.iter().map(|key| {
             let withheld = settings.withheld.iter().any(|(k, _)| k == key)
                 || settings.get(key).is_some_and(|value| withholds(key, value));
@@ -893,6 +719,7 @@ pub fn view(
         file: file.display().to_string(),
         entries,
         problems,
+        being_removed: false,
     }
 }
 
@@ -1462,16 +1289,6 @@ mod credential_settings_tests {
     use super::*;
     use spec::spec;
 
-    /// The settings that name a credential's Secret, or choose which
-    /// credential Claude Code uses.
-    const CREDENTIAL_KEYS: [&str; 5] = [
-        "anthropic_key_secret",
-        "claude_sign_in",
-        "claude_token_secret",
-        "openai_key_secret",
-        "git_token_secret",
-    ];
-
     /// A fabricated token, never a real one: shaped and as long as a Claude
     /// subscription token (MD1 fix round 3: the token check knows real
     /// lengths).
@@ -1487,70 +1304,6 @@ mod credential_settings_tests {
             !value.is_empty() && !problems[0].contains(value),
             "{key}: {problems:?}"
         );
-    }
-
-    /// Scenario: Write a fabricated token by hand into each credential setting of `substrate.toml`, as it is, with a line break after it, with a direction character in it and with spaces around it, then load the file. The token appears nowhere the deck answers with: not in the settings view clients read (as data or as JSON), not in the problems, the connection check's Settings line or a start's refusal. The view shows a fixed placeholder, and the problems and the refusal name the key and why its value is not valid.
-    #[spec("substrate/creds/009")]
-    #[test]
-    fn creds_009_a_token_saved_by_hand_in_a_credential_setting_is_never_repeated() {
-        let variants = [
-            FAKE_TOKEN.to_string(),
-            format!("{FAKE_TOKEN}\\n"),
-            format!("{FAKE_TOKEN}\\u202e"),
-            format!("  {FAKE_TOKEN}  "),
-            format!("not a reference {FAKE_TOKEN}"),
-        ];
-        for key in CREDENTIAL_KEYS {
-            for variant in &variants {
-                let text = file_with(&format!("{key} = \"{variant}\"\n"));
-                let settings = parse(&text).expect("the file parses");
-                let shown = view(&settings, Path::new("/s.toml"), &install(), Vec::new());
-                for (path, said) in every_outward_path(&settings) {
-                    assert!(
-                        !said.contains("FAKEtoken"),
-                        "{key}: the {path} repeats the token"
-                    );
-                }
-                let refusal = settings
-                    .refusal()
-                    .expect("an invalid credential setting refuses a start");
-                let entry = shown
-                    .entries
-                    .iter()
-                    .find(|e| e.key == key)
-                    .expect("the key is listed");
-                assert_eq!(entry.value.as_deref(), Some(WITHHELD_VALUE), "{key}");
-                assert_one_problem_naming(&settings, key, "FAKEtoken");
-                assert!(
-                    refusal.contains(&settings.problems()[0]),
-                    "{key}: {refusal}"
-                );
-                assert_eq!(
-                    settings.get(key),
-                    None,
-                    "{key}: an invalid value is not used"
-                );
-            }
-        }
-    }
-
-    /// Scenario: Type a fabricated token, and other words that are not a sign-in, into `claude_sign_in` from the CLI or a settings form. The refusal names the setting and the values it takes, and never repeats what was typed.
-    #[spec("substrate/creds/010")]
-    #[test]
-    fn creds_010_a_refused_sign_in_never_repeats_what_was_typed() {
-        for typed in [FAKE_TOKEN, "subscriptions", "API KEY please"] {
-            let why = SubstrateSettings::default()
-                .apply("claude_sign_in", typed)
-                .unwrap_err();
-            assert!(!why.contains(typed), "{why}");
-            assert!(!why.contains("FAKEtoken"), "{why}");
-            assert!(
-                why.contains("api_key") && why.contains("subscription"),
-                "{why}"
-            );
-            let why = parse_claude_sign_in(typed).unwrap_err();
-            assert!(!why.contains(typed), "{why}");
-        }
     }
 
     /// Everything the deck answers with about `settings`: the view (as JSON),
@@ -1634,7 +1387,7 @@ mod credential_settings_tests {
         // Withheld whatever refuses it, not only a credential's shape, and
         // whichever setting holds it (MD1 fix round 3).
         for (key, value) in [
-            ("git_hosts", "1.2.3.4"),
+            ("network.allow", "1.2.3.4"),
             ("network.allow", "https://docs.example.com"),
             ("size.cpu", "lots"),
             ("size.memory", "lots"),
@@ -1650,12 +1403,13 @@ mod credential_settings_tests {
             let why = SubstrateSettings::default().apply(key, value).unwrap_err();
             assert!(!why.contains(value), "{key}: {why}");
         }
-        let settings = parse(&file_setting("git_hosts", "git.example.com\\u001b[2J")).unwrap();
-        assert_one_problem_naming(&settings, "git_hosts", "git.example.com");
-        let mut applied = parse(&file_with("git_hosts = \"1.2.3.4\"\n")).unwrap();
+        let hidden = file_setting("network.allow", "git.example.com\\u001b[2J");
+        let settings = parse(&hidden).unwrap();
+        assert_one_problem_naming(&settings, "network.allow", "git.example.com");
+        let mut applied = parse(&file_setting("network.allow", "1.2.3.4")).unwrap();
         assert_eq!(applied.withheld.len(), 1);
-        assert_eq!(applied.withheld[0].0, "git_hosts");
-        applied.apply("git_hosts", "git.example.com").unwrap();
+        assert_eq!(applied.withheld[0].0, "network.allow");
+        applied.apply("network.allow", "git.example.com").unwrap();
         assert!(
             applied.withheld.is_empty(),
             "a value set again is not withheld"
@@ -1673,27 +1427,31 @@ mod credential_settings_tests {
             (format!("size = \"{FAKE_TOKEN}\"\n"), 2, Some("size")),
             (format!("network = \"{FAKE_TOKEN}\"\n"), 2, Some("network")),
             (
-                format!("git_hosts = [\"{FAKE_TOKEN}\"]\n"),
+                format!("sleep_after = [\"{FAKE_TOKEN}\"]\n"),
                 2,
-                Some("git_hosts"),
+                Some("sleep_after"),
             ),
             (
-                format!("claude_token_secret = {{ v = \"{FAKE_TOKEN}\" }}\n"),
+                format!("sleep_after = {{ v = \"{FAKE_TOKEN}\" }}\n"),
                 2,
-                Some("claude_token_secret"),
+                Some("sleep_after"),
             ),
             (
                 format!("[size]\ncpu = [\"{FAKE_TOKEN}\"]\n"),
                 3,
                 Some("cpu"),
             ),
-            (format!("git_hosts = {FAKE_TOKEN}\n"), 2, Some("git_hosts")),
+            (
+                format!("sleep_after = {FAKE_TOKEN}\n"),
+                2,
+                Some("sleep_after"),
+            ),
             (format!("{FAKE_TOKEN}\n"), 2, None),
             (format!("{FAKE_TOKEN} = \n"), 2, None),
             (
-                format!("openai_key_secret = \"{FAKE_TOKEN}\n"),
+                format!("sleep_after = \"{FAKE_TOKEN}\n"),
                 2,
-                Some("openai_key_secret"),
+                Some("sleep_after"),
             ),
         ] {
             let text = file_with(&text);
@@ -1720,118 +1478,14 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Give each Secret-naming setting a reference whose Secret name or key is a fabricated token as long as a real one, typed into the setter and written into `substrate.toml` by hand. The setter refuses it without repeating it, the file's value is withheld, and no credential reference is made from it for an agent's policy; a namespace, a Secret or a key whose name only starts like a token, or mixes cases and digits, still passes.
-    #[spec("substrate/creds/013")]
-    #[test]
-    fn creds_013_a_token_inside_a_secret_reference_is_refused() {
-        let lower = FAKE_TOKEN.to_ascii_lowercase();
-        let github = format!(
-            "ghp_{}",
-            "FAKEtoken0123456789abcdefghijklmnopq".get(..36).unwrap()
-        );
-        for key in [
-            "anthropic_key_secret",
-            "claude_token_secret",
-            "openai_key_secret",
-        ] {
-            for (reference, token) in [
-                (
-                    format!("dad-secrets/anthropic/{FAKE_TOKEN}"),
-                    FAKE_TOKEN.to_string(),
-                ),
-                (format!("dad-secrets/{lower}/api-key"), lower.clone()),
-                (format!("dad-secrets/anthropic/{github}"), github.clone()),
-            ] {
-                let why = validate_value(key, &reference).expect_err("refused");
-                assert!(why.contains("never the key itself"), "{reference}: {why}");
-                assert!(!why.contains(&token), "{reference}: {why}");
-                assert!(secret_ref_parts(&reference).is_none(), "{reference}");
-                assert!(
-                    crate::substrate::egress::credential_uri(&reference).is_none(),
-                    "{reference}"
-                );
-                let why = SubstrateSettings::default()
-                    .apply(key, &reference)
-                    .unwrap_err();
-                assert!(!why.contains(&token), "{reference}: {why}");
-                let settings = parse(&file_setting(key, &reference)).unwrap();
-                assert_eq!(settings.get(key), None, "{reference}");
-                for (path, said) in every_outward_path(&settings) {
-                    assert!(!said.contains(&token), "{reference}: the {path}: {said}");
-                }
-            }
-        }
-        // The git token's Secret, namespace/secret, by the same rule.
-        let why = validate_value("git_token_secret", &format!("dad-secrets/{lower}")).unwrap_err();
-        assert!(why.contains("never the token itself"), "{why}");
-        let settings = parse(&file_setting(
-            "git_token_secret",
-            &format!("dad-secrets/{lower}"),
-        ))
-        .unwrap();
-        assert_eq!(settings.get("git_token_secret"), None);
-        // Names that only start like a token, or are too short to be one, and
-        // keys that mix cases and digits, are names (review R3-1, R3-2).
-        for ordinary in [
-            "dad-secrets/anthropic/api-key",
-            "dad-secrets/anthropic/ANTHROPIC_API_KEY",
-            "dad-secrets/claude/claude-token",
-            "dad-secrets/openai/api.key-1",
-            "team-a/skeleton/task-key",
-            "dad-secrets/anthropic/a-long-but-ordinary-secret-key-name-for-anthropic",
-            "dad-secrets/anthropic/sk-proj-abc",
-            "dad-secrets/anthropic/ghp_abc",
-            "dad-secrets/anthropic/Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1w",
-        ] {
-            assert!(
-                validate_value("anthropic_key_secret", ordinary).is_ok(),
-                "{ordinary}"
-            );
-            assert!(secret_ref_parts(ordinary).is_some(), "{ordinary}");
-        }
-        assert!(validate_value("git_token_secret", "dad-secrets/sk-team").is_ok());
-    }
-
-    /// Scenario: Set every setting to a legitimate value that starts with `sk-` or holds a long Secret key mixing cases and digits: Secret references with versioned or file-named keys, namespaces and Secrets named `sk-…`, an image under an `sk-` organisation and host names. Each is accepted by the setter and the file, used, and shown as it is stored.
+    /// Scenario: Set a setting to a legitimate value that starts with `sk-`: an image under an `sk-` organisation and host names. Each is accepted by the setter and the file, used, and shown as it is stored.
     #[spec("substrate/creds/014")]
     #[test]
     fn creds_014_legitimate_names_that_look_a_little_like_tokens_are_accepted() {
         let digest = "0".repeat(64);
         let image = format!("ghcr.io/sk-platform-engineering/agent@sha256:{digest}");
         let accepted: Vec<(&str, String)> = vec![
-            (
-                "claude_token_secret",
-                "dad-secrets/claude/CLAUDE_SUBSCRIPTION_TOKEN_v1.txt".into(),
-            ),
-            (
-                "anthropic_key_secret",
-                "dad-secrets/anthropic/ANTHROPIC_API_KEY_2026_12_15.txt".into(),
-            ),
-            (
-                "openai_key_secret",
-                "dad-secrets/openai/OpenAI_Service_Account_Key_v2.json".into(),
-            ),
-            (
-                "anthropic_key_secret",
-                "dad-secrets/anthropic/ANTHROPIC_API_KEY_v2_us_east_1_prod".into(),
-            ),
-            (
-                "anthropic_key_secret",
-                "dad-secrets/anthropic/AnthropicApiKey-v1-production-2026".into(),
-            ),
-            (
-                "anthropic_key_secret",
-                "dad-secrets/anthropic/org.example.AnthropicApiKey.v1.prod".into(),
-            ),
-            ("anthropic_key_secret", "sk-prod/anthropic/api-key".into()),
-            ("openai_key_secret", "dad-secrets/sk-ai/api-key".into()),
-            ("git_token_secret", "dad-secrets/sk-team".into()),
-            (
-                "git_token_secret",
-                "dad-secrets/sk-credentials-7b9d4c8f2a".into(),
-            ),
             ("image", image),
-            ("git_hosts", "sk-git.internal.example.com,github.com".into()),
             (
                 "network.allow",
                 "sk-docs.internal.example.com,*.sk-tools.example.com".into(),
@@ -1881,7 +1535,7 @@ mod credential_settings_tests {
         ];
         for probe in &probes {
             assert!(
-                !looks_like_credential(probe),
+                !super::super::repository::holds_credential(probe),
                 "{probe}: the token check misses it"
             );
         }
@@ -1905,31 +1559,61 @@ mod credential_settings_tests {
         }
     }
 
-    /// Scenario: Check values against the token check: a whole token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one), alone or as one `/`-separated part of a longer value, is taken for a token; the same one character shorter, one that only starts a longer part, a bare `sk-` name and a long random string are not.
+    /// Scenario: Check values against the deck's one token check: a token of each known kind at the minimum length `CREDENTIAL_TOKENS` sets for it (no longer than a real one) is found alone, as a part of a path, and beside punctuation, as in a Secret's key `<token>.v2`, an image `<registry>/<token>@sha256:…` or a host `<token>.example.com`; the same one character shorter, one run on from another word, a bare `sk-` name and a long random string are not. Each such value is refused by the setting it is typed into and by the file, and shown in no answer; ordinary names, images pinned by digest and paths are accepted.
     #[spec("substrate/creds/016")]
     #[test]
-    fn creds_016_the_token_check_takes_only_whole_known_tokens() {
+    fn creds_016_the_token_check_finds_known_tokens_beside_any_punctuation() {
+        use super::super::repository::holds_credential;
+        let digest = "0".repeat(64);
         for (prefix, min) in CREDENTIAL_TOKENS {
             let token = format!(
                 "{prefix}{}",
                 "a1B2".repeat(40).get(..min - prefix.len()).unwrap()
             );
             assert_eq!(token.len(), min);
-            assert!(looks_like_credential(&token), "{token}");
-            assert!(looks_like_credential(&format!("ns/{token}/key")), "{token}");
-            assert!(
-                looks_like_credential(&format!("/home/u/{token}")),
-                "{token}"
-            );
-            let short = &token[..min - 1];
-            assert!(!looks_like_credential(short), "{short}");
-            for inside in [
-                format!("x{token}"),
+            for found in [
+                token.clone(),
+                format!("ns/{token}/key"),
+                format!("/home/u/{token}"),
                 format!("{token}.txt"),
                 format!("{token} more"),
-                format!("ns/{token}@sha256:00"),
+                format!("ns/secret/{token}.v2"),
+                format!("ghcr.io/acme/{token}@sha256:{digest}"),
+                format!("{token}.example.com"),
             ] {
-                assert!(!looks_like_credential(&inside), "{inside}");
+                assert!(holds_credential(&found), "{found}");
+            }
+            let short = &token[..min - 1];
+            assert!(!holds_credential(short), "{short}");
+            assert!(!holds_credential(&format!("x{token}")), "run on");
+
+            let typed = [
+                ("image", format!("ghcr.io/acme/{token}@sha256:{digest}")),
+                ("image", format!("ghcr.io/{token}.io/agent@sha256:{digest}")),
+                (
+                    "network.allow",
+                    format!("docs.example.com,{token}.example.com"),
+                ),
+                ("size.memory", format!("{token}.8Gi")),
+            ];
+            for (key, value) in &typed {
+                let why = SubstrateSettings::default().apply(key, value).unwrap_err();
+                assert!(why.contains("looks like a credential"), "{key}: {why}");
+                assert!(!why.contains(&token), "{key}: {why}");
+                let saved = parse(&file_setting(key, value)).expect("the file parses");
+                assert_eq!(saved.get(key), None, "{key}: withheld");
+                for (path, said) in every_outward_path(&saved) {
+                    assert!(!said.contains(&token), "{key}: the {path} repeats it");
+                }
+                assert!(
+                    saved.problems().iter().any(|p| p.contains(key)),
+                    "{key}: {:?}",
+                    saved.problems()
+                );
+            }
+            for secret in [format!("ns/secret/{token}.v2"), format!("ns/{token}.s/key")] {
+                let why = validate_secret_ref(&secret).unwrap_err();
+                assert!(!why.contains(&token), "{why}");
             }
         }
         for name in [
@@ -1937,170 +1621,29 @@ mod credential_settings_tests {
             "sk-production-cluster-01",
             "Q7wErTy9UiOp2AsDfGh4JkLzXcVb8NmQ1wQ7wErTy9UiOp2AsDfGh4",
         ] {
-            assert!(!looks_like_credential(name), "{name}");
+            assert!(!holds_credential(name), "{name}");
         }
-    }
-
-    /// Scenario: Set the credential settings a person types into the Substrate form: an OpenAI key's Secret, a git token's Secret and the git hosts. Each takes a Secret's name, never a value, each refusal says what to give instead, `git_hosts` defaults to github.com and parses a comma-separated list, and every key is listed with a description.
-    #[spec("substrate/creds/003")]
-    #[test]
-    fn creds_003_credential_settings_validate_and_describe() {
-        for key in ["openai_key_secret", "git_token_secret", "git_hosts"] {
-            assert!(KEYS.contains(&key), "{key} is a key clients list");
-            assert!(!describe(key).is_empty(), "{key} is described");
-        }
-        assert_eq!(
-            validate_value("openai_key_secret", "dad-secrets/openai/api-key").as_deref(),
-            Ok("dad-secrets/openai/api-key")
-        );
-        // MD1 fix round 3: a short `sk-proj-` word is not a key, and is
-        // refused as not a reference; a key the token check takes is refused
-        // as a key. Neither refusal repeats it.
-        let why = validate_value("openai_key_secret", "sk-proj-abc").unwrap_err();
-        assert!(
-            why.contains("namespace/secret/key") && !why.contains("sk-proj-abc"),
-            "{why}"
-        );
-        let key = format!("sk-proj-{}", "a1B2".repeat(12));
-        let why = validate_value("openai_key_secret", &key).unwrap_err();
-        assert!(
-            why.contains("never the key itself") && !why.contains(&key),
-            "{why}"
-        );
-        assert!(validate_value("openai_key_secret", "dad-secrets/openai").is_err());
-
-        // A git token's Secret is namespace/secret: the deck reads its two keys.
-        assert_eq!(
-            validate_value("git_token_secret", "dad-secrets/github").as_deref(),
-            Ok("dad-secrets/github")
-        );
-        for refused in [
-            "dad-secrets/github/token",
-            "github",
-            "ghp_abc123",
-            "github_pat_abc",
-            "a//b",
+        for (key, value) in [
+            ("image", format!("ghcr.io/acme/agent:v1.2@sha256:{digest}")),
+            (
+                "image",
+                format!("registry.example.com:5000/team/sk-tools/agent@sha256:{digest}"),
+            ),
+            (
+                "network.allow",
+                "pypi.org,*.ghp-mirror.example.com".to_string(),
+            ),
+            ("size.memory", "8Gi".to_string()),
         ] {
-            let why = validate_value("git_token_secret", refused).unwrap_err();
-            assert!(!why.is_empty(), "{refused}");
+            assert_eq!(validate_value(key, &value), Ok(value.clone()), "{key}");
         }
-        assert!(describe("git_token_secret").contains("basic"));
-        assert!(describe("git_token_secret").contains("token"));
-
-        assert_eq!(
-            validate_value("git_hosts", "github.com, gitlab.example.com").as_deref(),
-            Ok("github.com,gitlab.example.com"),
-            "stored normalized"
-        );
-        for refused in [
-            "https://github.com",
-            "github.com:443",
-            "*.github.com",
-            "git hub.com",
-            ",",
-            "github.com/x",
-            // Review R11-6: Substrate's egress policy matches names, so an
-            // address or a single-label name would be a rule it refuses.
-            "1.2.3.4",
-            "github.com,10.0.0.1",
-            "localhost",
-            "gitlab",
+        for secret in [
+            "dad-secrets/anthropic/api-key",
+            "dad-secrets/anthropic/api-key.v2",
+            "keys/github.com/token",
         ] {
-            assert!(validate_value("git_hosts", refused).is_err(), "{refused}");
+            assert!(validate_secret_ref(secret).is_ok(), "{secret}");
         }
-        let why = validate_value("git_hosts", "1.2.3.4").unwrap_err();
-        assert!(
-            why.contains("not a host name") && why.contains("address"),
-            "{why}"
-        );
-        let hand_edited = SubstrateSettings {
-            git_hosts: Some("gitlab.example.com,localhost".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            super::super::credentials::git_hosts(&hand_edited),
-            vec![super::super::credentials::DEFAULT_GIT_HOST.to_string()],
-            "a hand-edited list Substrate would refuse never reaches a policy"
-        );
-        assert_eq!(
-            parse_hosts("GitHub.com, ,gitlab.example.com"),
-            vec!["github.com".to_string(), "gitlab.example.com".to_string()]
-        );
-
-        let dir = crate::test_temp::tempdir().unwrap();
-        let file = dir.path().join(SETTINGS_FILE);
-        let empty = SubstrateSettings::default();
-        let shown = view(&empty, &file, &install(), Vec::new());
-        let hosts = shown.entry("git_hosts").expect("listed");
-        assert_eq!(hosts.value.as_deref(), Some("github.com"));
-        assert_eq!(hosts.source, SettingSource::Default);
-        assert_eq!(
-            shown.entry("openai_key_secret").map(|e| e.source),
-            Some(SettingSource::Unset)
-        );
-
-        let set = edit_at(
-            &file,
-            &SubstrateSettingEdit {
-                key: "git_token_secret".into(),
-                value: "dad-secrets/github".into(),
-            },
-        )
-        .expect("set");
-        assert_eq!(set.get("git_token_secret"), Some("dad-secrets/github"));
-        assert_eq!(
-            load_from(&file).unwrap().get("git_token_secret"),
-            Some("dad-secrets/github")
-        );
-    }
-
-    /// Scenario: name Secrets in the deck's settings with names Kubernetes cannot store (Qodo 4896924975): an uppercase or underscored namespace or Secret, one that starts or ends with a hyphen, a namespace with a dot or over 63 characters, a key that is `..`. Each is refused when it is set and makes no credential reference, while a key with uppercase letters, underscores and dots, which Kubernetes takes, is accepted.
-    #[test]
-    fn secret_settings_take_only_names_kubernetes_stores() {
-        let long = "n".repeat(64);
-        for (namespace, secret, key) in [
-            ("Dad-Secrets", "openai", "api-key"),
-            ("dad_secrets", "openai", "api-key"),
-            ("dad.secrets", "openai", "api-key"),
-            ("-dad", "openai", "api-key"),
-            (long.as_str(), "openai", "api-key"),
-            ("dad-secrets", "Open_AI", "api-key"),
-            ("dad-secrets", "openai-", "api-key"),
-            ("dad-secrets", "open..ai", "api-key"),
-            ("dad-secrets", "openai", ".."),
-            ("dad-secrets", "openai", "..key"),
-            ("dad-secrets", "openai", "api key"),
-        ] {
-            let full = format!("{namespace}/{secret}/{key}");
-            assert!(
-                validate_value("openai_key_secret", &full).is_err(),
-                "{full}"
-            );
-            assert_eq!(
-                crate::substrate::egress::credential_uri(&full),
-                None,
-                "{full}"
-            );
-            if key == "api-key" {
-                let name = format!("{namespace}/{secret}");
-                assert!(validate_value("git_token_secret", &name).is_err(), "{name}");
-            }
-        }
-        for full in [
-            "dad-secrets/openai/API_KEY",
-            "dad-secrets/open.ai/api.key-1",
-            "1ns/2secret/k",
-        ] {
-            assert!(
-                validate_value("anthropic_key_secret", full).is_ok(),
-                "{full}"
-            );
-            assert!(
-                crate::substrate::egress::credential_uri(full).is_some(),
-                "{full}"
-            );
-        }
-        assert!(validate_value("git_token_secret", "dad-secrets/git.hub").is_ok());
     }
 }
 

@@ -65,6 +65,8 @@ pub use unix::{IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, pee
 pub fn max_endpoint_path_len() -> usize {
     unix::max_endpoint_path_len()
 }
+#[cfg(unix)]
+pub(crate) use unix::check_endpoint_len;
 // The fsperm seam binds Linux sockets itself, to `fchmod` them first (#2734).
 #[cfg(target_os = "linux")]
 pub(crate) use unix::sockaddr_un;

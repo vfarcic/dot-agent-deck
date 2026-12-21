@@ -383,6 +383,7 @@ mod tests {
             file: String::new(),
             entries: vec![entry("size.cpu", "2"), entry("size.memory", "4Gi")],
             problems: Vec::new(),
+            being_removed: false,
         }
     }
 

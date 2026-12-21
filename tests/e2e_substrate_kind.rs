@@ -61,6 +61,7 @@ fn repository_deck() -> Option<(KindCluster, repository::DeckProcess, DeckCleanu
         }
     };
     let mut deck = repository::DeckProcess::new();
+    cluster.install_credentials(&[("git:github.com", secret)]);
     let (key, value) = cluster.deck_env();
     deck.with_env(key, value);
     deck.with_env("DOT_AGENT_DECK_E2E_CREDENTIAL_STUB", &stub);
@@ -73,7 +74,6 @@ fn repository_deck() -> Option<(KindCluster, repository::DeckProcess, DeckCleanu
         ("image", image),
         ("size.cpu", "500m".into()),
         ("size.memory", "1Gi".into()),
-        ("git_token_secret", secret),
     ];
     for (key, value) in defaults {
         let reply = repository::request(
@@ -979,6 +979,11 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
         Ok(f) => f,
         Err(why) => return skip(&why),
     };
+    cluster.install_credentials(&[
+        ("anthropic", format!("{secret}/anthropic")),
+        ("openai", format!("{secret}/openai")),
+        ("git:github.com", secret),
+    ]);
     let log = DaemonLog::new("kind-004");
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -992,12 +997,7 @@ fn kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed() {
     let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     let cwd = daemon.home.clone();
     let mut set: Vec<(&str, String)> = settings(&image);
-    set.extend([
-        ("anthropic_key_secret", format!("{secret}/anthropic")),
-        ("openai_key_secret", format!("{secret}/openai")),
-        ("git_token_secret", secret.clone()),
-        ("network.defaults", "off".to_string()),
-    ]);
+    set.push(("network.defaults", "off".to_string()));
     for (key, value) in set {
         let out = daemon.run_deck_cli(&cwd, &["substrate", "set", key, &value]);
         assert!(out.status.success(), "set {key}: {}", text(&out));
@@ -1268,7 +1268,7 @@ fn kind_005_start(
     Kind005Agent { id, actor, seen }
 }
 
-/// Scenario: with dummy credentials and a stub upstream in KinD, choose subscription sign-in and check a Claude Code shell's placeholder-only environment and `claude -p` request, then check an OpenCode stand-in retains the API key. Start interactive Claude Code with the actor's seeded HOME and deck hooks, post an inbox task, and require its pane to show the stub's authentication error and its prompt hook to reach the deck. Both Claude modes must send the injected dummy Bearer token and OAuth beta without an API key; prints SKIP without the cluster, image, dummy Secret or stub.
+/// Scenario: with dummy credentials and a stub upstream in KinD, install a deck with both a Claude subscription and an API key listed and check a Claude Code shell's placeholder-only environment and `claude -p` request, then check an OpenCode stand-in retains the API key. Start interactive Claude Code with the actor's seeded HOME and deck hooks, post an inbox task, and require its pane to show the stub's authentication error and its prompt hook to reach the deck. Both Claude modes must send the injected dummy Bearer token and OAuth beta without an API key; prints SKIP without the cluster, image, dummy Secret or stub.
 #[spec("substrate/kind/005")]
 #[test]
 fn kind_005_claude_code_signs_in_with_a_subscription_token() {
@@ -1290,6 +1290,10 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
         Ok(f) => f,
         Err(why) => return skip_kind(&why),
     };
+    cluster.install_credentials(&[
+        ("anthropic", format!("{secret}/anthropic")),
+        ("claude-subscription", format!("{secret}/claude-token")),
+    ]);
     let log = DaemonLog::new("kind-005");
     let log_env = log.env();
     let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -1304,12 +1308,7 @@ fn kind_005_claude_code_signs_in_with_a_subscription_token() {
     let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
     let cwd = daemon.home.clone();
     let mut set: Vec<(&str, String)> = settings(&image);
-    set.extend([
-        ("anthropic_key_secret", format!("{secret}/anthropic")),
-        ("claude_token_secret", format!("{secret}/claude-token")),
-        ("claude_sign_in", "subscription".to_string()),
-        ("network.defaults", "off".to_string()),
-    ]);
+    set.push(("network.defaults", "off".to_string()));
     for (key, value) in set {
         let out = daemon.run_deck_cli(&cwd, &["substrate", "set", key, &value]);
         assert!(out.status.success(), "set {key}: {}", text(&out));

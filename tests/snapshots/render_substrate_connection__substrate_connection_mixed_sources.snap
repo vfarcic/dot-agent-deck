@@ -10,26 +10,24 @@ expression: mixed
                                                                                                                         
                                                                                                                         
                                                                                                                         
+                                                                                                                        
+                                                                                                                        
     ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
     │  Settings file: /cfg/substrate.toml                                                                          │    
     │                                                                                                              │    
-    │   Setting               Value                                                                      Source    │    
-    │ › control_api           api.ate-system.svc:443                                                     installed │    
-    │   router                atenet-router.ate-system.svc:8444                                          installed │    
-    │   atespace              deck-1                                                                     installed │    
-    │   agent_image           r.example/agent@sha256:0000000000000000000000000000000000000000000000000…  installed │    
-    │   image                 registry.example.test/agent:1@sha256:0123456789abcdef0123456789abcdef012…  set       │    
-    │   anthropic_key_secret  —                                                                          unset     │    
-    │   claude_sign_in        api_key                                                                    default   │    
-    │   claude_token_secret   —                                                                          unset     │    
-    │   openai_key_secret     —                                                                          unset     │    
-    │   git_token_secret      —                                                                          unset     │    
-    │   git_hosts             github.com                                                                 default   │    
-    │   network.allow         —                                                                          unset     │    
-    │   network.defaults      on                                                                         default   │    
-    │   size.cpu              2                                                                          default   │    
-    │   size.memory           4Gi                                                                        default   │    
-    │   sleep_after           5m                                                                         default   │    
+    │   Setting                             Value                                                   Source         │    
+    │ › control_api                         api.ate-system.svc:443                                  set at install │    
+    │   router                              atenet-router.ate-system.svc:8444                       set at install │    
+    │   atespace                            deck-1                                                  set at install │    
+    │   agent_image                         r.example/agent@sha256:000000000000000000000000000000…  set at install │    
+    │   credentials.anthropic               agent-secrets/anthropic/api-key                         set at install │    
+    │   credentials.git:gitlab.example.com  agent-secrets/gitlab                                    set at install │    
+    │   image                               registry.example.test/agent:1@sha256:0123456789abcdef…  set            │    
+    │   network.allow                       —                                                       unset          │    
+    │   network.defaults                    on                                                      default        │    
+    │   size.cpu                            2                                                       default        │    
+    │   size.memory                         4Gi                                                     default        │    
+    │   sleep_after                         5m                                                      default        │    
     │                                                                                                              │    
     │  The address (host:port) of Substrate's control API, as this deck's daemon reaches it.                       │    
     │                                                                                                              │    

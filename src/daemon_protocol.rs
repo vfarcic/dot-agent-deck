@@ -1419,6 +1419,15 @@ pub const CAP_CLUSTER_DECK: &str = "cluster-deck";
 /// not on [`DAEMON_CAPABILITIES`]; additive, so no [`PROTOCOL_VERSION`] bump.
 pub const CAP_AGENT_IDS_OUTLIVE_PROCESS: &str = "agent-ids-outlive-process";
 
+/// PRD #2662 M9e: this deck answers [`AttachRequest::RemoveDeck`]: it deletes
+/// its agents and everything in its atespace, starts nothing from then on,
+/// and shows that it is being removed
+/// ([`crate::substrate::settings::SubstrateSettingsView::being_removed`]).
+/// Advertised by a cluster deck ([`AttachResponse::for_deck`]), not on
+/// [`DAEMON_CAPABILITIES`]; a client sends the request only to a deck that
+/// names it, so no [`PROTOCOL_VERSION`] bump.
+pub const CAP_REMOVE_DECK: &str = "remove-deck";
+
 /// PRD #2662 M5a: whom [`AttachRequest::AllowSubstrateHost`] allows a host
 /// for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3972,7 +3981,12 @@ pub enum AttachRequest {
     /// [`AttachResponse::substrate_settings`]. **Withheld unless the daemon
     /// advertises [`CAP_CLUSTER_DECK`]** on the connection that carries
     /// it, so no [`PROTOCOL_VERSION`] bump.
-    GetSubstrateSettings,
+    GetSubstrateSettings {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// PRD #2662: set one Substrate setting in the daemon's own
     /// `substrate.toml` (`value` empty clears it), validated first and written
     /// atomically under the config lock. A refused value is `ok: false` with
@@ -3984,6 +3998,10 @@ pub enum AttachRequest {
     SetSubstrateSetting {
         key: String,
         value: String,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
     },
     /// PRD #2662 M5a: allow `host` (a host name or `*.` pattern) through the
     /// network of agent `id` (`scope` agent), or of every agent on the deck
@@ -3998,6 +4016,10 @@ pub enum AttachRequest {
         id: Option<String>,
         host: String,
         scope: AllowScope,
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
     },
     /// PRD #2662: run the Substrate connection check from the daemon's
     /// machine with its stored settings, answering each piece's state on
@@ -4007,7 +4029,27 @@ pub enum AttachRequest {
     /// [`CLIENT_ONLY_REFUSED_FROM_AGENT`]; one while two checks already run
     /// is refused too. **Withheld unless the daemon advertises
     /// [`CAP_CLUSTER_DECK`].**
-    TestSubstrateConnection,
+    TestSubstrateConnection {
+        /// PRD #2662 M9c: the caller says it runs in an agent's pane of
+        /// another deck ([`crate::control_plane::other_decks_agent_refusal`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
+    /// PRD #2662 M9e: remove this deck's agents and everything in its
+    /// atespace ([`crate::substrate::removal`]). The deck notes on its volume
+    /// that it is being removed and starts nothing again, a restart
+    /// included; it ends the starts under way, deletes its agents, sleeping
+    /// ones included, and its templates, and answers on
+    /// [`AttachResponse::deck_removal`] with what is left and why. Sent
+    /// again, it carries on from wherever the last one stopped. A person's
+    /// act: an agent caller is refused by PRD #1886's gate. **Withheld
+    /// unless the daemon advertises [`CAP_REMOVE_DECK`].**
+    RemoveDeck {
+        /// The caller says it runs in an agent's pane of another deck
+        /// ([`crate::control_plane::other_decks_agent_refusal`]): refused.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_agent_pane: bool,
+    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -5355,6 +5397,10 @@ pub struct AttachResponse {
     /// Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substrate_test: Option<crate::substrate::check::SubstrateTestReport>,
+    /// PRD #2662 M9e: the answer to [`AttachRequest::RemoveDeck`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck_removal: Option<crate::substrate::removal::DeckRemoval>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -5768,6 +5814,7 @@ impl AttachResponse {
             capabilities.retain(|c| withheld_on_a_cluster_deck(c).is_none());
             capabilities.push(CAP_CLUSTER_DECK.to_string());
             capabilities.push(CAP_AGENT_IDS_OUTLIVE_PROCESS.to_string());
+            capabilities.push(CAP_REMOVE_DECK.to_string());
         }
         self
     }
@@ -7215,10 +7262,11 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
         AttachRequest::SetProjectRoleCommands { .. } => Some(CAP_PROJECT_ROLE_COMMANDS),
         AttachRequest::StopDaemon { .. } => Some(CAP_STOP_DAEMON),
         AttachRequest::RestartDaemon { .. } => Some(CAP_RESTART_DAEMON),
-        AttachRequest::GetSubstrateSettings
+        AttachRequest::RemoveDeck { .. } => Some(CAP_REMOVE_DECK),
+        AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection
+        | AttachRequest::TestSubstrateConnection { .. }
         | AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -7277,10 +7325,11 @@ fn withheld_request(request: &AttachRequest) -> Option<&'static str> {
 
 fn needs_a_cluster_deck(request: &AttachRequest) -> bool {
     match request {
-        AttachRequest::GetSubstrateSettings
+        AttachRequest::GetSubstrateSettings { .. }
         | AttachRequest::SetSubstrateSetting { .. }
         | AttachRequest::AllowSubstrateHost { .. }
-        | AttachRequest::TestSubstrateConnection => true,
+        | AttachRequest::TestSubstrateConnection { .. }
+        | AttachRequest::RemoveDeck { .. } => true,
         AttachRequest::ListAgents
         | AttachRequest::StartAgent { .. }
         | AttachRequest::StopAgent { .. }
@@ -7386,7 +7435,7 @@ fn edit_substrate_setting(
 ) -> Result<(), String> {
     use crate::substrate::cluster_deck::{FIXED_AT_INSTALL, ONLY_IN_A_CLUSTER};
     let install = registry.deck_kind().install().ok_or(ONLY_IN_A_CLUSTER)?;
-    if install.entries().iter().any(|(key, _)| *key == edit.key) {
+    if install.fixes(&edit.key) {
         return Err(format!("{} {FIXED_AT_INSTALL}", edit.key));
     }
     if let Some(why) = crate::substrate::settings::cluster_deck_edit_refusal(edit) {
@@ -8664,7 +8713,119 @@ fn substrate_settings_view(
     // PRD #2662 M9b review P2-6: the certificate-request warning the deck
     // found at its start or on its last readiness check.
     problems.extend(crate::substrate::check::certificate_warning());
-    Ok(settings::view(&stored, &path, install, problems))
+    let mut view = settings::view(&stored, &path, install, problems);
+    view.being_removed = crate::substrate::removal::is_removing();
+    Ok(view)
+}
+
+/// PRD #2662 M9e: [`AttachRequest::RemoveDeck`]: note the removal on the
+/// deck's volume and refuse every start from then on, wait for the creates
+/// under way, close every agent, then empty the atespace.
+async fn remove_deck(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
+) -> AttachResponse {
+    use crate::substrate::removal;
+    let Some(cluster) = registry.cluster_state() else {
+        return AttachResponse::err(crate::substrate::cluster_deck::ONLY_IN_A_CLUSTER);
+    };
+    let dir = cluster.dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || removal::begin(&dir)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => return AttachResponse::err(why),
+        Err(_) => return AttachResponse::err("Nothing was removed: the removal did not start."),
+    }
+    let unanswered = removal::wait_for_creates(removal::CREATE_WAIT).await;
+    for record in registry.agent_records() {
+        let (outcome, hold) = stop_agent_request(
+            &record.id,
+            false,
+            registry,
+            state,
+            event_tx,
+            worktree_registry,
+        )
+        .await;
+        if let Err(why) = outcome {
+            tracing::warn!(agent_id = %record.id, why, "removing the deck: an agent did not close; its sandbox is deleted with the atespace's contents");
+        }
+        drop(hold);
+    }
+    AttachResponse {
+        deck_removal: Some(sweep_deck(registry, &unanswered).await),
+        ..AttachResponse::ok()
+    }
+}
+
+/// PRD #2662 M9e: empty this deck's atespace ([`crate::substrate::removal::sweep`]),
+/// counting `unanswered` creates as left.
+pub(crate) async fn sweep_deck(
+    registry: &AgentPtyRegistry,
+    unanswered: &[String],
+) -> crate::substrate::removal::DeckRemoval {
+    use crate::substrate::removal::sweep;
+    #[cfg(unix)]
+    use crate::substrate::removal::{DeckRemoval, Left};
+    // Only a cluster deck, which runs on unix, reaches Substrate's control API.
+    #[cfg(unix)]
+    let unreachable = |atespace: String, why: String| DeckRemoval {
+        left: vec![Left {
+            what: format!("the sandboxes in {atespace}"),
+            why: format!("the deck could not reach Substrate's control API: {why}"),
+            command: Some(format!("kubectl ate get actors -a {atespace}")),
+        }],
+        atespace,
+        deleted: 0,
+    };
+    match registry.deck_kind() {
+        #[cfg(unix)]
+        crate::substrate::cluster_deck::DeckKind::Cluster(deck) => {
+            let path = registry.deck_network().settings_path();
+            let settings = tokio::task::spawn_blocking(move || {
+                crate::substrate::settings::load_from(&path).unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let connection = crate::substrate::actors::Connection::for_deck(deck, &settings);
+            let atespace = connection.resolved.atespace.clone();
+            match connection.control().await {
+                Ok(control) => {
+                    let mut space = crate::substrate::control::RemovalSpace {
+                        control,
+                        atespace: atespace.clone(),
+                    };
+                    sweep(&mut space, &atespace, unanswered).await
+                }
+                Err(why) => unreachable(atespace, why),
+            }
+        }
+        // The e2e stand-in for a cluster runs its agents on this machine:
+        // nothing is left once they are closed, but an unanswered create.
+        _ => {
+            let mut nothing = NoAtespace;
+            sweep(&mut nothing, "", unanswered).await
+        }
+    }
+}
+
+/// The atespace of a deck that has none.
+struct NoAtespace;
+
+impl crate::substrate::removal::Atespace for NoAtespace {
+    async fn actors(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    async fn delete_actor(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn templates(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    async fn delete_template(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// PRD #2662: [`AttachRequest::TestSubstrateConnection`]'s answer, or why
@@ -8918,6 +9079,13 @@ async fn handle_connection(
         } else if !access.reaches_handler() {
             return refuse_agent_caller(stream, &conn, &name()).await;
         }
+    }
+
+    // PRD #2662 M9c: a caller that says it is an agent in a pane of another
+    // deck, which this daemon cannot see for itself. It only ever lowers what
+    // the caller may do.
+    if let Some(text) = crate::control_plane::other_decks_agent_refusal(&req) {
+        return refuse_agent_caller_with(stream, &conn, "other-decks-agent", text).await;
     }
 
     // PRD #2662: refused here for all of them, before any handler looks at a
@@ -9776,6 +9944,26 @@ async fn handle_connection(
                         "start-agent: authoring_kind and client_seeded_kind are mutually \
                          exclusive; nothing was started",
                     ),
+                )
+                .await?;
+                return Ok(());
+            }
+            // PRD #2662 M9d: the agent that sets up a deck in a cluster runs
+            // the user's kubectl and helm, so it starts only with a command
+            // that keeps its CLI asking before each command, whichever client
+            // or kind field asked for it.
+            if authoring_kind.or(client_seeded_kind)
+                == Some(crate::authoring_seeds::AuthoringKind::AddClusterDeck)
+                && let Some(option) = command
+                    .as_deref()
+                    .and_then(|command| crate::blanket_approval::in_start(command, &env))
+            {
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::start_refused(format!(
+                        "start-agent: {}. Nothing was started.",
+                        crate::blanket_approval::refusal(&option)
+                    )),
                 )
                 .await?;
                 return Ok(());
@@ -10848,7 +11036,7 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::GetSubstrateSettings => {
+        AttachRequest::GetSubstrateSettings { .. } => {
             // The docs screenshots' failed reading after a lost save reply.
             #[cfg(feature = "e2e")]
             if crate::substrate::test_hooks::get_unanswered().await {
@@ -10867,7 +11055,7 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::SetSubstrateSetting { key, value } => {
+        AttachRequest::SetSubstrateSetting { key, value, .. } => {
             // PRD #1886: an agent caller never reaches this arm
             // (`control_plane::agent_access` refuses it at the gate), so the
             // caller is not judged again here.
@@ -10898,12 +11086,19 @@ async fn handle_connection(
             }
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::AllowSubstrateHost { id, host, scope } => {
+        AttachRequest::AllowSubstrateHost {
+            id, host, scope, ..
+        } => {
             // PRD #1886: an agent caller never reaches this arm.
             let resp = allow_substrate_host(&registry, id, host, scope).await;
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::TestSubstrateConnection => {
+        AttachRequest::RemoveDeck { .. } => {
+            // PRD #1886: an agent caller never reaches this arm.
+            let resp = remove_deck(&registry, &state, &event_tx, &worktree_registry).await;
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TestSubstrateConnection { .. } => {
             let resp = match test_substrate_connection(registry.deck_kind()).await {
                 Ok(report) => AttachResponse {
                     substrate_test: Some(report),
@@ -13714,7 +13909,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn net_010_a_starting_agent_holds_up_no_other_agents_allow_or_restart() {
-        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch, save_git_hosts};
+        use crate::agent_link::remote_pty::test_policy::{Recorder, Step, launch};
         let dir = tempfile::tempdir().unwrap();
         let starting = Arc::new(Recorder::new(&[], &[], None));
         let release = Arc::new(tokio::sync::Notify::new());
@@ -13755,7 +13950,7 @@ mod tests {
         .expect("an allow for the healthy agent is not held up by the starting one");
         assert!(agent.ok, "{:?}", agent.error);
         assert_eq!(healthy.in_force().agent, vec!["k.example.com".to_string()]);
-        save_git_hosts(&registry.deck_network().settings_path(), "new.example.com");
+        registry.use_credentials(&[("git:new.example.com", "s/git")]);
         tokio::time::timeout(
             Duration::from_secs(10),
             registry.respawn_agent_for_pane_declared("net-010-healthy", "/bin/cat", None),
@@ -13960,7 +14155,7 @@ mod tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch and the git hosts are not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. A person then corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
+    /// Scenario: an agent runs in Substrate and the deck's settings file is then edited by hand so the curated sites' switch is not valid. A deck allow, an allow for the agent alone and a settings change that adds a site are each refused naming the setting, the file stays as it was and nothing is written to the agent's network. The file is then edited so the sites are not valid either, and a person corrects the two settings one at a time: each is saved, and the agent gets the deck's network once the second is right. (Audit 3 of the removal.)
     #[spec("substrate/net/015")]
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -13971,7 +14166,7 @@ mod tests {
         let (registry, ids) =
             deck_allow_registry(dir.path(), vec![("net-015-allow", launch(&recorder))]);
         let path = dir.path().join("substrate.toml");
-        let broken = "git_hosts = \"https://git\"\n\n[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
+        let broken = "[network]\nallow = \"kept.example.com\"\ndefaults = \"of\"\n";
         std::fs::write(&path, broken).unwrap();
         let edit = |key: &str, value: &str| {
             edit_substrate_setting(
@@ -13992,22 +14187,57 @@ mod tests {
             agent.error.expect("the agent's allow is refused"),
             changed.expect_err("the settings change is refused"),
         ] {
-            assert!(
-                refused.contains("network.defaults") && refused.contains("git_hosts"),
-                "{refused}"
-            );
+            assert!(refused.contains("network.defaults"), "{refused}");
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
 
+        let both = "[network]\nallow = \"https://kept\"\ndefaults = \"of\"\n";
+        std::fs::write(&path, both).unwrap();
         edit("network.defaults", "off").expect("one is corrected while the other is not valid");
         assert!(registry.deck_network().latest().is_none());
         assert!(recorder.writes.lock().unwrap().is_empty());
-        edit("git_hosts", "git.example.com").expect("the other is corrected");
+        edit("network.allow", "kept.example.com").expect("the other is corrected");
         eventually("the agent gets the corrected network", || {
             recorder.in_force().deck == ["kept.example.com"]
         })
         .await;
         registry.shutdown_all();
+    }
+
+    /// Scenario: A client asks a cluster deck to set its credentials list, a row of it, and each setting that used to name a credential before any release. Each is refused saying credentials are set at install, and no settings file is written.
+    #[spec("substrate/creds/010")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn creds_010_the_credentials_list_is_not_set_from_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, _) = deck_allow_registry(dir.path(), Vec::new());
+        for key in [
+            "credentials",
+            "credentials.anthropic",
+            "credentials.git:gitlab.example.com",
+            "anthropic_key_secret",
+            "claude_token_secret",
+            "openai_key_secret",
+            "git_token_secret",
+            "claude_sign_in",
+            "git_hosts",
+        ] {
+            for value in ["dad-secrets/anthropic/api-key", ""] {
+                let refused = edit_substrate_setting(
+                    &registry,
+                    &crate::substrate::settings::SubstrateSettingEdit {
+                        key: key.into(),
+                        value: value.into(),
+                    },
+                )
+                .expect_err(key);
+                assert!(
+                    refused.contains(key) && refused.contains("set at install"),
+                    "{key}: {refused}"
+                );
+            }
+        }
+        assert!(!dir.path().join("substrate.toml").exists());
     }
 
     /// Scenario: a deck on a machine is sent each Substrate request as raw frames, with no capability check before them: read the settings, change one, test the connection, and allow a site for one agent, for the whole deck, and with a site that is no host name. Each is answered that agents run in Substrate only on a deck installed in the cluster, and no settings file appears. (Audit 5 of the removal.)

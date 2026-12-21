@@ -1040,8 +1040,8 @@ impl RemoteLaunch {
     /// the restart is to be refused; otherwise the change, which a restart
     /// refused afterwards undoes ([`RestartChange::undo`]).
     /// `access` is what the next generation signs in with, when it is another
-    /// kind of agent or the deck's credential settings changed (Qodo
-    /// 4896924938); `None` keeps what the policy has.
+    /// kind of agent or the deck was installed again with other credentials
+    /// (Qodo 4896924938); `None` keeps what the policy has.
     pub async fn begin_restart(
         &self,
         deck: Option<(u64, crate::substrate::settings::NetworkSettings)>,
@@ -3912,14 +3912,15 @@ fn pane_line(sentence: &str) -> String {
     format!("\r\n[dot-agent-deck] {sentence}\r\n")
 }
 
-/// The most characters of a [`Reason`]: room for git's words on a clone that
+/// The most characters of a [`Reason`]'s content, not counting the markers
+/// around outside text in it: room for git's words on a clone that
 /// failed, its repository's URL in them, and the host's hint after them.
 const REASON_CHARS: usize = 400;
 
 /// Why an agent did not start, its link ended or its wake failed, for its
 /// record and its pane alike. Its words can be the host's or Substrate's, so
 /// it is made in one place ([`Self::of`]): one printable line of at most
-/// [`REASON_CHARS`], what looks like a credential hidden, and Substrate's
+/// [`REASON_CHARS`] of content, what looks like a credential hidden, and Substrate's
 /// words still framed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Reason(String);

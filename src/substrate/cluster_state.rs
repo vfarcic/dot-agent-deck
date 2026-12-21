@@ -134,6 +134,13 @@ pub struct SavedAgent {
     /// names and patterns, never a credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed: Vec<String>,
+    /// PRD #2662 M9c: what the running agent was started to sign in with:
+    /// for each credential its host and the Secret's name, never a value. A
+    /// later daemon process writes the agent's policy with these, whatever
+    /// the deck's credentials list says by then, until the agent starts
+    /// again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: super::credentials::Access,
     /// How the agent last said it stands, shown again once it is adopted
     /// (review of M9a part 2, finding 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,16 +298,31 @@ fn parse_format(bytes: &[u8]) -> Option<u64> {
         .or_else(|| value.as_u64())
 }
 
+/// Where the actor map cannot be parsed and why, without its words: serde's
+/// own message repeats the value it refused, which may be a credential put
+/// in the wrong field (audit F2 of the combined M9c).
+fn parse_error(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let what = match e.classify() {
+        Category::Syntax => "it is not valid JSON",
+        Category::Eof => "it ends early",
+        Category::Data => "a field holds a value of the wrong kind or an unknown name",
+        Category::Io => "it could not be read",
+    };
+    format!("{what}, at line {} column {}", e.line(), e.column())
+}
+
 fn read_map(dir: &Path) -> Result<Map, String> {
     let path = dir.join(MAP_FILE);
     match read_trusted(&path) {
         Ok(bytes) => {
             let mut map: Map = serde_json::from_slice(&bytes).map_err(|e| {
                 format!(
-                    "This deck's actor map {} cannot be read ({e}), so the agents it lists \
+                    "This deck's actor map {} cannot be read ({}), so the agents it lists \
                      cannot be found again. It was not started: restore the file, or move it \
                      away to start without them, and delete their actors yourself.",
-                    path.display()
+                    path.display(),
+                    parse_error(&e)
                 )
             })?;
             if map.format > FORMAT {
@@ -314,6 +336,12 @@ fn read_map(dir: &Path) -> Result<Map, String> {
                     .unconfirmed
                     .retain(|id| crate::inbox::is_valid_message_id(id));
                 agent.unconfirmed = crate::agent_pty::newest(&agent.unconfirmed).to_vec();
+                // A grant whose host or Secret reference has a shape the
+                // deck never makes is not given again. Only the shape is
+                // checked: the map is trusted, owner-only state.
+                agent
+                    .credentials
+                    .retain(super::credentials::Grant::is_sound);
             }
             Ok(map)
         }
@@ -504,6 +532,12 @@ impl ClusterState {
                 .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
         }
         Ok(state)
+    }
+
+    /// PRD #2662 M9e: the directory the state is in, which holds the
+    /// removal's note ([`crate::substrate::removal::MARKER_FILE`]).
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The id this deck's agent ids belong to, which every daemon process of
@@ -855,6 +889,7 @@ mod tests {
             closing: false,
             checkout: None,
             allowed: Vec::new(),
+            credentials: Vec::new(),
             status: None,
             unconfirmed: Vec::new(),
         }
@@ -889,6 +924,80 @@ mod tests {
             parse_format(&std::fs::read(dir.path().join(FORMAT_FILE)).unwrap()),
             Some(u64::from(FORMAT))
         );
+    }
+
+    /// Scenario: A deck saves an agent of each kind with what it signs in with, beside grants the deck never makes: a credential sent to another host, one for a host no policy names, and a token in place of a Secret's name. The next process reads back every grant the deck made and none of the others.
+    #[spec("substrate/creds/022")]
+    #[test]
+    fn creds_022_only_grants_the_deck_could_have_made_are_read_back() {
+        use super::super::credential_list::listed;
+        use super::super::credentials::{Credential, Grant, granted};
+        use crate::event::AgentType;
+        let list = listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("claude-subscription", "s/claude/token"),
+            ("openai", "s/openai/api-key"),
+            ("git:github.com", "s/github"),
+            ("git:gitlab.example.com", "s/gitlab"),
+        ]);
+        let token = format!("sk-ant-{}", "fake0token1".repeat(10));
+        let never = [
+            (Credential::AnthropicKey, "evil.example.com", "s/a/b"),
+            (Credential::GitToken, "github.com", "s/github/token"),
+            (Credential::GitBasic, "*.example.com", "s/github/basic"),
+            (Credential::OpenAiKey, "api.openai.com", token.as_str()),
+        ]
+        .map(|(credential, host, secret)| Grant {
+            credential,
+            host: host.into(),
+            secret: secret.into(),
+        });
+        for kind in [AgentType::ClaudeCode, AgentType::OpenCode, AgentType::Codex] {
+            let made = granted(Some(&kind), &list);
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = agent("1");
+            saved.credentials = made.iter().chain(&never).cloned().collect();
+            ClusterState::open(dir.path()).unwrap().save(saved).unwrap();
+            let state = ClusterState::open(dir.path()).unwrap();
+            assert_eq!(state.agents()[0].credentials, made, "{kind:?}");
+        }
+    }
+
+    /// A credential put by mistake where the actor map names a credential's
+    /// kind, its host or its Secret is refused with where the map is wrong,
+    /// and none of the refused value is repeated (audit F2 of the combined
+    /// M9c).
+    #[test]
+    fn a_malformed_saved_credential_is_refused_without_its_value() {
+        let token = format!("sk-ant-api03-{}", "Fk7x2m9q4w".repeat(8));
+        for field in ["credential", "host", "secret"] {
+            let dir = tempfile::tempdir().unwrap();
+            ClusterState::open(dir.path())
+                .unwrap()
+                .save(agent("1"))
+                .unwrap();
+            let path = dir.path().join(MAP_FILE);
+            let mut map: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut grant = serde_json::json!({
+                "credential": "anthropic_key",
+                "host": "api.anthropic.com",
+                "secret": "s/anthropic/api-key",
+            });
+            grant[field] = if field == "credential" {
+                serde_json::json!(token)
+            } else {
+                serde_json::json!({"value": token})
+            };
+            map["agents"][0]["credentials"] = serde_json::json!([grant]);
+            write_owner_only(dir.path(), &path, map.to_string().as_bytes()).unwrap();
+            std::fs::remove_file(dir.path().join(LOCK_FILE)).unwrap();
+            let refused = check(dir.path()).unwrap_err();
+            assert!(refused.contains("actor map"), "{field}: {refused}");
+            assert!(refused.contains("line 1 column"), "{field}: {refused}");
+            assert!(!refused.contains("sk-ant"), "{field}: {refused}");
+            assert!(!refused.contains("Fk7x2m9q4w"), "{field}: {refused}");
+        }
     }
 
     /// Scenario: The format file holds a number above this build's, as an object and as a bare number; then the actor map is cut in half. Each time the state is refused with the reason, before the lock or anything else is written.

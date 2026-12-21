@@ -13,6 +13,10 @@ dot_agent_deck_test_harness::link!();
 #[allow(dead_code)]
 mod cluster_deck_files;
 
+#[cfg(unix)]
+#[path = "support/cluster_reads.rs"]
+mod cluster_reads;
+
 use spec::spec;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,6 +26,8 @@ use dot_agent_deck::substrate::cluster_deck::{
     self, CLUSTER_DIR, CONTROL_API_TOKEN_FILE, ClusterDeck, INSTALL_FILE, KUBERNETES_CA_FILE,
     KUBERNETES_TOKEN_FILE, ROUTER_IDENTITY_FILE, SUBSTRATE_CA_FILE,
 };
+use dot_agent_deck::substrate::credential_list::CredentialList;
+use dot_agent_deck::substrate::settings::CREDENTIAL_TOKENS;
 use yaml_rust2::{Yaml, YamlLoader};
 
 const ID: &str = "k7m2q4xa";
@@ -64,7 +70,14 @@ fn helm() -> Option<PathBuf> {
 /// `scripts/substrate-kind.sh image` (or a release) names.
 fn values(dir: &Path, cpu: &str) -> PathBuf {
     let path = dir.join("values.yaml");
-    let mut text = values_yaml("team-deck", ID, cpu, "8Gi", Some("fast-ssd"));
+    let mut text = values_yaml(
+        "team-deck",
+        ID,
+        cpu,
+        "8Gi",
+        Some("fast-ssd"),
+        &CredentialList::default(),
+    );
     text.push_str(&format!(
         "images:\n  deck: ghcr.io/vfarcic/dot-agent-deck/deck@sha256:{}\n  agent: ghcr.io/vfarcic/dot-agent-deck/agent@sha256:{}\n",
         digest('a'),
@@ -405,12 +418,68 @@ fn install_008_the_charts_schema_requires_a_size_and_pinned_images() {
     assert!(why.contains("schema"), "{why}");
 }
 
+/// `yaml` as the JSON the API server answers it with.
+#[cfg(unix)]
+fn as_json(yaml: &Yaml) -> serde_json::Value {
+    use serde_json::{Value, json};
+    match yaml {
+        Yaml::Integer(n) => json!(n),
+        Yaml::Boolean(b) => json!(b),
+        Yaml::String(s) | Yaml::Real(s) => json!(s),
+        Yaml::Array(items) => items.iter().map(as_json).collect(),
+        Yaml::Hash(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.as_str().unwrap().to_string(), as_json(value)))
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+/// Scenario: Render the chart with `helm template`, hand its StatefulSet and the pod it makes to a stand-in `kubectl`, and run `cluster-deck verify`. Every line passes, so what `verify` takes for the chart's is what the chart renders.
+#[cfg(unix)]
+#[spec("substrate/install/026")]
+#[test]
+fn install_026_the_rendered_chart_passes_verify() {
+    let Some(helm) = helm() else { return };
+    let dir = common::harness_tempdir().unwrap();
+    let file = values(dir.path(), "2");
+    let rendered = render(&helm, &["--values", file.to_str().unwrap()]).unwrap();
+    // Kubernetes reads a file mode such as 0440 as octal, as YAML 1.1 does;
+    // this file's parser is of YAML 1.2, where it is the decimal 440.
+    let rendered: String = rendered
+        .lines()
+        .map(|line| match line.split_once("Mode: 0") {
+            Some((key, mode)) => {
+                let mode = u32::from_str_radix(mode.trim(), 8).expect("an octal file mode");
+                format!("{key}Mode: {mode}\n")
+            }
+            None => format!("{line}\n"),
+        })
+        .collect();
+    let set = objects(&rendered)
+        .iter()
+        .find(|object| str_at(object, "kind") == "StatefulSet")
+        .map(as_json)
+        .unwrap();
+    let cluster = cluster_reads::Reads::with_deck();
+    cluster.set_decks("sets", &[&set]);
+    cluster.set("set", &set.to_string());
+    cluster.set("pod", &cluster_reads::pod(&set).to_string());
+    let out = cluster.cluster_deck("verify", &[]);
+    let said = cluster_reads::text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.lines().all(|l| l.starts_with("[ok  ] ")), "{said}");
+}
+
 /// A stand-in `kubectl` for `prepare` in a cluster where deck `k7m2q4xa`
 /// is already prepared: it answers reads and refuses any write.
 #[cfg(unix)]
 const PREPARED_STUB: &str = r#"#!/bin/bash
 case " $* " in
   *" get secrets,statefulsets "*) echo k7m2q4xa ;;
+  *" get clustertrustbundles "*) echo servicedns.podcert.ate.dev/identity ;;
+  *" get deployment ate-api-server "*) echo 'ghcr.io/agent-substrate/ateapi:v1.0.1@sha256:0123' ;;
   *" get namespace "*) printf 'team-a|true' ;;
   *" get secrets "*) printf 'dot-agent-deck-k7m2q4xa-link-server\ndot-agent-deck-k7m2q4xa-link-client\n' ;;
   *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;
@@ -676,6 +745,174 @@ fn install_013_the_deck_prepare_and_the_chart_check_the_same_size_forms() {
                     why.contains("too large: the deck counts"),
                     "{key}={value}: {why}"
                 );
+            }
+        }
+    }
+}
+
+/// The install file in a rendered chart, as the daemon reads it.
+fn installed_list(rendered: &str) -> CredentialList {
+    let objects = objects(rendered);
+    let map = objects
+        .iter()
+        .find(|o| str_at(o, "kind") == "ConfigMap")
+        .unwrap();
+    CredentialList::from_install_file(str_at(map, "data:install.toml")).unwrap()
+}
+
+/// Scenario: Give the same credentials to `cluster-deck prepare`, to the chart and to the daemon: none, one, and many at once, then each wrong row, and a made-up token of every kind the deck knows in each place of a row. What one accepts all three accept, the rendered install file holds exactly the rows given, in order, and a new row changes the pod's checksum; what one refuses all three refuse, and no reason holds the token.
+#[spec("substrate/creds/018")]
+#[test]
+fn creds_018_the_chart_prepare_and_the_daemon_take_the_same_credentials() {
+    let Some(helm) = helm() else { return };
+    let dir = common::harness_tempdir().unwrap();
+    let base = values(dir.path(), "2");
+    let base = base.to_str().unwrap();
+    let file = dir.path().join("credentials.yaml");
+    let render_rows = |rows: &[(&str, &str)]| {
+        let rows: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(purpose, secret)| serde_json::json!({"for": purpose, "secret": secret}))
+            .collect();
+        let text = serde_json::json!({ "credentials": rows }).to_string();
+        std::fs::write(&file, text).unwrap();
+        render(
+            &helm,
+            &["--values", base, "--values", file.to_str().unwrap()],
+        )
+    };
+    let flags = |rows: &[(&str, &str)]| {
+        let flags: Vec<String> = rows.iter().map(|(f, s)| format!("{f}={s}")).collect();
+        CredentialList::from_flags(&flags)
+    };
+    let in_file = |rows: &[(&str, &str)]| {
+        let rows: Vec<String> = rows
+            .iter()
+            .map(|(f, s)| {
+                format!(
+                    "{{ for = {}, secret = {} }}",
+                    serde_json::json!(f),
+                    serde_json::json!(s)
+                )
+            })
+            .collect();
+        CredentialList::from_install_file(&format!("credentials = [{}]", rows.join(", ")))
+    };
+    let checksum = |rendered: &str| {
+        let objects = objects(rendered);
+        let set = objects
+            .iter()
+            .find(|o| str_at(o, "kind") == "StatefulSet")
+            .unwrap();
+        str_at(set, "spec:template:metadata:annotations:checksum/install").to_string()
+    };
+
+    let key = (
+        "anthropic",
+        "dad-secrets/anthropic/ANTHROPIC_API_KEY-v1.txt",
+    );
+    let many = [
+        ("claude-subscription", "dad-secrets/claude/token"),
+        key,
+        ("openai", "1ns/open.ai/api.key-1"),
+        ("git:github.com", "sk-prod/sk-team"),
+        ("git:sk-git.internal.example.com", "dad-secrets/git.lab"),
+    ];
+    let mut sums = Vec::new();
+    for rows in [&[][..], &[key], &many] {
+        let rendered = render_rows(rows).unwrap();
+        let list = flags(rows).unwrap();
+        assert_eq!(installed_list(&rendered), list);
+        assert_eq!(in_file(rows).unwrap(), list);
+        let given: Vec<(String, String)> = list
+            .rows()
+            .iter()
+            .map(|row| (row.purpose.to_string(), row.secret.clone()))
+            .collect();
+        let wanted: Vec<(String, String)> = rows
+            .iter()
+            .map(|(f, s)| (f.to_string(), s.to_string()))
+            .collect();
+        assert_eq!(given, wanted);
+        assert_eq!(objects(&rendered).len(), 3, "the list adds no object");
+        sums.push(checksum(&rendered));
+        // The values file prepare writes renders the same list.
+        let own = dir.path().join("own.yaml");
+        std::fs::write(&own, values_yaml("team-deck", ID, "2", "8Gi", None, &list)).unwrap();
+        let rendered = render(
+            &helm,
+            &["--values", base, "--values", own.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(installed_list(&rendered), list);
+    }
+    sums.dedup();
+    assert_eq!(sums.len(), 3, "a changed list replaces the pod");
+
+    let long_host = format!("git:{}.example.com", "n".repeat(64));
+    let long_ns = format!("{}/openai/api-key", "n".repeat(64));
+    let long_secret = format!("ns/{}/api-key", "n".repeat(254));
+    let long_key = format!("ns/openai/{}", "k".repeat(254));
+    let refused: Vec<Vec<(&str, &str)>> = vec![
+        vec![("gemini", "a/b/c")],
+        vec![("", "a/b/c")],
+        vec![("git:", "a/b")],
+        vec![("git:github", "a/b")],
+        vec![("git:10.0.0.1", "a/b")],
+        vec![("git:*.example.com", "a/b")],
+        vec![("git:https://github.com", "a/b")],
+        vec![("git:github.com:443", "a/b")],
+        vec![("git:-x.example.com", "a/b")],
+        vec![(&long_host, "a/b")],
+        vec![("git:api.github.com", "a/b")],
+        vec![("git:api.anthropic.com", "a/b")],
+        vec![("git:api.openai.com", "a/b")],
+        vec![("git:github.com", "a/b/c")],
+        vec![("git:github.com", "a")],
+        vec![("openai", "")],
+        vec![("openai", "a/b")],
+        vec![("openai", "a/b/c/d")],
+        vec![("openai", "A/b/c")],
+        vec![("openai", "a.b/b/c")],
+        vec![("openai", "a/B_c/c")],
+        vec![("openai", "a/b..c/c")],
+        vec![("openai", "a/b/..")],
+        vec![("openai", "a/b/.")],
+        vec![("openai", "a/b/..c")],
+        vec![("openai", "a/b/c d")],
+        vec![("openai", "a/b/c\n")],
+        vec![("openai", "a/b/c\" }")],
+        vec![("openai", &long_ns)],
+        vec![("openai", &long_secret)],
+        vec![("openai", &long_key)],
+        vec![("openai", "a/b/c"), ("openai", "a/b/d")],
+        vec![("git:github.com", "a/b"), ("git:github.com", "a/b")],
+    ];
+    for rows in &refused {
+        assert!(flags(rows).is_err(), "prepare took {rows:?}");
+        assert!(in_file(rows).is_err(), "the daemon took {rows:?}");
+        let why = render_rows(rows).expect_err("the chart took a wrong row");
+        assert!(why.contains("credentials"), "{rows:?}: {why}");
+    }
+
+    for (prefix, min) in CREDENTIAL_TOKENS {
+        let token = format!("{prefix}{}", "fake0token1".repeat(min / 11 + 1));
+        for (purpose, secret) in [
+            (token.clone(), "ns/secret/key".to_string()),
+            (format!("git:{token}.example.com"), "ns/secret".into()),
+            ("anthropic".into(), token.clone()),
+            ("openai".into(), format!("{token}/secret/key")),
+            ("openai".into(), format!("ns/{token}/key")),
+            ("claude-subscription".into(), format!("ns/secret/{token}")),
+            ("git:github.com".into(), format!("ns/{token}")),
+        ] {
+            let rows = [(purpose.as_str(), secret.as_str())];
+            for why in [
+                flags(&rows).expect_err("prepare took a token"),
+                in_file(&rows).expect_err("the daemon took a token"),
+                render_rows(&rows).expect_err("the chart took a token"),
+            ] {
+                assert!(!why.contains("fake0token1"), "{prefix}: {why}");
             }
         }
     }

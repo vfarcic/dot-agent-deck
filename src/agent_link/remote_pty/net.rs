@@ -1388,37 +1388,22 @@ fn is_dns_name(name: &str) -> bool {
 pub(crate) mod test_policy {
     use super::*;
 
-    /// What an agent that signs in at `hosts` signs in with.
+    /// What an agent that signs in at `hosts` signs in with: git's, on each.
     pub fn signing_in_at(hosts: &[&str]) -> Access {
-        Access::with(
-            Vec::new(),
-            &crate::substrate::settings::SubstrateSettings {
-                git_hosts: Some(hosts.join(",")),
-                ..Default::default()
-            },
+        let rows: Vec<(String, &str)> = hosts
+            .iter()
+            .map(|host| (format!("git:{host}"), "s/git"))
+            .collect();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+        crate::substrate::credentials::granted(
+            None,
+            &crate::substrate::credential_list::listed(&rows),
         )
     }
 
-    /// Save `hosts` as the git hosts in the settings file at `path`, which an
-    /// agent restarted from them signs in at.
-    pub fn save_git_hosts(path: &std::path::Path, hosts: &str) {
-        let edit = crate::substrate::settings::SubstrateSettingEdit {
-            key: "git_hosts".into(),
-            value: hosts.into(),
-        };
-        crate::substrate::settings::edit_at_checked(path, &edit, |_, _| Ok(())).unwrap();
-    }
-
-    /// Where an agent with `access` signs in ([`signing_in_at`]).
+    /// Where an agent with `access` signs in.
     fn sign_in_hosts(access: &Access) -> Vec<String> {
-        let mut settings = crate::substrate::settings::SubstrateSettings::default();
-        access.place_in(&mut settings);
-        let hosts = settings.git_hosts.unwrap_or_default();
-        hosts
-            .split(',')
-            .filter(|host| !host.is_empty())
-            .map(str::to_string)
-            .collect()
+        access.iter().map(|grant| grant.host.clone()).collect()
     }
 
     /// What a [`Recorder`] holds in force.
@@ -2510,13 +2495,13 @@ mod writer_tests {
     #[tokio::test(start_paused = true)]
     async fn net_008_an_allow_after_a_failed_put_back_keeps_nothing_of_the_refused_restart() {
         use crate::event::AgentType;
-        let settings = crate::substrate::settings::SubstrateSettings {
-            anthropic_key_secret: Some("s/anthropic/api-key".into()),
-            openai_key_secret: Some("s/openai/api-key".into()),
-            ..Default::default()
-        };
-        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
-        let codex = Access::of(Some(&AgentType::Codex), &settings);
+        let list = crate::substrate::credential_list::listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("openai", "s/openai/api-key"),
+        ]);
+        let granted = |agent| crate::substrate::credentials::granted(Some(&agent), &list);
+        let claude = granted(AgentType::ClaudeCode);
+        let codex = granted(AgentType::Codex);
         assert_ne!(claude, codex);
         for (what, step, on_the_deck) in [
             ("refused", Step::Refuse("unavailable".into()), false),

@@ -167,6 +167,13 @@ mod dispatch_base;
 /// lane-1 shard filter (`scripts/e2e-shard.sh`) selects it by. A live rule —
 /// rule 19 in [`RULES`] — with its own planted-bad-input tests.
 mod e2e_shard_selection;
+/// Which issues were filed while a pull request was being worked on, which
+/// `.claude/skills/merge-pr/filed-issues.sh` lists so that a merge checks each
+/// one against `pr-create`'s "Fix what you found in this PR". Tests only, and
+/// Unix only: the script is driven under `bash` against an offline `gh`
+/// stand-in.
+#[cfg(all(test, unix))]
+mod filed_issues;
 /// Issue #1850: the OpenTelemetry spans `affected-checks --run` sends, off
 /// unless the standard `OTEL_*` variables turn them on.
 mod gate_telemetry;

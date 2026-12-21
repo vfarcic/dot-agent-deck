@@ -163,8 +163,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     // One line: it ends in a pane's last line.
     let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
     let hint = if why.contains("could not read Username") || why.contains("Authentication failed") {
-        " (the deck sends a git token only where git_token_secret and git_hosts in the Substrate \
-         settings say)"
+        " (the deck sends a git token only to the hosts its credentials list was installed with)"
     } else if why.contains("requested URL returned error: 30") {
         " (the repository has moved: start the agent with its new address)"
     } else {

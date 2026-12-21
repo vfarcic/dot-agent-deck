@@ -43,7 +43,8 @@ For each PR, also read its unresolved thread count (GraphQL `reviewThreads { isR
 
 | Bucket | Test | Action |
 |---|---|---|
-| Ready | `APPROVED`, `CLEAN`, 0 unresolved, every required context passed, every failing or pending **non-required** check explained | merge (Step 3) |
+| Ready | `APPROVED`, `CLEAN`, 0 unresolved, every required context passed, every failing or pending **non-required** check explained, and [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work passed | merge (Step 3) |
+| Unfinished | that check sends it back | Step 6, as a finding that needs code |
 | Conflicting | `mergeable: CONFLICTING` | resolve (Step 4), then re-review |
 | Needs review | `REVIEW_REQUIRED`, green, 0 unresolved | request review (Step 5) |
 | Checks running | a required check pending | wait, then re-bucket |

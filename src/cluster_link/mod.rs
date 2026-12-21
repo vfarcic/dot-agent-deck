@@ -115,6 +115,65 @@ pub fn is_deck_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
+/// Register `entry` on this computer, beside the remotes file `remotes`:
+/// look its id up by its name first unless `id_given`, open its link once to
+/// check that it answers as a deck in a cluster, then record it. What
+/// `remote add --kubernetes` does, and **Add** and **Install** in both
+/// clients.
+pub async fn add_deck(
+    mut entry: registry::ClusterDeckEntry,
+    id_given: bool,
+    remotes: &std::path::Path,
+) -> Result<registry::ClusterDeckEntry, String> {
+    use crate::deck_list::shown_field;
+    if !id_given {
+        // Validated below, once the id is known.
+        entry.id = "aaaaaaaa".into();
+    }
+    entry.validate()?;
+    // A name already taken, or a deck list that cannot be read, is said
+    // before the cluster is asked anything; `registry::add` checks again
+    // under the list's lock.
+    if registry::name_holder(remotes, &entry.name)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err(format!(
+            "a deck is already named {}: names are unique across remote decks and decks in clusters",
+            shown_field(&entry.name)
+        ));
+    }
+    if !id_given {
+        entry.id = kubectl::Kubectl::for_deck(&entry)
+            .deck_id_named(&entry.name)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let connection = connection::ClusterConnection::open(&entry)
+        .await
+        .map_err(|e| e.to_string())?;
+    let client = crate::daemon_client::DaemonClient::new(connection.address().to_path_buf())
+        .with_protocol_gate();
+    match client.capabilities().await {
+        Ok(caps) if caps.supports(crate::daemon_protocol::CAP_CLUSTER_DECK) => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} answered, but not as a deck in a cluster",
+                shown_field(&entry.name)
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "{} did not answer through the link: {e}",
+                shown_field(&entry.name)
+            ));
+        }
+    }
+    drop(connection);
+    registry::add(remotes, entry.clone())?;
+    Ok(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

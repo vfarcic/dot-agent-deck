@@ -3,7 +3,7 @@
   "title": "DOT Deck (dot-agent-deck) in a cluster",
   "type": "object",
   "additionalProperties": false,
-  "required": ["deck", "defaultSize", "images", "substrate", "storage", "resources"],
+  "required": ["deck", "defaultSize", "credentials", "images", "substrate", "storage", "resources"],
   "properties": {
     "global": {
       "type": "object"
@@ -50,6 +50,11 @@
         }
       }
     },
+    "credentials": {
+      "description": "The credentials the deck gives its agents: any number of rows, none included, each for something else. The chart refuses a row that is listed twice.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/credential" }
+    },
     "images": {
       "type": "object",
       "additionalProperties": false,
@@ -90,6 +95,43 @@
     }
   },
   "definitions": {
+    "credential": {
+      "description": "What a credential is for, and the Kubernetes Secret that holds it: namespace/secret/key, or namespace/secret for a git host. Never the credential itself. The deck and cluster-deck prepare check the same form. Each pattern stands inside two nots, so that an error does not quote the value, which may be a credential pasted by mistake.",
+      "type": "object",
+      "required": ["for", "secret"],
+      "maxProperties": 2,
+      "properties": {
+        "for": {
+          "description": "anthropic, claude-subscription, openai, or git:<host> with a lowercase host name.",
+          "type": "string",
+          "allOf": [
+          {"not": {"not": {"pattern": "^(anthropic|claude-subscription|openai|git:[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)$"}}},
+          {"not": {"not": {"pattern": "^.{1,257}$"}}},
+          {"not": {"pattern": "^git:([0-9.]+|api\\.github\\.com|api\\.anthropic\\.com|api\\.openai\\.com)$"}},
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          ]
+        },
+        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] }
+      },
+      "if": { "properties": { "for": { "pattern": "^git:" } } },
+      "then": {
+        "properties": {
+          "secret": { "allOf": [
+          {"not": {"not": {"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"}}},
+          {"not": {"not": {"pattern": "^[^/]+/[^/]{1,253}$"}}}
+          ] }
+        }
+      },
+      "else": {
+        "properties": {
+          "secret": { "allOf": [
+          {"not": {"not": {"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/[A-Za-z0-9._-]+$"}}},
+          {"not": {"not": {"pattern": "^[^/]+/[^/]{1,253}/[^/]{1,253}$"}}},
+          {"not": {"pattern": "/(\\.|\\.\\.[^/]*)$"}}
+          ] }
+        }
+      }
+    },
     "pinnedImage": {
       "description": "An image pinned by digest: name@sha256:<64 lowercase hex digits>.",
       "type": "string",

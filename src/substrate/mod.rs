@@ -26,6 +26,7 @@ pub mod cli;
 pub mod cluster_deck;
 pub mod cluster_state;
 pub mod control;
+pub mod credential_list;
 pub mod credentials;
 pub mod deck_network;
 pub mod egress;
@@ -33,6 +34,7 @@ pub mod heartbeat;
 pub mod kube;
 #[cfg(unix)]
 pub mod launch;
+pub mod removal;
 pub mod repository;
 pub mod router;
 pub mod settings;

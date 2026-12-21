@@ -10509,6 +10509,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** real SSH, TTY rendering or release compatibility.
 - **Platform coverage:** linux+mac.
 
+##### remote/upgrade/011 — Upgrade all with --json lists a deck in a cluster as skipped.
+- **Layer:** L1 (fast tier, real CLI with piped stdout, a cluster-decks file and no ssh remote, stand-in `kubectl` and `helm` that record being run).
+- **Agent:** none.
+- **Asserts:** stdout is one JSON report with the cluster deck as `skipped`, reason `in-a-cluster`, its line saying to upgrade it by name; the exit status is 0; neither `kubectl` nor `helm` is run.
+- **Does not assert:** a Helm upgrade of a cluster deck (`substrate/kind/051`), or ssh remotes in the same report.
+- **Platform coverage:** linux+mac.
+
 #### remote/connect
 
 ##### remote/connect/001 — Upgrade-and-connect choices render the attached daemon without repeated consent.
@@ -13542,7 +13549,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/options/001 — `NewAgentOptions` reports daemon-host configuration, registry order, feature state and capabilities.
 - **Layer:** L2 lane 1 (two headless `daemon serve` processes driven over their attach sockets, one with `DOT_AGENT_DECK_EXPERIMENTAL=1` and one without; no PTY or TUI surface).
 - **Agent:** none. The reply projects the compiled registry as data but starts no agent and spends no credential.
-- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, `display_name` being the registry's prose name (`Claude Code`, not the card label `ClaudeCode`, issue #2663), including `claude` with command `claude`; the reply carries no `experimental` field under either launch (issue #222); `authoring_kinds` is exactly `schedule`, `dispatcher`, `add-deck` (issue #2663); `installed_agents`, when present, is a list of distinct `agents` ids in registry order; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
+- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, `display_name` being the registry's prose name (`Claude Code`, not the card label `ClaudeCode`, issue #2663), including `claude` with command `claude`; the reply carries no `experimental` field under either launch (issue #222); `authoring_kinds` is exactly `schedule`, `dispatcher`, `add-deck` (issue #2663), `add-cluster-deck` (PRD #2662); `installed_agents`, when present, is a list of distinct `agents` ids in registry order; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
 - **Does not assert:** which agents `installed_agents` lists, which depends on the daemon host's PATH; authoring seed delivery (`newagent/authoring/001`–`002`); desktop fallback behaviour against a daemon missing either capability; any agent binary's availability on PATH; the desktop form's rendering and selection rules.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — `DaemonProc` binds Unix-domain sockets).
 
@@ -13567,7 +13574,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/authoring/001 — Every authoring kind posts the TUI's seed text once and is capability-advertised.
 - **Layer:** L2 lane 1 (one headless `daemon serve` driven over its attach and hook sockets; raw JSON pins `authoring_kind`'s desktop-facing wire independently of the typed client helper).
 - **Agent:** synthetic `claude` stand-ins that emit genuine `SessionStart` hooks and then hand their pane to the shared profiled agent (`tests/common/lib.rs`, `PROFILED_AGENT`, in raw mode under the e2e stand-in profile), which logs every line submitted after readiness; no credential.
-- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, and `add-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these three values in order, and `Hello.capabilities` contains `authoring-kind`.
+- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, `add-deck` and `add-cluster-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these four values in order, and `Hello.capabilities` contains `authoring-kind`.
 - **Does not assert:** desktop chip rendering or experimental filtering; real-agent interpretation of the seed (`newagent/live/001` owns that later lane-2 surface).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — the daemon, hook and PTY harness uses Unix-domain sockets and Unix PTYs).
 
@@ -21254,14 +21261,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens Change install settings, which names **Ask an agent**, and Escape returns to the whole form (PRD #2662 M9d); Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
 - **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/tui/002 — The form renders setting sources, connection-check pieces and a deck outside a cluster.
 - **Layer:** L1 TestBackend and insta snapshots (`tests/render_substrate_connection.rs`).
 - **Agent:** none.
-- **Asserts:** mixed installed/set/default/unset rows with no required marker, the installation's long `agent_image` and a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
+- **Asserts:** mixed set-at-install/set/default/unset rows with no required marker, a row for each credential the deck was installed with, the installation's long `agent_image` and a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
 - **Does not assert:** daemon requests, key routing or actual networking.
 - **Platform coverage:** mac+linux.
 
@@ -21300,7 +21307,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/settings/002 — An empty file shows the installation, its agent image and its default size; nothing is required.
 - **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
 - **Agent:** none.
-- **Asserts:** an empty file shows the control API, the router, the atespace and the agent image as the installation fixed them, the installation's default size (3 CPU, 6Gi) and Claude Code's API-key sign-in as defaults, and `image` unset with no refusal; an empty file resolves to the installation's agent image and size; a set CPU resolves to millicores and a set image replaces the installation's, in the installation's atespace.
+- **Asserts:** an empty file shows the control API, the router, the atespace and the agent image as the installation fixed them, the credentials the deck was installed with, and the installation's default size (3 CPU, 6Gi) as a default, and `image` unset with no refusal; an empty file resolves to the installation's agent image and size; a set CPU resolves to millicores and a set image replaces the installation's, in the installation's atespace.
 - **Does not assert:** the daemon reading its installation (`substrate/check/003` runs against a real daemon).
 - **Platform coverage:** mac+linux.
 
@@ -21400,14 +21407,14 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/check/006 — The check's Credentials line, its snapshot note, and a piece a later daemon adds.
 - **Layer:** L1/fast unit (`tests/substrate_check.rs`).
 - **Agent:** none.
-- **Asserts:** with no credential Secret named the Credentials line is a note saying so; with the Anthropic key and the git token named it names each setting, its Secret's place and the agents it serves, and no setting that is unset; a namespace policy granting the atespace their namespace passes, one granting it nothing fails naming the namespace and the ConfigMap with the restart, and an unread policy or a check that never reached the cluster is a note saying the deck cannot tell; the namespace policy's YAML is read for the atespace's `allowedNamespaces`, and an unparsable one is refused; the snapshot note is information pointing at `dot-agent-deck docs substrate-credentials`; a report holding a piece id this build does not know decodes, the piece read as `unknown` and ordered after the known ones, with the rest intact.
-- **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no Secret named), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
+- **Asserts:** for a deck installed with no credentials the Credentials line is a note saying so; with an Anthropic key and a git token listed it names each row, its Secret's place and the agents it serves; a namespace policy granting the atespace their namespace passes, one granting it nothing fails naming the namespace and the ConfigMap with the restart, and an unread policy or a check that never reached the cluster is a note saying the deck cannot tell; the namespace policy's YAML is read for the atespace's `allowedNamespaces`, and an unparsable one is refused; the snapshot note is information pointing at `dot-agent-deck docs substrate-credentials`; a report holding a piece id this build does not know decodes, the piece read as `unknown` and ordered after the known ones, with the rest intact.
+- **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no credential listed), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/check/007 — The certificate-requests piece warns for each place a deck's account may request certificates.
 - **Layer:** L1/fast unit (`src/substrate/check.rs`), against a stub Kubernetes API answering SelfSubjectAccessReviews.
 - **Agent:** none.
-- **Asserts:** the check asks whether the deck's account may create CertificateSigningRequests and PodCertificateRequests cluster-wide, PodCertificateRequests in the deck's own namespace and in `ate-system`; no grant passes and names the three places; each grant, and several together, is a `warn` naming every place and asking the cluster's administrator to remove it, and a `warn` leaves the report `ok` so agents still start; a question the API refused, or one that could not be asked because the deck's namespace is unknown, is a `warn` saying it could not be checked and why.
+- **Asserts:** the check asks whether the deck's account may create CertificateSigningRequests and PodCertificateRequests cluster-wide, PodCertificateRequests in the deck's own namespace, in `ate-system` and in the namespaces of the credentials' Secrets; no grant passes and names the places asked about; each grant, and several together, is a `warn` naming every place and asking the cluster's administrator to remove it, and a `warn` leaves the report `ok` so agents still start; a question the API refused, or one that could not be asked because the deck's namespace is unknown, is a `warn` saying it could not be checked and why.
 - **Does not assert:** a real cluster's RBAC (`substrate/check/003`), or either client's rendering beyond the desktop keeping the `warn` state (`desktop/src/lib/clusterDecks.test.ts`).
 - **Platform coverage:** mac+linux.
 
@@ -21486,7 +21493,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/006 — `owner-commands` name the context and the deck's id.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** for a prepared deck, the printed commands create its atespace, bind its account as editor, add its SPIFFE ID to the router's allow-list, grant its atespace the Secret namespace given and let it read that grant; every `kubectl` and `kubectl ate` line names the kubeconfig and the context, and the lookup ran with both; for a name with no deck it says to run `prepare` first.
+- **Asserts:** for a prepared deck, the printed commands create its atespace, bind its account as editor, add its SPIFFE ID to the router's allow-list, grant its atespace exactly the namespaces of the credentials the deck was installed with and let it read that grant; every `kubectl` and `kubectl ate` line names the kubeconfig and the context, and the lookup ran with both; before the install they say to install first, with no credentials they ask for no grant, and for a name with no deck it says to run `prepare` first.
 - **Does not assert:** the commands run against a real Substrate (the manual KinD install in M9b's report).
 - **Platform coverage:** mac+linux.
 
@@ -21514,7 +21521,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/install/010 — A credential in any typed field is refused before kubectl.
 - **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
 - **Agent:** none.
-- **Asserts:** a made-up token that is a valid Kubernetes name, typed as the context, namespace, name, storage class, kubeconfig path, values-file path, chart, CPU, memory, or `owner-commands`' namespace or Secret namespace, exits 1 saying it looks like a credential, is repeated nowhere, runs no kubectl and writes no values file.
+- **Asserts:** a made-up token that is a valid Kubernetes name, typed as the context, namespace, name, storage class, kubeconfig path, values-file path, chart, CPU, memory, each part of a `--credential`, or `owner-commands`' namespace, exits 1 saying it looks like a credential, is repeated nowhere, runs no kubectl and writes no values file.
 - **Does not assert:** tokens of kinds the deck's detector does not know.
 - **Platform coverage:** mac+linux.
 
@@ -21558,6 +21565,97 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** with the regular values file replaced by a FIFO that has no reader after the check, the write returns within ten seconds refusing a file that is not regular, and the FIFO is left in place.
 - **Does not assert:** a FIFO with a reader, which the probe opens and then refuses by the opened file's type.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/017 — `cluster-deck check` passes a cluster that can take a deck, and only reads.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** six lines in order, none failed, with the Substrate version, the StorageClass and the size suggestion from the WorkerPools; exit 0; each `kubectl` call names the context and is a read.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/018 — Each problem `check` can find is said on its own line.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for a missing `kubectl`, an unreachable cluster, a certificate, a sign-in, Substrate missing, unsupported or of unknown version, an unreadable trust bundle beside a readable version, a missing permission, StorageClass problems, two default StorageClasses (the newest is named), a taken name and unreadable workers: the line's state and words, the exit code, and the other lines still printed.
+- **Does not assert:** `kubectl`'s own wording in other versions.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/019 — An unknown Substrate version is accepted only when asked, and an unsupported one is not.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--allow-unknown-substrate-version` turns `check`'s warning into a note and lets `prepare` go on; a readable unsupported major, its trust bundle readable or not, and a missing Substrate are refused with it; each refusal comes before a write and leaves no values file.
+- **Does not assert:** a Substrate release of another major.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/020 — `cluster-deck verify` passes a Helm install and a GitOps apply.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** every line passes for the chart's objects as Helm and as a GitOps tool leave them; exit 0; `kubectl` is only asked to read, and no Secret's data is asked for.
+- **Does not assert:** that the fixture is what the chart renders (`substrate/install/026`), or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/021 — `verify` fails on each planted deviation and names it.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a container, user, capability, namespace sharing, token, account, volume, mount, Service, Ingress, owned or missing link Secret each fails its own line with exit 1, whether the StatefulSet or only the pod has it; so do a file mode, token or certificate lifetime, trust-bundle selector, file path, scratch volume, `subPath` and writable mount other than the chart's, and a wrong StatefulSet whose current pod still runs.
+- **Does not assert:** traffic that reaches the pod by other means, such as a manual EndpointSlice.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/022 — `verify` says why a deck's pod does not run.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a missing pod, an image that cannot be pulled, no node with room, a deck that stopped, whose last words are shown escaped and framed as outside text with their end kept, and no such deck.
+- **Does not assert:** each other reason Kubernetes has.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/023 — No credential reaches the output of `check`, `verify` or `--discover`.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a made-up token of each shape the deck knows, typed into each field, is refused before `kubectl` runs; left in a stopped deck's last words beside ordinary punctuation, or in a refused read of Services or Secrets, it is in neither the output nor a file written.
+- **Does not assert:** a credential of a shape the deck does not know.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/024 — `remote list --discover` finds decks whoever installed them.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** each deck with its namespace, id and state, its name here or the command that adds it; a label with a terminal escape is escaped, framed as outside text and gets no command; a registered deck is matched by its kubeconfig file as well as its context; namespace by namespace when the whole cluster may not be listed, naming what was not searched; exit 1 when nothing may be listed.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/025 — An older build's `remotes.toml` is listed and left as it was.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** its remote is listed beside the cluster deck, and listing, searching and removing the cluster deck leave the file byte for byte the same.
+- **Does not assert:** an older build reading this build's files.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/026 — The rendered chart passes `verify`.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** the StatefulSet `helm template` renders, and the pod made from it, pass every line of `cluster-deck verify`.
+- **Does not assert:** what the API server or an admission webhook adds (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/027 — `verify` says what is wrong with each listed credential.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for each row of the installed list, a line with what it serves, whether its Secret holds the keys it needs and whether the deck may use that namespace's Secrets; a missing Secret, key or list fails, a missing grant warns with the owner's command, and what may not be read is a note; `kubectl` is asked for key names, and nothing it said about a Secret is repeated.
+- **Does not assert:** that a provider accepts the credential, or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/028 — `check` looks at the credentials `prepare` would list.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--credential` adds a line per row: an existing Secret passes and one not created yet warns with how to create it; a malformed row is refused before `kubectl` runs, word for word as `prepare` refuses it.
+- **Does not assert:** whether the deck may use the Secrets, which nothing can say before the deck exists.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/029 — `verify` honours the Substrate owner's Secret selector.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a grant whose `secretSelector.matchLabels` does not match the Secret's labels warns, exit 3, with how to fix it; matching labels and a grant with no selector pass; a selector with `matchExpressions` is noted as not checked. Only reads run.
+- **Does not assert:** a real credential provider refusing the Secret.
 - **Platform coverage:** mac+linux.
 
 #### substrate/deck
@@ -22228,14 +22326,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/004 — In a real actor, every credential reaches the stub upstream as the Secret's dummy value, and a blocked host can be allowed.
 - **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell started as OpenCode (so it is granted every credential), in an actor from the deck's image, running curl, git and a real `claude -p`; no real credential, only the dummy Secret.
-- **Asserts:** the agent starts in a clone of its repository, which the actor made from the stub's git server with the injected git credential; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
+- **Asserts:** the agent starts in a clone of its repository, which the actor made from the stub's git server with the injected git credential; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the deck is installed with the Anthropic, OpenAI and `git:github.com` rows; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
 - **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a clone over HTTPS from a real git host.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
 ##### substrate/kind/005 — In a real actor, Claude Code on a subscription sends the dummy token as Bearer, and OpenCode keeps the API key.
 - **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`, which holds a dummy `claude-token`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** a shell started as Claude Code, running curl and a real `claude -p` with a fresh HOME, a shell started as OpenCode, and interactive Claude Code on Haiku retaining its seeded HOME and deck hooks, each in an actor from the deck's image; no real credential, only the dummy Secret.
-- **Asserts:** with `claude_sign_in = subscription`, the Claude Code actor's environment holds a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN`, no `ANTHROPIC_API_KEY` and no dummy value; the stub sees its curl and `claude -p`'s `/v1/messages` with `authorization: Bearer DUMMY-CLAUDE-TOKEN-INJECTED`, `claude -p`'s with an `anthropic-beta` holding `oauth-2025-04-20` and no `x-api-key`; the OpenCode actor holds the Anthropic placeholder and no OAuth token, and its request reaches the stub with `x-api-key: DUMMY-ANTHROPIC-INJECTED`; no placeholder reaches the stub during those probes. Interactive Claude receives an inbox task, its pane shows the stub's authentication error, its authenticated prompt hook reaches the deck, and its `/v1/messages` also carries the dummy Bearer token and OAuth beta without `x-api-key`; each actor is deleted when its agent stops.
+- **Asserts:** with both a `claude-subscription` and an `anthropic` row listed, the Claude Code actor's environment holds a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN`, no `ANTHROPIC_API_KEY` and no dummy value; the stub sees its curl and `claude -p`'s `/v1/messages` with `authorization: Bearer DUMMY-CLAUDE-TOKEN-INJECTED`, `claude -p`'s with an `anthropic-beta` holding `oauth-2025-04-20` and no `x-api-key`; the OpenCode actor holds the Anthropic placeholder and no OAuth token, and its request reaches the stub with `x-api-key: DUMMY-ANTHROPIC-INJECTED`; no placeholder reaches the stub during those probes. Interactive Claude receives an inbox task, its pane shows the stub's authentication error, its authenticated prompt hook reaches the deck, and its `/v1/messages` also carries the dummy Bearer token and OAuth beta without `x-api-key`; each actor is deleted when its agent stops.
 - **Does not assert:** Anthropic accepting a subscription token sent this way (no real token is put in a cluster), a successful interactive model turn, the inbox delivery route, real OpenCode's request construction, token expiry or revocation, or Claude Code versions other than the image's.
 - **Platform coverage:** Linux with the developer KinD cluster.
 
@@ -22295,6 +22393,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** traffic on other interfaces, packets tcpdump dropped, what an attacker with exec rights in the deck container can read, or that the records' contents are confidential beyond their not holding these bytes.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/045 — In an installed deck, each provider and git host receives its own credential, and an allowed site none.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind_install.rs`); installs a deck as `substrate/kind/031` does, with the values `cluster-deck prepare` wrote for five credentials, and skips or fails without the cluster's fixtures as it does.
+- **Agent:** shell stand-ins started as OpenCode and as Claude Code, running curl; dummy Secrets only, each a different value.
+- **Asserts:** with `anthropic`, `claude-subscription`, `openai`, `git:github.com` and `git:gitlab.example.com` rows, the registries off and `docs.example.com` allowed, each stand-in sends the stub a request under every one of those hosts with headers of its own: each host receives that row's dummy value in that row's header and the agent's own value in the other; OpenCode reaches both model providers with the API keys, Claude Code only Anthropic's with the subscription token; `docs.example.com` receives only what the agent sent. `prepare` and its `helm` command, run again with a list that names another Anthropic Secret and drops three rows, replace the deck's pod; a site is then allowed for the OpenCode agent, which never stopped, and every host receives from it what it did before, while an OpenCode agent started after the upgrade gets the new list's two rows alone (`substrate/creds/022`).
+- **Does not assert:** a real provider or git host, TLS to the upstream, Codex, or a pane restart after the upgrade (`substrate/creds/022`).
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/043 — The capture reader finds plaintext split across segments and a key's private scalar.
 - **Layer:** L2 synthetic, lane 1, no cluster (`tests/e2e_substrate_kind_install.rs`, `tests/support/loopback_capture.rs`).
 - **Agent:** none.
@@ -22302,12 +22407,54 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a capture from a real interface (`substrate/kind/042`), IPv6 or cooked link types.
 - **Platform coverage:** linux, mac.
 
+##### substrate/kind/046 — Two decks in one namespace are told apart.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** `remote list --discover` lists both with their ids; `cluster-deck check` fails each taken name with its id and passes a third; `cluster-deck verify` passes each by its own id; `remote test` reaches each once registered.
+- **Does not assert:** agents on the second deck, which gets no owner step.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/050 — Certificate-request grants in ate-system and in the deck's namespace each warn by name, and agents still start.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
 - **Agent:** shell stand-in; dummy git credential only.
 - **Asserts:** the connection check passes the `certificate_requests` line on a fresh install; after Roles granting `create` on PodCertificateRequests in `ate-system` and in the deck's namespace, the line warns naming both places (polled until both names appear), the settings' problems list the warning, and a new agent starts and answers a typed line.
 - **Does not assert:** a ClusterRole grant, a CertificateSigningRequests grant, or a grant removed again.
 - **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/052 — The setup agent's brief stores a key with a command that never shows it.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), in a namespace of its own that it deletes; self-skips without the cluster.
+- **Agent:** a scripted stand-in that runs the brief's own command; no agent and no credential.
+- **Asserts:** the command the `add-cluster-deck` brief gives for storing a key, filled in and run with a made-up key in a variable, creates the Secret holding it, then fails because it exists; neither run's output holds the key, its Base64 or a piece of that.
+- **Does not assert:** what an agent may run instead of the brief's command.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/053 — A plain render passes `verify` as a Helm install does.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** a Helm install and a `helm template` render applied with `kubectl` in the same namespace each pass every line of `cluster-deck verify`; a Service that selects the second's pod then fails that deck only.
+- **Does not assert:** a real GitOps controller.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/048 — A removed deck leaves an empty atespace, from every point a removal can stop.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), four decks in namespaces of their own that it deletes; self-skips without the cluster.
+- **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
+- **Asserts:** `remote remove --uninstall --yes` deletes a working and a sleeping agent, uninstalls the deck and forgets it, and the owner's `kubectl ate delete atespace` succeeds; a deck sent `RemoveDeck` directly, its client gone and its pod deleted, comes back refusing starts as being removed and is finished by Remove; a deck from a plain render is left installed with the repository message and exit status 4; one whose workload was deleted first, with an agent running, is forgotten and reported as not checked, its sandbox left for the owner.
+- **Does not assert:** a deletion Substrate refuses (`src/substrate/removal.rs`'s `a_refused_deletion_is_left_and_remove_again_finishes` covers it against a stand-in atespace), or the TUI's confirmation (`cluster/setup/082`).
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+
+##### substrate/kind/051 — An upgrade keeps a working agent; an older deck refuses a newer format.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** a stand-in that answers each typed line; no agent and no credential.
+- **Asserts:** with the workload labelled as an older version, `remote upgrade <name> --yes --chart <checkout chart>` replaces the pod through Helm and the agent comes back answering; a state format above the deck's own, written to its volume, stops the restarted deck with the newer-format reason and changes no file on the volume.
+- **Does not assert:** a real older release's image, or a published chart.
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+
+##### substrate/kind/055 — Changed credentials replace the pod and reach new agents.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** stand-ins; dummy Secrets only.
+- **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+- **Does not assert:** that each host receives its own value (`substrate/kind/045`).
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
 
 #### substrate/secret
 
@@ -22379,7 +22526,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/stub/002 — `stub` refuses an object it did not create, and `stub-delete` deletes only the script's own.
 - **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
 - **Agent:** none.
-- **Asserts:** `stub` run twice, then `stub-delete`, leaves no object, no namespace and no env line; someone else's Service in the namespace survives `stub-delete` and keeps the namespace, which the script says; someone else's ConfigMap under the stub's name makes `stub` refuse before anything is applied and survives `stub-delete`.
+- **Asserts:** `stub` run twice, with a Service for each host it stands in for, then `stub-delete`, leaves no object, no namespace and no env line; someone else's Service in the namespace survives `stub-delete` and keeps the namespace, which the script says; someone else's ConfigMap under the stub's name makes `stub` refuse before anything is applied and survives `stub-delete`.
 - **Does not assert:** a real cluster (`substrate/kind/004` uses the deployed stub).
 - **Platform coverage:** linux.
 
@@ -22388,7 +22535,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.
 - **Layer:** fast unit (`src/substrate/credentials.rs`, `src/agent_host/home.rs`).
 - **Agent:** none (the agent types as data).
-- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `CODEX_HOME` set, absolute or relative to the work directory, that file is written there and not in `~/.codex`, and a symlink at that directory is refused; with the Anthropic and OpenAI Secrets named, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Devin, Antigravity and a shell no model key; with a git Secret every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git host, numbered after the entries its environment already holds, with the count replaced in place; nothing is added for a Secret the settings do not name; each placeholder is fresh and carries its kind's prefix; each credential's hosts, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the Secret's `basic` on each git host, `token` from its `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
+- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `CODEX_HOME` set, absolute or relative to the work directory, that file is written there and not in `~/.codex`, and a symlink at that directory is refused; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Devin, Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
 - **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (`substrate/creds/008`), or the daemon's placement adding them to a real start (`substrate/kind/004`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22399,11 +22546,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the respawn path that calls the strip, or the trust-bundle variables it also removes.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/003 — The credential settings take a Secret's name, never a value, and `git_hosts` defaults to github.com.
-- **Layer:** fast unit (`src/substrate/settings.rs`, `src/agent_pty.rs`).
+##### substrate/creds/003 — Each row of the credentials list is checked, and the list keeps its order.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`, `src/agent_pty.rs`).
 - **Agent:** none.
-- **Asserts:** what a sandbox is started with holds the deck's placeholders and none of the person's own credentials from a role's local environment (model keys, git and cloud tokens, a password in a URL, a git header or rewrite carrying a login, with or without a placeholder beside it), nor its other variables and git settings (`substrate/creds/005`); `openai_key_secret` takes `namespace/secret/key` and refuses a key; `git_token_secret` takes `namespace/secret` and refuses a GitHub or GitLab token, a three-part name and a malformed one; `git_hosts` stores a normalized comma-separated list and refuses a scheme, a port, a wildcard, a path, an empty list, an IP address and a single-label name (`localhost`), naming the address in its reason, and a hand-edited list holding such a name reaches no policy (the default github.com is used); each is listed with a description, none is required, `git_hosts` reads `github.com` from its default, and an edit round-trips through the file.
-- **Does not assert:** either client's form (they render the daemon's entries; `substrate/tui/002`'s snapshots show the rows).
+- **Asserts:** what a sandbox is started with holds the deck's placeholders and none of the person's own credentials from a role's local environment (model keys, git and cloud tokens, a password in a URL, a git header or rewrite carrying a login, with or without a placeholder beside it), nor its other variables and git settings (`substrate/creds/005`). Given to `prepare --credential` or written in the install file, a row for `anthropic`, `claude-subscription`, `openai` and `git:<host>` is kept in the order listed, and the namespaces are each listed once; refused, naming the row, are an unknown purpose, a git host that is empty, a single label, an address, a wildcard, a URL, has a port or is another row's (`api.github.com`, `api.anthropic.com`, `api.openai.com`), a reference with too few or too many parts or with names Kubernetes cannot store, and a purpose listed twice; `prepare` takes the purpose in either case and the install file only in lowercase.
+- **Does not assert:** the chart (`substrate/creds/018`), or how the list is shown (`substrate/creds/021`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/004 — A role restarted as another agent gets that agent's credentials and loses the old one's.
@@ -22428,30 +22575,30 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** mac+linux.
 
 ##### substrate/creds/008 — Claude Code signs in with exactly one credential: the API key or a subscription token.
-- **Layer:** fast unit (`src/substrate/credentials.rs`, `src/substrate/egress.rs`, `src/substrate/actor_env.rs`) and integration (`tests/substrate_check.rs`).
+- **Layer:** fast unit (`src/substrate/credentials.rs`, `src/substrate/egress.rs`, `src/substrate/actor_env.rs`).
 - **Agent:** none (the agent types as data).
-- **Asserts:** with `claude_sign_in = subscription` and both Secrets named, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode keeps the key and no other agent is given the token; with `api_key` or unset the token is never granted; a subscription with no token Secret grants Claude Code nothing; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the access a restart compares carries the choice; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox; the check's Credentials line says the token serves Claude Code on a subscription and the key OpenCode, fails naming `claude_token_secret` when a subscription has no token Secret, and notes an unused token Secret, saying no credential Secret is in use when that token is the only one named.
-- **Does not assert:** a real actor (`substrate/kind/005`), or Anthropic accepting the token.
+- **Asserts:** with both an `anthropic` and a `claude-subscription` row, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode keeps the key and no other agent is given the token; with the key alone both get the key; with the subscription alone OpenCode gets no Anthropic credential; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox.
+- **Does not assert:** a real actor (`substrate/kind/005`), the check's line (`substrate/creds/020`), or Anthropic accepting the token.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/009 — A token saved by hand in a credential setting is never repeated.
-- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
+##### substrate/creds/009 — A deck installed with a token in place of a reference does not start, and the token is not repeated.
+- **Layer:** fast unit (`src/substrate/cluster_deck.rs`).
 - **Agent:** none.
-- **Asserts:** for each of `anthropic_key_secret`, `claude_sign_in`, `claude_token_secret`, `openai_key_secret` and `git_token_secret`, a fabricated token written into `substrate.toml` as it is, followed by a line break, holding a direction character, between spaces, or inside other words, is left unset when the file is read; it is absent from the settings view (as data and as JSON), the problems, the check's Settings piece and a start's refusal; the view shows the fixed `WITHHELD_VALUE` for that key, and the problems and the refusal say one sentence naming the key and why its value is not valid (MD1 fix rounds 1 and 3, audit A1-1; review R2-L3).
-- **Does not assert:** the clients' rendering of that sentence, which they receive as text.
+- **Asserts:** an install file whose `openai` row holds a fabricated token as its Secret's key refuses the deck with a reason that names the file and the row and holds no part of the token; with a key's name there, the deck loads with that list.
+- **Does not assert:** the daemon process exiting with that reason, or the chart that writes the file (`substrate/creds/018`).
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/010 — A refused `claude_sign_in` never repeats what was typed.
-- **Layer:** fast unit (`src/substrate/settings.rs`).
+##### substrate/creds/010 — The credentials list is not set from a client.
+- **Layer:** fast unit (`src/daemon_protocol.rs`).
 - **Agent:** none.
-- **Asserts:** a fabricated token, or other words that are not a sign-in, given to `claude_sign_in` through the setter or the parser, is refused with a reason that names `api_key` and `subscription` and holds nothing that was typed (MD1 fix round 1, audit A1-2).
-- **Does not assert:** the other settings' refusals, which `substrate/creds/011` covers.
-- **Platform coverage:** mac+linux+windows.
+- **Asserts:** the daemon's settings edit refuses `credentials`, `credentials.<for>` and each of the six settings that named a credential before any release, with a value and with an empty one, saying credentials are set at install, and writes no settings file.
+- **Does not assert:** either client's form, which offers no edit for the rows (`desktop/src/components/SubstratePanel.test.tsx` and `src/ui_substrate.rs`).
+- **Platform coverage:** mac+linux.
 
 ##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
 - **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
 - **Agent:** none.
-- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address in `git_hosts`, a URL in `network.allow`, a word where a size, the network switch, the sleep delay or the place goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address or a URL in `network.allow`, a word where a size, the network switch or the sleep delay goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
 - **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22462,18 +22609,18 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the clients' rendering of the reason, which they receive as text.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/013 — A token inside a Secret reference is refused, and no credential reference is made from it.
-- **Layer:** fast unit (`src/substrate/settings.rs`, `src/substrate/egress.rs`).
+##### substrate/creds/013 — A token anywhere in a credential is refused and not repeated.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
 - **Agent:** none.
-- **Asserts:** for `anthropic_key_secret`, `claude_token_secret` and `openai_key_secret`, a reference whose key is a fabricated token as long as a real one (an `sk-ant-` token, a `ghp_` token) or whose Secret name is a lowercase token is refused by the setter and the validator with "never the key itself" and without the token, makes no `secret_ref_parts` and no `credential_uri`, and when written into the file is unset and absent from every outward path; `git_token_secret` refuses a token as its Secret name; ordinary references, a long lowercase key, keys named `sk-proj-abc` or `ghp_abc`, a 34-character key mixing cases and digits, and a Secret named `sk-team` pass (MD1 fix rounds 2 and 3, audit A2-3; reviews R3-1, R3-2).
+- **Asserts:** a fabricated token of every kind in `CREDENTIAL_TOKENS`, given as what a row is for, as a git host or a label of one, as the whole reference, as its namespace, Secret or key, or beside a space or a direction character, is refused by `prepare --credential`'s parser and by the install file's, naming the row and holding no part of the token; an install file whose list, row, key or value is a token, or of the wrong type, is refused the same way.
 - **Does not assert:** a token of a kind `CREDENTIAL_TOKENS` does not list, which the deck takes for a name.
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/014 — Legitimate names that look a little like tokens are accepted and shown as stored.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** the reviewer's examples are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored: Secret references with file-named and versioned keys (`CLAUDE_SUBSCRIPTION_TOKEN_v1.txt`, `ANTHROPIC_API_KEY_v2_us_east_1_prod`, `org.example.AnthropicApiKey.v1.prod` and others), namespaces and Secrets named `sk-…`, an image under `ghcr.io/sk-platform-engineering`, git hosts and network entries beginning `sk-` (MD1 fix round 3, reviews R3-1, R3-2).
-- **Does not assert:** that such a name exists in a cluster.
+- **Asserts:** an image under `ghcr.io/sk-platform-engineering` and network hosts beginning `sk-` are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored (MD1 fix round 3, reviews R3-1, R3-2).
+- **Does not assert:** that such a name exists, or Secret references that look like tokens (`substrate/creds/003`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
@@ -22483,19 +22630,61 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** that a provider would accept any of the probes as a credential.
 - **Platform coverage:** mac+linux+windows.
 
-##### substrate/creds/016 — The token check takes only whole tokens of known kinds, from their minimum lengths.
+##### substrate/creds/016 — The one token check finds known tokens beside any punctuation, from their minimum lengths.
 - **Layer:** fast unit (`src/substrate/settings.rs`).
 - **Agent:** none.
-- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is recognised alone, as a middle part of a reference and as the last part of a path; one character shorter is not, nor is it with a character before it, a suffix, a space and more, or an `@sha256:` after it in the same part; a long bare `sk-` name, `sk-production-cluster-01` and a long mixed-case string are not (MD1 fix round 3).
+- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is found alone, in a path, and beside a suffix, a space, a key's `.v2`, an image's `@sha256:` or a host's `.example.com`; one character shorter is not, nor is one run on from a word before it; such an image, host or size is refused by the setter and withheld from the file, the view, the problems, the connection check and a start's refusal, and such a Secret key is refused; a long bare `sk-` name, `sk-production-cluster-01`, a long mixed-case string, images pinned by digest, host names and Secret keys with dots are accepted (M9c re-audit R1).
 - **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/creds/017 — `cluster-deck prepare` writes the credentials it is given.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a `--credential` of each kind lands in the values file in the order given, the git host in lowercase; with none the file holds no list; a value with no `=`, an unknown purpose, a git host that is an address, a reference with too few or too many parts and a purpose given twice each exit 1 naming `--credential` and what to give, run no kubectl and write no file.
+- **Does not assert:** tokens (`substrate/install/010`), or the chart taking the file (`substrate/creds/018`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/018 — The chart, `prepare` and the deck accept the same credentials and repeat no token.
+- **Layer:** fast integration: the built `prepare`, the pinned `helm` and the deck's own parser (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, and a new row changes the pod template's checksum; each wrong row, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
+- **Does not assert:** an installed deck (`substrate/kind/045`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/019 — Each credential is sent to its own host only, and an allowed site is sent none.
+- **Layer:** fast unit (`src/substrate/egress.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** with every kind of row listed, two git hosts among them, and sites allowed for the deck and for one agent (an ordinary host, a wildcard, and hosts beside the credentials' own), every agent kind's policy puts on each credential's host that row's header and Secret and no other, and no header on any allowed site, wildcard or registry.
+- **Does not assert:** Substrate applying the policy (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/020 — The check's Credentials line says how Claude Code signs in.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** with an `anthropic` and a `claude-subscription` row, the line says the subscription serves Claude Code and the key OpenCode, that whether a provider accepts them is not checked, and fails on a namespace of either that is not granted; with the subscription alone it passes naming only that row.
+- **Does not assert:** a real cluster's namespace policy, or a provider's answer.
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/021 — The list is shown row by row, with what each row reaches.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
+- **Agent:** none.
+- **Asserts:** a deck with no credentials shows one entry, `credentials` = `none`; one with a row of each kind shows one entry per row, `credentials.<for>`, with its Secret's name, the agents it serves and the only hosts it is sent to, the key serving OpenCode alone when a subscription is listed too.
+- **Does not assert:** either client's rendering (`substrate/tui/002`, `desktop/src/components/SubstratePanel.test.tsx`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/022 — A running agent keeps its credentials through a deck upgrade that changes the list.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/substrate/cluster_state.rs`), on a cluster deck's registry and the real actor map, with a policy writer that keeps what it is given in memory.
+- **Agent:** none; `claude` is named and reaches no host.
+- **Asserts:** an agent started with an Anthropic key and a git token is taken back by a daemon whose list names a subscription and an OpenAI key and no git token: it is granted exactly what it was started with, an allow for it writes the same credentials, and the map still holds them; a restart of its pane writes the new list's, and the daemon after that takes it back with those. A grant in the map that names another host than its credential's, or no Secret, is dropped when the map is read.
+- **Does not assert:** a real actor or a real Helm upgrade (`substrate/kind/045`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/net
 
-##### substrate/net/001 — An agent's egress policy is the union of its credentials, the git hosts and the deck's list, one rule per host.
+##### substrate/net/001 — An agent's egress policy is the union of its credentials' hosts and the deck's list, one rule per host.
 - **Layer:** fast unit (`src/substrate/egress.rs`).
 - **Agent:** none.
-- **Asserts:** the allow list holds the credential hosts, the git hosts, the curated registries, `network.allow` and a host allowed for the agent alone, sorted without duplicates; the policy has one `https` rule per host, the Anthropic key's `x-api-key` on `api.anthropic.com` (a wildcard over it carries none), `gh`'s `token` on `api.github.com`, git's `Basic` on each git host, and two credentials on one rule each keep their header; `network.defaults = off` leaves only the git host; a deck with nothing allowed still gets a policy; host patterns are checked as Substrate checks them (a scheme, port, path, address, inner wildcard or trailing dot is refused); wildcard matching covers exactly one label; a list over 256 rules is refused naming its count, the KinD credential test's stub rules included; `substrate show` prints the deck's resolved list.
+- **Asserts:** the allow list holds the credentials' hosts, the curated registries, `network.allow` and a host allowed for the agent alone, sorted without duplicates; the policy has one `https` rule per host, the Anthropic key's `x-api-key` on `api.anthropic.com` (a wildcard over it carries none), `gh`'s `token` on `api.github.com`, git's `Basic` on each git row's host, and two credentials on one rule each keep their header; `network.defaults = off` leaves only the credentials' hosts; a deck with nothing allowed still gets a policy; host patterns are checked as Substrate checks them (a scheme, port, path, address, inner wildcard or trailing dot is refused); wildcard matching covers exactly one label; a list over 256 rules is refused naming its count, the KinD credential test's stub rules included; `substrate show` prints the deck's resolved list.
 - **Does not assert:** Substrate applying the policy (`substrate/kind/004`), or the daemon writing it after an allow (`substrate/net/004`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22579,7 +22768,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/net/015 — No running agent's network changes while a setting that decides access is not valid.
 - **Layer:** fast unit (`src/agent_pty.rs`, `src/daemon_protocol.rs`).
 - **Agent:** none; a policy writer that keeps every policy it was written in memory.
-- **Asserts:** with `network.defaults` or `git_hosts` saved as a value that is not valid, a restart is refused naming the setting, writes no policy and numbers no network; an allow for the deck, an allow for one agent and a change to `network.allow` are each refused naming both settings, and the settings file does not change; correcting one setting is saved but publishes nothing while the other is still not valid, and correcting the last one publishes the deck's network.
+- **Asserts:** with `network.defaults` or `network.allow` saved as a value that is not valid, a restart is refused naming the setting, writes no policy and numbers no network; an allow for the deck, an allow for one agent and a change to `network.allow` are each refused naming the setting, and the settings file does not change; with both not valid, correcting one is saved but publishes nothing while the other is still not valid, and correcting the last one publishes the deck's network.
 - **Does not assert:** Substrate applying a policy (`substrate/kind/004`).
 - **Platform coverage:** mac+linux.
 
@@ -22782,7 +22971,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/057 — An adopted agent is asked to redraw only once it ran.
 - **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`) against a scripted host.
 - **Agent:** none.
-- **Asserts:** a host whose greeting says the agent has not run, or does not say, is sent no signal, its agent may not sleep, and a start it then reports failed is a failed start with the reason; one whose greeting says the agent ran is sent one SIGWINCH, its agent may sleep, and an error in its end is not a failed start.
+- **Asserts:** for an agent started from a repository, a host whose greeting says the agent has not run, or does not say, is sent no signal, its agent may not sleep, and a start it then reports failed is a failed start with the reason; one whose greeting says the agent ran is sent one SIGWINCH, its agent may sleep, and an error in its end is not a failed start.
 - **Does not assert:** a real host of an earlier build.
 - **Platform coverage:** mac+linux.
 
@@ -23298,6 +23487,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** each other cause the Secret refusal names (not found, credentials, unreachable cluster, missing context).
 - **Platform coverage:** linux, macOS.
 
+##### cluster/link/014 — A person tests and configures a cluster deck by name.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`): a spawned `daemon serve --cluster` with its link on loopback, the built CLI, and a stand-in `kubectl` that reads the client's key from a file and names the link's port.
+- **Agent:** none.
+- **Asserts:** `remote test` passes; `substrate set` and `show --deck` change and read the deck's own settings file; `substrate test --deck` reports the deck's unreachable cluster with exit 1; an unknown name exits 2; a stopped deck fails `remote test` naming the `verify` command.
+- **Does not assert:** a real port-forward (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/016 — `substrate allow` reaches the deck `--deck` names and the agents `--pane` or `--all-agents` names.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`.
+- **Agent:** none.
+- **Asserts:** with `--all-agents` and `--deck` before or after the site, the site is added to that deck's `network.allow`; with `--pane` the deck looks for that one agent and `network.allow` stays; a missing or empty deck name, neither or both scopes, and the site given as the deck's name each exit 2 without `kubectl` running; a host that is a token, holds one, or is a URL is refused with exit 1, and neither the deck nor the command repeats it (M9c re-audit R2).
+- **Does not assert:** an allow reaching a running agent's network (`substrate/kind/004`), or the refusal in an agent's pane (`cluster/link/015`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/015 — An agent in another deck's pane changes a cluster deck's sizes only, and the deck itself holds to it.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`, with the commands run by a stand-in agent in a pane of a second spawned daemon.
+- **Agent:** shell stand-in.
+- **Asserts:** `substrate set size.cpu --deck` works; `network.allow`, `show`, `test` and `allow` are refused telling the agent to ask the person, and `allow` without a scope exits 2; the same requests sent raw with `from_agent_pane` are refused by the cluster's deck, sizes excepted; with no deck on the computer, the pane's variables are enough, and the refusal comes before `kubectl` runs.
+- **Does not assert:** an agent that hides that it is one, which a deck on another computer cannot see.
+- **Platform coverage:** mac+linux.
+
 #### cluster/registry
 
 ##### cluster/registry/001 — Decks in clusters are registered by a unique name.
@@ -23365,12 +23575,119 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop, which withholds Stop daemon for the same deck (`desktop/src/lib/clusterDecks.test.ts`).
 - **Platform coverage:** mac+linux.
 
+### Adding a deck in a cluster (PRD #2662 M9d)
+
+#### cluster/setup
+
+##### cluster/setup/071 — The TUI's Set it up by hand checks a cluster and installs through it, step by step.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_cluster_setup.rs`), against the stand-in `kubectl` of `tests/support/cluster_reads.rs` with `prepare`'s writes allowed, and a stand-in `helm` that records its arguments and leaves the chart's objects behind.
+- **Agent:** none.
+- **Asserts:** `A` then `m` opens the settings screen, which finds `helm` and the kubeconfig's current context; a made-up key typed as the deck's name is refused on `c`, is never drawn and reaches no `kubectl` call; the check's lines appear; `i` without a size is refused for Agent CPU; with a size, the check, prepare, helm and the wait for the deck are each shown done, helm is run with the deck's name, context, namespace and values file, and the link the stand-in cannot open stops it at Add, which says so; Escape keeps what was typed.
+- **Does not assert:** the deck added and opened (`cluster/setup/078`, `substrate/kind/052`), a real cluster or a real `helm`.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/072 — Add a deck asks where the deck runs and offers the agent and Set it up by hand.
+- **Layer:** L1/TestBackend + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** `A` is the `add_deck` key; the first step lists Another machine (SSH) and Kubernetes cluster (Substrate), the agent that installs it and **Set it up by hand** for the cluster only.
+- **Does not assert:** the desktop's screen.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/073 — Enter starts the chosen agent with the kind the deck briefs.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** Enter makes a new card in the home directory named "add a deck", running the agent chosen with ◀/▶, with the `add-cluster-deck` or `add-deck` kind and no seed of the TUI's own; with no agent installed nothing starts and the overlay says so.
+- **Does not assert:** the daemon composing the brief (`authoring_seeds` unit tests) or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/074 — A TUI attached to a deck elsewhere shows the command to run on this computer.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with the TUI attached elsewhere, Enter and `m` start nothing and show `dot-agent-deck remote setup --cluster`; a TUI on a cluster deck that runs on this computer can still set it up by hand.
+- **Does not assert:** detecting a TUI run over ssh, which reads the environment `connect` sets.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/075 — The settings screen shows its fields, the tools, the check and the decks found.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30, 100×40 and 80×24.
+- **Agent:** none.
+- **Asserts:** each field and its placeholder, both tools found, the check's lines with **Install anyway** when the only objection is an unread Substrate version, and the decks found with Add or the name they have here; the selected row stays in view at 80×24.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/076 — A key typed into any field is refused and never drawn.
+- **Layer:** L1 (`src/ui_add_deck.rs`), two key shapes.
+- **Agent:** none.
+- **Asserts:** pasting a made-up key into every field and credential row, then `i`, refuses each field and installs nothing; neither the fields, the edit in progress nor any refusal shows the key.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/077 — Install shows each step, and Show the command lists what to run.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** the installing screen lists each step's progress with Back disabled while it runs; after a failure it says nothing after the step ran and Escape goes back; Show the command lists the helm command, the values file, the add command and the owner's command.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/078 — An added deck shows its readiness and Open it now.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the deck added, its readiness headline and failing lines, the Substrate owner's step, and `o` leaving the TUI with the deck's name for `connect`, taken once.
+- **Does not assert:** `connect` opening it, which needs a deck in a cluster (`cluster/link/*`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/079 — Tab moves to the decks found and a adds the selected one.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a deck already here says its name, another starts being added; an answer for an earlier opening is dropped.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/080 — Enter on a setting the install fixed opens Change install settings.
+- **Layer:** L1 + insta (`src/ui_substrate.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the view lists what the install fixed and lets only the sizes be chosen and edited; **Ask an agent** shows the command to run on this computer; Escape returns to the whole form on the row chosen before.
+- **Does not assert:** Apply on the credentials (`cluster/setup/084`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/081 — The setup agent never starts with an option that skips its questions.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_setup.rs`), raw `start-agent` requests to a spawned daemon.
+- **Agent:** none; the commands are refused before anything runs, and the one started is `cat`.
+- **Asserts:** for Claude Code, Codex, OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option; a command that keeps asking starts; Pi has no such option.
+- **Does not assert:** a launcher that adds an option the command does not show.
+- **Platform coverage:** mac+linux.
+
+### Removing, upgrading and changing a deck in a cluster (PRD #2662 M9e)
+
+##### cluster/setup/082 — Remove deck asks once, naming the deck and its agents.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the confirmation names the deck and its agents, says nothing is saved first and what is not deleted, and offers **Remove deck** and **Cancel**; Escape closes it having run nothing.
+- **Does not assert:** the removal itself (`substrate/kind/048`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/083 — Upgrade warns about GitOps before anything runs.
+- **Layer:** L1 (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the screen names the decks, says helm upgrades each to this client's version keeping its values, and shows the GitOps warning once for one deck or several.
+- **Does not assert:** the upgrade (`substrate/kind/051`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/084 — The credentials list is edited, then applied behind a warning.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** rows are added, edited and deleted; Apply asks with the new list and the GitOps warning; a purpose the list refuses keeps the list open with the reason and applies nothing.
+- **Does not assert:** the change through Helm (`substrate/kind/055`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/085 — A finished removal leaves the TUI; an incomplete one stays.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a removal that forgot the deck shows its steps and what is not deleted, and Enter leaves the TUI; an incomplete one shows what is left and Escape only closes it.
+- **Does not assert:** the steps' order (`src/cluster_setup/manage.rs`'s stand-in tests).
+- **Platform coverage:** mac+linux.
+
 ## Desktop decks in clusters (PRD #2662)
 
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.
 - **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`); installs a deck as `substrate/kind/031` does, through `tests/support/cluster_install.rs` included by path, using the root crate's `target/debug/dot-agent-deck` for the client commands; self-skips without the cluster, its fixtures or that binary, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
-- **Asserts:** after `remote add --kubernetes`, the desktop's start-up read of the registry (`cluster_decks::load_at_start`) lists the deck under its id; with it selected, the Substrate settings save `substrate_set` makes is answered through `DaemonLinks`' trusted link; `start_agent_action` with a repository and a size starts an agent on that deck and leaves exactly one `EndpointTunnels` lease held; an attach through that lease's client shows the cloned file and answers a typed line; `stop_agent_action` stops it and the deck then lists no agent.
+- **Asserts:** after `remote add --kubernetes`, the desktop's start-up read of the registry (`cluster_decks::load_at_start`) lists the deck under its id; with it selected, a save of the agents' CPU that `substrate_set` makes is answered through `DaemonLinks`' trusted link; `start_agent_action` with a repository and a size starts an agent on that deck and leaves exactly one `EndpointTunnels` lease held; an attach through that lease's client shows the cloned file and answers a typed line; `stop_agent_action` stops it and the deck then lists no agent.
 - **Does not assert:** the webview, the Tauri commands' webview check or event emits, the desktop's terminal pane, or a forward that drops.
 - **Platform coverage:** Linux with KinD.
 

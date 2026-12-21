@@ -51,8 +51,26 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("size.memory")).toHaveTextContent("4Gi");
     expect(row("size.memory")).toHaveTextContent("default");
     for (const key of ["control_api", "router", "atespace", "agent_image"]) {
-      expect(row(key)).toHaveTextContent("installed");
+      expect(row(key)).toHaveTextContent("set at install");
       expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
+    }
+  });
+
+  /** Scenario: the deck was installed with an Anthropic key and a git token; the section lists each with its Secret and what it is sent to, marked set at install, with no Edit button, and a deck installed with none says so. */
+  it("lists the credentials the deck was installed with, read-only", async () => {
+    const api = fixtureSubstrateApi();
+    await renderPanel(bridge(api));
+    for (const [key, secret, sentTo] of [
+      ["credentials.anthropic", "agent-secrets/anthropic/api-key", "sent only to api.anthropic.com"],
+      ["credentials.git:github.com", "agent-secrets/github", "its key basic is sent only to github.com"],
+    ] as const) {
+      expect(row(key)).toHaveTextContent(secret);
+      expect(row(key)).toHaveTextContent("set at install");
+      expect(row(key)).toHaveTextContent(sentTo);
+      expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
+    }
+    for (const key of ["credentials", "credentials.anthropic", "credentials.git:github.com"]) {
+      await expect(api.set("deck-local", key, "other/anthropic/api-key")).rejects.toThrow(key);
     }
   });
 

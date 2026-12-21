@@ -69,15 +69,6 @@ fn link_connection(rt: &tokio::runtime::Runtime, install: &Install) -> EndpointC
         .unwrap_or_else(|e| panic!("the cluster connection opens the deck: {e}"))
 }
 
-/// The Substrate setting every test's agents need: the dummy git Secret.
-fn set_git_secret(address: &Path, install: &Install) {
-    let reply = repository::request(
-        address,
-        serde_json::json!({"op":"set-substrate-setting","key":"git_token_secret","value":install.secret}),
-    );
-    assert_eq!(reply["ok"], true, "set git_token_secret: {reply}");
-}
-
 /// Register the deck as a person does, and check what was recorded.
 fn register(install: &Install) {
     let added = install.remote_add();
@@ -115,7 +106,6 @@ fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let tui = Terminal::new(
         &["connect", &install.name],
@@ -134,6 +124,152 @@ fn kind_031_a_first_install_opens_in_the_tui_and_starts_an_agent() {
     let client = DaemonClient::new(address);
     for record in records {
         rt.block_on(client.stop_agent(&record.id)).unwrap();
+    }
+}
+
+/// Scenario: On the KinD cluster, install one deck with the `helm` command `cluster-deck prepare` prints, and a second one in the same namespace by applying the chart's plain render with `kubectl`, as a GitOps tool does. `cluster-deck verify` passes both, every line of it, and then fails the second once a Service that selects its pod is created.
+#[spec("substrate/kind/053")]
+#[test]
+fn kind_053_a_plain_render_passes_verify_as_a_helm_install_does() {
+    let Some(install) = Install::first("kind053", None) else {
+        return;
+    };
+    let plain = install.add_deck("plain", true);
+    for (name, id) in [
+        (install.name.as_str(), install.id.as_str()),
+        ("plain", &plain),
+    ] {
+        let out = install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}");
+        let lines = String::from_utf8_lossy(&out.stdout);
+        // The plain deck is installed with no credentials, which is a note.
+        assert!(
+            lines.lines().all(|l| l.starts_with("[ok  ] ")
+                || l.starts_with("[note] Credentials: the deck was installed with no credentials")),
+            "{said}"
+        );
+        assert!(said.contains(id), "{name}: {said}");
+    }
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "create",
+        "service",
+        "clusterip",
+        "exposes-it",
+        "--tcp=7432",
+    ]);
+    // `app` is the selector `create service` gives it, which no deck's pod has.
+    let selector = serde_json::json!({"spec": {"selector": {
+        "app": null,
+        "deck.devopstoolkit.ai/id": plain,
+    }}});
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "patch",
+        "service",
+        "exposes-it",
+        "--type",
+        "merge",
+        "--patch",
+        &selector.to_string(),
+    ]);
+    let verify =
+        |name: &str| install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+    let out = verify("plain");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("selects the pod: exposes-it"),
+        "{}",
+        text(&out)
+    );
+    let out = verify(&install.name);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+/// Scenario: On the KinD cluster, install two decks in one namespace. `remote list --discover` lists both with their own ids; `cluster-deck check` says each name is taken, naming its id, and that a third is free beside them; `cluster-deck verify` passes each by its own id; and once both are registered here, `remote test` reaches each one.
+#[spec("substrate/kind/046")]
+#[test]
+fn kind_046_two_decks_in_one_namespace_are_told_apart() {
+    let Some(install) = Install::first("kind046", None) else {
+        return;
+    };
+    let second = install.add_deck("second", false);
+    assert_ne!(second, install.id);
+    let decks = [
+        (install.name.as_str(), install.id.as_str()),
+        ("second", second.as_str()),
+    ];
+    let kubeconfig = install.cluster.kubeconfig.to_str().unwrap();
+    let discover = [
+        "remote",
+        "list",
+        "--discover",
+        "--context",
+        &install.cluster.context,
+        "--kubeconfig",
+        kubeconfig,
+    ]
+    .map(String::from);
+    let found = text(&install.cli(&discover));
+    for (name, id) in decks {
+        assert!(
+            found.contains(&format!(
+                "  {name}  namespace {}, id {id}, running",
+                install.namespace
+            )),
+            "{name}:\n{found}"
+        );
+    }
+
+    let check = |name: &str| {
+        let mut args = install.args_for(name);
+        args.push("--allow-unknown-substrate-version".into());
+        install.cli(&prepend("cluster-deck", "check", &args))
+    };
+    for (name, id) in decks {
+        let out = check(name);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        assert!(
+            text(&out).contains(&format!("already has a deck named {name} (id {id})")),
+            "{}",
+            text(&out)
+        );
+        let out = install.cli(&prepend("cluster-deck", "verify", &install.args_for(name)));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert!(text(&out).contains(&format!("{name} (id {id})")));
+    }
+    let out = check("third");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("third is free"), "{}", text(&out));
+
+    register(&install);
+    let add = [
+        "remote",
+        "add",
+        "second",
+        "--kubernetes",
+        "--context",
+        &install.cluster.context,
+        "--namespace",
+        &install.namespace,
+        "--kubeconfig",
+        kubeconfig,
+    ]
+    .map(String::from);
+    assert!(
+        common::wait_until(Duration::from_secs(120), || install
+            .cli(&add)
+            .status
+            .success()),
+        "the second deck could not be added"
+    );
+    for (name, _) in decks {
+        let out = install.cli(&["remote", "test", name].map(String::from));
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert!(text(&out).contains(&format!("{name} answered")));
     }
 }
 
@@ -207,7 +343,6 @@ fn kind_033_a_dropped_forward_and_a_deleted_pod_keep_the_agent() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let tui = Terminal::new(
         &["connect", &install.name],
@@ -505,7 +640,6 @@ fn kind_042_a_loopback_capture_in_the_deck_pod_sees_only_ciphertext() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let reply = repository::request(&address, start_body(&answering("KIND042-READY"), "kind042"));
     assert_eq!(reply["ok"], true, "start: {reply}");
@@ -638,7 +772,6 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
     let rt = repository::runtime();
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
-    set_git_secret(&address, &install);
 
     let before = certificate_line(&address);
     assert_eq!(before["state"], "pass", "no grant yet: {before}");
@@ -724,6 +857,192 @@ fn kind_050_certificate_grants_warn_by_name_and_agents_still_start() {
         SHOWN,
     ));
     rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// Scenario: On the KinD cluster, install a deck with the values `cluster-deck prepare` wrote for a credential of each kind, two git hosts among them, each a dummy value of its own, and allow one ordinary site. An OpenCode and a Claude Code stand-in each send the stub a request under every one of those hosts: each provider and git host receives the dummy value listed for it and no other, and the allowed site only what the agent itself sent. The deck is then upgraded with a shorter list that names another Anthropic Secret, and a site is allowed for the OpenCode agent, which never stopped: every host still receives what it did before, while an OpenCode agent started after the upgrade gets the new list alone.
+#[spec("substrate/kind/045")]
+#[test]
+fn kind_045_each_host_receives_its_own_credential_and_an_allowed_site_none() {
+    const GITLAB: &str = "RFVNTVktR0lUTEFCLUlOSkVDVEVE";
+    const ROTATED: &str = "DUMMY-ANTHROPIC-AFTER-UPGRADE";
+    let Some(install) = Install::with_credentials("kind045", None, |install| {
+        vec![
+            format!("anthropic={}/anthropic", install.secret),
+            format!("claude-subscription={}/claude-token", install.secret),
+            format!("openai={}/openai", install.secret),
+            format!("git:github.com={}", install.secret),
+            format!("git:gitlab.example.com={}/own", install.namespace),
+        ]
+    }) else {
+        return;
+    };
+    // The second git host's value, and the one the upgrade names, in the
+    // deck's own namespace.
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "create",
+        "secret",
+        "generic",
+        "own",
+        &format!("--from-literal=basic={GITLAB}"),
+        &format!("--from-literal=anthropic={ROTATED}"),
+    ]);
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    for (key, value) in [
+        ("network.defaults", "off"),
+        ("network.allow", "docs.example.com"),
+    ] {
+        let reply = repository::request(
+            &address,
+            serde_json::json!({"op":"set-substrate-setting","key":key,"value":value}),
+        );
+        assert_eq!(reply["ok"], true, "set {key}: {reply}");
+    }
+
+    let client = DaemonClient::new(address.clone());
+    const HOSTS: &str = "api-anthropic-com api-openai-com api-github-com github-com gitlab-example-com docs-example-com";
+    let own = |name: &str| format!("the-agents-own-{name}");
+    // The agent sends every host a request for each line it reads, whose
+    // path is that line.
+    let start = |agent_type: &str, pane: &str| {
+        let script = format!(
+            "stty -echo; while read -r ask; do for h in {HOSTS}; do curl -s -m 20 -o /dev/null -w \"$ask-$h-%{{http_code}}\\n\" -H 'x-api-key: {}' -H 'authorization: {}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
+            own("x-api-key"),
+            own("authorization"),
+            install.stub,
+        );
+        let mut body = start_body(&script, &format!("kind045-{pane}"));
+        body["agent_type"] = serde_json::json!(agent_type);
+        let reply = repository::request(&address, body);
+        assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+        reply["id"].as_str().unwrap().to_string()
+    };
+    // What each host received of the agent `id`'s requests named `ask`: the
+    // host, its `x-api-key` and its `authorization`.
+    type Received = Vec<(String, String, String)>;
+    let ask = |id: &str, ask: &str| -> Received {
+        let ask = format!("{}-{ask}", install.namespace);
+        let mut pane = rt.block_on(client.attach(id)).unwrap();
+        rt.block_on(pane.write_input(format!("{ask}\n").as_bytes()))
+            .unwrap();
+        let mut seen = String::new();
+        let asked = format!("ASKED-{ask}");
+        rt.block_on(read_until(&mut pane, &mut seen, &asked, FIRST_START));
+        let log = install.kubectl_ok(&["-n", "dad-stub", "logs", "deployment/stub"]);
+        let mut received: Received = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| {
+                line["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with(&format!("/{ask}")))
+            })
+            .map(|line| {
+                let of = |key: &str| line[key].as_str().unwrap_or_default().to_string();
+                let host = of("host").split('.').next().unwrap().to_string();
+                (host, of("x-api-key"), of("authorization"))
+            })
+            .collect();
+        received.sort();
+        for (host, _, _) in &received {
+            assert!(
+                seen.contains(&format!("{ask}-{host}-401")),
+                "{host}: {seen}"
+            );
+        }
+        received
+    };
+    // `rows`: a host and the header its credential replaces, with the value.
+    let expected = |rows: &[(&str, &str, &str)]| -> Received {
+        let mut expected: Received = rows
+            .iter()
+            .chain(&[("docs-example-com", "", "")])
+            .map(|(host, header, value)| {
+                let sent = |name: &str| {
+                    if *header == name {
+                        value.to_string()
+                    } else {
+                        own(name)
+                    }
+                };
+                (host.to_string(), sent("x-api-key"), sent("authorization"))
+            })
+            .collect();
+        expected.sort();
+        expected
+    };
+    let gitlab = format!("Basic {GITLAB}");
+    let gh = ("api-github-com", "authorization", "token DUMMY-GH-INJECTED");
+    let github = (
+        "github-com",
+        "authorization",
+        "Basic RFVNTVktR0lULUlOSkVDVEVE",
+    );
+    let gitlab = ("gitlab-example-com", "authorization", gitlab.as_str());
+    let opencode_had = expected(&[
+        ("api-anthropic-com", "x-api-key", "DUMMY-ANTHROPIC-INJECTED"),
+        (
+            "api-openai-com",
+            "authorization",
+            "Bearer DUMMY-OPENAI-INJECTED",
+        ),
+        gh,
+        github,
+        gitlab,
+    ]);
+
+    let opencode = start("open_code", "opencode");
+    assert_eq!(ask(&opencode, "opencode"), opencode_had);
+    let claude = start("claude_code", "claude");
+    assert_eq!(
+        ask(&claude, "claude"),
+        expected(&[
+            (
+                "api-anthropic-com",
+                "authorization",
+                "Bearer DUMMY-CLAUDE-TOKEN-INJECTED",
+            ),
+            gh,
+            github,
+            gitlab,
+        ])
+    );
+    rt.block_on(client.stop_agent(&claude)).unwrap();
+
+    // An upgrade changes the list while the OpenCode agent runs.
+    install.upgrade(&[
+        format!("anthropic={}/own/anthropic", install.namespace),
+        format!("git:github.com={}", install.secret),
+    ]);
+    assert!(
+        common::wait_until(BACK, || {
+            let now = common::agent_records_on(&address);
+            now.len() == 1 && now[0].id == opencode
+        }),
+        "the upgraded deck lists the running agent"
+    );
+    let reply = repository::request(
+        &address,
+        serde_json::json!({"op":"allow-substrate-host","id":opencode,"host":"more.example.com","scope":"agent"}),
+    );
+    assert_eq!(reply["ok"], true, "allow a site: {reply}");
+    assert_eq!(
+        ask(&opencode, "opencode-after-upgrade"),
+        opencode_had,
+        "the running agent keeps what it started with"
+    );
+    let newer = start("open_code", "newer");
+    assert_eq!(
+        ask(&newer, "newer"),
+        expected(&[("api-anthropic-com", "x-api-key", ROTATED), gh, github])
+    );
+    for id in [&opencode, &newer] {
+        rt.block_on(client.stop_agent(id)).unwrap();
+    }
 }
 
 /// What the cleanup script's stand-in cluster holds (`support/cluster_install_fake.py`).
@@ -878,6 +1197,93 @@ fn missing_cleanup_tool() -> Option<&'static str> {
             .is_ok_and(|out| out.status.success())
     };
     ["timeout", "python3"].into_iter().find(|t| !has(t))
+}
+
+/// Scenario: On the KinD cluster, a scripted stand-in follows the brief of the agent that adds a deck in a cluster where it stores a key: it takes the brief's own command, fills in the context, a namespace of the test's own, a Secret and a key, and runs it with a made-up key in a variable, twice. The first run creates the Secret, which holds the key; the second fails because it exists. Neither run's output holds the key or its Base64.
+#[spec("substrate/kind/052")]
+#[test]
+fn kind_052_the_briefs_key_command_never_shows_the_key() {
+    use base64::Engine as _;
+    let Some(cluster) = substrate_kind::kind_cluster() else {
+        cluster_install::skip("DAD_SUBSTRATE_KIND_KUBECONFIG names no KinD cluster of the script");
+        return;
+    };
+    const KEY: &str = "sk-ant-api03-kind052Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4w";
+    let namespace = format!("dad-kind052-{}", std::process::id());
+    let bin = cluster.kubeconfig.parent().unwrap().join("bin");
+    let kubectl = |args: &[&str]| {
+        cluster_install::kubectl_in(
+            &bin,
+            &cluster.kubeconfig,
+            &cluster.context,
+            args,
+            Duration::from_secs(60),
+        )
+    };
+    struct Namespace<'a>(&'a dyn Fn(&[&str]) -> std::process::Output, String);
+    impl Drop for Namespace<'_> {
+        fn drop(&mut self) {
+            let _ = (self.0)(&["delete", "namespace", &self.1, "--wait=false"]);
+        }
+    }
+    let created = kubectl(&["create", "namespace", &namespace]);
+    assert!(created.status.success(), "{}", text(&created));
+    let _cleanup = Namespace(&kubectl, namespace.clone());
+
+    // The brief's command, as the stand-in reads it.
+    let seed = dot_agent_deck::authoring_seeds::add_cluster_deck_seed_prompt();
+    let command = seed
+        .split('`')
+        .find(|part| part.contains("create secret generic"))
+        .expect("the brief says how to store a key")
+        .replace("$<VARIABLE>", "$KIND052_KEY")
+        .replace("<context>", &cluster.context)
+        .replace("<secret namespace>", &namespace)
+        .replace("<secret>", "kind052-key")
+        .replace("<key>", "api-key");
+    let run = || {
+        std::process::Command::new("bash")
+            .args(["-c", &command])
+            .env("KIND052_KEY", KEY)
+            .env("KUBECONFIG", &cluster.kubeconfig)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(KEY);
+    let first = run();
+    let second = run();
+    assert!(first.status.success(), "{}", text(&first));
+    assert!(!second.status.success(), "it exists: {}", text(&second));
+    assert!(
+        text(&second).contains("already exists"),
+        "{}",
+        text(&second)
+    );
+    for out in [&first, &second] {
+        let said = text(out);
+        assert!(!said.contains(KEY), "the key is not shown: {said}");
+        assert!(!said.contains(&encoded), "nor its Base64: {said}");
+        assert!(!said.contains(&encoded[..24]), "nor a piece of it: {said}");
+    }
+    let stored = kubectl(&[
+        "--namespace",
+        &namespace,
+        "get",
+        "secret",
+        "kind052-key",
+        "--output=jsonpath={.data.api-key}",
+    ]);
+    assert!(stored.status.success(), "{}", text(&stored));
+    assert_eq!(
+        String::from_utf8_lossy(&stored.stdout).trim(),
+        encoded,
+        "the Secret holds the key"
+    );
 }
 
 /// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm, by hand and as the test runs it, checking each policy change with a YAML decoder before the script makes it. A failed read fails it with everything kept, other writers' changes are kept, every copy of the recorded router argument goes and the recorded policy entry goes byte for byte, while anything but those bytes as a whole entry (a comma list, a reformatted, flow-style, anchored or extended entry) and a change the check refuses (a second entry for the deck) leave the object unchanged and fail the run. A stalled read after the script fails within its budget with the script kept, a run whose restart and rollout failed is finished by the next, and a second run finds nothing to do.
@@ -1407,4 +1813,371 @@ fn kind_043_the_capture_reader_finds_split_plaintext_and_the_private_scalar() {
             .any(|s| holds(&s.bytes, &scalar)),
         "the split scalar is found in the reassembled stream"
     );
+}
+
+/// The deck's actors in its atespace, as `kubectl ate` prints each.
+fn actors(install: &Install) -> Vec<serde_json::Value> {
+    let out = install.ate(&["get", "actors", "-a", &install.atespace(), "-o", "json"]);
+    let listed: serde_json::Value = serde_json::from_str(&out)
+        .unwrap_or_else(|e| panic!("kubectl ate lists the actors as JSON ({e}): {out}"));
+    listed["actors"].as_array().cloned().unwrap_or_default()
+}
+
+/// Start a stand-in through the link, and wait until it prints `ready`.
+fn start_ready(rt: &tokio::runtime::Runtime, address: &Path, pane: &str, ready: &str) -> String {
+    let reply = repository::request(address, start_body(&answering(ready), pane));
+    assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+    let id = reply["id"].as_str().unwrap().to_string();
+    let mut attached = rt
+        .block_on(DaemonClient::new(address.to_path_buf()).attach(&id))
+        .unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(&mut attached, &mut seen, ready, FIRST_START));
+    id
+}
+
+/// `remote remove <name> --uninstall --yes`, as this computer's client.
+fn remove(install: &Install, name: &str) -> std::process::Output {
+    install.cli(&["remote", "remove", name, "--uninstall", "--yes"].map(String::from))
+}
+
+/// Scenario: On the KinD cluster, install a deck, register it and start two stand-in agents through the link; one stays idle until it sleeps. `remote remove --uninstall --yes` deletes both agents and their template, uninstalls the deck and forgets it, and the Substrate owner's `kubectl ate delete atespace` then succeeds, which it does only for an empty atespace. A second deck has `RemoveDeck` sent to it directly, as a client killed after step 2 would leave it, then its pod deleted; the pod comes back refusing starts as being removed, and `remote remove --uninstall` finishes it. A third, applied from a plain render, is told to remove it from its repository first; a fourth, whose workload was deleted before Remove with an agent running, is reported as not checked.
+#[spec("substrate/kind/048")]
+#[test]
+fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() {
+    let Some(install) = Install::first("kind048", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let set = repository::request(
+        &address,
+        serde_json::json!({"op":"set-substrate-setting","key":"sleep_after","value":"1m"}),
+    );
+    assert_eq!(set["ok"], true, "sleep_after: {set}");
+    start_ready(&rt, &address, "kind048-work", "KIND048-WORK-READY");
+    start_ready(&rt, &address, "kind048-sleep", "KIND048-SLEEP-READY");
+    assert!(
+        common::wait_until(Duration::from_secs(240), || {
+            actors(&install)
+                .iter()
+                .any(|a| a.to_string().to_ascii_lowercase().contains("suspended"))
+        }),
+        "the idle agent sleeps before the removal: {:?}",
+        actors(&install)
+    );
+    drop(link);
+
+    let removed = remove(&install, &install.name);
+    let said = text(&removed);
+    assert_eq!(
+        removed.status.code(),
+        Some(0),
+        "{said}\n{}",
+        install.deck_log()
+    );
+    assert!(said.contains("its atespace is empty"), "{said}");
+    assert!(
+        said.contains(" delete atespace "),
+        "the owner's step: {said}"
+    );
+    assert!(actors(&install).is_empty(), "no actor is left");
+    install.ate(&["delete", "atespace", &install.atespace()]);
+    let gone = install.kubectl(&[
+        "-n",
+        &install.namespace,
+        "get",
+        "statefulset",
+        &install.workload(),
+    ]);
+    assert!(!gone.status.success(), "the deck is uninstalled");
+    assert!(
+        !text(&install.cli(&["remote", "list"].map(String::from))).contains(&install.name),
+        "the entry is forgotten"
+    );
+
+    // A removal begun by the deck, the client gone after step 2, and the pod
+    // deleted: the deck comes back still being removed.
+    let second = Install::first("kind048b", None).expect("the cluster is still there");
+    register(&second);
+    let link = link_connection(&rt, &second);
+    let address = link.connect_address().to_path_buf();
+    start_ready(&rt, &address, "kind048b-work", "KIND048B-READY");
+    let removal = repository::request(&address, serde_json::json!({"op":"remove-deck"}));
+    assert_eq!(removal["ok"], true, "RemoveDeck: {removal}");
+    drop(link);
+    let before = second.pod_uid();
+    second.kubectl_ok(&[
+        "-n",
+        &second.namespace,
+        "delete",
+        "pod",
+        &second.pod(),
+        "--wait=false",
+    ]);
+    assert!(
+        common::wait_until(BACK, || second
+            .kubectl(&[
+                "-n",
+                &second.namespace,
+                "get",
+                "pod",
+                &second.pod(),
+                "-o",
+                "jsonpath={.metadata.uid}"
+            ])
+            .stdout
+            != before.as_bytes()),
+        "the pod comes back"
+    );
+    second.wait_rollout();
+    let link = link_connection(&rt, &second);
+    let address = link.connect_address().to_path_buf();
+    let refused = repository::request(
+        &address,
+        start_body(&answering("KIND048B-AGAIN"), "kind048b-again"),
+    );
+    assert_ne!(
+        refused["ok"], true,
+        "a deck being removed starts nothing: {refused}"
+    );
+    assert!(refused.to_string().contains("being removed"), "{refused}");
+    drop(link);
+    let finished = remove(&second, &second.name);
+    assert_eq!(finished.status.code(), Some(0), "{}", text(&finished));
+
+    // From a plain render: its agents go, and the person is told to remove
+    // it from its repository.
+    let plain = install.add_deck("kind048-plain", true);
+    let added = install.cli(&prepend(
+        "remote",
+        "add",
+        &[
+            "kind048-plain".to_string(),
+            "--kubernetes".into(),
+            "--context".into(),
+            install.cluster.context.clone(),
+            "--namespace".into(),
+            install.namespace.clone(),
+            "--kubeconfig".into(),
+            install.cluster.kubeconfig.display().to_string(),
+        ],
+    ));
+    assert!(added.status.success(), "{}", text(&added));
+    let told = remove(&install, "kind048-plain");
+    assert_eq!(told.status.code(), Some(4), "{}", text(&told));
+    assert!(
+        text(&told).contains("installed from a repository (a plain render)"),
+        "{}",
+        text(&told)
+    );
+    assert!(
+        install
+            .kubectl(&[
+                "-n",
+                &install.namespace,
+                "get",
+                "statefulset",
+                &dot_agent_deck::cluster_link::workload_name(&plain)
+            ])
+            .status
+            .success(),
+        "a deck from a repository is not uninstalled"
+    );
+
+    // Its workload deleted first, with an agent running: not checked.
+    let fourth = Install::first("kind048d", None).expect("the cluster is still there");
+    register(&fourth);
+    let link = link_connection(&rt, &fourth);
+    start_ready(
+        &rt,
+        link.connect_address(),
+        "kind048d-work",
+        "KIND048D-READY",
+    );
+    drop(link);
+    fourth.kubectl_ok(&[
+        "-n",
+        &fourth.namespace,
+        "delete",
+        "statefulset",
+        &fourth.workload(),
+    ]);
+    let unchecked = remove(&fourth, &fourth.name);
+    let said = text(&unchecked);
+    assert_eq!(unchecked.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("is no longer in the cluster") && said.contains("could not check"),
+        "{said}"
+    );
+    assert!(
+        !actors(&fourth).is_empty(),
+        "its agent's sandbox is still there, for the owner"
+    );
+}
+
+/// Scenario: On the KinD cluster, install a deck and start a stand-in agent through the link, then mark the deck's workload as an older version and run `remote upgrade <name> --yes --chart <the checkout's chart>`. The upgrade goes through Helm, the pod is replaced, and the agent comes back with its conversation. Then a state format newer than the deck's own is written to its volume and the pod deleted: the deck refuses to start and changes nothing on its volume.
+#[spec("substrate/kind/051")]
+#[test]
+fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_format() {
+    let Some(install) = Install::first("kind051", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let id = start_ready(&rt, link.connect_address(), "kind051-work", "KIND051-READY");
+    drop(link);
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "label",
+        "statefulset",
+        &install.workload(),
+        "app.kubernetes.io/version=0.0.1",
+        "--overwrite",
+    ]);
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+    let before = install.pod_uid();
+    let upgraded = install.cli(&[
+        "remote".to_string(),
+        "upgrade".into(),
+        install.name.clone(),
+        "--yes".into(),
+        "--chart".into(),
+        chart.display().to_string(),
+    ]);
+    assert!(
+        upgraded.status.success(),
+        "{}\n{}",
+        text(&upgraded),
+        install.deck_log()
+    );
+    install.wait_rollout();
+    assert_ne!(install.pod_uid(), before, "the upgrade replaced the pod");
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    assert!(
+        common::wait_until(BACK, || common::agent_records_on(&address)
+            .iter()
+            .any(|r| r.id == id)),
+        "the working agent comes back after the upgrade"
+    );
+    let mut pane = rt
+        .block_on(DaemonClient::new(address.clone()).attach(&id))
+        .unwrap();
+    rt.block_on(pane.write_input(b"after-the-upgrade\r"))
+        .unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(
+        &mut pane,
+        &mut seen,
+        "ANSWER:after-the-upgrade",
+        SHOWN,
+    ));
+    drop(pane);
+    drop(link);
+
+    let in_deck = |script: &str| {
+        install.kubectl(&[
+            "-n",
+            &install.namespace,
+            "exec",
+            &install.pod(),
+            "-c",
+            "deck",
+            "--",
+            "sh",
+            "-c",
+            script,
+        ])
+    };
+    let newer = format!(
+        "f=$(find /var/lib/dot-agent-deck -name {}) && printf '{{\"format\":{}}}' > \"$f\" && ls -lR /var/lib/dot-agent-deck | md5sum",
+        dot_agent_deck::substrate::cluster_state::FORMAT_FILE,
+        dot_agent_deck::substrate::cluster_state::FORMAT + 1
+    );
+    let listing = text(&in_deck(&newer));
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "delete",
+        "pod",
+        &install.pod(),
+        "--wait=false",
+    ]);
+    assert!(
+        common::wait_until(BACK, || install
+            .deck_log()
+            .contains(dot_agent_deck::substrate::cluster_state::NEWER)),
+        "the deck says why it stops: {}",
+        install.deck_log()
+    );
+    let after = text(&in_deck("ls -lR /var/lib/dot-agent-deck | md5sum"));
+    assert_eq!(
+        listing.lines().last(),
+        after.lines().last(),
+        "nothing on its volume changed"
+    );
+}
+
+/// Scenario: On the KinD cluster, install a deck with one dummy git credential and start a stand-in agent, then run `cluster-deck credentials --credential … --yes --chart <the checkout's chart>` with a second dummy credential added. The deck's pod is replaced and lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+#[spec("substrate/kind/055")]
+#[test]
+fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
+    let Some(install) = Install::first("kind055", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let kept = start_ready(
+        &rt,
+        link.connect_address(),
+        "kind055-before",
+        "KIND055-BEFORE",
+    );
+    drop(link);
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+    let before = install.pod_uid();
+    let mut args = prepend("cluster-deck", "credentials", &install.target_args());
+    args.extend([
+        "--credential".to_string(),
+        format!("git:github.com={}", install.secret),
+        "--credential".into(),
+        format!("git:gitlab.example.com={}", install.secret),
+        "--yes".into(),
+        "--chart".into(),
+        chart.display().to_string(),
+    ]);
+    let changed = install.cli(&args);
+    let said = text(&changed);
+    assert!(changed.status.success(), "{said}\n{}", install.deck_log());
+    assert!(said.contains("until they are restarted"), "{said}");
+    install.wait_rollout();
+    assert_ne!(
+        install.pod_uid(),
+        before,
+        "changed credentials replace the pod"
+    );
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let settings =
+        repository::request(&address, serde_json::json!({"op":"get-substrate-settings"}));
+    assert!(
+        settings
+            .to_string()
+            .contains("credentials.git:gitlab.example.com"),
+        "the deck lists the new credential: {settings}"
+    );
+    assert!(
+        common::wait_until(BACK, || common::agent_records_on(&address)
+            .iter()
+            .any(|r| r.id == kept)),
+        "the running agent comes back with the pod"
+    );
+    // A new agent clones with the new list's git credential.
+    start_ready(&rt, &address, "kind055-after", "KIND055-AFTER");
 }

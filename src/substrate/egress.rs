@@ -6,8 +6,6 @@
 //!
 //! - the hosts of the credentials it was given, each rule carrying the
 //!   headers the gateway injects there ([`super::credentials`]);
-//! - the git hosts (`git_hosts`, default `github.com`), so a clone works
-//!   with or without a token;
 //! - the deck's curated package registries ([`DEFAULT_REGISTRIES`]), unless
 //!   `network.defaults = off`;
 //! - the deck's `network.allow`;
@@ -19,7 +17,7 @@
 //! cluster.
 
 use super::ateapi_v1 as api;
-use super::credentials::Credential;
+use super::credentials::Grant;
 use super::settings::{NetworkSettings, SubstrateSettings};
 
 /// The name of the actor's egress policy (Substrate requires `default`).
@@ -53,19 +51,25 @@ pub const DEFAULT_REGISTRIES: &[&str] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     pub settings: &'a SubstrateSettings,
-    pub credentials: &'a [Credential],
+    pub credentials: &'a [Grant],
     /// Hosts a person allowed for this agent alone.
     pub agent: &'a [String],
 }
 
 /// `value` as a host pattern Substrate accepts: a lowercase DNS name, or one
-/// with `*` as its whole leftmost label. Answers the normalized pattern.
+/// with `*` as its whole leftmost label. Answers the normalized pattern. A
+/// refusal does not repeat the value (M9c re-audit R2): it may be a
+/// credential pasted into the wrong place, which is refused too.
 pub fn validate_pattern(value: &str) -> Result<String, String> {
+    if crate::substrate::repository::holds_credential(value) {
+        return Err(
+            "that looks like a credential (a token or a key), not a host name: give a name such as docs.example.com"
+                .into(),
+        );
+    }
     let pattern = value.trim().to_ascii_lowercase();
     let refuse = || {
-        format!(
-            "{value:?} is not a host name: give a name such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)"
-        )
+        "that is not a host name: give a name such as docs.example.com, or *.example.com for every name one label under it (no scheme, port, path or address)".to_string()
     };
     let name = pattern.strip_prefix("*.").unwrap_or(&pattern);
     if !super::settings::is_host_name(name) || !name.contains('.') {
@@ -208,12 +212,7 @@ fn naming(network: &NetworkSettings, registries: bool, hosts: &[String]) -> Netw
 
 /// The host patterns the agent may reach, sorted and deduplicated.
 pub fn allow_list(inputs: Inputs<'_>) -> Vec<String> {
-    let mut list: Vec<String> = inputs
-        .credentials
-        .iter()
-        .flat_map(|c| c.hosts(inputs.settings))
-        .collect();
-    list.extend(super::credentials::git_hosts(inputs.settings));
+    let mut list: Vec<String> = inputs.credentials.iter().map(|g| g.host.clone()).collect();
     list.extend(deck_list(inputs.settings));
     list.extend(inputs.agent.iter().filter_map(|p| validate_pattern(p).ok()));
     list.sort();
@@ -221,7 +220,7 @@ pub fn allow_list(inputs: Inputs<'_>) -> Vec<String> {
     list
 }
 
-/// The Secret a setting names (`<namespace>/<secret>/<key>`), as the
+/// The Secret a credential is in (`<namespace>/<secret>/<key>`), as the
 /// `ate-secret://` URI the reference Kubernetes provider resolves.
 pub fn credential_uri(secret: &str) -> Option<String> {
     let (namespace, name, key) = super::settings::secret_ref_parts(secret)?;
@@ -243,19 +242,19 @@ pub fn stub_host(host: &str, suffix: &str) -> String {
     format!("{}.{suffix}", host.replace('.', "-"))
 }
 
-/// A cleartext `http` rule on [`stub_host`] for each rule that injects a
-/// header, with the same headers.
+/// A cleartext `http` rule on [`stub_host`] for each rule that names one
+/// host, with the same headers, or none.
 pub fn stub_rules(rules: &[api::EgressRule], suffix: &str) -> Vec<api::EgressRule> {
     rules
         .iter()
         .filter_map(|r| r.https.as_ref())
-        .filter_map(|https| Some((https.hostnames.first()?, https.effects.clone()?)))
+        .filter_map(|https| Some((https.hostnames.first()?, https.effects.clone())))
         .filter(|(host, _)| !host.starts_with('*'))
         .map(|(host, effects)| api::EgressRule {
             http: Some(api::HttpRule {
                 hostnames: vec![stub_host(host, suffix)],
                 ports: None,
-                effects: Some(effects),
+                effects,
             }),
             ..Default::default()
         })
@@ -286,7 +285,7 @@ pub fn policy(atespace: &str, inputs: Inputs<'_>) -> Result<api::EgressPolicy, S
     policy_with_stub(atespace, inputs, e2e_stub().as_deref())
 }
 
-/// [`policy`], with a [`stub_rules`] twin for each credential host when
+/// [`policy`], with a [`stub_rules`] twin for each host when
 /// `stub` names a suffix ([`E2E_CREDENTIAL_STUB_ENV`]).
 fn policy_with_stub(
     atespace: &str,
@@ -298,25 +297,16 @@ fn policy_with_stub(
         .into_iter()
         .map(|host| {
             let mut replace_headers: Vec<api::CredentialHeader> = Vec::new();
-            for credential in inputs.credentials {
-                if !credential.hosts(inputs.settings).contains(&host) {
-                    continue;
-                }
-                let Some(uri) = credential
-                    .secret(inputs.settings)
-                    .as_deref()
-                    .and_then(credential_uri)
-                else {
+            for grant in inputs.credentials.iter().filter(|g| g.host == host) {
+                let Some(uri) = credential_uri(&grant.secret) else {
                     continue;
                 };
                 // One value per header on a host: the first credential wins.
-                if !replace_headers
-                    .iter()
-                    .any(|h| h.header == credential.header())
-                {
+                let header = grant.credential.header();
+                if !replace_headers.iter().any(|h| h.header == header) {
                     replace_headers.push(api::CredentialHeader {
-                        header: credential.header().to_string(),
-                        prefix: credential.prefix().to_string(),
+                        header: header.to_string(),
+                        prefix: grant.credential.prefix().to_string(),
                         credential_uri: uri,
                         actor_jwt: None,
                     });
@@ -355,7 +345,10 @@ fn policy_with_stub(
 
 #[cfg(test)]
 mod tests {
+    use super::super::credential_list::listed;
+    use super::super::credentials::granted;
     use super::*;
+    use crate::event::AgentType;
     use spec::spec;
 
     fn settings(pairs: &[(&str, &str)]) -> SubstrateSettings {
@@ -435,16 +428,16 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// The KinD test's stub twins: a cleartext rule per credential host,
-    /// carrying the same headers; a host without headers, or a wildcard,
-    /// gets none.
+    /// The KinD test's stub twins: a cleartext rule per host, carrying the
+    /// same headers as the host's own; a wildcard gets none.
     #[test]
-    fn stub_rules_twin_each_credential_host() {
+    fn stub_rules_twin_each_host() {
         let s = settings(&[
-            ("anthropic_key_secret", "s/anthropic/api-key"),
-            ("network.allow", "*.example.com"),
+            ("network.allow", "*.example.com,docs.example.com"),
+            ("network.defaults", "off"),
         ]);
-        let creds = [Credential::AnthropicKey];
+        let list = listed(&[("anthropic", "s/anthropic/api-key")]);
+        let creds = granted(Some(&AgentType::OpenCode), &list);
         let p = policy(
             "a",
             Inputs {
@@ -455,30 +448,36 @@ mod tests {
         )
         .unwrap();
         let twins = stub_rules(&p.rules, "dad-stub.svc.cluster.local");
-        assert_eq!(twins.len(), 1, "{twins:?}");
-        let http = twins[0].http.as_ref().unwrap();
-        assert_eq!(
-            http.hostnames,
-            ["api-anthropic-com.dad-stub.svc.cluster.local"]
-        );
-        assert_eq!(
-            http.effects,
-            rule(&p, "api.anthropic.com").unwrap().effects,
-            "the twin injects what the real host's rule does"
-        );
+        assert_eq!(twins.len(), 2, "{twins:?}");
+        for (host, stub) in [
+            ("api.anthropic.com", "api-anthropic-com"),
+            ("docs.example.com", "docs-example-com"),
+        ] {
+            let name = format!("{stub}.dad-stub.svc.cluster.local");
+            let twin = twins
+                .iter()
+                .filter_map(|r| r.http.as_ref())
+                .find(|http| http.hostnames == [name.as_str()])
+                .unwrap_or_else(|| panic!("no {name}: {twins:?}"));
+            assert_eq!(
+                twin.effects,
+                rule(&p, host).unwrap().effects,
+                "the twin sends what the real host's rule does"
+            );
+            assert_eq!(twin.effects.is_some(), host == "api.anthropic.com");
+        }
     }
 
-    /// Scenario: Build the egress policy of a Claude Code agent whose deck signs Claude Code in with a subscription, beside an API key it also names. The `api.anthropic.com` rule replaces `authorization` with `Bearer ` and the token Secret's reference and carries no `x-api-key`, the KinD stub's twin carries the same, and the rule count is unchanged.
+    /// Scenario: Build the egress policy of a Claude Code agent whose deck lists a Claude subscription beside an API key. The `api.anthropic.com` rule replaces `authorization` with `Bearer ` and the token Secret's reference and carries no `x-api-key`, the KinD stub's twin carries the same, and the rule count is unchanged.
     #[spec("substrate/creds/008")]
     #[test]
     fn creds_008_a_subscription_agent_s_anthropic_rule_carries_the_bearer_token() {
-        let s = settings(&[
-            ("anthropic_key_secret", "s/anthropic/api-key"),
-            ("claude_token_secret", "s/claude/token"),
-            ("claude_sign_in", "subscription"),
+        let s = SubstrateSettings::default();
+        let list = listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("claude-subscription", "s/claude/token"),
         ]);
-        let credentials =
-            crate::substrate::credentials::granted(Some(&crate::event::AgentType::ClaudeCode), &s);
+        let credentials = granted(Some(&AgentType::ClaudeCode), &list);
         let inputs = Inputs {
             settings: &s,
             credentials: &credentials,
@@ -508,17 +507,13 @@ mod tests {
     #[spec("substrate/net/001")]
     #[test]
     fn net_001_the_policy_is_the_union_one_rule_per_host() {
-        let s = settings(&[
-            ("anthropic_key_secret", "s/anthropic/api-key"),
-            ("git_token_secret", "s/github"),
-            ("git_hosts", "github.com,gitlab.example.com"),
-            ("network.allow", "docs.example.com, *.anthropic.com"),
+        let s = settings(&[("network.allow", "docs.example.com, *.anthropic.com")]);
+        let list = listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("git:github.com", "s/github"),
+            ("git:gitlab.example.com", "s/gitlab"),
         ]);
-        let credentials = [
-            Credential::AnthropicKey,
-            Credential::GitToken,
-            Credential::GitBasic,
-        ];
+        let credentials = granted(Some(&AgentType::ClaudeCode), &list);
         let agent = vec![
             "*.internal.example.com".to_string(),
             "pypi.example.net".to_string(),
@@ -583,38 +578,20 @@ mod tests {
                 "ate-secret://k8s.io/default/s/github/token".into()
             )]
         );
-        for git in ["github.com", "gitlab.example.com"] {
+        for (git, secret) in [("github.com", "github"), ("gitlab.example.com", "gitlab")] {
             assert_eq!(
                 headers(rule(&p, git).unwrap()),
                 vec![(
                     "authorization".into(),
                     "Basic ".into(),
-                    "ate-secret://k8s.io/default/s/github/basic".into()
+                    format!("ate-secret://k8s.io/default/s/{secret}/basic")
                 )],
                 "{git}"
             );
         }
         assert!(headers(rule(&p, "pypi.org").unwrap()).is_empty());
 
-        // Two credentials on one host: both headers on its one rule.
-        let both = settings(&[
-            ("anthropic_key_secret", "s/a/k"),
-            ("openai_key_secret", "s/o/k"),
-        ]);
-        let creds = [Credential::AnthropicKey, Credential::OpenAiKey];
-        let p = policy(
-            "space",
-            Inputs {
-                settings: &both,
-                credentials: &creds,
-                agent: &[],
-            },
-        )
-        .unwrap();
-        assert_eq!(headers(rule(&p, "api.openai.com").unwrap()).len(), 1);
-        assert_eq!(headers(rule(&p, "api.anthropic.com").unwrap()).len(), 1);
-
-        // Defaults off: the registries go, the git host stays.
+        // Defaults off: the registries go, and nothing is left.
         let off = settings(&[("network.defaults", "off")]);
         assert!(!registries_on(&off.network));
         assert!(registries_on(&NetworkSettings::default()));
@@ -623,7 +600,7 @@ mod tests {
             credentials: &[],
             agent: &[],
         });
-        assert_eq!(list, vec!["github.com".to_string()]);
+        assert_eq!(list, Vec::<String>::new());
         assert_eq!(deck_list(&off), Vec::<String>::new());
         assert!(
             deck_list(&SubstrateSettings::default())
@@ -640,7 +617,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(p.rules.len(), 1);
+        assert!(p.rules.is_empty());
 
         // Patterns.
         assert_eq!(
@@ -663,8 +640,20 @@ mod tests {
             "x.com.",
             "-x.com",
             "1.2.3.4",
+            "https://docs.example.com/fake-path-0451",
+            "glpat-Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4w.example.com",
         ] {
-            assert!(validate_pattern(bad).is_err(), "{bad:?}");
+            let why = validate_pattern(bad).unwrap_err();
+            assert!(why.contains("host name"), "{bad:?}: {why}");
+            assert!(
+                // A one-character value is in any sentence; "*" is in the example.
+                bad.len() < 2 || !why.contains(bad.trim_start_matches("https://")),
+                "{bad:?} is repeated: {why}"
+            );
+            assert!(
+                !why.contains("fake-path") && !why.contains("glpat-"),
+                "{why}"
+            );
         }
         assert_eq!(
             parse_patterns("a.com, *.b.com,a.com").unwrap(),
@@ -702,7 +691,7 @@ mod tests {
             Vec::new(),
         ));
         assert!(
-            shown_off.contains("every agent may reach: only its credential and git hosts"),
+            shown_off.contains("every agent may reach: only the hosts its credentials are for"),
             "{shown_off}"
         );
 
@@ -717,20 +706,18 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(why.contains("301") && why.contains("256"), "{why}");
+        assert!(why.contains("300") && why.contains("256"), "{why}");
     }
 
-    /// Scenario: the KinD credential test's daemon adds a stub rule beside each credential host's (Qodo summary item 47). A list that fits 256 rules without the stub rules and not with them is refused by the deck, which counts every rule it would send, instead of by Substrate after the actor is made.
+    /// Scenario: the KinD credential test's daemon adds a stub rule beside each host's (Qodo summary item 47). A list that fits 256 rules without the stub rules and not with them is refused by the deck, which counts every rule it would send, instead of by Substrate after the actor is made.
     #[test]
     fn the_rule_limit_counts_the_stub_rules() {
-        let s = settings(&[
-            ("anthropic_key_secret", "s/anthropic/api-key"),
-            ("network.defaults", "off"),
-        ]);
-        let credentials = [Credential::AnthropicKey];
-        // api.anthropic.com and github.com take two of the rules.
-        let agent: Vec<String> = (0..MAX_RULES - 2)
-            .map(|i| format!("h{i}.example.com"))
+        let s = settings(&[("network.defaults", "off")]);
+        let list = listed(&[("anthropic", "s/anthropic/api-key")]);
+        let credentials = granted(Some(&AgentType::OpenCode), &list);
+        // api.anthropic.com takes one of the rules; a wildcard has no twin.
+        let agent: Vec<String> = (0..MAX_RULES - 1)
+            .map(|i| format!("*.h{i}.example.com"))
             .collect();
         let with = |agent: &[String], stub| {
             policy_with_stub(
@@ -748,5 +735,87 @@ mod tests {
         let why = with(&agent, Some("stub.test")).unwrap_err();
         assert!(why.contains("257"), "{why}");
         assert_eq!(with(&agent[1..], Some("stub.test")), Ok(MAX_RULES));
+    }
+
+    /// Scenario: A deck lists every kind of credential, two git hosts among them, and a person allows sites for the deck and for one agent: an ordinary host, a wildcard, and hosts beside the credentials' own (another name of the model providers' and of a git host). For each kind of agent, every credential's host is sent its own row's Secret and no other's, and no allowed site or registry is sent any.
+    #[spec("substrate/creds/019")]
+    #[test]
+    fn creds_019_each_value_goes_to_its_own_host_and_an_allowed_site_gets_none() {
+        let list = listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("claude-subscription", "s/claude/token"),
+            ("openai", "s/openai/api-key"),
+            ("git:github.com", "s/github"),
+            ("git:gitlab.example.com", "s/gitlab"),
+        ]);
+        let s = settings(&[(
+            "network.allow",
+            "docs.example.com,*.example.com,*.anthropic.com,console.anthropic.com,*.github.com",
+        )]);
+        let agent = ["files.openai.com", "gitlab.example.org"].map(String::from);
+        let git = [
+            ("api.github.com", "github/token"),
+            ("github.com", "github/basic"),
+            ("gitlab.example.com", "gitlab/basic"),
+        ];
+        let anthropic = |secret| ("api.anthropic.com", secret);
+        let openai = ("api.openai.com", "openai/api-key");
+        for (kind, models) in [
+            (Some(AgentType::ClaudeCode), vec![anthropic("claude/token")]),
+            (
+                Some(AgentType::OpenCode),
+                vec![anthropic("anthropic/api-key"), openai],
+            ),
+            (Some(AgentType::Codex), vec![openai]),
+            (Some(AgentType::Pi), vec![]),
+            (None, vec![]),
+        ] {
+            let credentials = granted(kind.as_ref(), &list);
+            let p = policy(
+                "a",
+                Inputs {
+                    settings: &s,
+                    credentials: &credentials,
+                    agent: &agent,
+                },
+            )
+            .unwrap();
+            let mut sent: Vec<(String, String)> = p
+                .rules
+                .iter()
+                .filter_map(|r| r.https.as_ref())
+                .flat_map(|rule| {
+                    headers(rule)
+                        .into_iter()
+                        .map(|(_, _, uri)| (rule.hostnames[0].clone(), uri))
+                })
+                .collect();
+            let mut want: Vec<(String, String)> = git
+                .iter()
+                .chain(&models)
+                .map(|(host, secret)| {
+                    (
+                        host.to_string(),
+                        format!("ate-secret://k8s.io/default/s/{secret}"),
+                    )
+                })
+                .collect();
+            sent.sort();
+            want.sort();
+            assert_eq!(sent, want, "{kind:?}");
+            for allowed in [
+                "docs.example.com",
+                "*.example.com",
+                "*.anthropic.com",
+                "console.anthropic.com",
+                "*.github.com",
+                "files.openai.com",
+                "gitlab.example.org",
+                "registry.npmjs.org",
+            ] {
+                let rule = rule(&p, allowed).unwrap_or_else(|| panic!("{allowed} is allowed"));
+                assert!(headers(rule).is_empty(), "{allowed} is sent nothing");
+            }
+        }
     }
 }

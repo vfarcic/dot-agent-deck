@@ -69,7 +69,19 @@ pub static INSTALL: std::sync::LazyLock<crate::substrate::cluster_deck::Install>
             cpu: "2".into(),
             memory: "4Gi".into(),
         },
+        credentials: std::env::var(CREDENTIALS_ENV)
+            .ok()
+            .map(|rows| {
+                let rows: Vec<String> = rows.split(',').map(str::to_string).collect();
+                crate::substrate::credential_list::CredentialList::from_flags(&rows)
+                    .unwrap_or_else(|why| panic!("{CREDENTIALS_ENV}: {why}"))
+            })
+            .unwrap_or_default(),
     });
+
+/// In the daemon's environment: the credentials such a deck says it was
+/// installed with, each as `FOR=REF`, separated by commas. No Secret is read.
+pub const CREDENTIALS_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_CREDENTIALS";
 
 /// In the daemon's environment: any value gives each direct host the stand-in
 /// egress policy (see the module docs).

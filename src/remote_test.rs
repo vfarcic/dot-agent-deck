@@ -639,6 +639,104 @@ fn apply_relearned(
     }
 }
 
+/// PRD #2662 M9c: `remote test` for a deck in a cluster: read the link's key,
+/// start the forward and ask the daemon its `Hello`, as `connect` does, and
+/// say how far that got. Exits as [`RemoteTestOutcome::exit_code`].
+pub async fn run_cluster(
+    deck: &crate::cluster_link::registry::ClusterDeckEntry,
+    out: &mut dyn std::io::Write,
+) -> u8 {
+    // Printed as a deck list shows it (M9b recheck 7).
+    let name = &crate::deck_list::shown_field(&deck.name);
+    let (state, message, detail) = test_cluster(deck).await;
+    let _ = writeln!(out, "remote test {name}: {state:?}");
+    let _ = writeln!(out, "{message}");
+    if let Some(detail) = detail.filter(|detail| !detail.is_empty()) {
+        let _ = writeln!(out, "Details: {detail}");
+    }
+    if !state.is_ok() {
+        return 1;
+    }
+    let _ = writeln!(
+        out,
+        "`dot-agent-deck connect {name}` opens it from a terminal."
+    );
+    0
+}
+
+async fn test_cluster(
+    deck: &crate::cluster_link::registry::ClusterDeckEntry,
+) -> (EndpointTestState, String, Option<String>) {
+    let connection = match crate::cluster_link::connection::ClusterConnection::open(deck).await {
+        Ok(connection) => connection,
+        Err(e) => return (EndpointTestState::TransportFailed, e.to_string(), None),
+    };
+    let hello = crate::daemon_protocol::AttachRequest::Hello {
+        client_version: PROTOCOL_VERSION,
+        client_build_version: Some(crate::build_id::local_build_id()),
+        follow_on: false,
+    };
+    let exchange = async {
+        let stream = crate::platform::ipc::IpcStream::connect(connection.address()).await?;
+        let (mut rd, mut wr) = stream.into_split();
+        crate::daemon_client::issue_command(&mut rd, &mut wr, &hello).await
+    };
+    let silent = |why: String| {
+        let target = crate::cluster_deck_cli::Target {
+            kubeconfig: deck.kubeconfig.clone(),
+            context: deck.context.clone(),
+            namespace: deck.namespace.clone(),
+            name: deck.name.clone(),
+        };
+        (
+            EndpointTestState::DeckNotAnswering,
+            format!(
+                "kubectl reaches {}'s pod, but its daemon did not answer. See what its pod says with `dot-agent-deck cluster-deck verify {} --namespace {} --name {}`.",
+                crate::deck_list::shown_field(&deck.name),
+                target.cluster_flags(),
+                target.namespace,
+                target.name
+            ),
+            Some(shown_text(&why, false)),
+        )
+    };
+    match tokio::time::timeout(HELLO_TIMEOUT, exchange).await {
+        Ok(Ok(reply)) => {
+            let is_cluster = reply.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == crate::daemon_protocol::CAP_CLUSTER_DECK)
+            });
+            let state = state_from_hello(&reply);
+            if state.is_ok() && !is_cluster {
+                return (
+                    EndpointTestState::HandshakeRefused,
+                    format!(
+                        "{} answered, but not as a deck in a cluster.",
+                        crate::deck_list::shown_field(&deck.name)
+                    ),
+                    None,
+                );
+            }
+            (
+                state,
+                message_for(
+                    state,
+                    &crate::deck_list::shown_field(&deck.name),
+                    None,
+                    Speaker::Cli,
+                ),
+                Some(hello_detail(&reply)),
+            )
+        }
+        Ok(Err(e)) => silent(connection.problem().unwrap_or_else(|| e.to_string())),
+        Err(_) => silent(
+            connection
+                .problem()
+                .unwrap_or_else(|| format!("no reply within {} seconds", HELLO_TIMEOUT.as_secs())),
+        ),
+    }
+}
+
 /// Print what `probe` found and record its discovered socket when a daemon
 /// answered: the half of [`run`] after the network.
 fn report(

@@ -35,6 +35,22 @@ YAML may hand over as a float) without an exponent.
 {{- end -}}
 
 {{/*
+The credentials list as TOML, one inline table per row. The schema checks
+each row and quotes none it refuses; it cannot see that a row is there twice,
+so that is refused here, by what the row is for.
+*/}}
+{{- define "deck.credentials" -}}
+{{- $seen := dict -}}
+[
+{{- range .Values.credentials }}
+{{- if hasKey $seen .for }}{{ fail (printf "credentials: %s is listed twice: give it one Secret" .for) }}{{ end }}
+{{- $_ := set $seen .for true }}
+  { for = {{ .for | quote }}, secret = {{ .secret | quote }} },
+{{- end }}
+]
+{{- end -}}
+
+{{/*
 The install file the daemon reads at /run/dot-agent-deck/cluster/install.toml
 (src/substrate/cluster_deck.rs). Every value was checked against the
 chart's schema, which allows no quote or line break in any of them.
@@ -45,4 +61,5 @@ router = {{ .Values.substrate.router | quote }}
 atespace = "{{ include "deck.fullname" . }}"
 agent_image = {{ .Values.images.agent | quote }}
 default_size = { cpu = {{ include "deck.cpu" . | quote }}, memory = {{ .Values.defaultSize.memory | quote }} }
+credentials = {{ include "deck.credentials" . }}
 {{- end -}}

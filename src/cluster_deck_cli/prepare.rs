@@ -5,14 +5,18 @@
 //!
 //! 1. The deck id: the one a deck of this name in the namespace already has
 //!    (from its objects' labels), or eight new random characters.
-//! 2. The namespace, created when missing, and its label
+//! 2. Substrate's version ([`super::check::accept_substrate`]): one this
+//!    build does not support is refused, and so is one that cannot be read
+//!    unless the person accepts it. Nothing is written before this.
+//! 3. The namespace, created when missing, and its label
 //!    `ate.dev/api-access=true`, which lets the deck's pod reach Substrate's
 //!    control API.
-//! 3. The link's two key Secrets ([`super::keys`]), created when neither
+//! 4. The link's two key Secrets ([`super::keys`]), created when neither
 //!    exists and kept when both do. One without the other is refused: new
 //!    keys for one side would no longer match the other.
-//! 4. The values file, on this computer: the deck's name, id and default
-//!    size, and its storage class when one was chosen. Never key material.
+//! 5. The values file, on this computer: the deck's name, id and default
+//!    size, its storage class when one was chosen and its credentials list,
+//!    which names Secrets. Never key material.
 //!
 //! Then it prints the `helm` command that installs the chart with that file,
 //! naming the context, and the command that prints the Substrate owner's
@@ -20,10 +24,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::substrate::credential_list::CredentialList;
+
 use super::keys::{LinkKeys, refusal};
 use super::{
     API_ACCESS_LABEL, KubectlError, Target, client_secret_name, existing_deck_id, field,
-    new_deck_id, server_secret_name, shell_quote,
+    namespace_state, new_deck_id, server_secret_name, shell_quote,
 };
 
 /// Where the chart is published.
@@ -36,11 +42,15 @@ pub struct PrepareOptions {
     pub cpu: String,
     pub memory: String,
     pub storage_class: Option<String>,
+    /// The credentials the deck gives its agents, each as `FOR=REF`.
+    pub credentials: Vec<String>,
     pub values_file: PathBuf,
     /// A chart to install in place of the published one, such as a checkout's
     /// `charts/dot-agent-deck`: the printed command names it, with no
     /// version.
     pub chart: Option<String>,
+    /// Install although Substrate's version could not be read.
+    pub allow_unknown_substrate_version: bool,
 }
 
 /// What `prepare` did, line by line, and the commands it shows.
@@ -48,7 +58,11 @@ pub struct PrepareOptions {
 pub struct Prepared {
     pub id: String,
     pub done: Vec<String>,
+    /// The `helm` command, as a person runs it.
     pub helm: String,
+    /// The same command's arguments after `helm`, each one value, for a
+    /// client that runs it.
+    pub helm_args: Vec<String>,
     pub owner: String,
 }
 
@@ -92,6 +106,8 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     if let Some(class) = &options.storage_class {
         field("--storage-class", class, storage_class)?;
     }
+    let credentials = CredentialList::from_flags(&options.credentials)
+        .map_err(super::check::credential_refused)?;
     field(
         "--values-file",
         &options.values_file.to_string_lossy(),
@@ -127,27 +143,11 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
     };
     let id = prepared.id.clone();
     let kubectl = target.kubectl();
+    super::check::accept_substrate(&kubectl, options.allow_unknown_substrate_version)?;
 
-    // 2. The namespace and its label.
-    let found = kubectl
-        .run(
-            &[
-                "get".into(),
-                "namespace".into(),
-                target.namespace.clone(),
-                "--ignore-not-found".into(),
-                format!(
-                    "--output=jsonpath={{.metadata.name}}|{{.metadata.labels.{}}}",
-                    API_ACCESS_LABEL.replace('.', "\\.")
-                ),
-            ],
-            None,
-        )
+    // 3. The namespace and its label.
+    let (exists, labelled) = namespace_state(&kubectl, &target.namespace)
         .map_err(|e| failed(&prepared, "reading the namespace failed", e))?;
-    let (exists, labelled) = match found.trim().split_once('|') {
-        Some((name, label)) if !name.is_empty() => (true, label == "true"),
-        _ => (false, false),
-    };
     if !exists {
         kubectl
             .run(
@@ -182,7 +182,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         ));
     }
 
-    // 3. The link's Secrets: their names only, never their data.
+    // 4. The link's Secrets: their names only, never their data.
     let (server, client) = (server_secret_name(&id), client_secret_name(&id));
     let names = kubectl
         .run(
@@ -238,8 +238,16 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         }
     }
 
-    // 4. The values file.
-    write_values(&options.values_file, &target, &id, &cpu, &memory, options).map_err(|why| {
+    // 5. The values file.
+    let values = values_yaml(
+        &target.name,
+        &id,
+        &cpu,
+        &memory,
+        options.storage_class.as_deref(),
+        &credentials,
+    );
+    write_values(&options.values_file, &values).map_err(|why| {
         failed(
             &prepared,
             "writing the values file failed",
@@ -250,34 +258,39 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         "Wrote the values file {}.",
         options.values_file.display()
     ));
+    for row in credentials.rows() {
+        prepared
+            .done
+            .push(format!("Listed {}.", credentials.describe(row)));
+    }
 
-    let chart = match &options.chart {
-        Some(chart) => shell_quote(chart),
-        None => format!("{CHART} --version {}", chart_version()),
-    };
-    let kubeconfig = target
-        .kubeconfig
-        .as_ref()
-        .map(|path| format!(" --kubeconfig {}", shell_quote(&path.to_string_lossy())))
-        .unwrap_or_default();
-    prepared.helm = format!(
-        "helm upgrade --install {} {chart}{kubeconfig} --kube-context {} --namespace {} --values {}",
-        target.name,
-        shell_quote(&target.context),
-        target.namespace,
-        shell_quote(&options.values_file.to_string_lossy()),
-    );
-    prepared.owner = format!(
-        "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
-        target.cluster_flags(),
-        target.namespace,
-        target.name
-    );
+    let mut args: Vec<String> = vec!["upgrade".into(), "--install".into(), target.name.clone()];
+    match &options.chart {
+        Some(chart) => args.push(chart.clone()),
+        None => args.extend([CHART.into(), "--version".into(), chart_version()]),
+    }
+    if let Some(path) = &target.kubeconfig {
+        args.extend(["--kubeconfig".into(), path.to_string_lossy().into_owned()]);
+    }
+    args.extend([
+        "--kube-context".into(),
+        target.context.clone(),
+        "--namespace".into(),
+        target.namespace.clone(),
+        "--values".into(),
+        options.values_file.to_string_lossy().into_owned(),
+    ]);
+    prepared.helm = std::iter::once("helm".to_string())
+        .chain(args.iter().map(|arg| shell_quote(arg)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    prepared.helm_args = args;
+    prepared.owner = target.owner_command();
     Ok(prepared)
 }
 
 /// A StorageClass name: a Kubernetes subdomain name.
-fn storage_class(value: &str) -> Result<(), String> {
+pub fn storage_class(value: &str) -> Result<(), String> {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     if value.is_empty()
         || value.len() > 253
@@ -299,6 +312,7 @@ pub fn values_yaml(
     cpu: &str,
     memory: &str,
     storage_class: Option<&str>,
+    credentials: &CredentialList,
 ) -> String {
     // A JSON string is a YAML double-quoted scalar.
     let q = |value: &str| serde_json::to_string(value).expect("a string encodes");
@@ -314,6 +328,16 @@ pub fn values_yaml(
     if let Some(class) = storage_class {
         text.push_str(&format!("storage:\n  className: {}\n", q(class)));
     }
+    if !credentials.rows().is_empty() {
+        text.push_str("credentials:\n");
+        for row in credentials.rows() {
+            text.push_str(&format!(
+                "  - for: {}\n    secret: {}\n",
+                q(&row.purpose.to_string()),
+                q(&row.secret)
+            ));
+        }
+    }
     text
 }
 
@@ -322,21 +346,7 @@ pub fn values_yaml(
 /// values file's own entry. A link at the values file's path is refused, not
 /// followed: the folder may be one other accounts can write, and a link there
 /// would redirect the write to a file the person never named.
-fn write_values(
-    path: &Path,
-    target: &Target,
-    id: &str,
-    cpu: &str,
-    memory: &str,
-    options: &PrepareOptions,
-) -> Result<(), String> {
-    let text = values_yaml(
-        &target.name,
-        id,
-        cpu,
-        memory,
-        options.storage_class.as_deref(),
-    );
+fn write_values(path: &Path, text: &str) -> Result<(), String> {
     crate::config::write_file_replacing_entry(path, text.as_bytes())
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -363,21 +373,7 @@ mod tests {
         for link in &planted {
             std::os::unix::fs::symlink(&victim, link).unwrap();
         }
-        let target = Target {
-            kubeconfig: None,
-            context: "kind-dev".into(),
-            namespace: "team-a".into(),
-            name: "team-deck".into(),
-        };
-        let options = PrepareOptions {
-            target: target.clone(),
-            cpu: "2".into(),
-            memory: "8Gi".into(),
-            storage_class: None,
-            values_file: path.clone(),
-            chart: None,
-        };
-        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        write_values(&path, "id: k7m2q4xa\n").unwrap();
         assert_eq!(
             std::fs::read_to_string(&victim).unwrap(),
             "the user's own file\n"
@@ -402,21 +398,7 @@ mod tests {
         std::fs::write(&victim, "the user's own file\n").unwrap();
         let path = dir.path().join("deck-values.yaml");
         std::os::unix::fs::symlink(&victim, &path).unwrap();
-        let target = Target {
-            kubeconfig: None,
-            context: "kind-dev".into(),
-            namespace: "team-a".into(),
-            name: "team-deck".into(),
-        };
-        let options = PrepareOptions {
-            target: target.clone(),
-            cpu: "2".into(),
-            memory: "8Gi".into(),
-            storage_class: None,
-            values_file: path.clone(),
-            chart: None,
-        };
-        let why = write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap_err();
+        let why = write_values(&path, "id: k7m2q4xa\n").unwrap_err();
         assert!(why.contains("link"), "{why}");
         assert_eq!(
             std::fs::read_to_string(&victim).unwrap(),
@@ -426,7 +408,7 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "old values\n").unwrap();
-        write_values(&path, &target, "k7m2q4xa", "2", "8Gi", &options).unwrap();
+        write_values(&path, "id: k7m2q4xa\n").unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("k7m2q4xa"));
     }
 

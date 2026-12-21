@@ -350,9 +350,8 @@ WHAT TO DO
 - VERIFY unless you have a stated reason not to. Execute the /verify-pr skill
   for PR <n>; its instructions are at .claude/skills/verify-pr/SKILL.md in this
   worktree. Follow its phases and end with exactly one verdict from its
-  five-verdict vocabulary (MERGE / MERGE WITH FOLLOW-UP / REQUEST CHANGES / DO
-  NOT MERGE / BLOCKED — CANNOT VERIFY). Do not edit that skill; it is read-only
-  to you.
+  four-verdict vocabulary (MERGE / REQUEST CHANGES / DO NOT MERGE / BLOCKED —
+  CANNOT VERIFY). Do not edit that skill; it is read-only to you.
 - If you skip verification, SAY SO EXPLICITLY in your final message and give the
   reason. Never skip it silently.
 - ADDRESS OUTSTANDING FEEDBACK where there is any. Read every inline comment

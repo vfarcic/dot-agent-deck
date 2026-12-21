@@ -1,0 +1,267 @@
+//! Whether a deck in a cluster is ready, from its own connection check run in
+//! its pod, and the lines both clients show until it is.
+//!
+//! Until every line passes, the deck's section shows the ones that do not.
+//! When what is missing is the Substrate owner's step (the atespace and its
+//! role, the router's allow-list, the grant for the credential Secrets), it
+//! says so first and shows the command that prints that step's commands,
+//! since the deck can do nothing about it itself.
+
+use serde::{Deserialize, Serialize};
+
+use crate::cluster_deck_cli::Target;
+use crate::cluster_link::registry::ClusterDeckEntry;
+use crate::substrate::check::{PieceId, PieceState, SubstrateTestReport};
+use crate::untrusted_text::escape_control_and_bidi;
+
+/// What a deck waiting only for its Substrate owner says.
+pub const WAITING_FOR_OWNER: &str = "Waiting for the Substrate owner's step";
+
+/// One line of the check that does not pass yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadinessLine {
+    /// The check's own name for it, such as "Atespace".
+    pub title: String,
+    pub state: PieceState,
+    /// What the deck found, escaped.
+    pub message: String,
+    /// What to do about it, escaped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<String>,
+}
+
+/// Where a deck stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "readiness")]
+pub enum Readiness {
+    /// Every line of its check passes.
+    Ready,
+    /// Some do not.
+    Waiting {
+        /// Whether the Substrate owner's step is what is missing: one of its
+        /// pieces does not pass, and every piece that fails is one of its.
+        owner_step: bool,
+        lines: Vec<ReadinessLine>,
+    },
+    /// The check could not be asked, and why.
+    Unchecked { why: String },
+}
+
+/// The pieces the Substrate owner's step settles.
+fn owner_settles(id: PieceId) -> bool {
+    matches!(
+        id,
+        PieceId::Atespace | PieceId::Router | PieceId::Credentials
+    )
+}
+
+/// A piece that passes: information counts as passing (and so does a state
+/// from a newer deck, read as information); a warning, a failure or a piece
+/// that was not checked does not.
+fn passes(state: PieceState) -> bool {
+    matches!(
+        state,
+        PieceState::Pass | PieceState::Info | PieceState::Unknown
+    )
+}
+
+/// The deck's readiness from its check's report.
+pub fn readiness(report: &SubstrateTestReport) -> Readiness {
+    let waiting: Vec<_> = report
+        .pieces
+        .iter()
+        .filter(|piece| !passes(piece.state))
+        .collect();
+    if waiting.is_empty() {
+        return Readiness::Ready;
+    }
+    Readiness::Waiting {
+        owner_step: waiting.iter().any(|piece| owner_settles(piece.id))
+            && waiting
+                .iter()
+                .filter(|piece| piece.state == PieceState::Fail)
+                .all(|piece| owner_settles(piece.id)),
+        lines: waiting
+            .into_iter()
+            .map(|piece| ReadinessLine {
+                title: piece.id.label().to_string(),
+                state: piece.state,
+                message: escape_control_and_bidi(&piece.message),
+                remedy: piece.remedy.as_deref().map(escape_control_and_bidi),
+            })
+            .collect(),
+    }
+}
+
+impl Readiness {
+    /// The one line a deck's section leads with.
+    pub fn headline(&self) -> String {
+        match self {
+            Readiness::Ready => "Ready".to_string(),
+            Readiness::Waiting {
+                owner_step: true, ..
+            } => WAITING_FOR_OWNER.to_string(),
+            Readiness::Waiting { lines, .. } => match lines.len() {
+                1 => "Not ready: 1 check does not pass".to_string(),
+                n => format!("Not ready: {n} checks do not pass"),
+            },
+            Readiness::Unchecked { why } => {
+                format!("Not checked: {}", escape_control_and_bidi(why))
+            }
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Readiness::Ready)
+    }
+}
+
+/// The command that prints the Substrate owner's step for `deck`, which the
+/// user runs, or hands to whoever owns Substrate.
+pub fn owner_command(deck: &ClusterDeckEntry) -> String {
+    Target {
+        kubeconfig: deck.kubeconfig.clone(),
+        context: deck.context.clone(),
+        namespace: deck.namespace.clone(),
+        name: deck.name.clone(),
+    }
+    .owner_command()
+}
+
+/// What a deck's section says while the owner's step is missing: who does it,
+/// and the command that prints it.
+pub fn owner_step_words(deck: &ClusterDeckEntry) -> String {
+    format!(
+        "A Substrate owner runs the commands this prints, then the deck checks again on its own: {}",
+        owner_command(deck)
+    )
+}
+
+/// Ask `deck`'s own connection check through its link, as a client that is
+/// not attached to it does (the CLI after `remote add`, a settings screen
+/// that just installed it), and read its readiness.
+pub async fn check(deck: &ClusterDeckEntry) -> Readiness {
+    use crate::cluster_link::connection::ClusterConnection;
+    use crate::daemon_client::{DaemonClient, GatedQuery};
+    let connection = match ClusterConnection::open(deck).await {
+        Ok(connection) => connection,
+        Err(e) => return Readiness::Unchecked { why: e.to_string() },
+    };
+    let client = DaemonClient::new(connection.address().to_path_buf()).with_protocol_gate();
+    let timeout = crate::substrate::TEST_TIMEOUT;
+    let answer = tokio::time::timeout(timeout, client.test_substrate_connection()).await;
+    drop(connection);
+    match answer {
+        Ok(Ok(GatedQuery::Answered(report))) => readiness(&report),
+        Ok(Ok(GatedQuery::Unsupported)) => Readiness::Unchecked {
+            why: "the deck does not run the connection check".into(),
+        },
+        Ok(Err(e)) => Readiness::Unchecked { why: e.to_string() },
+        Err(_) => Readiness::Unchecked {
+            why: format!(
+                "its connection check did not answer within {} seconds",
+                timeout.as_secs()
+            ),
+        },
+    }
+}
+
+/// The text the CLI prints for `readiness` of `deck`: the headline, each
+/// line that does not pass, and the owner's command when that step is what
+/// is missing.
+pub fn render(readiness: &Readiness, deck: &ClusterDeckEntry) -> String {
+    let mut text = format!("Readiness: {}\n", readiness.headline());
+    if let Readiness::Waiting { owner_step, lines } = readiness {
+        for line in lines {
+            let mark = crate::substrate::piece_mark(line.state);
+            text.push_str(&format!("[{mark}] {}: {}\n", line.title, line.message));
+            if let Some(remedy) = &line.remedy {
+                text.push_str(&format!("       → {remedy}\n"));
+            }
+        }
+        if *owner_step {
+            text.push_str(&owner_step_words(deck));
+            text.push('\n');
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::substrate::check::CheckPiece;
+
+    fn piece(id: PieceId, state: PieceState, message: &str) -> CheckPiece {
+        serde_json::from_value(serde_json::json!({
+            "id": id.as_str(), "state": state, "message": message, "remedy": "do \u{1b}[2Jit"
+        }))
+        .unwrap()
+    }
+
+    fn report(pieces: Vec<CheckPiece>) -> SubstrateTestReport {
+        SubstrateTestReport::from_pieces("dot-agent-deck-k7m2q4xa".into(), pieces)
+    }
+
+    #[test]
+    fn a_deck_whose_every_line_passes_is_ready() {
+        let ready = readiness(&report(vec![
+            piece(PieceId::Settings, PieceState::Pass, "fine"),
+            piece(PieceId::RouterScope, PieceState::Info, "a note"),
+        ]));
+        assert_eq!(ready, Readiness::Ready);
+        assert_eq!(ready.headline(), "Ready");
+    }
+
+    #[test]
+    fn a_missing_atespace_waits_for_the_owner_and_shows_only_what_does_not_pass() {
+        let waiting = readiness(&report(vec![
+            piece(PieceId::Settings, PieceState::Pass, "fine"),
+            piece(PieceId::Atespace, PieceState::Fail, "There is no atespace"),
+            piece(
+                PieceId::CertificateRequests,
+                PieceState::Warn,
+                "may request",
+            ),
+        ]));
+        let Readiness::Waiting { owner_step, lines } = &waiting else {
+            panic!("{waiting:?}");
+        };
+        assert!(owner_step);
+        let titles: Vec<&str> = lines.iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(titles, vec!["Atespace", "Certificate requests"]);
+        assert_eq!(waiting.headline(), WAITING_FOR_OWNER);
+        assert!(!lines[0].remedy.as_ref().unwrap().contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_problem_the_owner_cannot_settle_counts_the_checks() {
+        let waiting = readiness(&report(vec![piece(
+            PieceId::ControlApi,
+            PieceState::Fail,
+            "no answer",
+        )]));
+        assert_eq!(waiting.headline(), "Not ready: 1 check does not pass");
+        // The router fails too, but the owner's step would not make it ready.
+        let waiting = readiness(&report(vec![
+            piece(PieceId::ControlApi, PieceState::Fail, "no answer"),
+            piece(PieceId::Router, PieceState::Fail, "no answer"),
+        ]));
+        assert_eq!(waiting.headline(), "Not ready: 2 checks do not pass");
+    }
+
+    #[test]
+    fn the_owner_command_names_the_deck_s_cluster() {
+        let deck = ClusterDeckEntry {
+            name: "team-deck".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: Some("/home/u/my kube".into()),
+            context: "kind-dot".into(),
+            namespace: "team-a".into(),
+        };
+        assert_eq!(
+            owner_command(&deck),
+            "dot-agent-deck cluster-deck owner-commands --kubeconfig '/home/u/my kube' --context kind-dot --namespace team-a --name team-deck"
+        );
+    }
+}

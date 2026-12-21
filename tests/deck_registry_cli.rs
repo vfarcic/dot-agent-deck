@@ -280,3 +280,58 @@ fn registry_016_the_cli_reports_a_broken_list_without_its_text() {
         assert!(all.len() < 2000, "{args:?} {file}: {} bytes", all.len());
     }
 }
+
+/// Scenario: Register a deck in a cluster and no ssh remote, and pipe `dot-agent-deck remote upgrade --all --json`. Stdout is one report that lists the cluster deck as skipped, saying to upgrade it by name, the command exits 0, and neither `kubectl` nor `helm` is run, since its Helm upgrade asks first.
+#[spec("remote/upgrade/011")]
+#[test]
+fn upgrade_011_json_lists_a_deck_in_a_cluster_as_skipped() {
+    let dir = common::harness_tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("remotes.toml"), "remotes = []\n").unwrap();
+    std::fs::write(at("cluster-decks.toml"), CLUSTER_DECK).unwrap();
+    for program in ["kubectl", "helm"] {
+        std::fs::write(
+            at(program),
+            format!(
+                "#!/bin/sh\necho {program} \"$@\" >> '{}'\nexit 1\n",
+                at("ran").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(at(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = Command::new(common::contained_deck_binary())
+        .args(["remote", "upgrade", "--all", "--json"])
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("DOT_AGENT_DECK_REMOTES", at("remotes.toml"))
+        .env("DOT_AGENT_DECK_KUBECTL", at("kubectl"))
+        .env("DOT_AGENT_DECK_STATE_DIR", at("state"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let report: serde_json::Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("one JSON report ({e}); stdout:\n{stdout}\nstderr:\n{stderr}"));
+    let decks = report["decks"].as_array().expect("a deck per row");
+    assert_eq!(decks.len(), 1, "{report}");
+    assert_eq!(decks[0]["deck"], "team-deck");
+    assert_eq!(decks[0]["status"], "skipped");
+    assert_eq!(
+        decks[0]["result"]["reason"]["kind"], "in-a-cluster",
+        "{report}"
+    );
+    let line = decks[0]["line"].as_str().unwrap();
+    assert!(
+        line.starts_with("Skipped:") && line.contains("remote upgrade"),
+        "{line}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at("ran")).unwrap_or_default(),
+        "",
+        "nothing is run for it"
+    );
+}

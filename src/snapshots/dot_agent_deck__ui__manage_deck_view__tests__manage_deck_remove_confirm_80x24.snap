@@ -1,0 +1,22 @@
+---
+source: src/ui_manage_deck.rs
+assertion_line: 862
+expression: narrow
+---
+
+
+
+
+
+
+
+ ┌ Remove deck team-deck ─────────────────────────────────────────────────────┐
+ │This deletes team-deck and its 4 agents. Every agent's sandbox and          │
+ │everything in it will be deleted. Nothing is saved first.                   │
+ │                                                                            │
+ │Not deleted: your credential Secrets, the namespace, and branches on the    │
+ │remote.                                                                     │
+ │                                                                            │
+ │  [Remove deck Enter] [Cancel Esc]                                          │
+ │  Enter remove · Esc cancel                                                 │
+ └────────────────────────────────────────────────────────────────────────────┘

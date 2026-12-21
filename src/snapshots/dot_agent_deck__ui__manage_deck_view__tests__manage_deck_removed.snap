@@ -1,0 +1,24 @@
+---
+source: src/ui_manage_deck.rs
+assertion_line: 1005
+expression: text
+---
+
+
+
+
+
+ ┌ Remove deck team-deck ─────────────────────────────────────────────────────────────────────────┐
+ │✓ Check your access: installed by Helm                                                          │
+ │✓ Delete the agents: The deck deleted its agents and templates (2 in all); its atespace is      │
+ │empty.                                                                                          │
+ │✓ Uninstall the deck: release team-deck uninstalled                                             │
+ │✓ Delete its keys and this entry: deleted its keys and this entry                               │
+ │                                                                                                │
+ │Not deleted: your credential Secrets, the namespace, and branches on the remote.                │
+ │                                                                                                │
+ │# Undo the Substrate owner's step                                                               │
+ │                                                                                                │
+ │  [Leave Enter]                                                                                 │
+ │  Enter leaves this TUI: the deck is gone                                                       │
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘

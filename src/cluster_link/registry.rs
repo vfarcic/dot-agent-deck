@@ -99,8 +99,8 @@ impl ClusterDeckEntry {
     /// Refuse a row that could not name a deck, whose values would reach
     /// `kubectl` as something other than the value they are, or one of whose
     /// values is shaped like a credential pasted into the wrong field
-    /// ([`crate::substrate::settings::looks_like_credential`], the detector
-    /// every deck setting uses). A refusal names the field, never its value:
+    /// ([`crate::substrate::repository::holds_credential`], the detector
+    /// the cluster commands use). A refusal names the field, never its value:
     /// the value may be that credential (PRD #2662 M9b audit L2).
     pub fn validate(&self) -> Result<(), String> {
         let mut fields = vec![
@@ -118,7 +118,7 @@ impl ClusterDeckEntry {
         }
         if let Some((field, _)) = fields
             .iter()
-            .find(|(_, value)| crate::substrate::settings::looks_like_credential(value))
+            .find(|(_, value)| crate::substrate::repository::holds_credential(value))
         {
             return Err(format!(
                 "the {field} looks like a credential (a token or a key), which no deck setting holds: give the {field} itself"

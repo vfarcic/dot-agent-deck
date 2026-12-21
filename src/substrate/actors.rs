@@ -37,7 +37,7 @@ use std::time::Duration;
 use super::ateapi_v1 as api;
 use super::cluster_deck::ClusterDeck;
 use super::control::Control;
-use super::credentials::Credential;
+use super::credentials::Access;
 use super::kube;
 use super::router::{self, RouterIdentity};
 use super::settings::{Resolved, SubstrateSettings};
@@ -285,12 +285,12 @@ pub struct Plan {
     /// The pane's key (its `DOT_AGENT_DECK_PANE_ID`), for the actor's name.
     pub pane: String,
     /// The credentials the agent gets through the gateway (PRD #2662 M5a).
-    pub credentials: Vec<Credential>,
+    pub credentials: Access,
 }
 
 impl Plan {
-    /// What the agent may reach: its credentials' hosts, the git hosts, the
-    /// deck's list and `agent` (hosts a person allowed for it).
+    /// What the agent may reach: its credentials' hosts, the deck's
+    /// list and `agent` (hosts a person allowed for it).
     pub fn egress_inputs<'a>(&'a self, agent: &'a [String]) -> super::egress::Inputs<'a> {
         super::egress::Inputs {
             settings: &self.settings,
@@ -411,10 +411,16 @@ enum TokenWait {
 
 impl Connection {
     fn new(plan: &Plan) -> Self {
+        Self::for_deck(&plan.deck, &plan.settings)
+    }
+
+    /// PRD #2662 M9e: the deck's connection with `settings`, outside any
+    /// start: what a removal deletes the atespace's contents through.
+    pub fn for_deck(deck: &Arc<ClusterDeck>, settings: &SubstrateSettings) -> Self {
         Self {
-            resolved: super::settings::resolve(&plan.settings, plan.deck.install()),
-            token_file: TokenRead::new(plan.deck.control_api_token_file()),
-            deck: Arc::clone(&plan.deck),
+            resolved: super::settings::resolve(settings, deck.install()),
+            token_file: TokenRead::new(deck.control_api_token_file()),
+            deck: Arc::clone(deck),
         }
     }
 
@@ -500,11 +506,13 @@ pub async fn provision(
             .await
             .map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
     }
+    // PRD #2662 M9e: refused once the deck is being removed; a removal begun
+    // after this point waits for the answer.
+    let creating = super::removal::begin_create(actor)?;
     attempted.store(true, Ordering::SeqCst);
-    control
-        .create_actor(&r.atespace, actor, &name)
-        .await
-        .map_err(|e| e.to_string())?;
+    let created = control.create_actor(&r.atespace, actor, &name).await;
+    drop(creating);
+    created.map_err(|e| e.to_string())?;
     // PRD #2662 M5a: every actor gets a policy; one with none reaches
     // nothing at all.
     control
@@ -641,7 +649,7 @@ pub struct SubstrateTransport {
     network: Mutex<super::settings::NetworkSettings>,
     /// What the agent signs in with under the policy in force (Qodo
     /// 4896924938): the start's, then a restart's.
-    access: Mutex<super::credentials::Access>,
+    access: Mutex<Access>,
 }
 
 impl std::fmt::Debug for SubstrateTransport {
@@ -669,10 +677,7 @@ impl SubstrateTransport {
             session_key,
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
-            access: Mutex::new(super::credentials::Access::with(
-                plan.credentials.clone(),
-                &plan.settings,
-            )),
+            access: Mutex::new(plan.credentials.clone()),
             plan,
         })
     }
@@ -690,10 +695,7 @@ impl SubstrateTransport {
             session_key,
             delete_limit: DELETE_LIMIT,
             network: Mutex::new(plan.settings.network.clone()),
-            access: Mutex::new(super::credentials::Access::with(
-                plan.credentials.clone(),
-                &plan.settings,
-            )),
+            access: Mutex::new(plan.credentials.clone()),
             plan,
         }
     }
@@ -797,20 +799,15 @@ impl SubstrateTransport {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         });
-        let access = self.access_of(change);
-        access.place_in(&mut settings);
         Plan {
             settings,
-            credentials: access.credentials,
+            credentials: self.access_of(change),
             ..self.plan.clone()
         }
     }
 
     /// What the agent signs in with once `change` is written.
-    fn access_of(
-        &self,
-        change: &crate::agent_link::remote_pty::PolicyChange,
-    ) -> super::credentials::Access {
+    fn access_of(&self, change: &crate::agent_link::remote_pty::PolicyChange) -> Access {
         change.access.clone().unwrap_or_else(|| {
             self.access
                 .lock()
@@ -866,7 +863,7 @@ impl crate::agent_link::remote_pty::NetworkPolicy for SubstrateTransport {
         )
     }
 
-    fn access_in_force(&self) -> Option<super::credentials::Access> {
+    fn access_in_force(&self) -> Option<Access> {
         Some(
             self.access
                 .lock()
@@ -1605,11 +1602,11 @@ mod tests {
     }
 
     /// The deck's network for a policy at Substrate's rule limit: no curated
-    /// registries, and 255 hosts beside the default git host.
+    /// registries, and 256 hosts.
     fn full_network() -> super::super::settings::NetworkSettings {
         super::super::settings::NetworkSettings {
             allow: Some(
-                (0..255)
+                (0..256)
                     .map(|i| format!("h{i}.example.com"))
                     .collect::<Vec<_>>()
                     .join(","),
@@ -1716,19 +1713,20 @@ mod tests {
     #[spec::spec("substrate/creds/004")]
     #[test]
     fn creds_004_a_changed_agents_policy_swaps_the_injected_keys() {
-        use super::super::credentials::Access;
+        use super::super::credentials::granted;
         use crate::agent_link::remote_pty::PolicyChange;
         use crate::event::AgentType;
         let settings = SubstrateSettings {
             image: Some(IMAGE.into()),
-            anthropic_key_secret: Some("s/anthropic/api-key".into()),
-            openai_key_secret: Some("s/openai/api-key".into()),
             ..SubstrateSettings::default()
         };
-        let claude = Access::of(Some(&AgentType::ClaudeCode), &settings);
+        let list = super::super::credential_list::listed(&[
+            ("anthropic", "s/anthropic/api-key"),
+            ("openai", "s/openai/api-key"),
+        ]);
         let transport = SubstrateTransport::new(Plan {
-            credentials: claude.credentials.clone(),
-            settings: settings.clone(),
+            credentials: granted(Some(&AgentType::ClaudeCode), &list),
+            settings,
             ..plan_on(fixture::without_files())
         })
         .unwrap();
@@ -1738,9 +1736,8 @@ mod tests {
         };
         let before = rules(&PolicyChange::default());
         assert!(before.contains("s/anthropic/api-key") && !before.contains("s/openai/api-key"));
-        let codex = Access::of(Some(&AgentType::Codex), &settings);
         let change = PolicyChange {
-            access: Some(codex.clone()),
+            access: Some(granted(Some(&AgentType::Codex), &list)),
             ..PolicyChange::default()
         };
         let after = rules(&change);

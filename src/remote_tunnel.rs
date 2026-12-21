@@ -888,8 +888,8 @@ pub enum TunnelError {
         source: std::io::Error,
     },
     #[error(
-        "the forwarded socket path {path} is {actual} bytes, over the {max}-byte limit the \
-         operating system imposes on a Unix socket address"
+        "the socket path {path} is too long: {actual} bytes, and this system allows {max}. Set \
+         XDG_RUNTIME_DIR to a shorter directory"
     )]
     SocketPathTooLong {
         path: String,

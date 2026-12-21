@@ -1,5 +1,6 @@
 ---
 source: tests/render_help_overlay.rs
+assertion_line: 146
 expression: buf
 ---
                                                                                                               
@@ -45,8 +46,8 @@ expression: buf
    │  o                  open pull request                                                               │    
    │  u / ctrl+u         upgrade (update badge)          ,               substrate connection            │    
    │  u                  upgrade all daemons             b               blocked hosts                   │    
-   │  a / c              restart notice: list / dismiss                                                  │    
-   │  i / x              interrupted work: list / hide                                                   │    
+   │  a / c              restart notice: list / dismiss  a               add a deck                      │    
+   │  i / x              interrupted work: list / hide   d               remove deck                     │    
    │  pageup / pagedown  scroll focused pane                                                             │    
    │  v                  copy mode (select & copy)                                                       │    
    │  ?                  toggle this help                                                                │    

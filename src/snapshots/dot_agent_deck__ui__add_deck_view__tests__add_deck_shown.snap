@@ -1,0 +1,37 @@
+---
+source: src/ui_add_deck.rs
+expression: text
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ┌ Add a deck in a Kubernetes cluster ────────────────────────────────────────────────────────────┐ 
+ │  The namespace, the deck's keys and its values file are ready. Install the deck with this      │ 
+ │  command, or commit the values file where your GitOps tool reads it:                           │ 
+ │                                                                                                │ 
+ │    helm upgrade --install team-deck oci://ghcr.io/vfarcic/charts/dot-agent-deck --version      │ 
+ │      0.1.0 --kube-context kind-dot --namespace dot-agent-deck --values                         │ 
+ │      /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml    │ 
+ │                                                                                                │ 
+ │  Values file:                                                                                  │ 
+ │  /home/dev/.config/dot-agent-deck/cluster-values/dot-agent-deck.team-deck.kind-dot.yaml        │ 
+ │    deck:                                                                                       │ 
+ │      id: k7m2q4xa                                                                              │ 
+ │    size:                                                                                       │ 
+ │      cpu: "2"                                                                                  │ 
+ │      memory: 4Gi                                                                               │ 
+ │                                                                                                │ 
+ │  Once it runs, add it on this computer:                                                        │ 
+ │    dot-agent-deck remote add team-deck --kubernetes --context kind-dot --namespace             │ 
+ │      dot-agent-deck                                                                            │ 
+ │  and give a Substrate owner the commands this prints:                                          │ 
+ │    dot-agent-deck cluster-deck owner-commands --context kind-dot --namespace dot-agent-deck    │ 
+ │      --name team-deck                                                                          │ 
+ │                                                                                                │ 
+ │  [Back Esc]                                                                                    │ 
+ │  PgUp/PgDn scroll · Esc back to the settings                                                   │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘

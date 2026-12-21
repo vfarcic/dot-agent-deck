@@ -169,6 +169,21 @@ pub fn current_problem() -> Option<String> {
     PROBLEM.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// PRD #2662 M9e: the deck in a cluster this process's TUI is attached to,
+/// which `connect` opened from this computer's list: what **Remove deck**,
+/// **Upgrade** and the credentials list act on.
+static ATTACHED: std::sync::Mutex<Option<ClusterDeckEntry>> = std::sync::Mutex::new(None);
+
+/// Record `entry` as the deck the TUI is attached to.
+pub fn set_attached(entry: ClusterDeckEntry) {
+    *ATTACHED.lock().unwrap_or_else(|p| p.into_inner()) = Some(entry);
+}
+
+/// The deck the TUI is attached to, when `connect` opened one in a cluster.
+pub fn attached() -> Option<ClusterDeckEntry> {
+    ATTACHED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
 /// What a client shows about a forward in `state` to deck `name`.
 pub fn problem_of(name: &str, state: &ForwardState) -> Option<String> {
     match state {

@@ -45,6 +45,8 @@ pub mod antigravity_hooks_manage;
 pub mod antigravity_notice;
 pub mod attach_recovery;
 pub mod authoring_seeds;
+// PRD #2662 M9d: the agent CLI options that stop an agent asking before it acts.
+pub mod blanket_approval;
 pub mod bounded_read;
 // PRD #2374: the agent-card catalog (defaults + the user's `[catalog]`).
 pub mod card_catalog;
@@ -65,6 +67,8 @@ pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod close_cli;
 pub mod cluster_link;
+// PRD #2662 M9d: Add a deck in a cluster, the part both clients share.
+pub mod cluster_setup;
 pub mod codex_hooks_manage;
 pub mod codex_rollout_tail;
 pub mod config;

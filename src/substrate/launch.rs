@@ -23,6 +23,10 @@ pub(crate) fn build(
     {
         return Err(NOT_FOR_MODES.to_string());
     }
+    // PRD #2662 M9e: a deck being removed starts nothing.
+    if super::removal::is_removing() {
+        return Err(super::removal::BEING_REMOVED.to_string());
+    }
     let pane = opts
         .env
         .iter()
@@ -72,9 +76,9 @@ pub(crate) fn build(
         .agent_type
         .clone()
         .or_else(|| crate::event::AgentType::from_command(opts.command));
-    let placeholders_for = settings.clone();
+    let credentials = registry.credentials();
     let plan = actors::Plan {
-        credentials: credentials::granted(agent_type.as_ref(), &settings),
+        credentials: credentials::granted(agent_type.as_ref(), &credentials),
         settings,
         deck_id: registry.inbox().deck().to_string(),
         deck,
@@ -96,7 +100,7 @@ pub(crate) fn build(
         opts.env
             .push((name.to_string(), actors::TRUST_BUNDLE_FILE.to_string()));
     }
-    credentials::add_placeholders(&mut opts.env, agent_type.as_ref(), &placeholders_for);
+    credentials::add_placeholders(&mut opts.env, agent_type.as_ref(), &credentials);
     let cleanup = transport.cleanup();
     let session_key = transport.session_key().to_string();
     // PRD #2662 M4: the agent sleeps as its suspended actor.
@@ -206,7 +210,7 @@ pub(crate) fn saved_pane(saved: &super::cluster_state::SavedAgent) -> String {
 }
 
 /// The plan an adopted actor is reached and deleted with, from the deck's
-/// settings as they are now.
+/// settings as they are now and the credentials its agent was started with.
 fn adoption_plan(
     registry: &Arc<AgentPtyRegistry>,
     saved: &super::cluster_state::SavedAgent,
@@ -221,13 +225,9 @@ fn adoption_plan(
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
-    let agent_type = saved
-        .agent_type
-        .clone()
-        .or_else(|| crate::event::AgentType::from_command(saved.command.as_deref()));
     Ok((
         actors::Plan {
-            credentials: credentials::granted(agent_type.as_ref(), &settings),
+            credentials: saved.credentials.clone(),
             settings,
             deck_id: registry.inbox().deck().to_string(),
             deck: Arc::clone(deck),

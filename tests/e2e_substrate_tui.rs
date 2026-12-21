@@ -55,9 +55,13 @@ fn select_setting(deck: &TuiDeck, from: &str, to: &str) {
     }
 }
 
+/// Whether a row says the deck's own settings set it, and not the
+/// installation.
 fn says_set(line: &str) -> bool {
-    line.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word == "set")
+    !line.contains("set at install")
+        && line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "set")
 }
 
 fn settings(deck: &TuiDeck) -> serde_json::Value {
@@ -66,7 +70,7 @@ fn settings(deck: &TuiDeck) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("daemon settings JSON")
 }
 
-/// Scenario: Open Substrate connection on the dashboard of a deck in a cluster, try to edit a setting its installation fixed and see why not, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The memory reads the installation's 4Gi as set, saved at the deck's first start. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see the control API and the router that do not answer with a remedy, the skipped atespace check and router-scope information, then close the form and verify that the daemon saved the accepted image and kept the first start's memory.
+/// Scenario: Open Substrate connection on the dashboard of a deck in a cluster, press Enter on a setting its installation fixed to open Change install settings and Escape back, select settings by their visible labels, save an image pinned by digest, cancel an edit, and try a tag-only image and an invalid memory size. The memory reads the installation's 4Gi as set, saved at the deck's first start. The form shows why the tag-only image was refused and preserves the saved value. Test the connection to see the control API and the router that do not answer with a remedy, the skipped atespace check and router-scope information, then close the form and verify that the daemon saved the accepted image and kept the first start's memory.
 #[spec("substrate/tui/001")]
 #[test]
 fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
@@ -113,9 +117,9 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     wait_for_form(
         &deck,
         &[
-            ("control_api", &["127.0.0.1:9", "installed"]),
-            ("router", &["127.0.0.1:9", "installed"]),
-            ("atespace", &["deck-1", "installed"]),
+            ("control_api", &["127.0.0.1:9", "set at install"]),
+            ("router", &["127.0.0.1:9", "set at install"]),
+            ("atespace", &["deck-1", "set at install"]),
             ("image", &["unset"]),
             ("size.cpu", &[]),
             ("size.memory", &["4Gi", "set"]),
@@ -132,9 +136,16 @@ fn tui_001_substrate_form_edits_checks_and_returns_to_dashboard() {
     );
     assert!(row(&grid, "size.memory").is_some_and(says_set), "{grid}");
 
+    // PRD #2662 M9d: Enter on a setting the install fixed opens Change
+    // install settings, and Escape comes back to the whole form.
     select_setting(&deck, "control_api", "router");
     deck.send_keys(b"\r");
-    deck.wait_for_string("router is fixed when the deck is installed in its cluster.");
+    deck.wait_for_string("Change install settings");
+    deck.wait_for_string("Ask an agent");
+    deck.send_keys(b"\x1b");
+    deck.wait_until_grid("Escape returns to the whole form", |grid| {
+        grid.contains("Substrate connection") && !grid.contains("Change install settings")
+    });
 
     select_setting(&deck, "router", "image");
     let pinned_image = concat!(

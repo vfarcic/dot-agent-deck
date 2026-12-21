@@ -162,9 +162,14 @@ fn assert_options(response: &Value, expected_command: &str) {
         .expect("NewAgentOptions authoring_kinds must be present as an array");
     assert_eq!(
         authoring_kinds,
-        &vec![json!("schedule"), json!("dispatcher"), json!("add-deck")],
+        &vec![
+            json!("schedule"),
+            json!("dispatcher"),
+            json!("add-deck"),
+            json!("add-cluster-deck")
+        ],
         "NewAgentOptions authoring_kinds must list every kind this build composes, \
-         Add a deck's `add-deck` included (issue #2663)"
+         Add a deck's `add-deck` (issue #2663) and `add-cluster-deck` (PRD #2662) included"
     );
     // Issue #2663: `installed_agents` depends on what the daemon's host has on
     // its PATH, so its contents are environmental. What holds on every host:

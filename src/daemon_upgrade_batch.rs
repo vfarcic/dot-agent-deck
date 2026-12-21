@@ -57,6 +57,9 @@ pub enum SkipReason {
     /// Its daemon's version could not be read, or one of the two builds does
     /// not know its own version, so no upgrade is offered (PRD #1487 D8).
     VersionUnknown,
+    /// PRD #2662 M9e: a deck in a cluster, which upgrades through Helm after
+    /// a question `remote upgrade --all --json` does not ask.
+    InACluster,
 }
 
 /// What checking one deck found.
@@ -669,6 +672,7 @@ fn skip_line(reason: &SkipReason) -> String {
         SkipReason::VersionUnknown => {
             "Skipped: the version its daemon runs could not be read.".to_string()
         }
+        SkipReason::InACluster => "Skipped: a deck in a cluster is upgraded through Helm after a question, which --json does not ask. Run dot-agent-deck remote upgrade with its name.".to_string(),
     }
 }
 

@@ -517,6 +517,21 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "add-deck-where",
+        description: "The TUI's Add a deck: where the new deck runs, the agent that installs it, and Set it up by hand for a cluster.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "add-deck-settings",
+        description: "The TUI's Set it up by hand for a deck in a cluster: the fields, kubectl and helm found, and a deck already in the cluster with Add.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "change-install-settings",
+        description: "The TUI's Change install settings on a deck in a cluster: what the install fixed, and the agents' size to edit.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "substrate-blocked",
         description: "The substrate-team coder after its network refused two sites: its card or row reads Blocked: docs.rs (+1 more) and Substrate · blocked.",
         clients: &[Client::Tui, Client::Desktop],
@@ -592,13 +607,8 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
-        name: "substrate-credentials-edit",
-        description: "Editing anthropic_key_secret in the Substrate connection settings.",
-        clients: &[Client::Tui, Client::Desktop],
-    },
-    Scenario {
         name: "substrate-credentials",
-        description: "The Substrate connection settings with the credential Secrets, git_hosts and network.allow saved.",
+        description: "The Substrate connection settings with the credentials the deck was installed with, set at install, and network.allow saved.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

@@ -1,0 +1,23 @@
+---
+source: src/ui_add_deck.rs
+expression: text
+---
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+ ┌ Add a deck in a Kubernetes cluster ────────────────────────────────────────┐ 
+ │  team-deck is on this computer: dot-agent-deck connect team-deck opens it. │ 
+ │                                                                            │ 
+ │  Waiting for the Substrate owner's step                                    │ 
+ │  [FAIL] Router: the deck may not reach the Substrate router yet            │ 
+ │                                                                            │ 
+ │  A Substrate owner runs the commands this prints, then the deck checks     │ 
+ │  again on its own: dot-agent-deck cluster-deck owner-commands --context    │ 
+ │  kind-dot --namespace team-b --name team-deck                              │ 
+ │  Checked again every 15 seconds.                                           │ 
+ │                                                                            │ 
+ │  [Open it now o] [Close Esc]                                               │ 
+ │  o open it now · Esc back to the dashboard                                 │ 
+ └────────────────────────────────────────────────────────────────────────────┘

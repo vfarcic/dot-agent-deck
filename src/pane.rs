@@ -306,7 +306,10 @@ pub struct AgentSpawnOptions<'a> {
     /// Issue #1496: the authoring kind of a New agent form start whose seed
     /// the TUI delivers itself (a `schedule` or `dispatcher` card), so the daemon records it on the agent. Read only
     /// with `remember_command`, the form start it belongs to; `None` for every
-    /// other start.
+    /// other start. A kind that is not
+    /// [`known_to_every_daemon`](crate::authoring_seeds::AuthoringKind::known_to_every_daemon)
+    /// (the Add a deck overlay's, PRD #2662 M9d) is one the daemon composes
+    /// and delivers instead, on a deck that advertises it.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// PRD #1790 review R7: the TUI's daemon-empty restore replays this pane
     /// from the saved workspace, so the daemon refuses it when its automatic
