@@ -690,11 +690,21 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
 }
 
 /// `text` wrapped to `width`, the first line after `first` and the rest after
-/// `rest` (both counted in the width).
+/// `rest` (both counted in the width). A word wider than that, such as a long
+/// path, is broken across lines instead of running past the border.
 pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
-    let room = width.saturating_sub(first.chars().count()).max(8);
+    let room = width
+        .saturating_sub(first.chars().count().max(rest.chars().count()))
+        .max(8);
     wrap_words(text, room)
         .into_iter()
+        .flat_map(|line| {
+            let chars: Vec<char> = line.chars().collect();
+            chars
+                .chunks(room)
+                .map(|piece| piece.iter().collect::<String>())
+                .collect::<Vec<_>>()
+        })
         .enumerate()
         .map(|(i, line)| {
             if i == 0 {
@@ -1230,6 +1240,25 @@ pub(super) fn render_seeded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word wider than the room, such as a values file's path, is broken
+    /// across lines rather than running past the box's border, where the
+    /// screen would cut it off.
+    #[test]
+    fn a_word_wider_than_the_room_is_broken_not_cut() {
+        let path = format!("/home/dev/{},", "a".repeat(40));
+        let text = format!("the values file {path} which names the deck");
+        let lines = wrapped("  • ", "    ", &text, 24);
+        for line in &lines {
+            assert!(line.chars().count() <= 24, "{line:?} in {lines:?}");
+        }
+        let joined: String = lines
+            .iter()
+            .map(|line| line.trim_start_matches("  • ").trim_start())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(joined.contains(&path), "{lines:?}");
+    }
     use crate::substrate::cluster_deck::fixture::install;
     use crate::substrate::settings::{self, SubstrateSettings};
     use spec::spec;
