@@ -740,6 +740,12 @@ impl Stream {
         self.watcher.write(&format!("{control}\n"));
     }
 
+    /// Report that `attempt` reached `stage`.
+    fn report(&mut self, stage: &str, attempt: &Value) {
+        self.watcher
+            .write(&format!("{}\n", json!({stage: [attempt]})));
+    }
+
     /// Hand `message` to the agent: ask the deck for the final approval, then
     /// report it handed over and the agent started on it.
     fn acknowledge(&mut self, message: &Value, attempt: &Value) {
@@ -753,8 +759,12 @@ impl Stream {
             line["grant"]["q"] == json!(question)
         });
         assert_eq!(answer["grant"]["ok"], true, "{answer}");
-        self.send(json!({"handed": [attempt]}), &[attempt], seen);
-        self.send(json!({"committed": [attempt]}), &[], seen);
+        // As the plugin does: a stage report goes on a line of its own, and
+        // the snapshot that no longer holds the message on the next. The
+        // command adds what it is still writing the receipt of to that one.
+        self.report("handed", attempt);
+        self.report("committed", attempt);
+        self.send(json!({}), &[], seen);
     }
 }
 
