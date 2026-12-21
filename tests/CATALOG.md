@@ -23508,8 +23508,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/setup/081 — The setup agent never starts with an option that skips its questions.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_setup.rs`), raw `start-agent` requests to a spawned daemon.
 - **Agent:** none; the commands are refused before anything runs, and the one started is `cat`.
-- **Asserts:** for Claude Code, Codex, OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option; a command that keeps asking starts; Pi has no such option.
-- **Does not assert:** a launcher that adds an option the command does not show.
+- **Asserts:** for Claude Code (including its whole-Bash `--allowedTools`), Codex (including the joined `-anever`), OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option by its usual spelling; a command that keeps asking starts; Pi has no such option.
+- **Does not assert:** a launcher that adds an option the command does not show, or an agent's own settings file; every spelling and launcher form, which `src/blanket_approval.rs`'s unit tests cover per agent with near-miss controls.
 - **Platform coverage:** mac+linux.
 
 ## Desktop decks in clusters (PRD #2662)
