@@ -151,15 +151,6 @@ impl Fixture {
         ))
     }
 
-    fn taken(&self, request: &Value) -> u64 {
-        self.settled(request).unwrap_or_else(|state| {
-            panic!(
-                "a live, quiet reader must take this frontier: {state}\n{}",
-                self.frontier_log()
-            )
-        })
-    }
-
     /// The offset `request` was taken at, or its state once it is missing.
     fn settled(&self, request: &Value) -> Result<u64, Value> {
         let answer = std::cell::RefCell::new(Value::Null);
@@ -179,7 +170,7 @@ impl Fixture {
         Ok(state["offset"].as_u64().expect("taken byte offset"))
     }
 
-    /// [`Self::taken`] for a trial. The census behind a frontier reads every
+    /// [`Self::settled`] for a trial, which must be taken. The census behind a frontier reads every
     /// process started since the spawn, machine-wide, and a frontier is
     /// missing while it can't rule one out (`master_holders`): a same-user
     /// process it may not read, such as one that made itself non-dumpable
@@ -428,10 +419,27 @@ fn probe_062_burst_fixture_and_capture_control() {
     trials(false);
 }
 
-/// Scenario: Pause each zero-poll attempt and let a foreign slave writer fill the master until its actual write returns EAGAIN. Three nonempty attempts must keep the request pending; when that writer stops adding bytes, the original request must settle after the reader drains, without another wake.
+/// Scenario: Pause each zero-poll attempt and let a foreign slave writer fill the master until its actual write returns EAGAIN. Three nonempty attempts must keep the request pending; when that writer stops adding bytes, the original request must settle after the reader drains, without another wake. When the deck leaves it missing because of a process elsewhere on the machine that it can't read, the whole case runs again.
 #[spec("inbox/probe/062")]
 #[test]
 fn probe_062_a_backpressured_foreign_writer_delays_the_frontier() {
+    // The census can leave the original request missing for a process
+    // outside this fixture (`Fixture::foreign_cause`); a new request would
+    // not show that the original settles, so the whole case runs again.
+    let deadline = Instant::now() + common::load_scaled(FOREIGN_PATIENCE);
+    while let Err(cause) = backpressured_once() {
+        assert!(
+            Instant::now() < deadline,
+            "{cause} kept the frontier missing past {FOREIGN_PATIENCE:?}"
+        );
+        eprintln!("the original request went missing for {cause}: running the case again");
+    }
+}
+
+/// One run of [`probe_062_a_backpressured_foreign_writer_delays_the_frontier`]:
+/// `Err` with the cause when the census left the original request missing
+/// for a process outside the fixture.
+fn backpressured_once() -> Result<(), String> {
     let mut fixture = Fixture::start(true);
     let listen = listener(&fixture.daemon.home, "writer");
     let spawned = fixture.agent.command("retain", b"");
@@ -451,7 +459,17 @@ fn probe_062_a_backpressured_foreign_writer_delays_the_frontier() {
     }
     fixture.arrived(4, &request);
     fixture.release(u64::MAX);
-    let offset = fixture.taken(&request);
+    let offset = match fixture.settled(&request) {
+        Ok(offset) => offset,
+        Err(state) => {
+            return Err(fixture.foreign_cause().unwrap_or_else(|why| {
+                panic!(
+                    "a live, quiet reader must take this frontier: {state}; {why}\n{}",
+                    fixture.frontier_log()
+                )
+            }));
+        }
+    };
     let barrier = b"FOREIGN-WRITER-STOPPED-CAPTURE-BARRIER";
     fixture.agent.command("write", barrier);
     fixture.capture.through(barrier);
@@ -460,4 +478,5 @@ fn probe_062_a_backpressured_foreign_writer_delays_the_frontier() {
         fixture.capture.len(),
         "frontier follows every actually written foreign byte"
     );
+    Ok(())
 }
