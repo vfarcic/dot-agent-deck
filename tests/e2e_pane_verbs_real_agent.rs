@@ -66,14 +66,16 @@ fn orchestration_toml(extra_roles: &[(&str, &str)]) -> String {
     toml
 }
 
-/// The new-pane dialog, opening the workdir's single orchestration: Right
-/// selects `[Orch: …]`, which hides the Command field, so a second Enter submits.
+/// The new-pane dialog, opening the workdir's single orchestration: two Rights
+/// (past dispatcher and No mode) select `[Orch: …]`, which hides the Command field, so a second Enter submits.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C");
     deck.wait_for_absence("Command:");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");

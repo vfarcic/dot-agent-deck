@@ -144,6 +144,9 @@ os.execvp("cat", ["cat"])
         self.deck.send_keys(b"\x0e");
         self.deck.send_keys(b" ");
         self.deck.wait_for_string("┌ New Agent");
+        // Issue #2895: the work dir is a git repository, so the form opens on
+        // dispatcher; Right → No mode.
+        self.deck.send_keys(b"\x1b[C");
         self.deck.send_keys(b"\t");
         self.deck.send_keys(&[0x7f; 96]);
         self.deck.send_keys(name.as_bytes());
@@ -483,7 +486,9 @@ fn orchestration_roles_002_sidebar_marks_only_orchestrator() {
         fixture.deck.send_keys(b"\x0e");
         fixture.deck.send_keys(b" ");
         fixture.deck.wait_for_string("No mode");
-        fixture.deck.send_keys(b"\x1b[C");
+        // Issue #2895: the work dir is a git repository, so the form opens on
+        // dispatcher; one Right reaches No mode, the next the orchestration.
+        fixture.deck.send_keys(b"\x1b[C\x1b[C");
         fixture.deck.send_keys(b"\r");
         fixture.deck.send_keys(b"\r");
         assert!(common::wait_until(WAIT, || fixture.records().len() == 2));

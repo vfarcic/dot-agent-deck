@@ -318,3 +318,48 @@ fn daemon_service_005_install_refuses_when_systemd_loads_another_unit_file() {
         "systemctl was asked to enable after the mismatch: {calls:?}"
     );
 }
+
+/// Scenario: Run `dot-agent-deck daemon install` from the deck cargo built, in an isolated home with no installed deck there or on `PATH`. It refuses before writing a unit or calling `systemctl`, and the refusal is about the service it was asked to install: it tells the user to run `daemon install` from an installed deck, rather than speaking of agent hook config and pointing at `hooks install`, which installs no service.
+#[spec("daemon/service/013")]
+#[test]
+fn daemon_service_013_install_from_a_build_is_refused_in_daemon_install_terms() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.root.join("home-without-a-deck");
+    std::fs::create_dir_all(&home).expect("create the bare home");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["daemon", "install"])
+        .current_dir(&sandbox.root)
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", sandbox.root.join("config"))
+        .env("PATH", sandbox.root.join("stubs"))
+        .env("DOT_AGENT_DECK_SOCKET", sandbox.root.join("hook.sock"))
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", sandbox.attach_socket())
+        .env("DOT_AGENT_DECK_STATE_DIR", sandbox.root.join("state"))
+        .env("DOT_AGENT_DECK_LOG", sandbox.root.join("deck.log"))
+        .env("STUB_LOG", sandbox.root.join("systemctl.log"))
+        .output()
+        .expect("run the built deck");
+    let stderr = text(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "install accepted a cargo build artifact: {stderr}"
+    );
+    assert!(!sandbox.unit().exists(), "a unit was written anyway");
+    assert!(
+        sandbox.calls().is_empty(),
+        "systemctl was called: {:?}",
+        sandbox.calls()
+    );
+    assert!(
+        !stderr.contains("hooks install") && !stderr.contains("agent hook config"),
+        "the refusal is worded for installing agent hooks: {stderr}"
+    );
+    // `daemon install: ` prefixes every error the command prints, so the
+    // remedy is matched as the command the user is told to run.
+    assert!(
+        stderr.contains("dot-agent-deck daemon install"),
+        "the refusal does not tell the user to run `dot-agent-deck daemon install` from an \
+         installed deck: {stderr}"
+    );
+}

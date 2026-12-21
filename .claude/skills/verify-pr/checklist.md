@@ -2,12 +2,12 @@
 
 Read this during Phase 3, with the diff open. Every item is either a repo rule from `CLAUDE.md` / `CONTRIBUTING.md` that automation cannot check, or a failure mode this repo has actually shipped. Skip items whose bucket the PR does not touch — `scan.sh` tells you which buckets are present.
 
-Cite findings as `file_path:line`. For each finding, decide and record: **blocking** (contributor must fix before merge), **follow-up** (real, file an issue, merge anyway), or **nit** (mention, no action).
+Cite findings as `file_path:line`. For each finding, decide and record: **blocking** (real; the author fixes it in this PR), **excepted** (real, and one of `pr-create`'s three exceptions applies), or **nit** (mention, no action).
 
 ## A. Does it do what it says
 
 - [ ] The diff matches the PR description and the linked issue/PRD. Anything extra is either called out in the description or is a finding.
-- [ ] No unrelated drive-by changes riding along — reformatting, dependency bumps, renamed symbols outside the stated scope.
+- [ ] No unrelated drive-by changes riding along — reformatting, dependency bumps, renamed symbols outside the stated scope. A fix for a problem the author found while working is not one, when the description names it (`pr-create`, "Fix what you found in this PR").
 - [ ] Nothing was silently **removed**. Deleted tests, dropped `#[spec]` annotations, and orphaned `tests/CATALOG.md` entries are the specific shape that has broken `main` here before: a revert removed two `#[spec]` tests, left their catalog entries dangling, and linkage-check went red on `main` because nothing ran it. Diff `git log --diff-filter=D` and check test counts before/after.
 - [ ] If it closes a PRD, the PRD's acceptance criteria are actually met, not just its checkboxes ticked.
 

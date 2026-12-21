@@ -2373,7 +2373,9 @@ fn manually_open_held_team(tui: &common::TuiDeck, title: &str) {
     tui.wait_for_in_grid("Select Directory");
     tui.send_keys(b" ");
     tui.wait_for_in_grid("No mode");
-    tui.send_keys(b"\x1b[C");
+    // Issue #2895: the repository opens the form on dispatcher; one Right
+    // reaches No mode, the next the held team's orchestration.
+    tui.send_keys(b"\x1b[C\x1b[C");
     tui.wait_for_in_grid("held-team-207");
     tui.send_keys(b"\r");
     tui.send_keys(&[0x7f; 128]); // Clear the suggested title with Backspace.
@@ -2850,6 +2852,8 @@ fn journal_restore_231_external_start_role_close_consumes_the_replaced_hold() {
     tui.wait_for_in_grid("Select Directory");
     tui.send_keys(b" ");
     tui.wait_for_in_grid("No mode");
+    // Issue #2895: the repository opens the form on dispatcher; Right → No mode.
+    tui.send_keys(b"\x1b[C");
     tui.send_keys(b"\r\r");
     tui.send_keys(b"exec sleep 120\r");
     assert!(
@@ -4785,12 +4789,26 @@ fn journal_restore_289_a_pre_kind_dispatcher_is_recovered_from_its_units() {
     // restores it the issue #2781 way, before the pane dispatches again.
     // Agent ids restart in each daemon, so the restored generation's record
     // is the newest one under the pane's name, not one found by agent id.
-    let kept = launch_record_paths(&decks.state)
-        .into_iter()
-        .map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap())
-        .filter(|record| record["name"] == "dispatcher-289")
-        .max_by_key(|record| record["ts_ms"].as_u64())
-        .expect("the restored dispatcher's launch record");
+    //
+    // The daemon writes the recovered kind to the record after it takes it
+    // in memory, so the record can lag the `list-agents` answer above; on a
+    // starved box it did (an `authoring_kind` still absent). Wait for it,
+    // bounded, rather than read it once.
+    let newest_record = || {
+        launch_record_paths(&decks.state)
+            .into_iter()
+            .filter_map(|path| serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok())
+            .filter(|record| record["name"] == "dispatcher-289")
+            .max_by_key(|record| record["ts_ms"].as_u64())
+    };
+    let kept = RefCell::new(Value::Null);
+    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+        *kept.borrow_mut() = newest_record().unwrap_or(Value::Null);
+        let kept = kept.borrow();
+        kept["attempt"] != json!(attempt) && kept["authoring_kind"] == "dispatcher"
+    });
+    let kept = kept.into_inner();
+    assert!(!kept.is_null(), "the restored dispatcher's launch record");
     assert_ne!(
         kept["attempt"],
         json!(attempt),

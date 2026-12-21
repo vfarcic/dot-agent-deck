@@ -1,0 +1,20 @@
+[[orchestrations]]
+name = "team"
+on_demand = true
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "sh ./orchestrator.sh"
+start = true
+
+[[orchestrations.roles]]
+name = "coder"
+command = "sh ./worker.sh"
+
+[[orchestrations.roles]]
+name = "reviewer"
+command = "sh ./worker.sh"
+
+[[orchestrations.roles]]
+name = "tester"
+command = "sh ./worker.sh"

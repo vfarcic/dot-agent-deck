@@ -75,7 +75,7 @@ use tokio::time::Instant;
 use crate::event::BroadcastMsg;
 
 use super::accounting::locate::TrustedDir;
-use super::accounting::run_usage::{UsageDirs, UsageFile};
+use super::accounting::run_usage::{NestedDirs, UsageDirs, UsageFile};
 use super::accounting::usage_file::USAGE_FILE_ENV;
 use super::accounting::{UsageSource, locate, usage_source};
 use super::config::{EnvMap, TelemetryConfig, redacted_endpoint};
@@ -1129,6 +1129,15 @@ impl Telemetry {
             .and_then(|f| f.dir.path().join(&f.name).to_str().map(str::to_string))
             .unwrap_or_default();
         env.push((USAGE_FILE_ENV.to_string(), usage_file));
+        // PRD #1858: the lease a nested Pi's or OpenCode's own usage file is
+        // named for, which the launch shim makes; blank without one.
+        let lease = usage_dirs
+            .nested
+            .as_ref()
+            .and_then(|n| n.usage.as_ref())
+            .map(|(_, lease)| lease.clone())
+            .unwrap_or_default();
+        env.push((super::nested::USAGE_LEASE_ENV.to_string(), lease));
         // Whether or not the shim is installed: without it, an id the daemon
         // inherited from another deck's agent would reach this one (#1902).
         env.push((super::shim::RUN_ID_ENV.to_string(), start.run_id.clone()));
@@ -1172,7 +1181,10 @@ impl Telemetry {
     /// spawn's own environment, else the daemon's. A Pi or OpenCode run gets
     /// a usage file of its own, under the per-run configuration directory,
     /// when the deck exports traces and the directory can be made; nothing
-    /// else would read it.
+    /// else would read it. When the deck exports traces, every run also
+    /// carries where an agent started inside its agent would keep its record
+    /// ([`NestedDirs`]), the deck's usage directory and lease among it, so the
+    /// lease is taken with the first run of any agent.
     fn usage_dirs(&self, start: &RunStart, spawn_env: &[(String, String)]) -> UsageDirs {
         let var = |key: &str| {
             spawn_env
@@ -1183,28 +1195,37 @@ impl Telemetry {
                 .or_else(|| std::env::var_os(key))
         };
         let home = var("HOME");
+        let claude_config =
+            locate::claude_config_dir(var("CLAUDE_CONFIG_DIR").as_deref(), home.as_deref());
+        let codex_home = locate::codex_home(var("CODEX_HOME").as_deref(), home.as_deref());
+        let usage = self
+            .exporting
+            .as_ref()
+            .and(self.config_dir.as_deref())
+            .and_then(private_dir)
+            .and_then(|dir| {
+                let lease = self
+                    .usage_lease
+                    .token(std::time::Instant::now(), || take_usage_lease(&dir))?;
+                Some((dir, lease))
+            });
         let mut dirs = UsageDirs::default();
         match usage_source(&start.agent) {
-            UsageSource::ClaudeTranscript => {
-                dirs.claude_config =
-                    locate::claude_config_dir(var("CLAUDE_CONFIG_DIR").as_deref(), home.as_deref());
+            UsageSource::ClaudeTranscript => dirs.claude_config = claude_config.clone(),
+            UsageSource::CodexRollout => dirs.codex_home = codex_home.clone(),
+            UsageSource::UsageFile => {
+                dirs.usage_file = usage
+                    .clone()
+                    .and_then(|(dir, lease)| new_usage_file(dir, &start.run_id, &lease));
             }
-            UsageSource::CodexRollout => {
-                dirs.codex_home = locate::codex_home(var("CODEX_HOME").as_deref(), home.as_deref());
-            }
-            UsageSource::UsageFile if self.exporting.is_some() => {
-                dirs.usage_file =
-                    self.config_dir
-                        .as_deref()
-                        .and_then(private_dir)
-                        .and_then(|dir| {
-                            let lease = self
-                                .usage_lease
-                                .token(std::time::Instant::now(), || take_usage_lease(&dir))?;
-                            new_usage_file(dir, &start.run_id, &lease)
-                        });
-            }
-            UsageSource::UsageFile | UsageSource::NoChannel => {}
+            UsageSource::NoChannel => {}
+        }
+        if self.exporting.is_some() {
+            dirs.nested = Some(NestedDirs {
+                claude_config,
+                codex_home,
+                usage,
+            });
         }
         dirs
     }

@@ -1767,8 +1767,9 @@ pub fn dispatch_text(catalog: &ResolvedCatalog, bin: &str) -> String {
     text.push_str(&format!(
         "The deck shows you as a card in its overview. Keep it current with `{bin} card publish` \
          (`{bin} card publish --help` for the format; `{bin} card catalog` prints this list \
-         again). Each publish replaces your card and notifies no one; it is not your completion \
-         report. Agents you delegate to can publish their own cards.\n"
+         again). Each publish replaces your card and notifies no one, with one exception: in a \
+         dispatched unit, publishing status `waiting` tells the agent that dispatched it that \
+         you are waiting for the user. A publish is not your completion report. Agents you delegate to can publish their own cards.\n"
     ));
     if !catalog.fields.is_empty() {
         text.push_str("\nFields (report the ones that apply, by name):\n");

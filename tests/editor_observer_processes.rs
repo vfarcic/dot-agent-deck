@@ -1659,7 +1659,20 @@ fn probe_072_a_helper_seen_mid_exec_is_attributed_once_its_argv_is_published() {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     // SAFETY: `getuid(2)` has no failure mode.
     let uid = unsafe { libc::getuid() };
-    let export = format!("/tmp/claude-{uid}/claude-prompt-mid-exec.md");
+    // Claude Code's export shape is `<TMPDIR>/claude-<uid>/`, `/tmp` when
+    // `TMPDIR` is unset or empty, read from the agent's own environment, which
+    // `A` inherits from this test.
+    let tmp = std::env::var_os("TMPDIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("/tmp"),
+            std::path::PathBuf::from,
+        );
+    let export = tmp
+        .join(format!("claude-{uid}"))
+        .join("claude-prompt-mid-exec.md")
+        .display()
+        .to_string();
     let this = std::env::current_exe().unwrap();
     // `A` starts the helper at once. Nothing is published until the helper
     // reports, through `<hold>/ready`, that it holds itself with no argv: a

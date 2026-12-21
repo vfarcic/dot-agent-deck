@@ -1983,6 +1983,10 @@ pub enum DesktopDirectoryListing {
         entries: Vec<DesktopDirectoryEntry>,
         /// The daemon's entry cap or time budget cut the listing short.
         truncated: bool,
+        /// Issue #2895: the deck reports `path` inside a git working tree, so
+        /// the New agent form preselects `dispatcher` there. `false` from a
+        /// deck that predates the field, which keeps `No mode` the default.
+        in_git_repo: bool,
     },
     /// The deck does not advertise `list-directories` — a deck older than PRD
     /// #1223. The dialog never asks such a deck (its connection carries
@@ -2032,6 +2036,7 @@ impl DesktopDirectoryListing {
         parent: Option<String>,
         entries: impl IntoIterator<Item = (String, String, bool, bool)>,
         truncated: bool,
+        in_git_repo: bool,
     ) -> Self {
         Self::Listing {
             display_path: display_only(&path),
@@ -2049,6 +2054,7 @@ impl DesktopDirectoryListing {
                 )
                 .collect(),
             truncated,
+            in_git_repo,
         }
     }
 }

@@ -149,13 +149,15 @@ fn status_roles(deck: &TuiDeck) -> Vec<String> {
 }
 
 /// Open the config's only orchestration through the new-pane form, exactly as
-/// a person does: `Ctrl+n`, confirm the directory, Right onto the
+/// a person does: `Ctrl+n`, confirm the directory, Right past `No mode` onto the
 /// orchestration chip, Enter past the name, Enter to submit.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_bytes(b"\x0e");
     deck.send_bytes(b" ");
     deck.wait_for_string("No mode");
-    deck.send_bytes(b"\x1b[C");
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C");
     deck.send_bytes(b"\r");
     deck.send_bytes(b"\r");
     assert!(

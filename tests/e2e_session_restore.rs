@@ -1581,13 +1581,13 @@ fn restore_016_reattach_restores_active_tab_and_focused_pane() {
     daemon.approve_project_trust(first.workdir());
 
     // Open the orchestration. The mode-chip
-    // row is `[No mode] [Orch: reattach-orch] [schedule]`, so ONE Right selects
-    // it; selecting an orchestration hides the Command field, so a second Enter
+    // row is `[dispatcher] [No mode] [Orch: reattach-orch] [schedule]`, opening
+    // on dispatcher in the git work dir (issue #2895), so TWO Rights select it; selecting an orchestration hides the Command field, so a second Enter
     // submits the form.
     first.send_bytes(b"\x0e"); // Ctrl+n -> directory picker
     first.send_bytes(b" "); // Space -> confirm current dir -> new-pane form
     first.wait_for_string("No mode");
-    first.send_bytes(b"\x1b[C"); // Right -> [Orch: reattach-orch]
+    first.send_bytes(b"\x1b[C\x1b[C"); // Right ×2 -> [Orch: reattach-orch]
     first.send_bytes(b"\r"); // Mode -> Name
     first.send_bytes(b"\r"); // submit
     first.wait_for_string("scout"); // 3rd role card -> the tab is up

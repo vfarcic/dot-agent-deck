@@ -635,6 +635,7 @@ mod tests {
     #[test]
     fn a_task_outside_a_git_checkout_is_not_saved() {
         let dir = tempfile::tempdir().unwrap();
+        crate::orchestrator_context::assert_outside_any_repo(dir.path());
         let w = work();
         let error = save(dir.path(), &w, "TASK").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
@@ -1303,6 +1304,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("not-a-checkout");
         std::fs::create_dir(&project).unwrap();
+        crate::orchestrator_context::assert_outside_any_repo(&project);
         std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
         let dir = project.join(CONTEXT_DIR_NAME);
         std::fs::create_dir(&dir).unwrap();

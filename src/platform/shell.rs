@@ -184,6 +184,47 @@ pub fn cmd_exe_path(path: &str) -> String {
     format!("\"{path}\"")
 }
 
+/// `arg` as one argument a batch file reads in its `%*`, written as one word of a
+/// [`cmd_exe_line`], or why it cannot be (a line break, which `cmd.exe` would
+/// end the command at, or a NUL).
+///
+/// It is always quoted, so `cmd.exe` gives none of `& | < > ( ) ^` a meaning
+/// when it reads the line, nor when the batch file runs `%*`. Inside the
+/// quotes, a `"` is written `""`, which leaves `cmd.exe` inside the quotes and
+/// reads back as one `"` to the program the batch file runs (Microsoft's C
+/// runtime, which Node and most Windows programs read their arguments with),
+/// and backslashes are doubled where that runtime would otherwise read them as
+/// escaping a quote. `%` and `!` are written as [`cmd_exe_path`] writes them.
+pub fn cmd_exe_batch_arg(arg: &str) -> Result<String, &'static str> {
+    if arg.contains(['\r', '\n', '\0']) {
+        return Err("an argument holds a line break or a NUL, which a batch file cannot be given");
+    }
+    let mut word = String::from('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                word.extend(std::iter::repeat_n('\\', backslashes * 2));
+                backslashes = 0;
+                word.push_str("\"\"");
+            }
+            other => {
+                word.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                match other {
+                    '%' => word.push_str(&format!("%{}%", CMD_PERCENT.0)),
+                    '!' => word.push_str(&format!("%{}%", CMD_BANG.0)),
+                    other => word.push(other),
+                }
+            }
+        }
+    }
+    word.extend(std::iter::repeat_n('\\', backslashes * 2));
+    word.push('"');
+    Ok(word)
+}
+
 /// `command` without the line breaks around it, or why `cmd.exe` cannot run it.
 ///
 /// `cmd.exe /C` runs the first line and drops the others without a word, and it
@@ -234,6 +275,30 @@ mod tests {
             line.clone(),
             env.into_iter().map(|(name, _)| name).collect(),
         )
+    }
+
+    /// PRD #164 item 6: an argument for a batch file is quoted whatever it
+    /// holds, its `"` doubled, the backslashes before a quote doubled, and
+    /// `%` and `!` written as the variables the line sets; a line break is
+    /// refused.
+    #[test]
+    fn a_batch_files_argument_is_one_quoted_word() {
+        for (arg, word) in [
+            ("go", r#""go""#),
+            ("fix the bug", r#""fix the bug""#),
+            ("", r#""""#),
+            ("a & b | c > d", r#""a & b | c > d""#),
+            (r#"say "hi""#, r#""say ""hi""""#),
+            (r"C:\dir\", r#""C:\dir\\""#),
+            (r#"a\"b"#, r#""a\\""b""#),
+            ("100%", r#""100%DAD_PCT%""#),
+            ("wow!", r#""wow%DAD_BANG%""#),
+        ] {
+            assert_eq!(cmd_exe_batch_arg(arg).as_deref(), Ok(word), "{arg:?}");
+        }
+        for arg in ["a\nb", "a\rb", "a\0b"] {
+            assert!(cmd_exe_batch_arg(arg).is_err(), "{arg:?}");
+        }
     }
 
     #[test]

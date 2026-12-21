@@ -59,7 +59,9 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n: new pane.
     deck.send_keys(b" "); // Confirm current directory.
     deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C"); // Select the orchestration.
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; one Right reaches No mode, the next the orchestration.
+    deck.send_keys(b"\x1b[C\x1b[C"); // Select the orchestration.
     deck.send_keys(b"\r"); // Name field.
     deck.send_keys(b"\r"); // Open the orchestration.
     deck.wait_for_string("ON_DEMAND_ORCHESTRATOR_READY");
@@ -296,7 +298,7 @@ fn wait_for_instance(deck: &TuiDeck, name: &str, task: &str) -> AgentRecord {
     record
 }
 
-/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and neither the tab nor the daemon's live pane list contains the declared-but-unstarted reviewer or coder workers.
+/// Scenario: Open an on_demand orchestration through the TUI's new-pane form. Its orchestrator becomes visible, and neither the tab nor the daemon's live pane list contains the declared-but-unstarted reviewer or coder workers, and the tab's title counts one agent.
 #[test]
 #[spec("orchestration/on-demand/003")]
 fn on_demand_003_open_starts_only_the_orchestrator() {
@@ -313,6 +315,10 @@ fn on_demand_003_open_starts_only_the_orchestrator() {
     assert!(
         !has_role_card(&grid, "reviewer") && !has_role_card(&grid, "coder"),
         "on-demand tab must not show declared-but-unstarted role slots:\n{grid}"
+    );
+    assert!(
+        grid.contains("\u{2014} 1 agent(s)"),
+        "the title must count the one agent, not the roles nothing started:\n{grid}"
     );
 }
 

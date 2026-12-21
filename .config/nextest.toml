@@ -251,6 +251,15 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 filter = 'test(opencode_auto_submits_daemon_injected_prompt)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# PRD #1858: `telemetry/usage/012` drives two real Haiku turns in sequence, the
+# pane's Claude Code and the `claude -p` it starts, then exits and waits for the
+# export: bounded at 150s for the nested answer, 120s for the pane's turn to end
+# and 25s for the export, past the 3 x 60s default, and a kill there loses the
+# recording that says which phase stalled. Scoped by name; still bounded.
+[[profile.default.overrides]]
+filter = 'test(telemetry_usage_012_real_claude_started_inside_claude_gets_its_own_run)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 # The installed release's nine menu recordings (three dark sizes, indexed
 # light and five 50x200 palettes), about 190s when one release's set was
 # recorded on its own (2.1.318, 2026-11-04), and the history-recall
@@ -558,6 +567,14 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'test(dispatch_return_030_real_single_unit_sends_an_update_to_its_report)'
 slow-timeout = { period = "60s", terminate-after = 15 }
+
+# Issue #2896: `dispatch/waiting/003` waits on a real Haiku dispatcher's seed
+# turn and dispatch, the unit's own discovery and question, the 3s debounce,
+# and the dispatcher's relay turn, then holds 10s to see no second notice. Its
+# own waits add up to about 8 minutes; 600s matches its pinned pane lifetime.
+[[profile.default.overrides]]
+filter = 'test(dispatch_waiting_003_real_unit_asking_the_user_tells_the_real_dispatcher)'
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 # Issue #1616: `scheduler/dispatch/028` waits in five phases on a real
 # interactive Haiku — the first turn starting (90s), its output (90s), the card

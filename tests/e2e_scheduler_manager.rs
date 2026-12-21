@@ -850,7 +850,9 @@ fn manager_016_wheel_over_dialog_does_not_scroll_side_pane() {
     deck.wait_for_string("Select Directory");
     deck.send_bytes(b" "); // choose current dir -> new-pane form
     deck.wait_for_string("Mode:");
-    deck.send_bytes(b"\x1b[C"); // No mode -> Orch: scroll
+    // Issue #2895: the work dir is a git repository, so the form opens on
+    // dispatcher; Right ×2 passes No mode to the orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C"); // dispatcher -> No mode -> Orch: scroll
     deck.wait_for_string("Orch: scroll");
     deck.send_bytes(b"\r\r"); // Mode → Name → submit
     deck.wait_for_string("SIDE_SCROLL_LINE_119");

@@ -68,6 +68,7 @@ pub mod daemon;
 pub mod daemon_attach;
 pub mod daemon_client;
 pub mod daemon_protocol;
+pub mod daemon_proxy_stdio;
 pub mod daemon_restart;
 pub mod daemon_service;
 pub mod daemon_supervise;
@@ -320,6 +321,7 @@ pub mod ui;
 pub mod unattended_pane;
 // PRD #1590: a follow-up to a dispatched unit by name, and its answer back.
 pub mod unit_follow_up;
+pub mod unit_waiting;
 // Issue #670: the one implementation of the control-character / Unicode-bidi
 // filter applied to producer-supplied strings before they reach a terminal.
 pub mod untrusted_text;

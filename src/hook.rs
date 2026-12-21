@@ -703,9 +703,9 @@ pub fn handle_hook(agent: &str) -> ExitCode {
     // PRD #1631: a Claude Code question this hook can hold is HELD — the
     // hook keeps its connection to the daemon open while Claude Code's dialog
     // is up, so the card shows the question for as long as it is asked. It
-    // prints nothing: the question is answered in Claude Code itself. Only a
-    // question on the held channel is held; issue #2901 is holding every
-    // Claude permission question whatever its channel.
+    // prints nothing: the question is answered in Claude Code itself. Every
+    // permission question but a plan approval is held, whatever its channel
+    // (issue #2901).
     if !matches!(agent, "opencode" | "codex" | "devin") && is_held_claude_question(&event) {
         exit_when_orphaned();
         hold_question(&event, Some(CLAUDE_HOLD_DEADLINE));
@@ -1338,15 +1338,18 @@ fn exit_when_orphaned() {
 }
 
 /// Whether this Claude Code hook event carries a question the hook holds: a
-/// `PermissionRequest` whose question is on the held channel (not a plan
-/// approval, which is not held), from a deck pane. One whose channel turned
-/// `Unsupported` goes unheld (issue #2901).
+/// `PermissionRequest` question from a deck pane, whatever its channel, other
+/// than a plan approval, which a hook decision does not dismiss. A question
+/// the deck cannot list whole (channel `Unsupported`) is held too, so its
+/// Needs Input clears when Claude's dialog is answered at the keyboard and
+/// the hook's connection closes (issue #2901); the hold answers nothing
+/// (PRD #2875), so holding it grants nothing the keyboard does not.
 fn is_held_claude_question(event: &AgentEvent) -> bool {
     event.event_type == EventType::PermissionRequest
         && event.pane_id.is_some()
         && event
             .question()
-            .is_some_and(|q| q.channel == crate::question::AnswerChannel::Held)
+            .is_some_and(|q| q.kind != crate::question::QuestionKind::Plan)
 }
 
 /// PRD #1631: send `event` as a held [`crate::event::DaemonMessage::Question`]
@@ -8034,6 +8037,100 @@ mod question_tests {
         let lines = server.join().unwrap();
         let plain: AgentEvent = serde_json::from_str(lines[1].trim()).unwrap();
         assert!(!carries_question_metadata(&plain));
+    }
+
+    /// Scenario: Claude Code asks a permission question from a deck pane that
+    /// the deck cannot list whole: a form with a question of seventeen
+    /// options, one with an option it cannot read, or one with more questions
+    /// than the card shows. The hook holds each one for as long as Claude's
+    /// dialog is up, as it holds a question it can list, so answering it at
+    /// the keyboard clears the card's Needs Input when the hook's connection
+    /// closes instead of leaving it until the agent's next event (issue
+    /// #2901). A plan approval, on whatever channel, and a question from
+    /// outside a deck pane stay unheld.
+    #[spec("question/hold/027")]
+    #[test]
+    fn question_hold_027_every_claude_permission_question_from_a_pane_is_held() {
+        let in_pane = |payload: &Value| {
+            let mut event = event_for(AgentType::ClaudeCode, payload);
+            event.pane_id = Some("pane-held".into());
+            event
+        };
+        let form = |questions: Value| {
+            let mut payload = fixture("claude-ask-user-question-form.json");
+            payload["tool_input"]["questions"] = questions;
+            payload
+        };
+        let labelled = |n: usize| -> Vec<Value> {
+            (1..=n)
+                .map(|i| serde_json::json!({"label": format!("Option {i}")}))
+                .collect()
+        };
+        let question = |options: Vec<Value>| serde_json::json!({"question": "Which?", "header": "Pick", "options": options, "multiSelect": false});
+
+        // The control: a question the deck lists whole is held.
+        let listed = in_pane(&fixture("claude-permission-bash.json"));
+        assert_eq!(listed.question().unwrap().channel, AnswerChannel::Held);
+        assert!(is_held_claude_question(&listed));
+
+        let mut unreadable = labelled(3);
+        unreadable.push(serde_json::json!({"description": "an option with no label"}));
+        let cases = [
+            (
+                "a question with seventeen options",
+                form(serde_json::json!([question(labelled(
+                    crate::question::MAX_OPTIONS + 1
+                ))])),
+            ),
+            (
+                "an option the deck cannot read",
+                form(serde_json::json!([question(unreadable)])),
+            ),
+            (
+                "more questions than the card shows",
+                form(Value::Array(
+                    (0..=crate::question::MAX_QUESTIONS)
+                        .map(|_| question(labelled(2)))
+                        .collect(),
+                )),
+            ),
+        ];
+        for (what, payload) in &cases {
+            let event = in_pane(payload);
+            let q = event.question().expect("the form is still a question");
+            assert_eq!(q.kind, QuestionKind::Choice, "{what}");
+            assert_eq!(
+                q.channel,
+                AnswerChannel::Unsupported,
+                "{what}: the deck cannot list this form whole"
+            );
+            assert!(
+                is_held_claude_question(&event),
+                "{what}: a Claude permission question from a pane is held whatever its channel"
+            );
+            let mut outside = event.clone();
+            outside.pane_id = None;
+            assert!(
+                !is_held_claude_question(&outside),
+                "{what}: outside a deck pane there is no card to hold it for"
+            );
+        }
+
+        // A plan approval is not held on any channel: a hook decision does
+        // not dismiss Claude's plan dialog.
+        let plan = fixture("claude-permission-plan.json");
+        for version in [None, Some((3, 0, 0))] {
+            let mut event = build_event_typed_with_version(
+                serde_json::from_value(plan.clone()).unwrap(),
+                AgentType::ClaudeCode,
+                &|| version,
+            )
+            .unwrap();
+            event.pane_id = Some("pane-plan".into());
+            let q = event.question().unwrap();
+            assert_eq!(q.kind, QuestionKind::Plan);
+            assert!(!is_held_claude_question(&event), "plan on {:?}", q.channel);
+        }
     }
 
     #[cfg(unix)]

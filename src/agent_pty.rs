@@ -9455,6 +9455,17 @@ struct DelegationTracker {
     /// [`AgentPtyRegistry::arm_waiting_notice`]'s cooldown. Removed on pane
     /// close, so it is bounded by the panes alive.
     waiting_notice_sent_at: HashMap<String, Instant>,
+    /// Issue #2896: the open "a unit you dispatched is waiting for the user"
+    /// episodes, keyed by the waiting member's `pane_id_env`; at most one per
+    /// pane. The dispatcher's sibling of [`Self::waiting_notices`], kept apart
+    /// from it because the two report to different agents on different
+    /// conditions: a worker of a dispatched orchestration can owe both. See
+    /// [`UnitWaitingRecord`].
+    unit_waiting_notices: HashMap<String, UnitWaitingRecord>,
+    /// Issue #2896: when each pane last had a waiting notice posted to its
+    /// unit's dispatcher, for [`Self::waiting_notice_sent_at`]'s cooldown.
+    /// Removed on pane close.
+    unit_waiting_notice_sent_at: HashMap<String, Instant>,
 }
 
 impl DelegationTracker {
@@ -9523,6 +9534,39 @@ struct WaitingNoticeRecord {
     /// The live end of the task's cancellation channel, `None` once settled.
     /// Never sent on: the task selects on it and exits as soon as it drops.
     _cancel: Option<oneshot::Sender<()>>,
+}
+
+/// Issue #2896: one dispatched unit member's pending "waiting for the user"
+/// notice to the agent that dispatched the unit. Like [`WaitingNoticeRecord`]
+/// it carries no recipient: the dispatcher is read from the unit's record
+/// when the notice fires.
+struct UnitWaitingRecord {
+    /// Generation, from [`AgentPtyRegistry::delegation_seq`]'s shared counter.
+    seq: u64,
+    /// The registry agent id that is waiting.
+    agent_id: String,
+    /// The card publish this wait is about, or `None` for a wait the agent's
+    /// own hook reported (`WaitingForInput`).
+    card_publish: Option<u64>,
+    /// Whether this wait's one notice has been decided. A settled record stays
+    /// until the wait ends, so the same wait is never reported twice.
+    settled: bool,
+    _cancel: Option<oneshot::Sender<()>>,
+}
+
+/// Issue #2896: what opened a dispatched unit member's waiting episode
+/// ([`AgentPtyRegistry::arm_unit_waiting_notice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitWait {
+    /// The agent's own hook reported it waiting for input. `outstanding_card`
+    /// is the publish number of a card report of the same agent that still
+    /// says `waiting` and that nobody has dealt with, read by the caller: a
+    /// wait that report already announced is the same wait. Only its presence
+    /// is compared: a republished `waiting` card continues its wait.
+    Hook { outstanding_card: Option<u64> },
+    /// The agent published its card with status `waiting`, as publish number
+    /// `publish`.
+    Card { publish: u64 },
 }
 
 /// Issue #447: handed back by [`AgentPtyRegistry::arm_waiting_notice`] to the
@@ -12521,6 +12565,174 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Issue #2896: open a waiting episode for `pane_id`, a member of a
+    /// dispatched unit, whose agent `agent_id` has started waiting for the user
+    /// as `wait` says, and hand back what the notice's task needs.
+    ///
+    /// `None`, nothing armed, when the pane is mid-close, or when an episode of
+    /// the same agent is already open for the same wait, settled or not: one
+    /// notice per wait. A hook-reported wait and a card published as
+    /// `waiting` are the same wait while both last — a card published at a
+    /// prompt the hook reported, or a prompt reached while a card the agent
+    /// published still says `waiting` and nobody has dealt with it. Anything
+    /// else replaces the episode: a new card publish, or a hook wait after the
+    /// card's wait was dealt with.
+    ///
+    /// `cooldown` bounds the rate per pane as [`Self::arm_waiting_notice`]'s
+    /// does: it delays a notice and never drops one.
+    pub fn arm_unit_waiting_notice(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        cooldown: Duration,
+        wait: UnitWait,
+    ) -> Option<ArmedWaitingNotice> {
+        let mut tracker = self.delegations.lock();
+        if tracker.closing_panes.contains(pane_id) {
+            return None;
+        }
+        if let Some(open) = tracker.unit_waiting_notices.get(pane_id)
+            && open.agent_id == agent_id
+        {
+            let same_wait = match (wait, open.card_publish) {
+                (UnitWait::Hook { .. }, None) | (UnitWait::Card { .. }, None) => true,
+                // A card publish starts a wait only when the last one no
+                // longer waited, so a card still waiting is the one this
+                // episode is about, whatever it was republished as since.
+                (UnitWait::Hook { outstanding_card }, Some(_)) => outstanding_card.is_some(),
+                (UnitWait::Card { publish }, Some(open_publish)) => publish == open_publish,
+            };
+            if same_wait {
+                return None;
+            }
+        }
+        let seq = self.delegation_seq.fetch_add(1, Ordering::SeqCst);
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        tracker.unit_waiting_notices.insert(
+            pane_id.to_string(),
+            UnitWaitingRecord {
+                seq,
+                agent_id: agent_id.to_string(),
+                card_publish: match wait {
+                    UnitWait::Hook { .. } => None,
+                    UnitWait::Card { publish } => Some(publish),
+                },
+                settled: false,
+                _cancel: Some(cancel_tx),
+            },
+        );
+        let not_before = tracker
+            .unit_waiting_notice_sent_at
+            .get(pane_id)
+            .map(|sent| *sent + cooldown);
+        Some(ArmedWaitingNotice {
+            seq,
+            cancel: cancel_rx,
+            not_before,
+        })
+    }
+
+    /// Issue #2896: the agent `agent_id` in `pane_id` reported that it left
+    /// `WaitingForInput`, which ends a hook-reported unit wait of that agent.
+    /// A wait its card announced is left alone: it ends when the card's report
+    /// is dealt with, which the notice's task checks when it fires. Answers
+    /// whether an episode was closed.
+    pub fn cancel_unit_waiting_notice(&self, pane_id: &str, agent_id: &str) -> bool {
+        let mut tracker = self.delegations.lock();
+        if !tracker
+            .unit_waiting_notices
+            .get(pane_id)
+            .is_some_and(|open| open.agent_id == agent_id && open.card_publish.is_none())
+        {
+            return false;
+        }
+        tracker.unit_waiting_notices.remove(pane_id).is_some()
+    }
+
+    /// Issue #2896: whether the unit waiting episode `seq` is still the open,
+    /// unsettled one for `pane_id`.
+    pub fn unit_waiting_notice_is_current(&self, pane_id: &str, seq: u64) -> bool {
+        self.delegations
+            .lock()
+            .unit_waiting_notices
+            .get(pane_id)
+            .is_some_and(|open| open.seq == seq && !open.settled)
+    }
+
+    /// Issue #2896: decide the unit waiting episode `seq`, one notice per wait,
+    /// and start the pane's cooldown when a notice was `submitted`. A no-op
+    /// when the record is no longer this episode's.
+    pub fn settle_unit_waiting_notice(&self, pane_id: &str, seq: u64, submitted: bool) {
+        let mut tracker = self.delegations.lock();
+        let Some(open) = tracker
+            .unit_waiting_notices
+            .get_mut(pane_id)
+            .filter(|open| open.seq == seq)
+        else {
+            return;
+        };
+        open.settled = true;
+        open._cancel = None;
+        if submitted {
+            tracker
+                .unit_waiting_notice_sent_at
+                .insert(pane_id.to_string(), Instant::now());
+        }
+    }
+
+    /// Issue #2896: remove the unit waiting episode `seq` of `pane_id`, when it
+    /// is still that episode, without settling it: its notice was refused, and
+    /// a later signal of the same wait may open the episode again. Leaves the
+    /// cooldown as it was.
+    pub fn drop_unit_waiting_notice(&self, pane_id: &str, seq: u64) {
+        let mut tracker = self.delegations.lock();
+        if tracker
+            .unit_waiting_notices
+            .get(pane_id)
+            .is_some_and(|open| open.seq == seq)
+        {
+            tracker.unit_waiting_notices.remove(pane_id);
+        }
+    }
+
+    /// Issue #2896: the live dispatched unit the generation `agent_id` in
+    /// `pane_id` belongs to (the single agent, or any role of the
+    /// orchestration instance its record carries), as a waiting notice needs
+    /// it, when that unit still owes its dispatcher a report: not reported
+    /// yet, or with a follow-up it has not answered.
+    pub fn unreported_unit_of_member(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Option<crate::unit_waiting::UnitOfMember> {
+        let (instance, role) = {
+            let inner = self.inner.lock();
+            match inner.agents.get(agent_id).map(|a| &a.tab_membership) {
+                Some(Some(TabMembership::Orchestration {
+                    orchestration_id,
+                    role_name,
+                    ..
+                })) => (orchestration_id.clone(), Some(role_name.clone())),
+                _ => (None, None),
+            }
+        };
+        let units = self.dispatched_units();
+        let unit = units.unit_of_generation(Some(pane_id), agent_id, instance.as_deref())?;
+        if unit.is_reported() || unit.state != crate::dispatched_units::UnitState::Running {
+            return None;
+        }
+        Some(crate::unit_waiting::UnitOfMember {
+            unit_id: unit.id.clone(),
+            unit_name: unit.name.clone(),
+            dispatcher_pane_id: unit.dispatcher.pane_id.clone(),
+            dispatcher_agent_id: unit.dispatcher.agent_id.clone(),
+            role: match unit.kind {
+                crate::dispatched_units::UnitKind::Single { .. } => None,
+                crate::dispatched_units::UnitKind::Orchestration { .. } => role,
+            },
+        })
+    }
+
     /// Issue #448: credit a `work-done` from `worker_pane_id` against the
     /// commission ledger, and report whether the orchestrator had actually asked
     /// for anything — see [`WorkDoneProvenance`].
@@ -13284,6 +13496,9 @@ impl AgentPtyRegistry {
         // below, and a notice finds its recipient in that ledger.)
         tracker.waiting_notices.remove(pane_id);
         tracker.waiting_notice_sent_at.remove(pane_id);
+        // Issue #2896: nor is a closing member of a dispatched unit.
+        tracker.unit_waiting_notices.remove(pane_id);
+        tracker.unit_waiting_notice_sent_at.remove(pane_id);
         let dropped_commissions = Self::drain_commissions_touching(&mut tracker, pane_id);
         if dropped_commissions > 0 {
             tracing::debug!(
@@ -13328,6 +13543,9 @@ impl AgentPtyRegistry {
         drop(tracker.close_waiters.remove(pane_id));
         tracker.waiting_notices.remove(pane_id);
         tracker.waiting_notice_sent_at.remove(pane_id);
+        // Issue #2896: nor is a closing member of a dispatched unit.
+        tracker.unit_waiting_notices.remove(pane_id);
+        tracker.unit_waiting_notice_sent_at.remove(pane_id);
         Self::drain_commissions_touching(&mut tracker, pane_id);
         let swept = Self::drain_delegations_touching(&mut tracker, pane_id);
         if !closed {
