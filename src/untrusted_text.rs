@@ -289,9 +289,10 @@ pub fn label_line(raw: &str, max_chars: usize) -> String {
 
 /// [`display_line`] for a remote-supplied sentence whose own line breaks are
 /// legitimate (a failure reason quoting a remote's stderr): newlines are kept,
-/// every other control and bidi character is stripped.
+/// every other control and bidi character is stripped, and a token in it is
+/// hidden before the clamp ([`crate::deck_list::shown_text`]).
 pub fn display_message(raw: &str, max: usize) -> String {
-    clamp_including_marker(&strip_control_and_bidi(raw, true), max)
+    clamp_including_marker(&crate::deck_list::shown_text(raw, true), max)
 }
 
 /// What opens and closes text Substrate wrote inside a sentence of the deck's

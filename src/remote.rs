@@ -18,7 +18,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::untrusted_text::strip_control_and_bidi;
 use crate::version::parse_version_output;
 
 /// GitHub releases base URL used to download `dot-agent-deck` binaries onto
@@ -95,7 +94,8 @@ impl SshTarget {
     ///
     /// The jump host is named when the session takes one (Qodo 4202060288):
     /// without `-J` the remedy reaches the deck by a different route than the
-    /// one that failed, or not at all.
+    /// one that failed, or not at all. It is only ever shown, so a token in
+    /// the host or the jump host is hidden in it (PRD #2662 M9b recheck 2).
     pub fn host_key_remedy(&self) -> String {
         let mut line = String::from("ssh");
         if let Some(jump) = self.valid_jump() {
@@ -106,7 +106,7 @@ impl SshTarget {
         }
         line.push(' ');
         line.push_str(&self.user_host());
-        line
+        crate::deck_list::hide_credentials(&line)
     }
 
     /// [`Self::jump`] when it validates as a
@@ -130,7 +130,8 @@ impl SshTarget {
     /// that starts with `-` is preceded by `--` so ssh cannot read it as an
     /// option (PR #1373 review). The jump host rides along as `-J`, in the
     /// position [`SystemSshExecutor::build_command`] passes it, so the line
-    /// takes the deck's route (Qodo 4202060288).
+    /// takes the deck's route (Qodo 4202060288). It is only ever shown, so a
+    /// token in one of those fields is hidden in it (PRD #2662 M9b recheck 2).
     pub fn command_line(&self, remote_command: &str) -> String {
         let mut line = String::from("ssh");
         if self.port != DEFAULT_SSH_PORT {
@@ -151,7 +152,7 @@ impl SshTarget {
             shell_word(&destination),
             shell_word(remote_command)
         ));
-        line
+        crate::deck_list::hide_credentials(&line)
     }
 }
 
@@ -214,7 +215,10 @@ pub enum SshError {
     #[error(
         "ssh failed: host key not yet trusted for {shown_target}. If this is a first-time connection, run `{shown_remedy}` once to accept the host key, then retry. If the key has changed unexpectedly, investigate before connecting.",
         shown_target = crate::deck_list::shown_field(target),
-        shown_remedy = crate::deck_list::shown_field(remedy)
+        // Not cut: a command cut short is another command.
+        shown_remedy = crate::untrusted_text::escape_control_and_bidi(
+            &crate::deck_list::hide_credentials(remedy)
+        )
     )]
     HostKeyVerificationFailed { target: String, remedy: String },
     #[error(
@@ -262,8 +266,10 @@ pub enum SshError {
 /// A token in it is hidden, as in a deck list
 /// ([`crate::deck_list::hide_credentials`]): ssh repeats the host it was
 /// given, and a hand-edited `remotes.toml` can hold one there (PRD #2662 M9b).
+/// This covers captured output; the interactive session `connect` opens prints
+/// straight to the terminal ([`crate::connect::SystemConnectSpawner`]).
 pub(crate) fn scrub_remote_text(s: &str) -> String {
-    crate::deck_list::hide_credentials(strip_control_and_bidi(s, true).trim())
+    crate::deck_list::shown_text(s, true).trim().to_string()
 }
 
 /// Map ssh's stderr output (when the process exited with 255) onto a typed
@@ -1319,13 +1325,16 @@ fn run_local_bounded_in(
     let status = if timed_out { None } else { Some(reaped?) };
 
     let stdout = stdout.map(|r| r.take()).unwrap_or_default();
-    let stderr = stderr.map(|r| r.take()).unwrap_or_default();
+    let mut stderr = stderr.map(|r| r.take()).unwrap_or_default();
     // A drainer stops exactly AT its cap, so a stream that reached it is a
     // prefix of what the child wanted to say. An output that happens to be
     // exactly `max_capture_bytes` long is reported truncated too; that errs
     // toward "I could not read all of it", which is the safe direction for
     // every caller here.
     let truncated = stdout.len() >= max_capture_bytes || stderr.len() >= max_capture_bytes;
+    if stderr.len() >= max_capture_bytes {
+        crate::deck_list::drop_cut_word(&mut stderr);
+    }
     Ok(LocalCapture {
         status,
         stdout,
@@ -5989,6 +5998,31 @@ pub(crate) mod homebrew_remote_tests {
             "both installs, the one in use and the cleanup must be named: {out}"
         );
         assert_eq!(remote.entry().remote_binary(), brew_binary);
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: the cleanup command an upgrade
+    /// names hides a token the deck list's host or jump host holds.
+    #[test]
+    fn upgrade_with_both_installs_hides_a_token_in_the_cleanup_command() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let remote = Remote::new(Fixture {
+            brew: Some("0.40.0"),
+            local_bin: Some("0.41.0"),
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        remote.register_legacy_entry("0.41.0");
+        let mut row = remote.entry();
+        row.host = format!("{token}@mac");
+        row.jump_host = Some(format!("{token}.example"));
+        RemotesFile { remotes: vec![row] }
+            .save(&remote.registry)
+            .unwrap();
+        let (result, out) = remote.upgrade(BrewAt::PrefixOnly, "0.43.0", false);
+        result.expect("upgrade must succeed");
+        assert!(out.contains("has two dot-agent-deck installs"), "{out}");
+        assert!(!out.contains(&token), "the cleanup shows the token: {out}");
+        assert!(out.contains("'rm ~/.local/bin/dot-agent-deck'"), "{out}");
     }
 
     /// Issue #2663: `remote add` with the options under test, through a

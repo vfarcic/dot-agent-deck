@@ -77,7 +77,7 @@ fn connect_008_with_no_name_opens_the_only_deck_though_it_is_in_a_cluster() {
     assert!(!said.contains("No remotes configured"), "{said}");
 }
 
-/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster. Then hand-edit in a deck whose context holds a fabricated token inside a longer value and one whose context holds a bidi override: the picker hides the first context and escapes the second, choosing either still gives kubectl its context as written, and the error that follows shows them as the picker does. No other command that names a deck of either list prints a token its name, host or context holds.
+/// Scenario: Register an ssh remote and a deck in a cluster, and run `dot-agent-deck connect` with no name. It lists both under one numbering, the cluster deck with its context and namespace, and choosing its number reaches for that deck's cluster. With hand-edited contexts, one holding a fabricated token and one a bidi override, the picker and the error that follows hide the first and escape the second, `kubectl` is given both as written, and the refusals of `connect` and `remote` for a name that is missing or taken do not print the token.
 #[spec("remote/connect/009")]
 #[test]
 fn connect_009_with_no_name_lists_cluster_decks_after_the_ssh_remotes() {
@@ -161,7 +161,9 @@ namespace = \"team-namespace\"
         "the error printed a bidi override: {said}"
     );
 
-    // Neither does any other command that names a deck of either list.
+    // Nor does the picker for a deck whose name or host holds the token, a
+    // connect to one, or what `connect` and `remote` answer to a name no deck
+    // has or one already does. These stop before a `remote` command's work.
     let remotes = format!(
         "[[remotes]]
 name = \"{token}\"

@@ -24436,7 +24436,6 @@ impl AgentPtyRegistry {
     /// PRD #1589 test seam: make the next [`Self::close_agent`] of `agent_id`
     /// fail with the agent left running.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn fail_next_close_for_test(&self, agent_id: &str) {
         self.close_failures
             .lock()

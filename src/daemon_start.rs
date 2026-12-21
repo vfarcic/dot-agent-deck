@@ -234,11 +234,16 @@ pub struct StartProblem {
 }
 
 impl StartProblem {
+    /// Both texts quote what ssh and the remote said, and both clients show
+    /// them, so a token in either is hidden (PRD #2662 M9b recheck 2).
     fn new(failure: StartFailure, message: String, detail: Option<String>) -> Self {
+        use crate::deck_list::hide_credentials;
         Self {
             failure,
-            message,
-            detail: detail.filter(|d| !d.trim().is_empty()),
+            message: hide_credentials(&message),
+            detail: detail
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| hide_credentials(&d)),
         }
     }
 }
@@ -1283,6 +1288,31 @@ mod tests {
             commands(&deck).iter().all(|c| !c.contains("daemon serve")),
             "nothing may be started beside a running daemon"
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: neither the message nor the detail
+    /// of a start that failed shows a token the remote printed or the deck
+    /// list's host holds.
+    #[test]
+    fn a_failed_start_never_shows_a_token() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        for answer in [
+            out(1, "", &format!("cannot reach {token}\u{202e}")),
+            Err(SshError::HostKeyVerificationFailed {
+                target: token.clone(),
+                remedy: format!("ssh -J {token} build-box"),
+            }),
+            Err(SshError::Other {
+                target: "build-box".into(),
+                detail: format!("no route to {token}"),
+            }),
+        ] {
+            let fake = FakeSsh::default();
+            fake.version.borrow_mut().push_back(answer);
+            let problem = failed(start_remote(&deck(fake), quick()));
+            let shown = format!("{problem:?}");
+            assert!(!shown.contains(&token), "the token was shown: {shown}");
+        }
     }
 
     #[test]

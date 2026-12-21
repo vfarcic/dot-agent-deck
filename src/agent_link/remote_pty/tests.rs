@@ -5831,12 +5831,15 @@ fn restart_062_a_sandbox_that_restarted_under_its_agent_is_kept() {
         assert_eq!(deleted.load(Ordering::SeqCst), 0, "the sandbox was deleted");
         !state.not_deleted().is_empty()
     });
-    let shown = shown_in(&registry, &id);
-    assert!(
-        shown.contains("restarted") && shown.contains("sandbox was kept"),
-        "{shown:?}"
-    );
-    assert_eq!(registry.failed_start_records().len(), 1);
+    // The problem is recorded before the agent is listed as over, and before
+    // its pane says why: wait for each rather than read it once.
+    wait_for("it stays listed", || {
+        registry.failed_start_records().len() == 1
+    });
+    wait_for("its pane says why", || {
+        let shown = shown_in(&registry, &id);
+        shown.contains("restarted") && shown.contains("sandbox was kept")
+    });
     registry.close_agent(&id).expect("closed");
     wait_for("a close deletes the sandbox", || {
         deleted.load(Ordering::SeqCst) == 1 && state.agents().is_empty()
@@ -6050,7 +6053,10 @@ fn restart_067_a_rollback_keeps_an_agent_that_ran() {
     };
     assert_eq!(
         roll_back(&id, "r067"),
-        vec![id.clone()],
+        crate::spawn::LeftRunning {
+            kept: vec![id.clone()],
+            not_closed: Vec::new(),
+        },
         "the rollback says it kept the agent"
     );
     std::thread::sleep(Duration::from_millis(300));
@@ -6080,11 +6086,87 @@ fn restart_067_a_rollback_keeps_an_agent_that_ran() {
         "r067b",
         "exec cat",
     );
-    assert!(roll_back(&id, "r067b").is_empty());
+    assert_eq!(
+        roll_back(&id, "r067b"),
+        crate::spawn::LeftRunning::default()
+    );
     wait_for(
         "a rollback deletes the sandbox of an agent that never ran",
         || gone.load(Ordering::SeqCst) == 1,
     );
+    registry.shutdown_all();
+}
+
+/// Scenario: A start's automatic rollback closes an agent whose host never greeted the deck, while the deck cannot write the file that records the close, so the close is refused. The agent stays listed with its sandbox, its pane keeps its session, and no client is told the pane is gone. Once the file can be written again, a person's close deletes the sandbox.
+#[spec("substrate/restart/070")]
+#[test]
+fn restart_070_a_rollback_whose_close_is_refused_leaves_the_agent_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let never = served.dir.path().join("never.sock");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, _state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &registry,
+        kept_launch(&never, &"70".repeat(32), "deck-1-p-restart-070", &deleted),
+        "r070",
+        "exec cat",
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let state: crate::state::SharedState =
+        Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+    runtime.block_on(async { state.write().await.register_pane("r070".into()) });
+    let (event_tx, mut events) = tokio::sync::broadcast::channel(64);
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let left = runtime.block_on(crate::spawn::close_started_agents(
+        &registry,
+        Some(&state),
+        Some(&event_tx),
+        &[crate::spawn::SpawnedAgent {
+            id: id.clone(),
+            pane_id: "r070".into(),
+            role_name: None,
+        }],
+    ));
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        registry
+            .agent_records()
+            .iter()
+            .any(|record| record.id == id),
+        "the premise: the close was refused, so the agent is still listed"
+    );
+    assert!(left.kept.is_empty(), "{left:?}");
+    let [(not_closed, why)] = left.not_closed.as_slice() else {
+        panic!("the refused close is its own outcome: {left:?}");
+    };
+    assert_eq!(*not_closed, id);
+    assert!(
+        left.sentence()
+            .is_some_and(|said| said.contains("may still be running")
+                && said.contains(why.trim_end_matches('.'))),
+        "{left:?}"
+    );
+    assert_eq!(deleted.load(Ordering::SeqCst), 0);
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|message| {
+            matches!(message, crate::event::BroadcastMsg::Event(event) if event.is_daemon_pane_closed())
+        })
+        .collect();
+    assert!(
+        told.is_empty(),
+        "clients were told the pane is gone: {told:?}"
+    );
+    assert!(
+        runtime.block_on(async { state.read().await.managed_pane_ids.contains("r070") }),
+        "the pane of an agent that was not closed was unregistered"
+    );
+    assert!(!registry.is_pane_closing("r070"));
+    registry.close_agent(&id).expect("a person's close");
+    wait_for("a person's close deletes the sandbox", || {
+        deleted.load(Ordering::SeqCst) == 1
+    });
     registry.shutdown_all();
 }
 

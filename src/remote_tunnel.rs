@@ -681,7 +681,9 @@ impl SshDestination {
     ///
     /// The flag order matches [`tunnel_args`]' so the two read as the same
     /// connection. `-i` is omitted for the reason
-    /// [`crate::remote::SshTarget::host_key_remedy`] gives.
+    /// [`crate::remote::SshTarget::host_key_remedy`] gives. It is only ever
+    /// shown, so a token in the host or the jump host is hidden in it (PRD
+    /// #2662 M9b recheck 2); ssh is given the route by [`tunnel_args`].
     pub fn host_key_remedy(&self) -> String {
         let mut command = String::from("ssh");
         if let Some(jump) = &self.jump {
@@ -694,7 +696,7 @@ impl SshDestination {
         }
         command.push(' ');
         command.push_str(&self.user_host());
-        command
+        crate::deck_list::hide_credentials(&command)
     }
 
     /// The unvalidated [`crate::remote::SshTarget`] the existing ssh helpers
@@ -1172,8 +1174,13 @@ mod tunnel {
             }
         }
 
+        /// What was kept, without the word the cap cut.
         fn text(&self) -> String {
-            String::from_utf8_lossy(&self.bytes).into_owned()
+            let mut bytes = self.bytes.clone();
+            if self.truncated {
+                crate::deck_list::drop_cut_word(&mut bytes);
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
         }
     }
 
@@ -1504,7 +1511,8 @@ mod tunnel {
                 .unwrap_or_default()
         }
 
-        /// ssh's own stderr so far, scrubbed of control and bidi bytes.
+        /// ssh's own stderr so far, scrubbed of control and bidi bytes, with a
+        /// token it repeats hidden.
         ///
         /// Scrubbed at this boundary for the reason `remote::scrub_remote_text`
         /// records (private, so named rather than linked): the bytes are written
@@ -1513,9 +1521,7 @@ mod tunnel {
         /// **rendered**; [`Self::stderr_raw_text`] is the one that may be
         /// **matched**.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr_raw_text(), true)
-                .trim()
-                .to_string()
+            crate::remote::scrub_remote_text(&self.stderr_raw_text())
         }
 
         /// Tear the tunnel down: signal the child's process group, reap it, and
@@ -1936,13 +1942,11 @@ mod tunnel {
     }
 
     impl ProbeOutput {
-        /// The probe's stderr, scrubbed of control and bidi bytes — the copy
-        /// that may be **rendered**, exactly as [`RemoteTunnel::stderr_text`]
+        /// The probe's stderr, scrubbed of control and bidi bytes, with a
+        /// token it repeats hidden — the copy that may be **rendered**, exactly as [`RemoteTunnel::stderr_text`]
         /// is for the tunnel's.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr, true)
-                .trim()
-                .to_string()
+            crate::remote::scrub_remote_text(&self.stderr)
         }
     }
 
@@ -5489,6 +5493,60 @@ mod tunnel_tests {
              got {} bytes",
             text.len()
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: ssh repeats the host it was given,
+    /// and a hand-edited deck list can hold a token there. Every reason a
+    /// tunnel gives hides it, whether ssh failed to connect, to forward or to
+    /// know the host key, and where the capture's cap cuts the token short;
+    /// ssh itself is given the host as written.
+    #[test]
+    fn a_tunnels_failure_never_shows_a_token_ssh_repeats() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let endpoint = RemoteEndpoint::new(
+            Hostname::parse(&token).unwrap(),
+            RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock").unwrap(),
+        )
+        .with_jump(HostAlias::parse(&token).unwrap());
+        // The capture keeps 8 KiB (`STDERR_CAPTURE_CAP`), which ends eight
+        // letters into the token.
+        let flood = format!("{} {}", "x".repeat(8 * 1024 - 13), token.repeat(2));
+        for said in [
+            format!("ssh: Could not resolve hostname {token}: no such host"),
+            format!("unix_listener: cannot bind to path /tmp/{token}: Address already in use"),
+            format!("{token}: Host key verification failed."),
+            flood,
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let (words, args) = (temp.path().join("said"), temp.path().join("args"));
+            std::fs::write(&words, &said).unwrap();
+            let ssh = standin_ssh(
+                temp.path(),
+                &format!(
+                    "printf '%s\\n' \"$@\" > '{}'\ncat '{}' >&2\nexit 255",
+                    args.display(),
+                    words.display()
+                ),
+            );
+            let err = RemoteTunnel::open_at(&ssh, &endpoint, socket_in(temp.path()))
+                .expect_err("the stand-in exits");
+            let shown = err.to_string();
+            assert!(!shown.contains("FFFF"), "the token was shown: {shown}");
+            let given = std::fs::read_to_string(&args).unwrap();
+            assert!(
+                given.lines().any(|arg| arg == token),
+                "ssh is given the host as written: {given}"
+            );
+        }
+        let probed = ProbeOutput {
+            status: Some(255),
+            stdout: String::new(),
+            stderr: format!("ssh: Could not resolve hostname {token}: no such host"),
+            truncated: false,
+            timed_out: false,
+        };
+        assert!(!probed.stderr_text().contains(&token));
+        assert!(probed.stderr_text().contains("no such host"));
     }
 
     /// The `StreamLocalBindUnlink` collision, which is the failure mode

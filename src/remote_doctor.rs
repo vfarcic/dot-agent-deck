@@ -2139,7 +2139,12 @@ fn render(
         // note N3). Only fixes use the placeholder today; substituting both
         // removes the trap where a headline that adopts it silently renders
         // the literal `<name>`.
-        let headline = escape_control_and_bidi(&check.headline).replace("<name>", &safe_name);
+        // A token in what either quotes is hidden (PRD #2662 M9b recheck 2).
+        let shown = |text: &str| {
+            escape_control_and_bidi(&crate::deck_list::hide_credentials(text))
+                .replace("<name>", &safe_name)
+        };
+        let headline = shown(&check.headline);
         let verdict_line = format!(
             "{verdict:<VERDICT_WIDTH$} {check_id:<CHECK_WIDTH$} {headline}",
             verdict = check.verdict.label(),
@@ -2149,7 +2154,7 @@ fn render(
             String::new()
         } else {
             let indent = " ".repeat(VERDICT_WIDTH + 1);
-            let fix = escape_control_and_bidi(&check.fix).replace("<name>", &safe_name);
+            let fix = shown(&check.fix);
             format!("{indent}-> {fix}")
         };
         debug_assert!(
@@ -3950,6 +3955,28 @@ remoteforward 1080 [socks]:0
             !report.contains("all fine"),
             "only ssh's first line may be quoted:\n{report}"
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A2: a check's headline and its fix hide
+    /// a token what they quote holds.
+    #[test]
+    fn render_hides_a_token_a_check_quotes() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let mut inputs = healthy_inputs();
+        inputs.ssh.forwards = vec![ResolvedForward::Remote {
+            listen: "1080".to_string(),
+            destination: format!("{token}.internal:5432"),
+        }];
+        let report = rendered(
+            "prod",
+            &Observations {
+                inputs,
+                ssh_detail: Some(format!("no host {token}")),
+                ssh_config_unreadable: None,
+            },
+        );
+        assert!(report.contains(".internal:5432"), "the premise: {report}");
+        assert!(!report.contains(&token), "{report}");
     }
 
     /// Scenario: Render a healthy report and read it back the way the L2 tests

@@ -146,8 +146,8 @@ pub enum SpawnError {
     OrchestratorContext(crate::orchestrator_context::ContextPublishError),
     /// PRD #1487 re-check, reviewer R3: a restart of the daemon holds its
     /// admission freeze, so the agent was refused for now — not a failure of
-    /// this spawn. Nothing was left running (an orchestration rolled back what
-    /// it had started), and no `SpawnFailed` was raised: an unattended caller
+    /// this spawn. An orchestration rolled back what it had started
+    /// ([`close_started_agents`]), and no `SpawnFailed` was raised: an unattended caller
     /// defers instead — retrying if the restart is called off, and leaving the
     /// work to the next fire of the successor daemon if it goes ahead.
     #[error("failed to spawn agent: {}", crate::agent_pty::ADMISSION_FROZEN_REASON)]
@@ -862,7 +862,12 @@ async fn spawn_with_unit(
             // spawn before anything is started.
             let reason = seed_reason(&req);
             if let Err(error) = admit_seed(registry, &reason, &req.prompt) {
-                return Err(seed_refused(notifier, &req.task_name, &error));
+                return Err(seed_refused(
+                    notifier,
+                    &req.task_name,
+                    &error,
+                    &LeftRunning::default(),
+                ));
             }
             let pane_id = next_pane_id(&req.task_name, None);
             // PRD #1666 part 3, round 5 (plan D7): a dispatched single agent
@@ -1019,8 +1024,8 @@ async fn spawn_with_unit(
                 if interrupted_by_shutdown(registry, &started).await {
                     return Err(shutdown_while_starting(&req.task_name));
                 }
-                close_started_agents(registry, state, event_tx, &started).await;
-                return Err(seed_refused(notifier, &req.task_name, &error));
+                let left = close_started_agents(registry, state, event_tx, &started).await;
+                return Err(seed_refused(notifier, &req.task_name, &error, &left));
             }
             Ok(SpawnHandle {
                 task_name: req.task_name,
@@ -1137,7 +1142,12 @@ async fn spawn_with_unit(
             // inbox is posted, so it is what is admitted, before any role starts.
             let reason = seed_reason(&req);
             if let Err(error) = admit_seed(registry, &reason, &prompt) {
-                return Err(seed_refused(notifier, &req.task_name, &error));
+                return Err(seed_refused(
+                    notifier,
+                    &req.task_name,
+                    &error,
+                    &LeftRunning::default(),
+                ));
             }
             let mut agents = Vec::with_capacity(roles.len());
             // PRD #140 M1.3: one instance token per orchestration spawn
@@ -1276,7 +1286,7 @@ async fn spawn_with_unit(
                     }
                     Err(e) => {
                         announce_spawn_failed(notifier, &req.task_name, &e);
-                        roll_back_partial_orchestration(
+                        let left = roll_back_partial_orchestration(
                             registry,
                             state,
                             event_tx,
@@ -1285,15 +1295,15 @@ async fn spawn_with_unit(
                             &role.role_name,
                         )
                         .await;
-                        // Issue #1339: nothing is left running, so nothing
-                        // holds the title this spawn was admitted under.
+                        // Issue #1339: no orchestration is left to hold the
+                        // title this spawn was admitted under.
                         if let Some(state) = state {
                             state
                                 .write()
                                 .await
                                 .release_orchestration_title_claim(&identity);
                         }
-                        return Err(e);
+                        return Err(left.added_to(e));
                     }
                 };
                 // Tell the DAEMON's AppState who this pane is, so the
@@ -1546,14 +1556,14 @@ async fn spawn_with_unit(
                 if interrupted_by_shutdown(registry, &agents).await {
                     return Err(shutdown_while_starting(&req.task_name));
                 }
-                close_started_agents(registry, state, event_tx, &agents).await;
+                let left = close_started_agents(registry, state, event_tx, &agents).await;
                 if let Some(state) = state {
                     state
                         .write()
                         .await
                         .release_orchestration_title_claim(&identity);
                 }
-                return Err(seed_refused(notifier, &req.task_name, &error));
+                return Err(seed_refused(notifier, &req.task_name, &error, &left));
             }
             Ok(SpawnHandle {
                 task_name: req.task_name,
@@ -1603,14 +1613,16 @@ async fn abort_closed_orchestration(
         "spawn: a role of this orchestration was closed while it was starting; publishing \
          nothing for it"
     );
+    let mut left = LeftRunning::default();
     if !registry.is_instance_closing(&identity.id) {
         let still: Vec<SpawnedAgent> = started
             .iter()
             .filter(|agent| registry.generation_registered(&agent.id))
             .cloned()
             .collect();
-        roll_back_partial_orchestration(registry, state, event_tx, &still, &identity.name, "-")
-            .await;
+        left =
+            roll_back_partial_orchestration(registry, state, event_tx, &still, &identity.name, "-")
+                .await;
     }
     if let Some(state) = state {
         state
@@ -1618,11 +1630,12 @@ async fn abort_closed_orchestration(
             .await
             .release_orchestration_title_claim(identity);
     }
-    SpawnError::Agent(CLOSED_WHILE_STARTING.to_string())
+    left.added_to(SpawnError::Agent(CLOSED_WHILE_STARTING.to_string()))
 }
 
 /// Issue #600: tear down the roles an orchestration spawn had already started
-/// when a LATER role failed, so [`spawn`]'s `Err` means "nothing is running".
+/// when a LATER role failed, so [`spawn`]'s `Err` means "nothing is running",
+/// or, for [`SpawnError::Agent`], says what its rollback left ([`LeftRunning`]).
 ///
 /// Before this, the role loop `?`d straight out: roles `0..N` stayed live in
 /// `AgentPtyRegistry` as PTY children, no `SpawnHandle` came back so the caller
@@ -1650,9 +1663,9 @@ async fn roll_back_partial_orchestration(
     started: &[SpawnedAgent],
     orchestration: &str,
     failed_role: &str,
-) {
+) -> LeftRunning {
     if started.is_empty() {
-        return;
+        return LeftRunning::default();
     }
     tracing::warn!(
         orchestration = %orchestration,
@@ -1660,7 +1673,67 @@ async fn roll_back_partial_orchestration(
         rolling_back = started.len(),
         "spawn: a later orchestration role failed; tearing down the roles that already started"
     );
-    close_started_agents(registry, state, event_tx, started).await;
+    close_started_agents(registry, state, event_tx, started).await
+}
+
+/// The agents [`close_started_agents`] did not close.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftRunning {
+    /// The ids of those in Substrate whose sandbox may hold work, left
+    /// running on purpose for a person to close.
+    pub(crate) kept: Vec<String>,
+    /// The id of each whose close failed or did not finish, and why. It may
+    /// still be running.
+    pub(crate) not_closed: Vec<(String, String)>,
+}
+
+impl LeftRunning {
+    /// What a failed start says about them, or `None` when each agent it had
+    /// started was closed.
+    pub(crate) fn sentence(&self) -> Option<String> {
+        let mut said = Vec::new();
+        match self.kept.len() {
+            0 => {}
+            1 => said.push(
+                "The agent was left running in Substrate, with its sandbox: open it from the \
+                 dashboard, or close it to delete the sandbox."
+                    .to_string(),
+            ),
+            n => said.push(format!(
+                "{n} agents were left running in Substrate, with their sandboxes: open them \
+                 from the dashboard, or close them to delete the sandboxes."
+            )),
+        }
+        let why: Vec<&str> = self
+            .not_closed
+            .iter()
+            .map(|(_, why)| why.trim_end_matches('.'))
+            .collect();
+        match why.as_slice() {
+            [] => {}
+            [why] => said.push(format!(
+                "The deck could not close the agent it had started, which may still be running: \
+                 {why}. Close it from the dashboard."
+            )),
+            why => said.push(format!(
+                "The deck could not close {} agents it had started, which may still be running: \
+                 {}. Close them from the dashboard.",
+                why.len(),
+                why.join("; ")
+            )),
+        }
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// `error`, with [`Self::sentence`] after it when some agent was left.
+    fn added_to(&self, error: SpawnError) -> SpawnError {
+        match (error, self.sentence()) {
+            (SpawnError::Agent(message), Some(left)) => {
+                SpawnError::Agent(format!("{}. {left}", message.trim_end_matches('.')))
+            }
+            (error, _) => error,
+        }
+    }
 }
 
 /// The teardown [`roll_back_partial_orchestration`] runs, for any agents a
@@ -1675,14 +1748,16 @@ async fn roll_back_partial_orchestration(
 /// sessions go and its closure is announced to every attached client
 /// (`event_tx`). The unit the agent belonged to ends as a stop ends it.
 ///
-/// Answers the ids of the agents it did not close: those in Substrate whose
-/// sandbox may hold work, left running for a person to close.
+/// The pane cleanup, the announcement and the unit's end follow what each
+/// close came to: they run for an agent whose close is confirmed, and one
+/// whose close failed keeps its pane as a failed `StopAgent` leaves it (PRD
+/// #2662 M9b recheck 2, A1). Answers the agents it did not close.
 pub(crate) async fn close_started_agents(
     registry: &Arc<AgentPtyRegistry>,
     state: Option<&crate::state::SharedState>,
     event_tx: Option<&broadcast::Sender<BroadcastMsg>>,
     started: &[SpawnedAgent],
-) -> Vec<String> {
+) -> LeftRunning {
     // PRD #2662 M9b: an agent in Substrate whose sandbox may hold work is
     // not closed by a rollback: it stays running and listed, its sandbox
     // kept, for a person to open or close. Only a person's close deletes it.
@@ -1703,9 +1778,12 @@ pub(crate) async fn close_started_agents(
     }
     let rest: Vec<SpawnedAgent> = rest.into_iter().cloned().collect();
     let started = rest.as_slice();
-    let kept: Vec<String> = kept.into_iter().map(|agent| agent.id.clone()).collect();
+    let mut left = LeftRunning {
+        kept: kept.into_iter().map(|agent| agent.id.clone()).collect(),
+        not_closed: Vec::new(),
+    };
     if started.is_empty() {
-        return kept;
+        return left;
     }
 
     let records: Vec<Option<crate::agent_pty::AgentRecord>> = started
@@ -1744,10 +1822,11 @@ pub(crate) async fn close_started_agents(
             .collect::<Vec<_>>()
     })
     .await;
-    // PRD #1889: the agents whose close is confirmed — closed now, or already
-    // gone (`NotFound`) — whose panes' journal ownership is retired below, as
-    // `StopAgent`'s confirmed close retires it. A close that failed otherwise
-    // may leave its child running, so its pane keeps its work.
+    // The agents whose close is confirmed — closed now, or already gone
+    // (`NotFound`) — whose panes are given up below, as `StopAgent`'s
+    // confirmed close gives its pane up. A close that failed otherwise may
+    // leave its child running, so its pane keeps its place, its sessions and
+    // its work.
     let mut confirmed: HashSet<String> = HashSet::new();
     match closed {
         Ok(outcomes) => {
@@ -1756,7 +1835,7 @@ pub(crate) async fn close_started_agents(
                     Ok(()) | Err(crate::agent_pty::AgentPtyError::NotFound(_)) => {
                         confirmed.insert(id.clone());
                     }
-                    Err(_) => {}
+                    Err(e) => left.not_closed.push((id.clone(), e.to_string())),
                 }
                 if let Err(e) = outcome {
                     // `NotFound` is ordinary here — the child may have exited on
@@ -1775,8 +1854,18 @@ pub(crate) async fn close_started_agents(
                 "spawn rollback: the close task panicked or was cancelled; \
                  already-started agents may still be running"
             );
+            left.not_closed = started
+                .iter()
+                .map(|agent| (agent.id.clone(), "closing it did not finish".to_string()))
+                .collect();
         }
     }
+    let gave_up: Vec<&str> = started
+        .iter()
+        .zip(&holds)
+        .filter(|(agent, _)| confirmed.contains(&agent.id))
+        .filter_map(|(_, hold)| hold.as_ref().map(|hold| hold.pane_id()))
+        .collect();
 
     // Drop the routing identity these panes were given as each spawn landed
     // (`register_orchestration_role`, above), and any session the agents' hooks
@@ -1785,25 +1874,24 @@ pub(crate) async fn close_started_agents(
     // inconsistency issue #454 closed.
     if let Some(state) = state {
         let mut guard = state.write().await;
-        for pane in &held_panes {
+        for pane in &gave_up {
             guard.unregister_pane(pane);
             guard.remove_sessions_for_pane(pane);
         }
     }
     for pane in &held_panes {
-        registry.finish_pane_close(pane, true);
+        registry.finish_pane_close(pane, gave_up.contains(pane));
     }
     // PRD #1889: a pane's own work (or a plain fire's) closes with the pane,
     // under its cleanup hold, as in `stop_agent_steps`.
-    for (agent, hold) in started.iter().zip(&holds) {
-        if let Some(hold) = hold
-            && confirmed.contains(&agent.id)
-        {
-            registry.work().pane_closed(hold.pane_id());
-        }
+    for pane in &gave_up {
+        registry.work().pane_closed(pane);
     }
     for (record, hold) in records.iter().zip(&holds) {
         let Some(record) = record else { continue };
+        if !confirmed.contains(&record.id) {
+            continue;
+        }
         if let (Some(tx), Some(hold)) = (event_tx, hold) {
             surface_attach_stopped_agent(tx, record, hold.pane_id());
         }
@@ -1816,7 +1904,7 @@ pub(crate) async fn close_started_agents(
         .await;
     }
     drop(holds);
-    kept
+    left
 }
 
 /// Spawn one pane via the existing registry path, tagging it with `pane_id` (so
@@ -1994,9 +2082,17 @@ fn shutdown_while_starting(task: &str) -> SpawnError {
 }
 
 /// The spawn error, announced as a failed spawn, for a first prompt the inbox
-/// refused.
-fn seed_refused(notifier: &dyn Notifier, task: &str, error: &str) -> SpawnError {
-    let message = format!("the agent's inbox refused its first prompt: {error}");
+/// refused, saying which agents its rollback left running.
+fn seed_refused(
+    notifier: &dyn Notifier,
+    task: &str,
+    error: &str,
+    left: &LeftRunning,
+) -> SpawnError {
+    let mut message = format!("the agent's inbox refused its first prompt: {error}");
+    if let Some(left) = left.sentence() {
+        message = format!("{}. {left}", message.trim_end_matches('.'));
+    }
     notifier.notify(NotifyEvent::SpawnFailed {
         task: task.to_string(),
         message: message.clone(),
@@ -2692,7 +2788,9 @@ pub async fn spawn_or_reuse(
                 &seed_reason(&req),
                 &req.prompt,
             )
-            .map_err(|error| seed_refused(notifier, &req.task_name, &error))?;
+            .map_err(|error| {
+                seed_refused(notifier, &req.task_name, &error, &LeftRunning::default())
+            })?;
             Ok(())
         }
         ReuseDecision::SpawnFresh => {
@@ -3503,14 +3601,16 @@ mod tests {
         }
     }
 
-    /// PR #1735 third review: a dispatched agent whose first prompt is refused
-    /// after the spawn surfaced its card. The deck fills while the spawn is
-    /// paused just before publishing, so the card goes out and then the seed
-    /// post is refused. The rollback must take the card back off every attached
-    /// client — one pane-closed announcement for that pane and agent, after the
-    /// card — end the unit it recorded, and leave nothing running.
-    #[tokio::test]
-    async fn a_dispatched_agent_whose_seed_is_refused_after_its_card_is_announced_closed() {
+    /// A dispatched agent whose first prompt is refused after the spawn
+    /// surfaced its card, and whose close then fails when `close_fails`: the
+    /// registry, the spawn's error and what attached clients were sent.
+    async fn dispatch_with_a_refused_seed(
+        close_fails: bool,
+    ) -> (
+        Arc<AgentPtyRegistry>,
+        String,
+        broadcast::Receiver<BroadcastMsg>,
+    ) {
         struct SilentNotifier;
         impl Notifier for SilentNotifier {
             fn notify(&self, _event: NotifyEvent) {}
@@ -3520,7 +3620,7 @@ mod tests {
         let state: crate::state::SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let (event_tx, _keep) = broadcast::channel(4096);
-        let mut events = event_tx.subscribe();
+        let events = event_tx.subscribe();
         let (reached, release) = registry.pause_at_for_test("dispatch-publication");
         let spawned = {
             let registry = registry.clone();
@@ -3571,6 +3671,10 @@ mod tests {
             })
         };
         reached.await.expect("the dispatch reaches the pause");
+        if close_fails {
+            let agent = registry.agent_records().remove(0).id;
+            registry.fail_next_close_for_test(&agent);
+        }
         let limits = registry.inbox().limits();
         'fill: for pane in 0.. {
             let to = crate::inbox::Recipient::bound(format!("filler-{pane}"), "filler");
@@ -3596,7 +3700,18 @@ mod tests {
             panic!("a spawn that lost its seed fails: {outcome:?}");
         };
         assert!(message.contains("first prompt"), "{message}");
+        (registry, message, events)
+    }
 
+    /// PR #1735 third review: a dispatched agent whose first prompt is refused
+    /// after the spawn surfaced its card. The deck fills while the spawn is
+    /// paused just before publishing, so the card goes out and then the seed
+    /// post is refused. The rollback must take the card back off every attached
+    /// client — one pane-closed announcement for that pane and agent, after the
+    /// card — end the unit it recorded, and leave nothing running.
+    #[tokio::test]
+    async fn a_dispatched_agent_whose_seed_is_refused_after_its_card_is_announced_closed() {
+        let (registry, _message, mut events) = dispatch_with_a_refused_seed(false).await;
         let mut surfaced = None;
         let mut closed = Vec::new();
         while let Ok(msg) = events.try_recv() {
@@ -3620,6 +3735,57 @@ mod tests {
             0,
             "the unit the spawn recorded has ended"
         );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A1: a failed start's error counts the
+    /// agents its rollback kept apart from those it could not close, and adds
+    /// nothing when each was closed.
+    #[test]
+    fn a_failed_start_says_which_agents_were_left_and_why() {
+        let error = |left: &LeftRunning| {
+            left.added_to(SpawnError::Agent("boom.".to_string()))
+                .to_string()
+        };
+        assert_eq!(
+            error(&LeftRunning::default()),
+            "failed to spawn agent: boom."
+        );
+        let left = LeftRunning {
+            kept: vec!["1".into()],
+            not_closed: vec![("2".into(), "no disk.".into()), ("3".into(), "no".into())],
+        };
+        assert_eq!(
+            error(&left),
+            "failed to spawn agent: boom. The agent was left running in Substrate, with its \
+             sandbox: open it from the dashboard, or close it to delete the sandbox. The deck \
+             could not close 2 agents it had started, which may still be running: no disk; no. \
+             Close them from the dashboard."
+        );
+    }
+
+    /// PRD #2662 M9b recheck 2, finding A1: the same dispatch when the deck
+    /// then cannot close the agent. The error says it may still be running,
+    /// no client is told its pane is gone, and the unit is not ended.
+    #[tokio::test]
+    async fn a_dispatched_agent_that_could_not_be_closed_is_not_announced_closed() {
+        let (registry, message, mut events) = dispatch_with_a_refused_seed(true).await;
+        assert_eq!(registry.live_count(), 1, "the premise: the close failed");
+        assert!(
+            message.contains("may still be running") && message.contains("injected close failure"),
+            "{message}"
+        );
+        while let Ok(msg) = events.try_recv() {
+            assert!(
+                !matches!(&msg, BroadcastMsg::Event(event) if event.is_daemon_pane_closed()),
+                "clients were told a running agent's pane is gone: {msg:?}"
+            );
+        }
+        assert_eq!(
+            registry.dispatched_units().live().count(),
+            1,
+            "the unit of a running agent has not ended"
+        );
+        registry.shutdown_all();
     }
 
     /// PRD #1889: a registry with a work journal installed under `state_dir`.
