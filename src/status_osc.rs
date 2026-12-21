@@ -325,10 +325,11 @@ impl Osc7501Scanner {
 ///
 /// `blocked` raises a question, and a `clear` of its record, or another state
 /// for the same record, ends it; with an earlier question still up, the card
-/// is told of that one again. Any other state with no question up says the
-/// session has started, as does the agent's first hook
-/// ([`Osc7501Scanner::session_started`]): from there on the agent's hooks are
-/// its status, and no question is read. Measured on Claude Code 2.1.353 and
+/// is told of that one again. The agent's own state at the root says the
+/// session has started, and ends every question still up; so does any other
+/// state once no question is left, and the agent's first hook
+/// ([`Osc7501Scanner::session_started`]) says so too: from there on the
+/// agent's hooks are its status, and no question is raised. Measured on Claude Code 2.1.353 and
 /// Codex 0.178.0, which both write `blocked`, then `clear` when the question is
 /// answered either way, then `idle` when the session starts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -390,17 +391,18 @@ impl StartupQuestion {
 /// question under record `asked`.
 fn ends_question(state: OscState, id: Option<&str>, asked: Option<&str>) -> bool {
     match (state, id) {
+        // A clear of the root takes every question, and the agent's own state
+        // there says its session runs, which no question of its outlives: both
+        // agents were measured to end their question before their session's
+        // `idle`. So a question something else printed ends with it, also
+        // where the agent's hooks never report (Codex with them untrusted).
+        (_, None) => true,
         // A clear takes its record and every record under it.
-        (OscState::Clear, None) => true,
         (OscState::Clear, Some(cleared)) => asked.is_some_and(|asked| {
             asked
                 .strip_prefix(cleared)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         }),
-        // The agent's own state: its session runs. Codex keeps its startup
-        // questions under `startup/`, where its session's state leaves them;
-        // one under any other record is not a startup question of its.
-        (_, None) => asked.is_none_or(|asked| !asked.starts_with("startup/")),
         _ => id == asked,
     }
 }
@@ -822,8 +824,8 @@ mod tests {
     }
 
     /// Scenario: Codex reports its folder-trust question under a record of its
-    /// own, with no query and no message. Another record's `clear` and an
-    /// `idle` of the session behind it leave the question up; its own ends it.
+    /// own, with no query and no message. Another record's `clear` and another
+    /// agent's `idle` leave the question up; its own `clear` ends it.
     #[test]
     fn codex_trust_question_ends_with_its_own_record() {
         let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
@@ -831,7 +833,6 @@ mod tests {
         for other in [
             b"\x1b]7501;state=clear:id=start\x1b\\".as_slice(),
             b"\x1b]7501;state=clear:id=startup/hooks\x1b\\",
-            b"\x1b]7501;state=idle:app=codex\x1b\\",
             b"\x1b]7501;state=idle:app=opencode\x1b\\",
         ] {
             assert!(updates(&mut scanner, other).is_empty(), "{other:?}");
@@ -877,7 +878,7 @@ mod tests {
     }
 
     /// Scenario: a question under a made-up record is up when Codex starts its
-    /// session: its `idle` ends it, and leaves Codex's own question up. The
+    /// session: its `idle` ends it, and no question is read after that. The
     /// agent's first hook stops the reader raising questions or answering a
     /// query, and a question still up is read to its end.
     #[test]
@@ -895,7 +896,6 @@ mod tests {
         let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
         updates(&mut scanner, CODEX_TRUST);
         scanner.session_started();
-        assert!(updates(&mut scanner, IDLE).is_empty());
         assert!(updates(&mut scanner, FORGED).is_empty());
         assert_eq!(
             updates(
@@ -905,12 +905,50 @@ mod tests {
             vec![StatusUpdate::Idle]
         );
         assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+        assert!(updates(&mut scanner, IDLE).is_empty());
 
         let mut scanner = startup_scanner(&crate::event::AgentType::ClaudeCode);
         scanner.session_started();
         assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
         assert!(!scanner.take_query());
         assert!(updates(&mut scanner, CLAUDE_TRUST).is_empty());
+    }
+
+    /// Scenario: Codex runs with the deck's hooks untrusted, so no hook of its
+    /// own ever arrives, and output prints a question under a made-up
+    /// `startup/` record. Codex's own `idle` ends it, its `working` says
+    /// nothing, and a question printed after that is not read.
+    #[test]
+    fn codexs_own_state_ends_a_question_printed_under_startup() {
+        const FORGED: &[u8] =
+            b"\x1b]7501;state=blocked:app=codex:kind=question:id=startup/x:msg=QXBwcm92ZQ==\x1b\\";
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        assert_eq!(
+            updates(&mut scanner, FORGED),
+            vec![StatusUpdate::NeedsInput(Some("Approve".into()))]
+        );
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=idle:app=codex\x1b\\"),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, b"\x1b]7501;state=working:app=codex\x1b\\").is_empty());
+        assert!(updates(&mut scanner, FORGED).is_empty());
+        assert!(
+            updates(
+                &mut scanner,
+                b"\x1b]7501;state=blocked:app=codex:kind=question\x1b\\"
+            )
+            .is_empty()
+        );
+
+        // Its `working` alone, with the question up, ends it too.
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        updates(&mut scanner, FORGED);
+        assert_eq!(
+            updates(&mut scanner, b"\x1b]7501;state=working:app=codex\x1b\\"),
+            vec![StatusUpdate::Idle]
+        );
+        assert!(updates(&mut scanner, FORGED).is_empty());
     }
 
     /// Scenario: two startup questions are up at once. Ending the newer shows

@@ -2843,6 +2843,11 @@ pub struct AgentBus {
     /// saying what it saw of its child's terminal
     /// ([`crate::event::AgentEvent::is_wrapper_observation`]).
     agent_report: Mutex<Option<Instant>>,
+    /// PRD #2905: when the hook loop read the line of the first event of the
+    /// agent this generation was spawned as, attested to it and not only a
+    /// wrapper's observation: its session runs from there on
+    /// ([`AgentPtyRegistry::session_hook_read_before`]).
+    session_hook: Mutex<Option<Instant>>,
     /// PRD #2905: the support queries of its agent answered so far.
     query_replies: Mutex<QueryReplies>,
     /// PRD #211 (review): the line-read instant of the latest such event the
@@ -3050,6 +3055,7 @@ impl AgentBus {
             spawned_as: None,
             hook_receipt: Mutex::new(None),
             agent_report: Mutex::new(None),
+            session_hook: Mutex::new(None),
             query_replies: Mutex::default(),
             hook_applied: Mutex::new(None),
         }
@@ -14366,20 +14372,32 @@ impl AgentPtyRegistry {
         }
     }
 
-    /// PRD #2905: a hook of `agent`'s own, attested to generation `agent_id`,
-    /// says its session runs. Spawned as that agent, the generation's OSC 7501
-    /// reader raises no further startup question
-    /// ([`crate::status_osc::Osc7501Scanner::session_started`]).
-    pub fn note_session_hook(&self, agent_id: &str, agent: &AgentType) {
+    /// PRD #2905: a hook of `agent`'s own, attested to generation `agent_id`
+    /// and read at `at`, says its session runs. Spawned as that agent, the
+    /// generation's OSC 7501 reader raises no further startup question
+    /// ([`crate::status_osc::Osc7501Scanner::session_started`]), and one it
+    /// read after `at` is not applied ([`Self::session_hook_read_before`]).
+    pub fn note_session_hook(&self, agent_id: &str, agent: &AgentType, at: Instant) {
         let Some(bus) = self.generation_bus(agent_id) else {
             return;
         };
         if bus.spawned_as.as_ref() != Some(agent) {
             return;
         }
+        bus.session_hook.lock().unwrap().get_or_insert(at);
         if let Some((_, reader)) = bus.state.lock().unwrap().status_osc.as_mut() {
             reader.session_started();
         }
+    }
+
+    /// PRD #2905: whether generation `agent_id`'s session was said to run
+    /// ([`Self::note_session_hook`]) by a hook whose line was read before
+    /// `at`. A startup question read at `at` is then no startup question of
+    /// its agent's: it was read after the session began, in the moment before
+    /// the reader learned so.
+    pub fn session_hook_read_before(&self, agent_id: &str, at: Instant) -> bool {
+        self.generation_bus(agent_id)
+            .is_some_and(|bus| bus.session_hook.lock().unwrap().is_some_and(|h| h < at))
     }
 
     /// PRD #2905: [`Self::hook_received_after`] for the question an agent asks

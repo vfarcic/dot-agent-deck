@@ -4477,8 +4477,12 @@ async fn report_status_update(
             if startup && moves_on {
                 return state.startup_question_session(pane_id, agent_id).is_none();
             }
+            // A question read after the agent's own hook said its session
+            // runs (I1: in the moment after the wrapper's exit report, say)
+            // is not its startup question.
             let newer = if startup {
                 registry.agent_report_received_after(agent_id, seen_at)
+                    || registry.session_hook_read_before(agent_id, seen_at)
             } else {
                 registry.hook_received_after(agent_id, seen_at)
             };
@@ -9990,7 +9994,11 @@ async fn run_hook_loop_with_limits(
                                     }
                                     if !event.is_wrapper_observation() {
                                         pty_registry.note_agent_report(owner, line_read_at);
-                                        pty_registry.note_session_hook(owner, &event.agent_type);
+                                        pty_registry.note_session_hook(
+                                            owner,
+                                            &event.agent_type,
+                                            line_read_at,
+                                        );
                                     }
                                     let change = (event.agent_type
                                         != crate::event::AgentType::None)
@@ -26294,7 +26302,8 @@ mod status_signal_park_tests {
 
         /// Scenario: the wrapper reports that Codex exited with a failure,
         /// after its question, or its end, was read and before the daemon
-        /// applies it. The card keeps the Error: the wrapper's word on its
+        /// applies it, and then a question is read before the reader learns
+        /// of the report. The card keeps the Error: the wrapper's word on its
         /// child's exit is newer than anything the child wrote.
         #[tokio::test(flavor = "multi_thread")]
         async fn an_exit_report_stands_over_the_question_and_its_end() {
@@ -26310,6 +26319,13 @@ mod status_signal_park_tests {
             let read = Instant::now();
             frame(&deck, &EventType::Error, From::Codex, false).await;
             signal(&deck, answered(), read).await;
+            assert_eq!(shown(&deck).await.0, SessionStatus::Error);
+
+            // A question read just after the report, before the reader learned
+            // that the session ran, is not Codex's: the Error stands.
+            let deck = codex().await;
+            frame(&deck, &EventType::Error, From::Codex, false).await;
+            signal(&deck, question(), Instant::now()).await;
             assert_eq!(shown(&deck).await.0, SessionStatus::Error);
         }
 
