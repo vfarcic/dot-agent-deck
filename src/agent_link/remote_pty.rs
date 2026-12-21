@@ -331,6 +331,10 @@ struct Fate {
     /// The agent may have run: it was adopted, or its host greeted the deck,
     /// after which the host is sent its start.
     may_have_run: AtomicBool,
+    /// Whether an automatic rollback cancelled the start
+    /// ([`Self::cancel_start`]). Its lock orders that decision against the
+    /// first start ([`Self::admit_start`]).
+    start_cancelled: Mutex<bool>,
     /// Why the session ended for good, once it did.
     why: Mutex<Option<String>>,
 }
@@ -352,11 +356,45 @@ impl Fate {
         self.why.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the host may be sent the agent's start, and record that it is:
+    /// from here the agent may run. `false` once a rollback cancelled it.
+    fn admit_start(&self) -> bool {
+        let cancelled = self
+            .start_cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !*cancelled {
+            self.may_have_run.store(true, Ordering::SeqCst);
+        }
+        !*cancelled
+    }
+
+    /// Cancel the start of an agent that has not run, so that it never does:
+    /// `false`, with nothing changed, when its host may hold work. Decided
+    /// under the lock [`Self::admit_start`] takes, so a host greeting the
+    /// deck at the same time either started its agent before this answers
+    /// `false`, or does not start it.
+    fn cancel_start(&self) -> bool {
+        let mut cancelled = self
+            .start_cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.would_keep() && !self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        *cancelled = true;
+        true
+    }
+
     /// Whether the host outlives a session that ends with no close.
     fn would_keep(&self) -> bool {
         self.keeps.load(Ordering::SeqCst) && self.may_have_run.load(Ordering::SeqCst)
     }
 }
+
+/// PRD #2662 M9b (recheck 7): why an agent a rollback closes was not started
+/// ([`Fate::cancel_start`]).
+const START_CANCELLED: &str = "DOT Deck cancelled the start before the agent ran";
 
 /// PRD #2662 M9b: why an agent ended whose newest generation exited with no
 /// close and no restart ([`RemoteLaunch::kept`]).
@@ -677,12 +715,14 @@ impl RemoteLaunch {
         self.kept().is_some()
     }
 
-    /// PRD #2662 M9b: whether a close now would delete a sandbox whose agent
-    /// may have run ([`Fate`]): the deck keeps the host until a close, and
-    /// the agent was adopted or its host greeted the deck. An automatic
-    /// rollback leaves such an agent for a person to close.
-    pub fn may_hold_work(&self) -> bool {
-        self.fate.would_keep() && !self.fate.closed.load(Ordering::SeqCst)
+    /// PRD #2662 M9b (recheck 7): what an automatic rollback asks before it
+    /// closes the agent. `false` when the close would delete a sandbox whose
+    /// agent may have run ([`Fate`]): the deck keeps the host until a close,
+    /// and the agent was adopted or its host greeted the deck, so it is left
+    /// for a person to close. `true` cancels the start: from then on the
+    /// agent does not run, so the close deletes no work.
+    pub fn cancel_start(&self) -> bool {
+        self.fate.cancel_start()
     }
 
     /// PRD #2662 M9b: why the agent ended without being closed, while its
@@ -3369,8 +3409,11 @@ impl Core {
                     told(&hello.boot_id).map_err(ConnectError::Fatal)?;
                 }
                 // From here the host is sent the agent's start, so the agent
-                // may run.
-                self.fate.may_have_run.store(true, Ordering::SeqCst);
+                // may run; a rollback that decided to close it came first
+                // otherwise, and it is not started.
+                if !self.fate.admit_start() {
+                    return Err(ConnectError::Fatal(START_CANCELLED.to_string()));
+                }
                 self.greeted.store(true, Ordering::SeqCst);
                 self.end.wake_input_waiters();
                 let ran = self.note_ran(&hello, adopting);

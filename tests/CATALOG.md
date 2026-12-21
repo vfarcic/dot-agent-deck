@@ -22845,8 +22845,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/068 — A pane that cannot attach leaves an agent in Substrate running.
 - **Layer:** fast unit (`src/embedded_pane.rs`), against a scripted daemon that starts the agent and refuses the pane's attach.
 - **Agent:** none (`cat` named in the start the scripted daemon answers).
-- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; on a deck on a machine it stops the agent, as before.
+- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; a daemon that does not answer where its agents run is sent no stop either, and the failure says that where the agent runs was not confirmed and how to close it, not that it is in Substrate; on a deck on a machine it stops the agent, as before.
 - **Does not assert:** the agent's card on the dashboard afterwards (the daemon's start surfaces it in every client).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/069 — A rollback never deletes the sandbox of an agent that started.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling `spawn::close_started_agents` with the host's first attach held open until the rollback has chosen what to close.
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** the host greets the deck between the rollback's choice and its close, the agent is then not started, and the sandbox deleted never ran it.
+- **Does not assert:** the other order, where the agent started before the choice and is kept (`substrate/restart/067`), or a real cluster.
 - **Platform coverage:** mac+linux.
 
 ##### substrate/restart/006 — The actor map is read back as it was written, owner-only.

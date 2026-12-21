@@ -6048,7 +6048,11 @@ fn restart_067_a_rollback_keeps_an_agent_that_ran() {
             }],
         ))
     };
-    roll_back(&id, "r067");
+    assert_eq!(
+        roll_back(&id, "r067"),
+        [id.clone()],
+        "the rollback says it kept the agent"
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         deleted.load(Ordering::SeqCst),
@@ -6076,10 +6080,70 @@ fn restart_067_a_rollback_keeps_an_agent_that_ran() {
         "r067b",
         "exec cat",
     );
-    roll_back(&id, "r067b");
+    assert!(roll_back(&id, "r067b").is_empty());
     wait_for(
         "a rollback deletes the sandbox of an agent that never ran",
         || gone.load(Ordering::SeqCst) == 1,
     );
+    registry.shutdown_all();
+}
+
+/// Scenario: A start's automatic rollback decides to close an agent whose host has not greeted the deck yet, and the host greets it before the close: the first attach is held open until the rollback has decided, and then let through. The agent is never started, so the sandbox the rollback then deletes held no work; an agent that had started before the decision would have been kept.
+#[spec("substrate/restart/069")]
+#[test]
+fn restart_069_a_rollback_never_deletes_the_sandbox_of_an_agent_that_started() {
+    let served = serve_host();
+    let state_dir = served.dir.path().join("deck-state");
+    let way = served.dir.path().join("way.sock");
+    let ran = served.dir.path().join("ran");
+    let deleted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (registry, _state) = cluster_daemon(&state_dir);
+    let id = opened(
+        &registry,
+        kept_launch(&way, &"69".repeat(32), "deck-1-p-restart-069", &deleted),
+        "r069",
+        &format!("echo x >> {}; exec cat", ran.display()),
+    );
+    let settled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    registry.once_a_rollback_is_decided({
+        let (registry, ran, settled) = (Arc::clone(&registry), ran.clone(), Arc::clone(&settled));
+        let (socket, way) = (served.socket.clone(), way.clone());
+        move || {
+            std::os::unix::fs::symlink(&socket, &way).unwrap();
+            wait_for("the agent starts, or its start is refused", || {
+                ran.exists() || !registry.failed_start_records().is_empty()
+            });
+            settled.store(true, Ordering::SeqCst);
+        }
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(crate::spawn::close_started_agents(
+        &registry,
+        None,
+        None,
+        &[crate::spawn::SpawnedAgent {
+            id: id.clone(),
+            pane_id: "r069".into(),
+            role_name: None,
+        }],
+    ));
+    assert!(settled.load(Ordering::SeqCst), "the host greeted the deck");
+    wait_for(
+        "the rollback deletes the sandbox, or keeps the agent",
+        || {
+            deleted.load(Ordering::SeqCst) == 1
+                || registry
+                    .agent_records()
+                    .iter()
+                    .any(|record| record.id == id)
+        },
+    );
+    assert!(
+        !(ran.exists() && deleted.load(Ordering::SeqCst) > 0),
+        "a rollback deleted the sandbox of an agent that had started"
+    );
+    // The rollback decided first, so the agent did not start and is gone.
+    assert!(!ran.exists(), "the agent the rollback closes was started");
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
     registry.shutdown_all();
 }

@@ -9989,8 +9989,7 @@ async fn handle_connection(
                         // taking its sessions and announcing the pane closed.
                         // PRD #2662 M9b: an agent in Substrate whose
                         // sandbox may hold work is left running, listed.
-                        let kept = registry.may_hold_work(&id);
-                        crate::spawn::close_started_agents(
+                        let kept = crate::spawn::close_started_agents(
                             &registry,
                             Some(&state),
                             Some(&event_tx),
@@ -10000,7 +9999,8 @@ async fn handle_connection(
                                 role_name: None,
                             }],
                         )
-                        .await;
+                        .await
+                        .contains(&id);
                         if let Some(identity) = title_claim.as_ref() {
                             state
                                 .write()
