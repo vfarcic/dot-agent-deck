@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use spec::spec;
 
 /// One change to a pretend cluster, and what it is called.
-type Change = (&'static str, Box<dyn Fn(&Reads)>, &'static str);
+/// What a case plants in the stand-in cluster.
+type Plant = Box<dyn Fn(&Reads)>;
+type Change = (&'static str, Plant, &'static str);
 
 /// Made-up tokens, one of each kind the deck knows by its shape, which are
 /// valid Kubernetes names as far as their kind allows.
@@ -861,7 +863,7 @@ fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
     };
     // What is planted, how, its exit code, and what the two rows' lines, or
     // the one line of a list that has no rows, say.
-    let cases: Vec<(&str, Box<dyn Fn(&Reads)>, i32, &[&str])> = vec![
+    let cases: Vec<(&str, Plant, i32, &[&str])> = vec![
         (
             "nothing",
             Box::new(|_: &Reads| ()),
