@@ -330,7 +330,8 @@ fn read_map(dir: &Path) -> Result<Map, String> {
 /// user owns that no other user can write. Anything else is refused, as an
 /// unreadable file is: the map says which actors the deck deletes, and the
 /// state directory being owner-only now says nothing of a file put there
-/// before it was.
+/// before it was. On Windows the owner and the DACL answer the same questions
+/// ([`crate::platform::fsperm::refuse_untrusted_file`]).
 fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut options = std::fs::OpenOptions::new();
@@ -340,9 +341,11 @@ fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    crate::platform::fsperm::set_open_without_following(&mut options);
     let opened = options.open(path);
     // `O_NOFOLLOW` refuses a symlink with `ELOOP`, which is said as such. On
-    // another platform the error passes through as it is.
+    // Windows the link itself opens, and is refused below.
     #[cfg(unix)]
     let opened = opened.map_err(|e| {
         if e.raw_os_error() == Some(libc::ELOOP) {
@@ -351,6 +354,8 @@ fn read_trusted(path: &Path) -> std::io::Result<Vec<u8>> {
         e
     });
     let mut file = opened?;
+    #[cfg(windows)]
+    crate::platform::fsperm::refuse_untrusted_file(&file)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
@@ -450,10 +455,18 @@ impl ClusterState {
     ) -> Result<Arc<Self>, String> {
         // Owner-only, and not a symlink, before anything in it is read or
         // written: the map holds link session keys and pane capabilities.
-        crate::platform::fsperm::ensure_owner_only_dir(dir)
-            .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
         #[cfg(unix)]
-        refuse_foreign_dir(dir)?;
+        {
+            crate::platform::fsperm::ensure_owner_only_dir(dir)
+                .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
+            refuse_foreign_dir(dir)?;
+        }
+        // One handle checks the folder and makes it private.
+        #[cfg(windows)]
+        std::fs::create_dir_all(dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| crate::platform::fsperm::make_own_dir_private(dir))
+            .map_err(|e| format!("{}: {e}. It was not started.", dir.display()))?;
         // Early, so a newer deck's state is refused without waiting for the
         // lock; and again once it is held, which is the check that counts:
         // another process may have moved the format while this one waited.
@@ -801,6 +814,9 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
+    // A link opens as itself, which is no regular file.
+    #[cfg(windows)]
+    crate::platform::fsperm::set_open_without_following(&mut options);
     let file = options.open(path).map_err(refused)?;
     if !file.metadata().map_err(refused)?.is_file() {
         return Err(refused(std::io::Error::other("not a regular file")));
@@ -1163,6 +1179,66 @@ mod tests {
         drop(state);
         let state = ClusterState::open_as(&dir, own).unwrap();
         assert_eq!(state.agents()[0].unconfirmed, [real]);
+    }
+
+    /// The Windows half of `restart_030`: a saved state somebody else could
+    /// have written or pointed elsewhere is refused there too, and the deck's
+    /// own is read back.
+    #[cfg(windows)]
+    #[test]
+    fn a_map_another_windows_user_could_have_put_there_is_refused() {
+        use crate::platform::fsperm::{grant_users, junction};
+        let own = || Ok::<_, &'static str>("p".to_string());
+        let root = crate::test_temp::tempdir().unwrap();
+        let map = br#"{"format":1,"agents":[]}"#;
+        let state = |name: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            write_owner_only(&dir, &dir.join(MAP_FILE), map).unwrap();
+            dir
+        };
+
+        let private = state("private");
+        drop(ClusterState::open_as(&private, own).expect("the deck's own state"));
+        drop(ClusterState::open_as(&private, own).expect("and again"));
+
+        // Another user can read it: refused on neither platform.
+        let readable = state("readable");
+        grant_users(&readable.join(MAP_FILE), "(R)");
+        drop(ClusterState::open_as(&readable, own).expect("readable is not writable"));
+
+        for (name, file) in [("map", MAP_FILE), ("format", FORMAT_FILE)] {
+            let writable = state(name);
+            if file == FORMAT_FILE {
+                write_owner_only(&writable, &writable.join(file), br#"{"format":1}"#).unwrap();
+            }
+            grant_users(&writable.join(file), "(M)");
+            let why = ClusterState::open_as(&writable, own).unwrap_err();
+            assert!(why.contains("can be changed by"), "{file}: {why}");
+        }
+
+        // A junction needs no privilege to create, unlike a symlink.
+        let target = state("target");
+        for file in [MAP_FILE, FORMAT_FILE, LOCK_FILE] {
+            let linked = root.path().join(format!("linked-{file}"));
+            std::fs::create_dir(&linked).unwrap();
+            junction(&linked.join(file), &target);
+            assert!(ClusterState::open_as(&linked, own).is_err(), "{file}");
+        }
+        let linked = root.path().join("linked-symlink");
+        std::fs::create_dir(&linked).unwrap();
+        // Refused to a user without the right to create symlinks.
+        if std::os::windows::fs::symlink_file(target.join(MAP_FILE), linked.join(MAP_FILE)).is_ok()
+        {
+            let why = ClusterState::open_as(&linked, own).unwrap_err();
+            assert!(why.contains("symlink"), "{why}");
+        }
+
+        let folder = root.path().join("folder");
+        junction(&folder, &target);
+        let why = ClusterState::open_as(&folder, own).unwrap_err();
+        assert!(why.contains("link"), "{why}");
+        assert!(!target.join(LOCK_FILE).exists(), "nothing written through");
     }
 
     /// Scenario: A person closes a running agent while the cluster is unreachable and the deck's state volume turns read-only. The deck marks the agent closing before it asks for the deletion; the deletion fails and the reason cannot be written, but this process still names the agent as a problem. The next daemon start finds the mark: it deletes the agent's sandbox again rather than adopting it, names it until that works, and forgets it once it does.
