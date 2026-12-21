@@ -460,6 +460,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     if (messageStore.snapshot().get(key)?.sending === true) return "Nothing was sent: the last message to this dispatcher is still waiting for the deck's answer.";
     const requestId = newFleetRequestId();
     const revision = dispatcher.view?.revision ?? 0;
+    const pressedAt = Date.now();
     updateMessage(key, (entry) => ({ ...entry, sending: true, line: undefined, inFlight: { requestId, text } }));
     try {
       /* Bound to the process that listed the row (audit round 2, N1): never learned again here, so a successor reusing the pane and agent id is sent nothing. */
@@ -470,12 +471,12 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (!isFleetControlUnanswered(error)) store.neverSent(deckId, requestId);
       /* An unanswered send's warning is drawn from its own followed request (review round 3, R3-B2), not from the field's one line; a typed one is settled by Check again (issue #2620). */
       updateMessage(key, ({ inFlight: _inFlight, ...entry }) => (isFleetControlUnanswered(error)
-        ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true, ...(isTypedUnanswered(error) ? { typed: true } : {}) }) }
+        ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, pressedAt, unconfirmed: true, ...(isTypedUnanswered(error) ? { typed: true } : {}) }) }
         : { ...entry, sending: false, line }));
       if (isFleetControlUnanswered(error)) void latest.current.runtime.listFleetViews?.();
       return line;
     }
-    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: followAlso(entry.sent, { requestId, revision, text }), ...(entry.recover !== undefined ? { recover: entry.recover } : {}), ...(entry.recoverRequestId !== undefined ? { recoverRequestId: entry.recoverRequestId } : {}) }));
+    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, pressedAt }), ...(entry.recover !== undefined ? { recover: entry.recover } : {}), ...(entry.recoverRequestId !== undefined ? { recoverRequestId: entry.recoverRequestId } : {}) }));
     /* The receipt shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
@@ -532,10 +533,12 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     switch (answer.outcome) {
       case "accepted": {
         const notSent = fleetTypedNotSent(answer.typedState);
-        const outcome: FleetSentOutcome | undefined = notSent !== undefined ? { state: "not_delivered", sentAt: new Date().toISOString(), detail: notSent.replace(/^Not sent: /, "") }
-          : answer.typedState === "delivered" ? { state: "delivered", sentAt: new Date().toISOString() } : undefined;
+        /* When it was sent, not when this answer came. */
+        const sentAt = new Date(last.pressedAt ?? Date.now()).toISOString();
+        const outcome: FleetSentOutcome | undefined = notSent !== undefined ? { state: "not_delivered", sentAt, detail: notSent.replace(/^Not sent: /, "") }
+          : answer.typedState === "delivered" ? { state: "delivered", sentAt } : undefined;
         if (notSent !== undefined) store.endedNotSent(deckId, last.requestId, answer.typedState === "cancelled" ? "cancelled" : "failed");
-        updateMessage(key, (now) => ({ ...now, sending: false, sent: change((one) => (outcome === undefined ? one : { ...one, outcome }))(settle(now.sent)) }));
+        updateMessage(key, (now) => ({ ...now, sending: false, sent: change((one) => (outcome === undefined || (notSent !== undefined && one.outcome?.state === "not_delivered") ? one : { ...one, outcome }))(settle(now.sent)) }));
         return undefined;
       }
       case "refused": {

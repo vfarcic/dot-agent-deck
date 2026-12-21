@@ -4,7 +4,7 @@ import { FLEET_LIMITS } from "./fleetLimits";
 import { FLEET_PAGE_COMPONENT, fleetPageDecisionOf } from "./fleetPage";
 import { createFleetMessageStore, fleetMessageOwner, fleetMessagesOpen, type FleetMessageStore } from "./fleetMessages";
 import { fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
-import { createFleetNotSent, fleetNotSentDelivery, type FleetNotSentState } from "./fleetNotSent";
+import { createFleetNotSent, fleetNotSentDelivery, sameFleetOutcome, type FleetNotSentState } from "./fleetNotSent";
 import { fleetPageListedStage, fleetPageListing, fleetPageNotSentView, fleetPressMayArrive } from "./fleetPageListing";
 import { fleetPressButton, fleetStructuredKey, type FleetKeptPress } from "./fleetPressHold";
 
@@ -514,7 +514,7 @@ export function createFleetPressStore(): FleetPressStore {
           if (delivery === undefined) continue;
           const kept = entry.failures.get(requestId);
           if (delivery.state === "not_delivered") {
-            if (kept?.sentAt !== delivery.sentAt || kept.detail !== delivery.detail || kept.text !== delivery.text) {
+            if (!sameFleetOutcome(kept, delivery)) {
               entry.failures.set(requestId, { ...delivery });
               dirty = true;
             }
@@ -719,14 +719,15 @@ export function createFleetPressStore(): FleetPressStore {
       if (dropLost(deckId, requestId)) changed();
     },
     endedNotSent: (deckId, requestId, state, listed) => {
-      notSent.hear(requestId, state);
       warnNoMore(requestId);
       dropLost(deckId, requestId);
-      /* Its delivery as the deck last listed it, so its line keeps its text and time; one no listing at hand has is made up from what was pressed. */
+      /* Its delivery as the deck last listed it, or as a listing already showed it not sent, so its line keeps its text, its time and why it failed; one no listing at hand has is made up from what was pressed, with the time of the press. */
+      const failed = [...taken.values()].map((entry) => entry.failures.get(requestId)).find((failure) => failure !== undefined);
       const pressed = [...pageButtons.values()].flatMap((page) => [...page.values()]).find((press) => press.requestId === requestId);
-      const known = listed ?? listings.get(deckId)?.views.dispatchers.flatMap((row) => row.deliveries).find((delivery) => delivery.requestId === requestId)
-        ?? { requestId, sourceComponentId: "", text: pressed?.text ?? "", sentAt: new Date(pressed?.sentAt ?? Date.now()).toISOString(), state: "not_delivered" as const };
-      const ended = fleetNotSentDelivery(known, state);
+      const known = listed ?? listings.get(deckId)?.views.dispatchers.flatMap((row) => row.deliveries).find((delivery) => delivery.requestId === requestId) ?? failed
+        ?? { requestId, sourceComponentId: "", text: pressed?.text ?? "", sentAt: new Date(pressed?.pressedAt ?? pressed?.sentAt ?? Date.now()).toISOString(), state: "not_delivered" as const };
+      const ended = fleetNotSentDelivery(known, state, known.failReason ?? failed?.failReason);
+      notSent.hear(requestId, state, ended.failReason);
       /* As a listing that says so settles it (`fleetPageListing`), so it holds nothing with no listing at all. */
       changeKept(requestId, (press, page) => {
         const stage = fleetPageListedStage(press, ended);

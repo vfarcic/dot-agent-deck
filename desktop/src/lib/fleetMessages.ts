@@ -1,5 +1,6 @@
 import type { FleetMessageState, FleetSentMessage, FleetSentOutcome } from "../components/FleetView";
-import type { FleetViews } from "../types";
+import type { FleetDelivery, FleetViews } from "../types";
+import { sameFleetOutcome } from "./fleetNotSent";
 
 /** Issue #2616 — one dispatcher's message field: what is typed, and its sends' state. */
 export interface FleetMessageEntry extends FleetMessageState {
@@ -35,12 +36,10 @@ export function followAlso(followed: readonly FleetSentMessage[] | undefined, se
 }
 
 /** Issue #2616 (review round 4, R4-B1) — the definitive outcome a delivery listing states, or `undefined` while it is still on its way. */
-function listedOutcome(delivery: { state: string; sentAt: string; detail?: string }): FleetSentOutcome | undefined {
-  if (delivery.state !== "delivered" && delivery.state !== "not_delivered") return undefined;
-  return { state: delivery.state, sentAt: delivery.sentAt, ...(delivery.detail !== undefined ? { detail: delivery.detail } : {}) };
+function listedOutcome({ state, sentAt, detail, route, inboxReason, typedState, failReason }: FleetDelivery): FleetSentOutcome | undefined {
+  if (state !== "delivered" && state !== "not_delivered") return undefined;
+  return { state, sentAt, ...(detail !== undefined ? { detail } : {}), ...(route !== undefined ? { route } : {}), ...(inboxReason !== undefined ? { inboxReason } : {}), ...(typedState !== undefined ? { typedState } : {}), ...(failReason !== undefined ? { failReason } : {}) };
 }
-
-const sameOutcome = (a: FleetSentOutcome | undefined, b: FleetSentOutcome) => a !== undefined && a.state === b.state && a.sentAt === b.sentAt && a.detail === b.detail;
 
 /** The key of one dispatcher's field: its deck, pane and agent, and the daemon process that listed it (audit round 2, N1). */
 export function fleetMessageKey(deckId: string, pane: string, agentId: string, incarnation: string | undefined): string {
@@ -129,7 +128,7 @@ function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessageEntry>,
         }
         /* The latest definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1), while a later listing still corrects it (round 4, R4-B1). */
         const outcome = listedOutcome(delivery);
-        if (outcome !== undefined && !sameOutcome(now.outcome, outcome)) now = { ...now, outcome };
+        if (outcome !== undefined && !sameFleetOutcome(now.outcome, outcome)) now = { ...now, outcome };
       }
       /* Delivered after all (round 4, R4-B1): the offer to restore this same request is withdrawn; what the field holds stays. */
       if (now.outcome?.state === "delivered" && changed.recoverRequestId === now.requestId) {

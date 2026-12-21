@@ -245,6 +245,68 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     expect(fleet.sent()).toHaveLength(2);
   });
 
+  /** Press the button, or send a message, and lose the deck's answer; then ask Check again, whose answer comes when `answer` is called. `pressedAt` is when it was sent; the clock stands five minutes later once it was asked. */
+  async function askedAgain(what: Shape | "a message") {
+    const shape = what === "a message" ? "a structured button" : what;
+    const source = what === "a message" ? FLEET_MESSAGE_SOURCE_ID : SHAPES[shape].source;
+    const pressedAt = Date.parse(SENT_AT);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(pressedAt);
+    const fleet = draw(listing(shape));
+    const lost = new FleetControlUnanswered("the answer was not read", true);
+    let answer!: (status: unknown) => void;
+    fleet.runtime.typedPressStatus.mockImplementationOnce((() => new Promise((resolve) => { answer = resolve; })) as never);
+    if (what === "a message") {
+      fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(lost);
+      fireEvent.change(screen.getByLabelText(FLEET_MESSAGE_LABEL), { target: { value: TEXT } });
+      await click(within(dispatcher()).getByRole("button", { name: "Send" }));
+    } else {
+      fleet.runtime.sendFleetControl.mockRejectedValueOnce(lost);
+      await press(shape);
+    }
+    const { requestId } = what === "a message" ? fleet.runtime.sendFleetViewMessage.mock.calls[0][0] : fleet.sent()[0];
+    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
+    clock.mockReturnValue(pressedAt + 5 * 60_000);
+    return {
+      fleet,
+      shape,
+      list: (...states: Record<string, unknown>[]) => fleet.update(listing(shape, states.map((state) => delivery(requestId, source, state)))),
+      answer: async (typedState: string) => { await act(async () => { answer({ outcome: "accepted", typedState }); }); },
+      /** What Fleet says of it now: a page's on its button, any other on its line. */
+      said: () => (what === "a page's button"
+        ? pageNow().element("#b [data-deck=stage-reason]").textContent
+        : within(dispatcher()).getAllByText(/^Sent \d\d:\d\d/).map((line) => line.parentElement!.textContent).join("\n")),
+    };
+  }
+  const LEFT = { state: "not_delivered", typedState: "failed", failReason: "left_in_input" };
+  const LEFT_WORDS = "the text was left in its input box. Check its pane.";
+  const clockOf = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+  /// Scenario: a structured button's press, or a message, loses its answer. While Check again is being answered, a listing shows it waiting and the next one lacks it; five minutes after the press the answer is that it was cancelled or failed. Its line says when it was sent, not when Check again was answered.
+  it.each((["a structured button", "a message"] as const).flatMap((what) => (["cancelled", "failed"] as const).map((state) => [what, state] as const)))("desktop/fleet-view/050: the line of %s Check again says %s has the time it was sent", async (what, state) => {
+    const asked = await askedAgain(what);
+    if (what !== "a message") await asked.list(WAITING);
+    await asked.list();
+    await asked.answer(state);
+    expect(asked.said()).toContain(`Sent ${clockOf(Date.parse(SENT_AT))}`);
+    expect(asked.said()).toContain(TEXT);
+  });
+
+  /** The orders in which Check again's answer (failed, with no reason) and a listing that gives the reason can come. */
+  type Asked = Awaited<ReturnType<typeof askedAgain>>;
+  const REASON = {
+    "after the answer": async (asked: Asked) => { await asked.list(WAITING); await asked.answer("failed"); await asked.list(LEFT); },
+    "after the answer, with an older listing next": async (asked: Asked) => { await asked.list(WAITING); await asked.answer("failed"); await asked.list(LEFT); await asked.list(WAITING); },
+    "before the answer": async (asked: Asked) => { await asked.list(LEFT); await asked.answer("failed"); },
+    "before the answer, and is dropped before it": async (asked: Asked) => { await asked.list(LEFT); await asked.list(); await asked.answer("failed"); },
+  } as const;
+  /// Scenario: Check again hears that a press or message failed, which gives no reason, and a listing says the text was left in the input box: after the answer, also with an older listing behind it, or before it. Once the deck drops it from its list, the line still says the text was left there and to check the pane; a page's button, which keeps the answer's own words, says to check the pane too.
+  it.each(([...BOTH, "a message"] as const).flatMap((what) => (Object.keys(REASON) as (keyof typeof REASON)[]).map((when) => [what, when] as const)))("desktop/fleet-view/050: %s that failed keeps the reason a listing gave %s", async (what, when) => {
+    const asked = await askedAgain(what);
+    await REASON[when](asked);
+    await asked.list();
+    expect(asked.said()).toContain(what === "a page's button" ? "Check the dispatcher's pane before you send it again." : LEFT_WORDS);
+  });
+
   /// Scenario: a message to the dispatcher waits and is cancelled, then the listings fail, lack it or are older. Its text is back in the field, as for any message that was not sent, and no Cancel is left.
   it.each(["the next listing fails", "the next listing lacks the press", "an older listing still shows it waiting", "a listing lacks it, then an older one shows it waiting"] as const)("desktop/fleet-view/050: a cancelled message is back in its field when %s", async (after) => {
     const fleet = draw(listing("a structured button"));

@@ -212,6 +212,11 @@ export interface FleetSentOutcome {
   state: "delivered" | "not_delivered";
   sentAt: string;
   detail?: string;
+  /** PRD #2737 — how it went and why it failed, as {@link FleetDelivery} has them, so its line still says why. */
+  route?: string;
+  inboxReason?: string;
+  typedState?: string;
+  failReason?: string;
 }
 
 /** Issue #2616 — one message a field sent: its request id, the revision shown then, its exact text, whether its non-delivery was already handled, whether its answer was lost, and the definitive outcome a listing showed for it. */
@@ -219,6 +224,8 @@ export interface FleetSentMessage {
   requestId: string;
   revision: number;
   text: string;
+  /** PRD #2737 — when it was sent, in epoch milliseconds: its line's time when Check again, not a listing, says how it ended. */
+  pressedAt?: number;
   settled?: boolean;
   /** Its answer was lost and no listing has shown it yet: it may have been sent (review round 3, R3-B2: the warning is this request's own). */
   unconfirmed?: boolean;
@@ -2893,7 +2900,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
      Not sent line while the field still follows it (review round 3, R3-B1):
      the field follows it until it is handled and the view moves on. */
   const retainedFailures = followed.flatMap((sent) => sent.outcome?.state === "not_delivered" && !shownMessages.some((delivery) => delivery.requestId === sent.requestId)
-    ? [{ requestId: sent.requestId, sentAt: sent.outcome.sentAt, state: "not_delivered" as const, detail: sent.outcome.detail, text: sent.text }]
+    ? [{ ...sent.outcome, requestId: sent.requestId, state: "not_delivered" as const, text: sent.text }]
     : []);
   const listed = dispatcher.deliveries.filter((delivery) => delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID && (delivery === receipt || earlierFailures.includes(delivery) || stillWaiting(delivery) || mayHaveArrived(delivery)));
   const receipts = [...retainedFailures, ...listed];

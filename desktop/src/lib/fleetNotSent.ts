@@ -12,10 +12,19 @@ import { fleetListedWaiting } from "./fleetPageAnswer";
 /** How the deck ended a press or message it did not deliver, in its typed state's words. */
 export type FleetNotSentState = "cancelled" | "failed";
 
-/** `delivery` as a listing made after the deck's answer (`state`) shows it. */
-export function fleetNotSentDelivery(delivery: FleetDelivery, state: FleetNotSentState): FleetDelivery {
-  const { waitReason: _reason, ...rest } = delivery;
-  return { ...rest, state: "not_delivered", typedState: state };
+/** `delivery` as a listing made after the deck's answer (`state`) shows it, with why it failed (`failReason`) when a listing said so: the answer itself does not. */
+export function fleetNotSentDelivery(delivery: FleetDelivery, state: FleetNotSentState, failReason = delivery.failReason): FleetDelivery {
+  const { waitReason: _reason, failReason: _why, ...rest } = delivery;
+  return { ...rest, state: "not_delivered", typedState: state, ...(failReason !== undefined ? { failReason } : {}) };
+}
+
+/** What a line of a delivery that ended says ({@link sameFleetOutcome}). */
+const OUTCOME_FIELDS = ["state", "sentAt", "detail", "text", "route", "inboxReason", "typedState", "failReason"] as const;
+type FleetOutcomeFields = { [Field in (typeof OUTCOME_FIELDS)[number]]?: unknown };
+
+/** Whether two records of one delivery's end say the same on its line: with one field that differs, the later one replaces the other. */
+export function sameFleetOutcome(a: FleetOutcomeFields | undefined, b: FleetOutcomeFields): boolean {
+  return a !== undefined && OUTCOME_FIELDS.every((field) => a[field] === b[field]);
 }
 
 /** The deliveries a listing brought, by the array {@link createFleetNotSent} answered in their place. */
@@ -30,19 +39,24 @@ type Listings = Readonly<Record<string, FleetViews>>;
 
 /** The answers heard, at most `kept` of them, and the listings as they read with them. */
 export function createFleetNotSent(kept: number) {
-  const ended = new Map<string, FleetNotSentState>();
+  const ended = new Map<string, { state: FleetNotSentState; failReason?: string }>();
   /* What each listing last read as, so the same listing is the same object until an answer changes it. */
   const decks = new WeakMap<FleetViews, FleetViews>();
   const all = new WeakMap<Listings, Listings>();
   const deckNow = (views: FleetViews): FleetViews => {
     const before = decks.get(views) ?? views;
     let changed = false;
+    /* Why one failed is known from a listing alone, so an older one that arrives behind it does not lose it. */
+    for (const { requestId, failReason } of views.dispatchers.flatMap((row) => row.deliveries)) {
+      const heard = failReason !== undefined ? ended.get(requestId) : undefined;
+      if (heard !== undefined) heard.failReason = failReason;
+    }
     const dispatchers = before.dispatchers.map((row) => {
       if (!row.deliveries.some((delivery) => ended.has(delivery.requestId) && fleetListedWaiting(delivery))) return row;
       changed = true;
       const deliveries = row.deliveries.map((delivery) => {
-        const state = ended.get(delivery.requestId);
-        return state !== undefined && fleetListedWaiting(delivery) ? fleetNotSentDelivery(delivery, state) : delivery;
+        const heard = ended.get(delivery.requestId);
+        return heard !== undefined && fleetListedWaiting(delivery) ? fleetNotSentDelivery(delivery, heard.state, heard.failReason) : delivery;
       });
       brought.set(deliveries, fleetListedDeliveries(row.deliveries));
       return { ...row, deliveries };
@@ -52,9 +66,9 @@ export function createFleetNotSent(kept: number) {
     return now;
   };
   return {
-    /** The deck answered that it cancelled `requestId`, or could not deliver it. */
-    hear: (requestId: string, state: FleetNotSentState) => {
-      ended.set(requestId, state);
+    /** The deck answered that it cancelled `requestId`, or could not deliver it; `failReason` when a listing already said why. */
+    hear: (requestId: string, state: FleetNotSentState, failReason?: string) => {
+      ended.set(requestId, { state, ...(failReason !== undefined ? { failReason } : {}) });
       for (const oldest of ended.keys()) {
         if (ended.size <= kept) break;
         ended.delete(oldest);
