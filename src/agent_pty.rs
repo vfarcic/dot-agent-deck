@@ -189,9 +189,11 @@ pub const PTY_RESIZE_DIM_MAX: u16 = 4096;
 static OVERSIZED_RESIZE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// A running repaint nudge's entry in [`AgentPtyRegistry::repaint_nudges`],
-/// removed on drop while `armed`: the nudge task disarms it where it ends the
-/// nudge itself, so an entry a newer nudge registered after that is never
-/// taken, and a task that panics or is dropped before then leaves none.
+/// removed on drop while `armed`. It is made where the entry is registered
+/// and moved into the nudge's task, which disarms it where
+/// [`AgentPtyRegistry::nudge_finish`] has removed the entry, so an entry a
+/// newer nudge registered after that is never taken, and a task that panics
+/// or is dropped before then, polled or not, leaves none.
 struct NudgeEntry {
     registry: Arc<AgentPtyRegistry>,
     agent_id: String,
@@ -19131,7 +19133,7 @@ impl AgentPtyRegistry {
     /// real resize during the gap wins. Coalesced per agent: a request while
     /// one runs schedules at most one more after it, one gap after its restore.
     pub fn nudge_repaint(self: &Arc<Self>, agent_id: &str) {
-        {
+        let entry = {
             // Held while the nudge is registered (PR #2918 re-check): a
             // transaction that begins after this registration sees the nudge
             // in flight (`repaint_nudge_in_flight`), and one that began
@@ -19145,25 +19147,28 @@ impl AgentPtyRegistry {
             if !self.nudge_begin(agent_id) {
                 return;
             }
-        }
+            // From here the entry goes with whatever holds this: a nudge
+            // that can't start, or a task that panics or is dropped before
+            // its end, even one never polled, so a press does not wait as
+            // busy for good.
+            NudgeEntry {
+                registry: Arc::clone(self),
+                agent_id: agent_id.to_string(),
+                armed: true,
+            }
+        };
         if tokio::runtime::Handle::try_current().is_err() {
-            self.repaint_nudges.lock().unwrap().remove(agent_id);
             return;
         }
         let registry = Arc::clone(self);
         let agent_id = agent_id.to_string();
         tokio::spawn(async move {
-            // A task that panics or is dropped mid-nudge takes its entry with
-            // it, so a press does not wait as busy for good.
-            let mut entry = NudgeEntry {
-                registry: Arc::clone(&registry),
-                agent_id: agent_id.clone(),
-                armed: true,
-            };
+            // Names the whole guard, so the task takes it: a block that used
+            // only its `armed` would capture a copy of that field, and the
+            // guard would drop with this function.
+            let mut entry = entry;
             loop {
                 if !registry.nudge_shrink(&agent_id) {
-                    registry.repaint_nudges.lock().unwrap().remove(&agent_id);
-                    entry.armed = false;
                     return;
                 }
                 let gap =
@@ -29984,7 +29989,7 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: A repaint nudge starts on a `cat` pane with a long gap, and its task is dropped in the middle of the gap with the runtime it runs on, as a task that panics or is cancelled ends. Its entry goes with it, so the pane no longer reads as nudged and a press does not wait as busy for good.
+    /// Scenario: A repaint nudge starts on a `cat` pane with a long gap, and its task is dropped with the runtime it runs on, once before it was ever polled and once in the middle of the gap, as a task that panics or is cancelled ends. Its entry goes with it each time, so the pane no longer reads as nudged and a press does not wait as busy for good.
     #[spec("inbox/doorbell/044")]
     #[test]
     fn doorbell_044_a_nudge_task_that_ends_early_leaves_no_entry() {
@@ -29993,21 +29998,40 @@ mod spawn_tests {
         registry
             .repaint_nudge_gap_ms
             .store(60_000, Ordering::Relaxed);
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            registry.nudge_repaint(&id);
-            // The task runs to its gap's sleep.
-            tokio::task::yield_now().await;
-        });
-        assert!(registry.repaint_nudge_in_flight(&id), "the nudge started");
-        drop(runtime);
-        assert!(
-            !registry.repaint_nudge_in_flight(&id),
-            "the entry outlived its task"
-        );
+        // The width the pane's PTY has now, which the task's first step
+        // narrows: it tells whether the task was ever polled.
+        let width = || {
+            let inner = registry.inner.lock();
+            inner.agents[&id].master.get_size().unwrap().cols
+        };
+        let full = width();
+        for polled in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                registry.nudge_repaint(&id);
+                if polled {
+                    // The task runs to its gap's sleep.
+                    tokio::task::yield_now().await;
+                }
+            });
+            assert!(
+                registry.repaint_nudge_in_flight(&id),
+                "polled={polled}: the nudge is registered"
+            );
+            assert_eq!(
+                width(),
+                full - u16::from(polled),
+                "polled={polled}: whether the task has run"
+            );
+            drop(runtime);
+            assert!(
+                !registry.repaint_nudge_in_flight(&id),
+                "polled={polled}: the entry outlived its task"
+            );
+        }
         registry.shutdown_all();
     }
 
