@@ -501,17 +501,26 @@ pub async fn provision(
     {
         tracing::info!(template = %name, atespace = %r.atespace, "substrate: creating the agent template");
         let spec = template(&r.atespace, &name, image, r.cpu_millicores, r.memory_bytes);
-        control
-            .create_actor_template(spec)
-            .await
-            .map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
+        // PRD #2662 M9e: a template is created through the removal's gate
+        // too, and counts as left until Substrate answers.
+        let creating = super::removal::begin_create(super::removal::Pending::template(&name))?;
+        let (created, answered) = control.create_actor_template_answered(spec).await;
+        if answered {
+            creating.answered();
+        }
+        created.map_err(|e| format!("the agent template {name} could not be created: {e}"))?;
     }
     // PRD #2662 M9e: refused once the deck is being removed; a removal begun
-    // after this point waits for the answer.
-    let creating = super::removal::begin_create(actor)?;
+    // after this point waits for the answer. A start cancelled during the
+    // call drops the guard unanswered, and the create stays noted.
+    let creating = super::removal::begin_create(super::removal::Pending::actor(actor))?;
     attempted.store(true, Ordering::SeqCst);
-    let created = control.create_actor(&r.atespace, actor, &name).await;
-    drop(creating);
+    let (created, answered) = control
+        .create_actor_answered(&r.atespace, actor, &name)
+        .await;
+    if answered {
+        creating.answered();
+    }
     created.map_err(|e| e.to_string())?;
     // PRD #2662 M5a: every actor gets a policy; one with none reaches
     // nothing at all.

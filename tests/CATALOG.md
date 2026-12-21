@@ -10512,7 +10512,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/upgrade/011 — Upgrade all with --json lists a deck in a cluster as skipped.
 - **Layer:** L1 (fast tier, real CLI with piped stdout, a cluster-decks file and no ssh remote, stand-in `kubectl` and `helm` that record being run).
 - **Agent:** none.
-- **Asserts:** stdout is one JSON report with the cluster deck as `skipped`, reason `in-a-cluster`, its line saying to upgrade it by name; the exit status is 0; neither `kubectl` nor `helm` is run.
+- **Asserts:** stdout is one JSON report with the cluster deck as `skipped`, reason `in-a-cluster`, its line saying to upgrade it by name; the exit status is 1, since a deck was left out; neither `kubectl` nor `helm` is run.
 - **Does not assert:** a Helm upgrade of a cluster deck (`substrate/kind/051`), or ssh remotes in the same report.
 - **Platform coverage:** linux+mac.
 
@@ -23681,6 +23681,48 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a removal that forgot the deck shows its steps and what is not deleted, and Enter leaves the TUI; an incomplete one shows what is left and Escape only closes it.
 - **Does not assert:** the steps' order (`src/cluster_setup/manage.rs`'s stand-in tests).
 - **Platform coverage:** mac+linux.
+
+##### cluster/setup/086 — `remote upgrade` of a deck in a cluster refuses --json.
+- **Layer:** L1 (fast tier, real CLI with piped stdout, a cluster-decks file, stand-in `kubectl` and `helm` that record being run; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote upgrade <cluster deck> --json` prints nothing on stdout, says on stderr to run it without `--json`, exits non-zero and runs neither `kubectl` nor `helm`.
+- **Does not assert:** the Helm upgrade itself (`substrate/kind/051`).
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/087 — An agent in a deck pane cannot remove, upgrade or change a deck in a cluster.
+- **Layer:** L1 (fast tier, real CLI with a deck pane's identity in its environment and no deck to ask; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote remove --uninstall`, `remote upgrade <name>` and `cluster-deck credentials` each print the deck's refusal of an agent's request, exit non-zero and run neither `kubectl` nor `helm`.
+- **Does not assert:** the deck's own refusal of `RemoveDeck` from an agent pane (`src/control_plane.rs`'s access tests), or a deck that says the caller is an agent by its process tree.
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/088 — Removing an unknown deck does not repeat the name typed.
+- **Layer:** L1 (fast tier, real CLI; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote remove <a token-shaped name> --uninstall` is refused without the name in stdout or stderr, and runs nothing.
+- **Does not assert:** other commands' handling of a typed name.
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/089 — Long text in the manage overlay scrolls, keeping the warning and the selected row in view.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, 80x24 `TestBackend`).
+- **Agent:** none.
+- **Asserts:** Upgrade for 60 decks keeps the GitOps warning at the top while PgDn scrolls the deck names to the last, with the footer saying there is more above or below; Down through a 30-row credentials list keeps the selected row in view; PgUp and Down reach every line of a 60-line result, and scrolling closes nothing.
+- **Does not assert:** mouse-wheel scrolling, or the desktop app's equivalent.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/090 — A delete Substrate refuses is shown in the TUI with its reason and the owner's command.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, the deck's control API client against a stand-in server that refuses with `FailedPrecondition` and a reason).
+- **Agent:** none.
+- **Asserts:** the removal is incomplete; the result screen says the deck stays installed and shows Substrate's reason and `kubectl ate delete actor …`, and not the deck's token.
+- **Does not assert:** a real Substrate, or the client's later steps (`src/cluster_setup/manage.rs`'s stand-in tests).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/091 — `D`, confirm and the result, in a terminal.
+- **Layer:** L2 (lane 1, PTY + vt100 over the real binary's `connect`, a stand-in deck in a cluster reached through its link, stand-in `kubectl` and `helm`; `tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `D` opens the confirmation naming the deck and saying every sandbox is deleted; `Enter` runs the removal, whose result shows each step done and that `Enter` leaves the TUI; `helm uninstall` ran and the deck is gone from this computer's list; `Enter` then ends the TUI.
+- **Does not assert:** a real cluster or Substrate (`substrate/kind/048`), or a deck that has agents.
+- **Platform coverage:** unix only (lane 1 runs it on Linux).
 
 ## Desktop decks in clusters (PRD #2662)
 

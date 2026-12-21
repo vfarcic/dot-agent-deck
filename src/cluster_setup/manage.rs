@@ -245,15 +245,27 @@ impl UpgradePlan {
     /// One line for a person.
     pub fn describe(&self, name: &str) -> String {
         let name = shown_field(name);
+        // The deck's version is its workload's label, which anyone who may
+        // edit the workload writes (review of M9e, E7).
+        let version = crate::cluster_deck_cli::outside_name;
         match self {
-            Self::Upgrade { from, to } => format!("{name} runs {from}; it is upgraded to {to}."),
-            Self::Current(v) => format!("{name} already runs {v}, this client's version."),
-            Self::Newer { deck, client } => format!(
-                "{name} runs {deck}, newer than this client's {client}: downgrading is refused. Upgrade this client instead."
+            Self::Upgrade { from, to } => format!(
+                "{name} runs {}; it is upgraded to {}.",
+                version(from),
+                version(to)
             ),
-            Self::Unknown(v) => {
-                format!("{name}'s version ({v}) cannot be compared with this client's.")
+            Self::Current(v) => {
+                format!("{name} already runs {}, this client's version.", version(v))
             }
+            Self::Newer { deck, client } => format!(
+                "{name} runs {}, newer than this client's {}: downgrading is refused. Upgrade this client instead.",
+                version(deck),
+                version(client)
+            ),
+            Self::Unknown(v) => format!(
+                "{name}'s version ({}) cannot be compared with this client's.",
+                version(v)
+            ),
         }
     }
 }
@@ -311,8 +323,11 @@ pub enum RemoveOutcome {
     /// The deck was no longer in the cluster: its keys and entry are
     /// cleared, and its sandboxes were not checked.
     NotInCluster { message: String, owner: String },
-    /// The deck did not answer: nothing was removed.
+    /// The deck did not take the removal: nothing was removed.
     NoAnswer { message: String },
+    /// The deck took the removal and its answer was lost: it may have
+    /// deleted some or all of its agents. Nothing was uninstalled.
+    Unknown { message: String },
 }
 
 impl RemoveOutcome {
@@ -324,7 +339,9 @@ impl RemoveOutcome {
                 "{}\nThe deck stays installed until nothing is left.",
                 removal.render()
             ),
-            Self::FromRepository { message } | Self::NoAnswer { message } => message.clone(),
+            Self::FromRepository { message }
+            | Self::NoAnswer { message }
+            | Self::Unknown { message } => message.clone(),
             Self::NotInCluster { message, owner } => format!("{message}\n\n{owner}"),
         }
     }
@@ -342,9 +359,20 @@ pub struct RemoveProgress {
     pub done: Result<String, String>,
 }
 
+/// Why the deck's removal came back without an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskFailed {
+    /// The request did not reach the deck, or the deck refused it before it
+    /// deleted anything. The text says which.
+    NotSent(String),
+    /// The request was sent and no answer was read: the deck may have acted
+    /// on it.
+    Unknown(String),
+}
+
 /// What the client needs of the deck itself: its removal, through the link.
 /// A test hands in its own.
-pub type AskDeck<'a> = &'a mut dyn FnMut(&ClusterDeckEntry) -> Result<DeckRemoval, String>;
+pub type AskDeck<'a> = &'a mut dyn FnMut(&ClusterDeckEntry) -> Result<DeckRemoval, AskFailed>;
 
 /// Remove deck `entry`, recorded beside the remotes file `remotes`, in the
 /// order the deck needs: check access, have the deck delete its agents,
@@ -412,10 +440,23 @@ pub fn remove(
     // 2. The deck deletes its agents.
     let removal = match ask_deck(entry) {
         Ok(removal) => removal,
-        Err(why) => {
+        Err(AskFailed::NotSent(why)) => {
             let _ = failed(progress, RemoveStep::Agents, why.clone());
             return Ok(RemoveOutcome::NoAnswer {
-                message: no_answer(entry, &target, &installed, &why),
+                message: format!(
+                    "Nothing was removed: {why}.\n{}",
+                    by_hand(entry, &target, &installed)
+                ),
+            });
+        }
+        Err(AskFailed::Unknown(why)) => {
+            let _ = failed(progress, RemoveStep::Agents, why.clone());
+            return Ok(RemoveOutcome::Unknown {
+                message: format!(
+                    "{name} was asked to delete its agents and its answer was lost ({why}). It may have deleted some or all of them, and once it has begun it starts no agent. Nothing was uninstalled. Remove again: the deck carries on from where it stopped and says what is left.\n{by_hand}",
+                    name = shown_field(&entry.name),
+                    by_hand = by_hand(entry, &target, &installed),
+                ),
             });
         }
     };
@@ -443,7 +484,10 @@ pub fn remove(
     done(
         progress,
         RemoveStep::Uninstall,
-        format!("release {release} uninstalled"),
+        format!(
+            "release {} uninstalled",
+            crate::cluster_deck_cli::outside_name(&release)
+        ),
     );
 
     // 4. Its keys and the entry.
@@ -460,15 +504,24 @@ pub fn remove(
     })
 }
 
-/// What a person is told when the deck did not answer: nothing was removed,
-/// and how to do it by hand.
-fn no_answer(
-    entry: &ClusterDeckEntry,
-    target: &Target,
-    installed: &InstalledBy,
-    why: &str,
-) -> String {
+/// How to remove deck `entry` by hand when it cannot do its part: a
+/// Substrate owner deletes what is left in its atespace and undoes the
+/// owner's step, with commands made from the deck's id, and the deck is
+/// uninstalled. The commands need nothing in the cluster, so they still work
+/// once the deck is gone.
+fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -> String {
     let uninstall = match installed {
+        // The release's name is the workload's annotation, which anyone who
+        // may edit the workload writes: a command is printed only for one
+        // that has a name's form (audit of M9e, E3).
+        InstalledBy::Helm { release }
+            if crate::cluster_deck_cli::outside_name(release) != *release =>
+        {
+            format!(
+                "Uninstall its Helm release in namespace {ns}; `helm list --namespace {ns}` names it, since the name the deck records is not shown here.",
+                ns = shown_field(&target.namespace)
+            )
+        }
         InstalledBy::Helm { release } => format!(
             "helm {}",
             uninstall_args(target, release)
@@ -483,11 +536,8 @@ fn no_answer(
         ),
     };
     format!(
-        "Nothing was removed: {name} did not answer ({why}). To remove it by hand, uninstall it, then have a Substrate owner delete what is left:\n{uninstall}\n{owner}",
-        name = shown_field(&entry.name),
-        owner = target
-            .owner_command()
-            .replace("owner-commands", "owner-commands --remove"),
+        "To remove it by hand, uninstall it:\n{uninstall}\nthen have a Substrate owner run these:\n{owner}",
+        owner = owner::remove_commands(target, &entry.id, None),
     )
 }
 
@@ -552,30 +602,76 @@ fn forget(
     crate::cluster_link::registry::remove(remotes, &entry.name).map(|_| ())
 }
 
-/// [`remove`]'s `ask_deck` through the deck's link.
-pub fn ask_deck(entry: &ClusterDeckEntry) -> Result<DeckRemoval, String> {
-    use crate::daemon_client::GatedQuery;
+/// [`remove`]'s `ask_deck` through the deck's link. `from_agent_pane` is
+/// whether an agent in a deck pane asked ([`caller_is_agent`]); the deck
+/// refuses it.
+pub fn ask_deck(entry: &ClusterDeckEntry, from_agent_pane: bool) -> Result<DeckRemoval, AskFailed> {
+    use crate::daemon_client::{ClientError, GatedQuery};
     let entry = entry.clone();
+    let name = shown_field(&entry.name);
     let run = async move {
         let connection = crate::cluster_link::connection::ClusterConnection::open(&entry)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                AskFailed::NotSent(format!(
+                    "{} could not be reached: {e}",
+                    shown_field(&entry.name)
+                ))
+            })?;
         let client = crate::daemon_client::DaemonClient::new(connection.address().to_path_buf())
-            .with_protocol_gate();
+            .with_protocol_gate()
+            .from_agent_pane(from_agent_pane);
+        let name = shown_field(&entry.name);
         match client.remove_deck().await {
             Ok(GatedQuery::Answered(removal)) => Ok(removal),
-            Ok(GatedQuery::Unsupported) => Err(format!(
-                "{} runs a version that cannot remove itself; upgrade it first",
-                shown_field(&entry.name)
-            )),
-            Err(e) => Err(e.to_string()),
+            Ok(GatedQuery::Unsupported) => Err(AskFailed::NotSent(format!(
+                "{name} runs a version that cannot remove itself; upgrade it first"
+            ))),
+            // The deck refuses before it deletes anything.
+            Err(ClientError::Server(why)) => Err(AskFailed::NotSent(format!(
+                "{name} refused: {}",
+                crate::deck_list::shown_text(&why, false)
+            ))),
+            Err(e @ (ClientError::Unanswered(_) | ClientError::Malformed(_))) => Err(
+                AskFailed::Unknown(crate::deck_list::shown_text(&e.to_string(), false)),
+            ),
+            Err(e) => Err(AskFailed::NotSent(format!(
+                "{name} could not be reached: {}",
+                crate::deck_list::shown_text(&e.to_string(), false)
+            ))),
         }
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("the deck could not be reached: {e}"))?
+        .map_err(|e| AskFailed::NotSent(format!("{name} could not be reached: {e}")))?
         .block_on(run)
+}
+
+/// Whether the caller is an agent in a pane of the deck on this computer.
+/// That deck knows its agents by the processes above a caller; without one,
+/// or with one too old to say, or one that does not answer within 5
+/// seconds, the pane's own variables decide.
+pub async fn caller_is_agent_async() -> bool {
+    let here = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    );
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), here.caller_is_agent());
+    match asked.await {
+        Ok(Ok(Some(agent))) => agent,
+        _ => crate::trust_cli::in_deck_pane(),
+    }
+}
+
+/// [`caller_is_agent_async`], for a caller with no runtime.
+pub fn caller_is_agent() -> bool {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(caller_is_agent_async()),
+        Err(_) => crate::trust_cli::in_deck_pane(),
+    }
 }
 
 /// How many agents deck `entry` runs, through its link; `None` when it does
@@ -658,12 +754,33 @@ pub fn change(
         &version,
         &values,
     );
-    note(format!("helm upgrade {release}"));
-    super::install::run_helm_with(&programs.helm, &args)?;
-    note("helm upgraded the release; waiting for the deck to run again".into());
+    note(format!(
+        "helm upgrade {}",
+        crate::cluster_deck_cli::outside_name(&release)
+    ));
+    super::install::run_helm_with(&programs.helm, &args).map_err(|said| {
+        field_conflict(&said, &target, &entry.id)
+            .map(|plain| format!("{plain}\nHelm said: {said}"))
+            .unwrap_or(said)
+    })?;
+    note("helm upgraded the release; waiting for the new pod to replace the old one".into());
+    // The old pod stays ready until it is replaced, so the deck is checked
+    // only once the StatefulSet runs the new revision (review of M9e, E4).
+    wait_rolled_out(
+        programs,
+        &target,
+        &entry.id,
+        super::install::START_TIMEOUT,
+        ROLLOUT_POLL,
+        note,
+    )?;
     super::install::wait_started(&target, super::install::START_TIMEOUT, note)?;
     Ok(match &request.change {
-        Change::Upgrade => format!("{} now runs {version}.", shown_field(&entry.name)),
+        Change::Upgrade => format!(
+            "{} now runs {}.",
+            shown_field(&entry.name),
+            crate::cluster_deck_cli::outside_name(&version)
+        ),
         Change::Credentials(list) => format!(
             "{name} now gives new agents {count}. Running agents keep the credentials they started with until they are restarted. If a Secret is in a namespace the deck did not use before, a Substrate owner runs the step again:\n{owner}",
             name = shown_field(&entry.name),
@@ -675,6 +792,110 @@ pub fn change(
             owner = target.owner_command(),
         ),
     })
+}
+
+/// What a person is told when Helm refused the change because a field of
+/// the deck's workload was last set by another tool, such as `kubectl
+/// label`: which field, which tool, and what to do. `None` when `said`, what
+/// Helm said, is another failure. Every value from it goes through
+/// [`crate::cluster_deck_cli::outside_name`], and a command is printed only
+/// for a label or annotation whose key has a name's form.
+fn field_conflict(said: &str, target: &Target, id: &str) -> Option<String> {
+    use crate::cluster_deck_cli::outside_name;
+    let after = said.split_once("conflict with \"")?.1;
+    let (manager, rest) = after.split_once('"')?;
+    let field = rest
+        .split_once(": ")?
+        .1
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ']')
+        .next()?
+        .trim_start_matches('.');
+    let (shown_manager, shown_field) = (outside_name(manager), outside_name(field));
+    let mut text = format!(
+        "Helm did not change the deck: {shown_field} of its StatefulSet was last set by {shown_manager}, a change made outside Helm, and Helm does not take a field over from another tool. Undo that change so that only Helm sets the field, then try again."
+    );
+    let remove = |verb: &str, key: &str| {
+        (outside_name(key) == key).then(|| {
+            format!(
+                " For it, run: kubectl {} {verb} statefulset {} --namespace {} {key}-",
+                target.cluster_flags(),
+                workload_name(id),
+                shell_quote(&target.namespace),
+            )
+        })
+    };
+    let command = if let Some(key) = field.strip_prefix("metadata.labels.") {
+        remove("label", key)
+    } else if let Some(key) = field.strip_prefix("metadata.annotations.") {
+        remove("annotate", key)
+    } else {
+        None
+    };
+    if let Some(command) = command {
+        text.push_str(&command);
+    }
+    Some(text)
+}
+
+/// How often [`wait_rolled_out`] reads the StatefulSet.
+const ROLLOUT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Wait until deck `id`'s StatefulSet runs its newest revision on every
+/// replica, within `timeout`: each new reason it does not yet goes to
+/// `note`.
+fn wait_rolled_out(
+    programs: &Programs,
+    target: &Target,
+    id: &str,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+    note: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut last = String::new();
+    loop {
+        let waiting = match workload(programs, target, id) {
+            Ok(statefulset) if statefulset.is_null() => {
+                Some("the deck's StatefulSet is not in the cluster".to_string())
+            }
+            Ok(statefulset) => rollout_waiting(&statefulset),
+            Err(why) => Some(why),
+        };
+        let Some(waiting) = waiting else {
+            return Ok(());
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "the deck's new pod did not replace the old one within {} seconds: {waiting}",
+                timeout.as_secs()
+            ));
+        }
+        if waiting != last {
+            note(waiting.clone());
+            last = waiting;
+        }
+        std::thread::sleep(poll.min(deadline.saturating_duration_since(std::time::Instant::now())));
+    }
+}
+
+/// Why `statefulset` does not yet run its newest revision on every replica;
+/// `None` once it does and every replica is ready.
+fn rollout_waiting(statefulset: &serde_json::Value) -> Option<String> {
+    let number = |v: &serde_json::Value| v.as_i64().unwrap_or(0);
+    let status = &statefulset["status"];
+    if number(&status["observedGeneration"]) < number(&statefulset["metadata"]["generation"]) {
+        return Some("Kubernetes has not yet taken in the change".into());
+    }
+    let replicas = statefulset["spec"]["replicas"].as_i64().unwrap_or(1);
+    let update = status["updateRevision"].as_str().unwrap_or_default();
+    let current = status["currentRevision"].as_str().unwrap_or_default();
+    if number(&status["updatedReplicas"]) < replicas || update != current {
+        return Some("the old pod is being replaced by the new one".into());
+    }
+    if number(&status["readyReplicas"]) < replicas {
+        return Some("the new pod is not ready yet".into());
+    }
+    None
 }
 
 /// The `--set-json` value that replaces the credentials list: names of
@@ -837,6 +1058,74 @@ mod tests {
         }
     }
 
+    /// Helm's refusal of a field another tool set is said in plain words,
+    /// naming the field and the tool, with the command that undoes a label;
+    /// another failure is left as Helm said it, and a token is not shown.
+    #[test]
+    fn a_field_set_outside_helm_is_explained() {
+        let said = "[UNTRUSTED-SUBSTRATE-TEXT: Error: UPGRADE FAILED: conflict occurred while applying object team-a/dot-agent-deck-k7m2q4xa apps/v1, Kind=StatefulSet: Apply failed with 1 conflict: conflict with \"kubectl-label\" using apps/v1: .metadata.labels.app.kubernetes.io/version :END-UNTRUSTED-SUBSTRATE-TEXT]";
+        let plain = field_conflict(said, &target(), "k7m2q4xa").unwrap();
+        assert!(
+            plain.contains("metadata.labels.app.kubernetes.io/version of its StatefulSet was last set by kubectl-label"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("label statefulset dot-agent-deck-k7m2q4xa --namespace team-a app.kubernetes.io/version-"),
+            "{plain}"
+        );
+        assert!(
+            field_conflict("Error: UPGRADE FAILED: timed out", &target(), "k7m2q4xa").is_none()
+        );
+        let token = format!("ghp_{}", "Fk7x2m9q4w".repeat(4).get(..36).unwrap());
+        let sneaky = format!("conflict with \"{token}\" using apps/v1: .metadata.labels.{token}");
+        let plain = field_conflict(&sneaky, &target(), "k7m2q4xa").unwrap();
+        assert!(!plain.contains("ghp_"), "{plain}");
+        assert!(
+            !plain.contains("kubectl --"),
+            "no command for a key that is not a name: {plain}"
+        );
+    }
+
+    /// A StatefulSet is rolled out only once Kubernetes took in the change,
+    /// every replica runs the newest revision and is ready: an old pod that
+    /// is still ready does not count.
+    #[test]
+    fn a_rollout_waits_for_the_new_revision() {
+        let set = |generation: i64, status: serde_json::Value| json!({"metadata": {"generation": generation}, "spec": {"replicas": 1}, "status": status});
+        let old_still_ready = set(
+            2,
+            json!({"observedGeneration": 2, "currentRevision": "r1", "updateRevision": "r2", "updatedReplicas": 0, "readyReplicas": 1}),
+        );
+        assert!(
+            rollout_waiting(&old_still_ready)
+                .unwrap()
+                .contains("being replaced")
+        );
+        let unseen = set(
+            3,
+            json!({"observedGeneration": 2, "currentRevision": "r2", "updateRevision": "r2", "updatedReplicas": 1, "readyReplicas": 1}),
+        );
+        assert!(
+            rollout_waiting(&unseen)
+                .unwrap()
+                .contains("not yet taken in")
+        );
+        let starting = set(
+            2,
+            json!({"observedGeneration": 2, "currentRevision": "r2", "updateRevision": "r2", "updatedReplicas": 1, "readyReplicas": 0}),
+        );
+        assert!(
+            rollout_waiting(&starting)
+                .unwrap()
+                .contains("not ready yet")
+        );
+        let done = set(
+            2,
+            json!({"observedGeneration": 2, "currentRevision": "r2", "updateRevision": "r2", "updatedReplicas": 1, "readyReplicas": 1}),
+        );
+        assert_eq!(rollout_waiting(&done), None);
+    }
+
     /// The upgrade keeps the deck's values and names its context; the
     /// credentials go as names of Secrets, never a value.
     #[test]
@@ -879,6 +1168,7 @@ mod tests {
 mod order_tests {
     use super::*;
     use crate::substrate::removal::Left;
+    use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
     const KUBECTL: &str = r#"#!/bin/bash
@@ -975,7 +1265,7 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
 
         fn remove(
             &self,
-            answer: Result<DeckRemoval, String>,
+            answer: Result<DeckRemoval, AskFailed>,
         ) -> (Result<RemoveOutcome, String>, bool) {
             let mut asked = false;
             let outcome = remove(
@@ -1119,6 +1409,47 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
         assert!(!cluster.listed());
     }
 
+    /// A change waits while the old pod is still the one running, and gives
+    /// up with the reason once the time is up; it does not report success.
+    #[test]
+    fn a_change_waits_until_the_new_pod_replaced_the_old_one() {
+        let cluster = Cluster::with("helm");
+        let mut set: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(cluster.root.join("set")).unwrap()).unwrap();
+        set["metadata"]["generation"] = json!(2);
+        set["status"] = json!({"observedGeneration": 2, "currentRevision": "r1", "updateRevision": "r2", "updatedReplicas": 0, "readyReplicas": 1});
+        std::fs::write(cluster.root.join("set"), set.to_string()).unwrap();
+        let mut notes = Vec::new();
+        let waited = wait_rolled_out(
+            &cluster.programs,
+            &target_of(&entry()),
+            "k7m2q4xa",
+            std::time::Duration::from_millis(300),
+            std::time::Duration::from_millis(50),
+            &mut |n| notes.push(n),
+        );
+        let why = waited.unwrap_err();
+        assert!(
+            why.contains("did not replace the old one") && why.contains("being replaced"),
+            "{why}"
+        );
+        assert_eq!(notes.len(), 1, "one note per new reason: {notes:?}");
+
+        set["status"] = json!({"observedGeneration": 2, "currentRevision": "r2", "updateRevision": "r2", "updatedReplicas": 1, "readyReplicas": 1});
+        std::fs::write(cluster.root.join("set"), set.to_string()).unwrap();
+        assert!(
+            wait_rolled_out(
+                &cluster.programs,
+                &target_of(&entry()),
+                "k7m2q4xa",
+                std::time::Duration::from_millis(300),
+                std::time::Duration::from_millis(50),
+                &mut |_| {},
+            )
+            .is_ok()
+        );
+    }
+
     /// Without the access to uninstall, nothing is asked or removed; a deck
     /// that does not answer is not uninstalled, and the person is told how
     /// to remove it by hand.
@@ -1136,16 +1467,60 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
 
         std::fs::remove_file(cluster.root.join("denied")).unwrap();
         cluster.clear_calls();
-        let (outcome, _) = cluster.remove(Err("the forward is down".into()));
+        let (outcome, _) = cluster.remove(Err(AskFailed::NotSent(
+            "team-deck could not be reached: the forward is down".into(),
+        )));
         let Ok(RemoveOutcome::NoAnswer { message }) = outcome else {
             panic!("{outcome:?}")
         };
         assert!(
-            message.contains("did not answer (the forward is down)")
-                && message.contains("helm uninstall team-deck")
-                && message.contains("owner-commands --remove"),
+            message.starts_with(
+                "Nothing was removed: team-deck could not be reached: the forward is down"
+            ) && message.contains("helm uninstall team-deck"),
             "{message}"
         );
+        assert_by_hand(&message);
         assert!(!uninstalled(&cluster.calls()) && cluster.listed());
+    }
+
+    /// The by-hand commands come from the deck's saved id, not from a
+    /// command that would need the deck still in the cluster.
+    fn assert_by_hand(message: &str) {
+        assert!(!message.contains("owner-commands"), "{message}");
+        assert!(
+            message
+                .contains("kubectl ate --context kind-dot get actors -a dot-agent-deck-k7m2q4xa")
+                && message.contains("delete atespace dot-agent-deck-k7m2q4xa"),
+            "{message}"
+        );
+    }
+
+    /// A removal sent and never answered does not say that nothing was
+    /// removed: the deck may have deleted its agents. Nothing is uninstalled
+    /// or forgotten, and Remove again finishes it.
+    #[test]
+    fn a_lost_answer_says_the_outcome_is_unknown() {
+        let cluster = Cluster::with("helm");
+        let (outcome, asked) = cluster.remove(Err(AskFailed::Unknown(
+            "no answer was read after the request was sent (connection reset)".into(),
+        )));
+        assert!(asked);
+        let Ok(RemoveOutcome::Unknown { message }) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(!message.contains("Nothing was removed"), "{message}");
+        assert!(
+            message.contains("its answer was lost") && message.contains("Remove again"),
+            "{message}"
+        );
+        assert_by_hand(&message);
+        let calls = cluster.calls();
+        assert!(!uninstalled(&calls) && !keys_deleted(&calls), "{calls:#?}");
+        assert!(cluster.listed());
+        let (outcome, _) = cluster.remove(Ok(emptied()));
+        assert!(
+            matches!(outcome, Ok(RemoveOutcome::Removed { .. })),
+            "{outcome:?}"
+        );
     }
 }

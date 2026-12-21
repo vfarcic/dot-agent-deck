@@ -16344,6 +16344,11 @@ impl AgentPtyRegistry {
         };
         let registry = Arc::clone(self);
         let mut statuses = Vec::new();
+        // PRD #2662 M9e: creates are noted on the volume from here on, and
+        // the ones an earlier process left unanswered are taken back.
+        if let Err(why) = crate::substrate::removal::init(state.dir()) {
+            tracing::error!("removing the deck: {why}");
+        }
         // PRD #2662 M9e: a deck that was being removed takes no agent back:
         // it goes on deleting, and starts nothing.
         if crate::substrate::removal::marked(state.dir()) {
@@ -16355,7 +16360,8 @@ impl AgentPtyRegistry {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let sweeping = Arc::clone(self);
                 runtime.spawn(async move {
-                    let removal = crate::daemon_protocol::sweep_deck(&sweeping, &[]).await;
+                    let unanswered = crate::substrate::removal::unanswered();
+                    let removal = crate::daemon_protocol::sweep_deck(&sweeping, &unanswered).await;
                     tracing::info!(
                         left = removal.left.len(),
                         deleted = removal.deleted,

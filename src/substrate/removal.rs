@@ -4,21 +4,26 @@
 //! The deck holds the right to delete its sandboxes and its user normally
 //! does not, so the deck deletes them before the client uninstalls it. Once
 //! a removal starts, the deck notes it on its volume and starts nothing
-//! again: no new agent, no dispatch, and no sandbox for a start that was
-//! already under way ([`begin_create`] refuses it). It then ends its agents
-//! and deletes everything left in its atespace, sleeping agents and the
-//! templates with the snapshots they own included, and answers what is left
-//! and why ([`DeckRemoval`]).
+//! again: no new agent, no dispatch, and no sandbox or template for a start
+//! that was already under way ([`begin_create`] refuses it). It then ends its
+//! agents and deletes everything left in its atespace, sleeping agents and
+//! the templates with the snapshots they own included, and answers what is
+//! left and why ([`DeckRemoval`]).
 //!
-//! **A sandbox whose creation got no answer counts as left.** A time limit
-//! that passed and a list that came back empty do not prove that the sandbox
-//! will not appear, so a removal with a create still unanswered says it is
-//! incomplete, and the client keeps the install. Pressing Remove again
-//! carries on from wherever the last one stopped, and so does the deck after
-//! a restart ([`marked`]).
+//! **A create that got no answer counts as left.** Each create is noted on
+//! the deck's volume before it is sent ([`UNANSWERED_FILE`]) and the note is
+//! taken away only when Substrate answers it. A call that ran out of time, a
+//! connection that broke and a start that was cancelled leave the note, and
+//! so does a restart. A time limit that passed and a list that came back
+//! empty do not prove that the object will not appear, so the note stays
+//! until the object is listed and deleted, or until the atespace itself is
+//! gone ([`Listing::Absent`]), and the removal says it is incomplete
+//! meanwhile: the client keeps the install. Pressing Remove again carries on
+//! from wherever the last one stopped, and so does the deck after a restart
+//! ([`marked`]).
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -27,6 +32,15 @@ use serde::{Deserialize, Serialize};
 /// The file on the deck's volume that says it is being removed. Written once
 /// and never taken away: there is no way back from a removal.
 pub const MARKER_FILE: &str = "deck-removal";
+
+/// The file on the deck's volume that lists the creates not yet answered
+/// ([`Pending`]), written before each is sent.
+pub const UNANSWERED_FILE: &str = "unanswered-creates.json";
+
+/// The file on the deck's volume that says the deck has asked Substrate to
+/// create something in its atespace at least once. Written before the first
+/// create and never taken away.
+pub const CREATED_FILE: &str = "created-in-atespace";
 
 /// How long a removal waits for the creates already under way to be
 /// answered before it reports them as left.
@@ -39,24 +53,132 @@ pub const BEING_REMOVED: &str = "This deck is being removed: it starts no agent 
 /// What a client shows of a deck that is being removed.
 pub const BEING_REMOVED_STATE: &str = "Being removed";
 
-/// The gate between the starts that create sandboxes and a removal: one lock
-/// over both, so a create either began before the removal (and is waited
-/// for) or is refused.
+/// What a create makes in the atespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CreateKind {
+    /// A sandbox.
+    Actor,
+    /// An actor template, with the snapshot it owns.
+    Template,
+}
+
+impl CreateKind {
+    /// Its name in `kubectl ate`.
+    fn resource(self) -> &'static str {
+        match self {
+            Self::Actor => "actor",
+            Self::Template => "actor-template",
+        }
+    }
+
+    /// How a person reads it, before its name.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Actor => "the sandbox",
+            Self::Template => "the template",
+        }
+    }
+}
+
+/// A create that was sent and has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Pending {
+    pub kind: CreateKind,
+    pub name: String,
+}
+
+impl Pending {
+    pub fn actor(name: &str) -> Self {
+        Self {
+            kind: CreateKind::Actor,
+            name: name.to_string(),
+        }
+    }
+
+    pub fn template(name: &str) -> Self {
+        Self {
+            kind: CreateKind::Template,
+            name: name.to_string(),
+        }
+    }
+}
+
+/// The gate between the starts that create sandboxes and templates and a
+/// removal: one lock over both, so a create either began before the removal
+/// (and is waited for) or is refused.
 struct Gate {
     removing: bool,
-    creating: BTreeSet<String>,
+    /// The deck's state directory, once the deck has one
+    /// ([`init`]); without one nothing is noted on a volume.
+    dir: Option<PathBuf>,
+    /// Creates under way.
+    creating: BTreeSet<Pending>,
+    /// Creates that ended without Substrate's answer, this process's and
+    /// those noted by an earlier one.
+    unanswered: BTreeSet<Pending>,
+    /// Why the note an earlier process left could not be read: no create is
+    /// sent, which would write over it, and no removal is complete.
+    unreadable: Option<String>,
 }
 
 static GATE: Mutex<Gate> = Mutex::new(Gate {
     removing: false,
+    dir: None,
     creating: BTreeSet::new(),
+    unanswered: BTreeSet::new(),
+    unreadable: None,
 });
 
-/// Woken each time a create is answered.
+/// Woken each time a create ends.
 static ANSWERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 fn gate() -> MutexGuard<'static, Gate> {
     GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Gate {
+    /// Note on the volume every create under way or unanswered.
+    fn save(&self) -> std::io::Result<()> {
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
+        let all: BTreeSet<&Pending> = self.creating.iter().chain(&self.unanswered).collect();
+        let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
+        crate::agent_hook_config::write_atomic_owner_only(dir, &dir.join(UNANSWERED_FILE), &bytes)
+    }
+}
+
+/// The deck's state is in `dir`: note creates there from now on, and take
+/// back the ones an earlier process left unanswered, which a create under
+/// way when it stopped is too. A note that cannot be read is an error, and
+/// the deck then sends no create and completes no removal until it can be:
+/// it would otherwise forget a create that may still appear.
+pub fn init(dir: &Path) -> Result<(), String> {
+    let path = dir.join(UNANSWERED_FILE);
+    let earlier: Result<BTreeSet<Pending>, String> = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            format!(
+                "{} could not be read ({})",
+                path.display(),
+                crate::substrate::cluster_state::parse_error(&e)
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(format!("{} could not be read: {e}", path.display())),
+    };
+    let mut gate = gate();
+    gate.dir = Some(dir.to_path_buf());
+    match earlier {
+        Ok(earlier) => {
+            gate.unanswered.extend(earlier);
+            Ok(())
+        }
+        Err(why) => {
+            gate.unreadable = Some(why.clone());
+            Err(why)
+        }
+    }
 }
 
 /// Whether this deck is being removed.
@@ -64,31 +186,101 @@ pub fn is_removing() -> bool {
     gate().removing
 }
 
-/// A create of the sandbox it names is under way; dropped when it has its
-/// answer, whatever the answer was.
+/// Whether the deck has never asked Substrate to create anything in its
+/// atespace, as its volume says: nothing in the atespace can be its work.
+/// A deck with no state directory is never sure of it.
+pub fn never_created() -> bool {
+    let gate = gate();
+    match &gate.dir {
+        Some(dir) => {
+            gate.creating.is_empty()
+                && gate.unanswered.is_empty()
+                && gate.unreadable.is_none()
+                && !dir.join(CREATED_FILE).exists()
+        }
+        None => false,
+    }
+}
+
+/// A create under way. [`Self::answered`] once Substrate answered it,
+/// whatever the answer; dropped without that, the create stays unanswered.
 #[derive(Debug)]
 pub struct CreateGuard {
-    actor: String,
+    pending: Pending,
+    answered: bool,
+}
+
+impl CreateGuard {
+    /// Substrate answered the create: it made the object, or refused it.
+    pub fn answered(mut self) {
+        self.answered = true;
+    }
 }
 
 impl Drop for CreateGuard {
     fn drop(&mut self) {
-        gate().creating.remove(&self.actor);
+        let mut gate = gate();
+        gate.creating.remove(&self.pending);
+        if !self.answered {
+            gate.unanswered.insert(self.pending.clone());
+        }
+        if let Err(e) = gate.save() {
+            tracing::warn!(name = %self.pending.name, "the deck could not note on its volume how a create ended: {e}");
+        }
+        drop(gate);
         ANSWERED.notify_waiters();
     }
 }
 
-/// Note that the sandbox `actor` is about to be asked for, or refuse it when
-/// the deck is being removed. Hold the guard until the create is answered.
-pub fn begin_create(actor: &str) -> Result<CreateGuard, String> {
+/// Note that `pending` is about to be asked for, or refuse it when the deck
+/// is being removed. The note is on the deck's volume before this returns,
+/// and a note that cannot be written refuses the create. Hold the guard
+/// until the create is answered.
+pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
     let mut gate = gate();
     if gate.removing {
         return Err(BEING_REMOVED.to_string());
     }
-    gate.creating.insert(actor.to_string());
+    if let Some(why) = &gate.unreadable {
+        return Err(format!(
+            "the deck's note of the creates Substrate has not answered: {why}. Nothing was started."
+        ));
+    }
+    if let Some(dir) = &gate.dir
+        && !dir.join(CREATED_FILE).exists()
+    {
+        crate::agent_hook_config::write_atomic_owner_only(dir, &dir.join(CREATED_FILE), b"1\n")
+            .map_err(|e| {
+                format!("the deck could not note on its volume that it creates in its atespace ({e}). Nothing was started.")
+            })?;
+    }
+    gate.creating.insert(pending.clone());
+    if let Err(e) = gate.save() {
+        gate.creating.remove(&pending);
+        return Err(format!(
+            "the deck could not note on its volume the create of {} ({e}). Nothing was started.",
+            pending.name
+        ));
+    }
     Ok(CreateGuard {
-        actor: actor.to_string(),
+        pending,
+        answered: false,
     })
+}
+
+/// `settled` are answered after all: listed and deleted, or in an atespace
+/// that is gone.
+fn settle_answered(settled: &[Pending]) {
+    if settled.is_empty() {
+        return;
+    }
+    let mut gate = gate();
+    for pending in settled {
+        gate.unanswered.remove(pending);
+    }
+    if let Err(e) = gate.save() {
+        tracing::warn!("the deck could not note on its volume the creates now settled: {e}");
+    }
 }
 
 /// Whether the deck whose state is in `dir` was being removed when it last
@@ -122,19 +314,31 @@ pub fn resume() {
     gate().removing = true;
 }
 
-/// Wait up to `limit` for the creates under way to be answered; the
-/// sandboxes still unanswered then.
-pub async fn wait_for_creates(limit: Duration) -> Vec<String> {
+/// Wait up to `limit` for the creates under way to be answered; then every
+/// create without an answer: still under way, or ended without one.
+pub async fn wait_for_creates(limit: Duration) -> Vec<Pending> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         // Registered before the set is read, so an answer in between wakes it.
         let answered = ANSWERED.notified();
-        let creating: Vec<String> = gate().creating.iter().cloned().collect();
-        if creating.is_empty() || tokio::time::Instant::now() >= deadline {
-            return creating;
+        let creating = !gate().creating.is_empty();
+        if !creating || tokio::time::Instant::now() >= deadline {
+            return unanswered();
         }
         let _ = tokio::time::timeout_at(deadline, answered).await;
     }
+}
+
+/// Every create without an answer now.
+pub fn unanswered() -> Vec<Pending> {
+    let gate = gate();
+    gate.creating
+        .iter()
+        .chain(&gate.unanswered)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// One thing a removal could not delete, and why.
@@ -156,7 +360,8 @@ pub struct DeckRemoval {
     pub atespace: String,
     /// How many sandboxes and templates this request deleted.
     pub deleted: u32,
-    /// What is left, each with its reason. Empty when the atespace is empty.
+    /// What is left, each with its reason. Empty when nothing the deck made
+    /// is left and no create of it is unanswered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Left>,
 }
@@ -171,7 +376,7 @@ impl DeckRemoval {
     pub fn headline(&self) -> String {
         match self.left.len() {
             0 => format!(
-                "The deck deleted its agents and templates ({} in all); its atespace is empty.",
+                "The deck deleted its agents and templates ({} in all); nothing it made is left in its atespace.",
                 self.deleted
             ),
             1 => "Removal is incomplete: 1 thing is left. Remove again to carry on.".to_string(),
@@ -192,20 +397,55 @@ impl DeckRemoval {
     }
 }
 
+/// Why a list of the atespace came back without names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listing {
+    /// The atespace does not exist, so nothing is in it and nothing can be
+    /// created in it.
+    Absent,
+    /// The list failed, for this reason.
+    Failed(String),
+}
+
+/// Why a deletion did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteError {
+    /// Substrate is busy with the object, such as with a deletion already
+    /// under way, or did not answer: asked again until a time limit.
+    Busy(String),
+    /// Substrate refused it, for this reason.
+    Refused(String),
+}
+
 /// What a removal needs of the atespace: Substrate's control API, or a
 /// test's stand-in.
 #[allow(async_fn_in_trait)]
 pub trait Atespace {
     /// The names of every actor in it, sleeping ones included.
-    async fn actors(&mut self) -> Result<Vec<String>, String>;
+    async fn actors(&mut self) -> Result<Vec<String>, Listing>;
     /// Delete the actor `name`; one already gone is not an error.
-    async fn delete_actor(&mut self, name: &str) -> Result<(), String>;
+    async fn delete_actor(&mut self, name: &str) -> Result<(), DeleteError>;
     /// The names of every actor template in it.
-    async fn templates(&mut self) -> Result<Vec<String>, String>;
+    async fn templates(&mut self) -> Result<Vec<String>, Listing>;
     /// Delete the template `name` and the snapshot it owns; one already gone
     /// is not an error.
-    async fn delete_template(&mut self, name: &str) -> Result<(), String>;
+    async fn delete_template(&mut self, name: &str) -> Result<(), DeleteError>;
 }
+
+/// How long a removal goes on listing and deleting while Substrate is busy
+/// with what it deletes, and how often it lists.
+#[derive(Debug, Clone, Copy)]
+pub struct Settle {
+    pub limit: Duration,
+    pub poll: Duration,
+}
+
+/// A removal's [`Settle`]: a deletion takes Substrate well under a second,
+/// and one the deck's close of an agent started may still be running.
+pub const SETTLE: Settle = Settle {
+    limit: Duration::from_secs(60),
+    poll: Duration::from_secs(1),
+};
 
 /// The command a Substrate owner runs to delete `kind` (`actor`,
 /// `actor-template`) `name` in `atespace`.
@@ -213,71 +453,270 @@ pub fn owner_delete(kind: &str, name: &str, atespace: &str) -> String {
     format!("kubectl ate delete {kind} {name} -a {atespace}")
 }
 
+/// What is left of a create that has no answer and whose object is not
+/// listed.
+fn unanswered_left(pending: &Pending, atespace: &str) -> Left {
+    Left {
+        what: format!("{} {}", pending.kind.noun(), pending.name),
+        why: format!(
+            "Substrate never answered whether it created it, so it may still appear. Remove again deletes it once it is listed. Or a Substrate owner deletes the atespace with `kubectl ate delete atespace {atespace}`, which Substrate refuses while anything is in it, and Remove again then finishes"
+        ),
+        command: Some(format!(
+            "kubectl ate get {} {} -a {atespace}",
+            pending.kind.resource(),
+            pending.name
+        )),
+    }
+}
+
 /// Delete everything in `atespace`: the actors, then the templates, which
-/// Substrate keeps while an actor uses them. `unanswered` are the sandboxes
-/// whose creation got no answer: left, whatever the list says.
+/// Substrate keeps while an actor uses them. An object counts as deleted
+/// only once a listing no longer shows it. `unanswered` are the creates with
+/// no answer: each is left until its object is listed and deleted, or the
+/// atespace is gone. A deck that never created anything there
+/// ([`never_created`]) is done when the atespace cannot be listed.
 pub async fn sweep(
     space: &mut impl Atespace,
     atespace: &str,
-    unanswered: &[String],
+    unanswered: &[Pending],
 ) -> DeckRemoval {
+    sweep_within(space, atespace, unanswered, SETTLE).await
+}
+
+/// [`sweep`] within `settle`.
+pub async fn sweep_within(
+    space: &mut impl Atespace,
+    atespace: &str,
+    unanswered: &[Pending],
+    settle: Settle,
+) -> DeckRemoval {
+    let unreadable = gate().unreadable.clone();
     let mut removal = DeckRemoval {
         atespace: atespace.to_string(),
         deleted: 0,
         left: Vec::new(),
     };
-    for actor in unanswered {
-        removal.left.push(Left {
-            what: format!("the sandbox {actor}"),
-            why: "Substrate has not answered whether it was created, so it may still appear. \
-                  Remove again later, when the deck has an answer"
-                .to_string(),
-            command: Some(owner_delete("actor", actor, atespace)),
-        });
-    }
-    match space.actors().await {
-        Ok(actors) => {
-            for actor in actors {
-                match space.delete_actor(&actor).await {
-                    Ok(()) => removal.deleted += 1,
-                    Err(why) => removal.left.push(Left {
-                        command: Some(owner_delete("actor", &actor, atespace)),
-                        what: format!("the sandbox {actor}"),
-                        why,
-                    }),
+    let mut gone = false;
+    let mut settled = Vec::new();
+    for kind in [CreateKind::Actor, CreateKind::Template] {
+        let waiting: Vec<&Pending> = unanswered.iter().filter(|p| p.kind == kind).collect();
+        // A sandbox that could not be deleted keeps its template.
+        if !removal.left.is_empty() {
+            removal
+                .left
+                .extend(waiting.iter().map(|p| unanswered_left(p, atespace)));
+            continue;
+        }
+        match empty(space, kind, atespace, settle).await {
+            Emptied::Absent => {
+                gone = true;
+                settle_all(unanswered);
+                removal.left.clear();
+                break;
+            }
+            Emptied::Unlisted(_)
+                if kind == CreateKind::Actor && unanswered.is_empty() && never_created() =>
+            {
+                break;
+            }
+            Emptied::Unlisted(why) => {
+                let (what, list) = match kind {
+                    CreateKind::Actor => ("sandboxes", "actors"),
+                    CreateKind::Template => ("templates", "actor-templates"),
+                };
+                removal.left.push(Left {
+                    what: format!("the {what} in {atespace}"),
+                    why: format!("they could not be listed: {why}"),
+                    command: Some(format!("kubectl ate get {list} -a {atespace}")),
+                });
+                removal
+                    .left
+                    .extend(waiting.iter().map(|p| unanswered_left(p, atespace)));
+            }
+            Emptied::Done {
+                deleted,
+                left,
+                seen,
+            } => {
+                removal.deleted += u32::try_from(deleted.len()).unwrap_or(u32::MAX);
+                settled.extend(deleted.iter().map(|name| Pending {
+                    kind,
+                    name: name.clone(),
+                }));
+                removal.left.extend(left);
+                for pending in waiting {
+                    if !seen.contains(&pending.name) {
+                        removal.left.push(unanswered_left(pending, atespace));
+                    }
                 }
             }
         }
-        Err(why) => removal.left.push(Left {
-            what: format!("the sandboxes in {atespace}"),
-            why: format!("they could not be listed: {why}"),
-            command: Some(format!("kubectl ate get actors -a {atespace}")),
-        }),
     }
-    // A sandbox that could not be deleted keeps its template.
-    if !removal.left.is_empty() {
-        return removal;
-    }
-    match space.templates().await {
-        Ok(templates) => {
-            for template in templates {
-                match space.delete_template(&template).await {
-                    Ok(()) => removal.deleted += 1,
-                    Err(why) => removal.left.push(Left {
-                        command: Some(owner_delete("actor-template", &template, atespace)),
-                        what: format!("the template {template}"),
-                        why,
-                    }),
-                }
-            }
+    if !gone {
+        settle_answered(&settled);
+        if let Some(why) = unreadable {
+            removal.left.push(Left {
+                what: "the deck's note of the creates Substrate has not answered".to_string(),
+                why: format!("{why}, so a sandbox it noted may still appear"),
+                command: Some(format!("kubectl ate get actors -a {atespace}")),
+            });
         }
-        Err(why) => removal.left.push(Left {
-            what: format!("the templates in {atespace}"),
-            why: format!("they could not be listed: {why}"),
-            command: Some(format!("kubectl ate get actor-templates -a {atespace}")),
-        }),
     }
     removal
+}
+
+/// What emptying the atespace of one kind of object came to.
+enum Emptied {
+    /// The atespace does not exist.
+    Absent,
+    /// It could not be listed, for this reason.
+    Unlisted(String),
+    /// `deleted` were listed, deleted, and then no longer listed; `left`
+    /// could not be deleted; `seen` is every name a listing showed.
+    Done {
+        deleted: BTreeSet<String>,
+        left: Vec<Left>,
+        seen: BTreeSet<String>,
+    },
+}
+
+/// List and delete every `kind` in `atespace` until a listing shows none,
+/// or shows only what Substrate refused to delete, or `settle`'s limit is
+/// reached while Substrate is still busy with some.
+async fn empty(
+    space: &mut impl Atespace,
+    kind: CreateKind,
+    atespace: &str,
+    settle: Settle,
+) -> Emptied {
+    let deadline = tokio::time::Instant::now() + settle.limit;
+    let mut seen = BTreeSet::new();
+    let mut asked: BTreeSet<String> = BTreeSet::new();
+    let mut refused: Vec<(String, String)> = Vec::new();
+    let mut busy: std::collections::BTreeMap<String, String> = Default::default();
+    loop {
+        let listed = match kind {
+            CreateKind::Actor => space.actors().await,
+            CreateKind::Template => space.templates().await,
+        };
+        let listed: BTreeSet<String> = match listed {
+            Ok(names) => names.into_iter().collect(),
+            Err(Listing::Absent) => return Emptied::Absent,
+            Err(Listing::Failed(why)) if seen.is_empty() => return Emptied::Unlisted(why),
+            Err(Listing::Failed(why)) => {
+                // Listed before: what is not known to be gone is left.
+                let mut left = left_of(kind, atespace, &refused);
+                for name in asked
+                    .iter()
+                    .filter(|n| !refused.iter().any(|(r, _)| r == *n))
+                {
+                    left.push(Left {
+                        what: format!("{} {name}", kind.noun()),
+                        why: format!("it was being deleted, and the list that would show it gone failed: {why}"),
+                        command: Some(owner_delete(kind.resource(), name, atespace)),
+                    });
+                }
+                return Emptied::Done {
+                    deleted: BTreeSet::new(),
+                    left,
+                    seen,
+                };
+            }
+        };
+        seen.extend(listed.iter().cloned());
+        let remaining: Vec<&String> = listed
+            .iter()
+            .filter(|n| !refused.iter().any(|(r, _)| r == *n))
+            .collect();
+        if remaining.is_empty() {
+            let deleted = asked
+                .iter()
+                .filter(|n| !listed.contains(*n))
+                .cloned()
+                .collect();
+            return Emptied::Done {
+                deleted,
+                left: left_of(kind, atespace, &refused),
+                seen,
+            };
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let mut left = left_of(kind, atespace, &refused);
+            for name in remaining {
+                left.push(Left {
+                    what: format!("{} {name}", kind.noun()),
+                    why: match busy.get(name) {
+                        Some(why) => format!(
+                            "Substrate was still busy with it after {} seconds: {why}",
+                            settle.limit.as_secs()
+                        ),
+                        None => format!(
+                            "it was still listed {} seconds after it was deleted",
+                            settle.limit.as_secs()
+                        ),
+                    },
+                    command: Some(owner_delete(kind.resource(), name, atespace)),
+                });
+            }
+            let deleted = asked
+                .iter()
+                .filter(|n| !listed.contains(*n))
+                .cloned()
+                .collect();
+            return Emptied::Done {
+                deleted,
+                left,
+                seen,
+            };
+        }
+        let mut waiting = false;
+        for name in remaining {
+            let deleted = match kind {
+                CreateKind::Actor => space.delete_actor(name).await,
+                CreateKind::Template => space.delete_template(name).await,
+            };
+            asked.insert(name.clone());
+            match deleted {
+                Ok(()) => {
+                    busy.remove(name);
+                    waiting = true;
+                }
+                Err(DeleteError::Busy(why)) => {
+                    busy.insert(name.clone(), why);
+                    waiting = true;
+                }
+                Err(DeleteError::Refused(why)) => refused.push((name.clone(), why)),
+            }
+        }
+        if !waiting {
+            continue;
+        }
+        // Each deletion is checked by the next listing.
+        tokio::time::sleep(
+            settle
+                .poll
+                .min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+        )
+        .await;
+    }
+}
+
+/// What is left of `refused`, each with its reason and the owner's command.
+fn left_of(kind: CreateKind, atespace: &str, refused: &[(String, String)]) -> Vec<Left> {
+    refused
+        .iter()
+        .map(|(name, why)| Left {
+            what: format!("{} {name}", kind.noun()),
+            why: why.clone(),
+            command: Some(owner_delete(kind.resource(), name, atespace)),
+        })
+        .collect()
+}
+
+/// The atespace is gone: nothing is in it, so every unanswered create is
+/// settled.
+fn settle_all(unanswered: &[Pending]) {
+    settle_answered(unanswered);
 }
 
 #[cfg(test)]
@@ -291,14 +730,19 @@ mod tests {
     struct Space {
         actors: BTreeMap<String, Option<String>>,
         templates: BTreeMap<String, Option<String>>,
-        list_fails: Option<String>,
+        list_fails: Option<Listing>,
         /// Actors that appear at the next listing after the first.
         late: Vec<String>,
+        /// Templates that appear at the second listing too.
+        late_templates: Vec<String>,
         listed: u32,
+        /// Actors whose next deletion Substrate answers as busy, since
+        /// another one is under way; that one ends with the next listing.
+        busy_once: BTreeSet<String>,
     }
 
     impl Atespace for Space {
-        async fn actors(&mut self) -> Result<Vec<String>, String> {
+        async fn actors(&mut self) -> Result<Vec<String>, Listing> {
             if let Some(why) = &self.list_fails {
                 return Err(why.clone());
             }
@@ -310,27 +754,62 @@ mod tests {
             }
             Ok(self.actors.keys().cloned().collect())
         }
-        async fn delete_actor(&mut self, name: &str) -> Result<(), String> {
+        async fn delete_actor(&mut self, name: &str) -> Result<(), DeleteError> {
+            if self.busy_once.remove(name) {
+                return Err(DeleteError::Busy(
+                    "Aborted: another operation is in progress for this actor".into(),
+                ));
+            }
             match self.actors.get(name).cloned().flatten() {
-                Some(why) => Err(why),
+                Some(why) => Err(DeleteError::Refused(why)),
                 None => {
                     self.actors.remove(name);
                     Ok(())
                 }
             }
         }
-        async fn templates(&mut self) -> Result<Vec<String>, String> {
+        async fn templates(&mut self) -> Result<Vec<String>, Listing> {
+            if let Some(why) = &self.list_fails {
+                return Err(why.clone());
+            }
+            if self.listed > 1 {
+                for late in self.late_templates.drain(..) {
+                    self.templates.insert(late, None);
+                }
+            }
             Ok(self.templates.keys().cloned().collect())
         }
-        async fn delete_template(&mut self, name: &str) -> Result<(), String> {
+        async fn delete_template(&mut self, name: &str) -> Result<(), DeleteError> {
             match self.templates.get(name).cloned().flatten() {
-                Some(why) => Err(why),
+                Some(why) => Err(DeleteError::Refused(why)),
                 None => {
                     self.templates.remove(name);
                     Ok(())
                 }
             }
         }
+    }
+
+    /// The gate as a new process finds it. Each test runs in a process of
+    /// its own under nextest; this keeps one that does not from leaking its
+    /// state into the next.
+    fn fresh_gate() {
+        *gate() = Gate {
+            removing: false,
+            dir: None,
+            creating: BTreeSet::new(),
+            unanswered: BTreeSet::new(),
+            unreadable: None,
+        };
+    }
+
+    /// [`sweep`], listing again at once.
+    async fn quick(space: &mut Space, atespace: &str, unanswered: &[Pending]) -> DeckRemoval {
+        let settle = Settle {
+            limit: Duration::from_millis(200),
+            poll: Duration::from_millis(1),
+        };
+        sweep_within(space, atespace, unanswered, settle).await
     }
 
     fn space(actors: &[(&str, Option<&str>)], templates: &[&str]) -> Space {
@@ -349,11 +828,11 @@ mod tests {
     #[tokio::test]
     async fn an_atespace_is_emptied() {
         let mut s = space(&[("a-1", None), ("a-2-sleeping", None)], &["t-1"]);
-        let removal = sweep(&mut s, "dot-agent-deck-k7m2q4xa", &[]).await;
+        let removal = quick(&mut s, "dot-agent-deck-k7m2q4xa", &[]).await;
         assert!(removal.complete(), "{removal:?}");
         assert_eq!(removal.deleted, 3);
         assert!(s.actors.is_empty() && s.templates.is_empty());
-        assert!(removal.headline().contains("atespace is empty"));
+        assert!(removal.headline().contains("nothing it made is left"));
     }
 
     /// A deletion Substrate refuses is left with its reason and the owner's
@@ -364,7 +843,7 @@ mod tests {
             &[("a-1", Some("permission denied")), ("a-2", None)],
             &["t-1"],
         );
-        let first = sweep(&mut s, "ns-a", &[]).await;
+        let first = quick(&mut s, "ns-a", &[]).await;
         assert!(!first.complete());
         assert_eq!(first.left.len(), 1, "{first:?}");
         assert_eq!(first.left[0].why, "permission denied");
@@ -374,31 +853,105 @@ mod tests {
         );
         assert!(s.templates.contains_key("t-1"), "the template stays");
         s.actors.insert("a-1".into(), None);
-        let again = sweep(&mut s, "ns-a", &[]).await;
+        let again = quick(&mut s, "ns-a", &[]).await;
         assert!(again.complete(), "{again:?}");
         assert!(s.actors.is_empty() && s.templates.is_empty());
     }
 
-    /// A create with no answer counts as left even when the list is empty;
-    /// once answered, its sandbox, appearing late, is deleted.
+    /// A create with no answer counts as left even when the list is empty,
+    /// and so does a template's; once its object is listed it is deleted,
+    /// and the create is settled.
     #[tokio::test]
-    async fn an_unanswered_create_is_left_until_answered() {
+    async fn an_unanswered_create_is_left_until_its_object_is_deleted() {
         let mut s = space(&[], &[]);
         s.late = vec!["a-late".into()];
-        let first = sweep(&mut s, "ns-a", &["a-late".to_string()]).await;
+        s.late_templates = vec!["t-late".into()];
+        let pending = [Pending::actor("a-late"), Pending::template("t-late")];
+        let first = quick(&mut s, "ns-a", &pending).await;
         assert!(!first.complete(), "an empty list proves nothing");
-        assert!(first.left[0].why.contains("has not answered"), "{first:?}");
-        let again = sweep(&mut s, "ns-a", &[]).await;
+        assert_eq!(first.left.len(), 2, "{first:?}");
+        assert!(first.left[0].why.contains("never answered"), "{first:?}");
+        assert_eq!(
+            first.left[0].command.as_deref(),
+            Some("kubectl ate get actor a-late -a ns-a")
+        );
+        let again = quick(&mut s, "ns-a", &pending).await;
         assert!(again.complete(), "{again:?}");
-        assert_eq!(again.deleted, 1, "the late sandbox is deleted");
+        assert_eq!(
+            again.deleted, 2,
+            "the late sandbox and template are deleted"
+        );
+    }
+
+    /// An atespace that is gone holds nothing, so an unanswered create in
+    /// it is settled and the removal is complete.
+    #[tokio::test]
+    async fn an_atespace_that_is_gone_settles_every_unanswered_create() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        drop(begin_create(Pending::actor("a-lost")).unwrap());
+        assert_eq!(unanswered(), vec![Pending::actor("a-lost")]);
+        let mut s = space(&[], &[]);
+        s.list_fails = Some(Listing::Absent);
+        let removal = quick(&mut s, "ns-a", &unanswered()).await;
+        assert!(removal.complete(), "{removal:?}");
+        assert!(unanswered().is_empty());
+    }
+
+    /// A sandbox whose deletion Substrate is still running, started by the
+    /// close of its agent, is asked again and counted once a listing no
+    /// longer shows it: the removal is complete.
+    #[tokio::test]
+    async fn a_deletion_already_under_way_is_waited_for() {
+        let mut s = space(&[("a-work", None), ("a-sleep", None)], &["t-1"]);
+        s.busy_once = ["a-work".to_string(), "a-sleep".to_string()].into();
+        let removal = quick(&mut s, "ns-a", &[]).await;
+        assert!(removal.complete(), "{removal:?}");
+        assert_eq!(removal.deleted, 3);
+        assert!(s.actors.is_empty() && s.templates.is_empty());
+    }
+
+    /// A sandbox Substrate stays busy with past the time limit is left with
+    /// Substrate's words, and its template stays.
+    #[tokio::test]
+    async fn a_deletion_busy_past_the_limit_is_left() {
+        struct Stuck(Space);
+        impl Atespace for Stuck {
+            async fn actors(&mut self) -> Result<Vec<String>, Listing> {
+                self.0.actors().await
+            }
+            async fn delete_actor(&mut self, _: &str) -> Result<(), DeleteError> {
+                Err(DeleteError::Busy("Aborted: in progress".into()))
+            }
+            async fn templates(&mut self) -> Result<Vec<String>, Listing> {
+                self.0.templates().await
+            }
+            async fn delete_template(&mut self, name: &str) -> Result<(), DeleteError> {
+                self.0.delete_template(name).await
+            }
+        }
+        let mut s = Stuck(space(&[("a-1", None)], &["t-1"]));
+        let settle = Settle {
+            limit: Duration::from_millis(50),
+            poll: Duration::from_millis(5),
+        };
+        let removal = sweep_within(&mut s, "ns-a", &[], settle).await;
+        assert!(!removal.complete());
+        assert_eq!(removal.left.len(), 1, "{removal:?}");
+        assert!(
+            removal.left[0].why.contains("still busy with it"),
+            "{removal:?}"
+        );
+        assert!(s.0.templates.contains_key("t-1"));
     }
 
     /// A list that fails leaves the atespace unchecked.
     #[tokio::test]
     async fn a_failed_list_is_not_complete() {
         let mut s = space(&[], &[]);
-        s.list_fails = Some("unavailable".into());
-        let removal = sweep(&mut s, "ns-a", &[]).await;
+        s.list_fails = Some(Listing::Failed("unavailable".into()));
+        let removal = quick(&mut s, "ns-a", &[]).await;
         assert!(!removal.complete());
         assert!(
             removal.left[0]
@@ -415,26 +968,118 @@ mod tests {
     async fn the_gate_refuses_creates_once_removing() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!marked(dir.path()));
-        let before = begin_create("a-before").unwrap();
+        let before = begin_create(Pending::actor("a-before")).unwrap();
         begin(dir.path()).unwrap();
         assert!(marked(dir.path()) && is_removing());
-        assert_eq!(begin_create("a-after").unwrap_err(), BEING_REMOVED);
+        assert_eq!(
+            begin_create(Pending::actor("a-after")).unwrap_err(),
+            BEING_REMOVED
+        );
+        assert_eq!(
+            begin_create(Pending::template("t-after")).unwrap_err(),
+            BEING_REMOVED,
+            "a template is refused too"
+        );
         let waiting = wait_for_creates(Duration::from_millis(50)).await;
-        assert_eq!(waiting, vec!["a-before".to_string()]);
+        assert_eq!(waiting, vec![Pending::actor("a-before")]);
         let answered = tokio::spawn(wait_for_creates(Duration::from_secs(5)));
-        drop(before);
+        before.answered();
         assert!(answered.await.unwrap().is_empty());
 
         // A restart: a new process starts with the gate open, finds the note
         // and refuses again, before any agent of the deck comes back.
         gate().removing = false;
-        assert!(begin_create("a-restarted").is_ok());
+        begin_create(Pending::actor("a-restarted"))
+            .unwrap()
+            .answered();
         assert!(marked(dir.path()));
         resume();
-        assert_eq!(begin_create("a-restarted").unwrap_err(), BEING_REMOVED);
+        assert_eq!(
+            begin_create(Pending::actor("a-restarted")).unwrap_err(),
+            BEING_REMOVED
+        );
         // Begun again, the note is kept as it was.
         begin(dir.path()).unwrap();
         assert!(wait_for_creates(Duration::from_millis(10)).await.is_empty());
         gate().removing = false;
+    }
+
+    /// A create noted on the volume and never answered, whether its call
+    /// ran out of time or the process stopped during it, is unanswered
+    /// again after a restart; one answered is not, and a removal waits for
+    /// neither.
+    #[tokio::test]
+    async fn an_unanswered_create_survives_a_restart() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        // Its call ran out of time: the guard is dropped without an answer.
+        drop(begin_create(Pending::actor("a-timed-out")).unwrap());
+        begin_create(Pending::actor("a-answered"))
+            .unwrap()
+            .answered();
+        // The process stops while this one is under way.
+        let under_way = begin_create(Pending::template("t-under-way")).unwrap();
+        std::mem::forget(under_way);
+        let noted = std::fs::read_to_string(dir.path().join(UNANSWERED_FILE)).unwrap();
+        assert!(
+            noted.contains("a-timed-out") && noted.contains("t-under-way"),
+            "{noted}"
+        );
+        assert!(!noted.contains("a-answered"), "{noted}");
+
+        // A new process.
+        fresh_gate();
+        init(dir.path()).unwrap();
+        assert_eq!(
+            wait_for_creates(Duration::from_millis(10)).await,
+            vec![
+                Pending::actor("a-timed-out"),
+                Pending::template("t-under-way")
+            ]
+        );
+        let mut s = space(&[], &[]);
+        let removal = quick(&mut s, "ns-a", &unanswered()).await;
+        assert!(!removal.complete(), "{removal:?}");
+        assert!(!never_created());
+    }
+
+    /// A deck that never created anything in its atespace is done when the
+    /// atespace cannot be listed, as before the Substrate owner's step; one
+    /// that did create is not.
+    #[tokio::test]
+    async fn a_deck_that_never_created_anything_is_done_without_a_list() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        assert!(never_created());
+        let mut s = space(&[], &[]);
+        s.list_fails = Some(Listing::Failed("PermissionDenied".into()));
+        let removal = quick(&mut s, "ns-a", &[]).await;
+        assert!(removal.complete(), "{removal:?}");
+
+        begin_create(Pending::actor("a-1")).unwrap().answered();
+        assert!(!never_created());
+        let removal = quick(&mut s, "ns-a", &[]).await;
+        assert!(!removal.complete(), "it may hold work: {removal:?}");
+        assert!(dir.path().join(CREATED_FILE).exists());
+    }
+
+    /// A note that cannot be read sends no create, which would write over
+    /// it, and leaves every removal incomplete until the atespace is gone.
+    #[tokio::test]
+    async fn an_unreadable_note_refuses_creates_and_keeps_removal_incomplete() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        let token = format!("ghp_{}", "Fk7x2m9q4w".repeat(4).get(..36).unwrap());
+        std::fs::write(dir.path().join(UNANSWERED_FILE), format!("[\"{token}")).unwrap();
+        let why = init(dir.path()).unwrap_err();
+        assert!(!why.contains("ghp_"), "{why}");
+        assert!(begin_create(Pending::actor("a-1")).is_err());
+        let mut s = space(&[], &[]);
+        let removal = quick(&mut s, "ns-a", &[]).await;
+        assert!(!removal.complete(), "{removal:?}");
+        s.list_fails = Some(Listing::Absent);
+        assert!(quick(&mut s, "ns-a", &[]).await.complete());
     }
 }

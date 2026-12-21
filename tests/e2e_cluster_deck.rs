@@ -13,6 +13,10 @@ mod cluster_deck_files;
 #[allow(dead_code)]
 mod repository;
 
+#[path = "support/cluster_terminal.rs"]
+#[allow(dead_code)]
+mod cluster_terminal;
+
 use dot_agent_deck::substrate::{cluster_deck, cluster_state};
 use spec::spec;
 use std::path::{Path, PathBuf};
@@ -595,4 +599,87 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
         &pane,
     );
     assert!(out.status.success(), "{}", said(&out));
+}
+
+/// Scenario: Open a stand-in deck in a cluster with `connect team-deck` in a terminal, with stand-ins for `kubectl` that show it installed by Helm and for `helm`. Press `D`: the confirmation names the deck and says every sandbox is deleted. `Enter` runs the removal, whose result shows each step done, `helm uninstall` run and the deck gone from this computer's list, and `Enter` then leaves the TUI.
+#[spec("cluster/setup/091")]
+#[test]
+fn setup_091_d_confirm_and_the_result_in_a_terminal() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let deck = LinkedDeck::start();
+    let root = deck.dir.path().to_path_buf();
+    let bin = root.join("bin");
+    let port = {
+        let script = std::fs::read_to_string(bin.join("kubectl")).unwrap();
+        let at = script.find("127.0.0.1:").unwrap() + "127.0.0.1:".len();
+        script[at..].split(' ').next().unwrap().to_string()
+    };
+    let statefulset = serde_json::json!({
+        "metadata": {
+            "labels": {"app.kubernetes.io/managed-by": "Helm"},
+            "annotations": {"meta.helm.sh/release-name": "team-deck"},
+        }
+    });
+    std::fs::write(bin.join("statefulset.json"), statefulset.to_string()).unwrap();
+    std::fs::write(
+        bin.join("kubectl"),
+        format!(
+            "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/calls\"\ncase \" $* \" in\n  *' get statefulset '*) cat \"$d/statefulset.json\" ;;\n  *' get secrets '*) echo '{{\"items\":[{{\"metadata\":{{\"name\":\"sh.helm.release.v1.team-deck.v1\"}}}}]}}' ;;\n  *' get secret '*) cat \"$d/secret.json\" ;;\n  *' auth can-i '*) echo yes ;;\n  *' delete secret '*) exit 0 ;;\n  *' port-forward '*) echo 'Forwarding from 127.0.0.1:{port} -> 7432'; exec sleep 300 ;;\n  *) exit 2 ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        bin.join("helm"),
+        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"helm $*\" >> \"$d/calls\"\nexit 0\n",
+    )
+    .unwrap();
+    for program in ["kubectl", "helm"] {
+        std::fs::set_permissions(bin.join(program), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+    }
+    let mut env = deck.client_env(&root.join("no-daemon.sock"));
+    for (key, value) in &mut env {
+        if key == "PATH" {
+            *value = format!("{}:/usr/bin:/bin", bin.display());
+        }
+    }
+    env.extend(
+        common::config_containment_env()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v)),
+    );
+    env.push(("TERM".into(), "xterm-256color".into()));
+    let mut tui = cluster_terminal::Terminal::new(&["connect", "team-deck"], &env, &root);
+    let limit = std::time::Duration::from_secs(60);
+    tui.wait("team-deck", limit);
+    tui.send("D");
+    tui.wait("Remove deck team-deck", limit);
+    tui.wait_unwrapped(
+        "Every agent's sandbox and everything in it will be deleted",
+        limit,
+    );
+    tui.send("\r");
+    tui.wait_unwrapped("Enter leaves this TUI", limit);
+    tui.wait_unwrapped("✓ Delete its keys and this entry", limit);
+    let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("helm uninstall team-deck")),
+        "{calls}"
+    );
+    let listed = std::fs::read_to_string(root.join("cluster-decks.toml")).unwrap_or_default();
+    assert!(!listed.contains("team-deck"), "forgotten: {listed}");
+    tui.send("\r");
+    let deadline = std::time::Instant::now() + limit;
+    let ended = loop {
+        if let Ok(Some(_)) = tui.child.try_wait() {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(ended, "Enter leaves the TUI; screen:\n{}", tui.screen());
 }

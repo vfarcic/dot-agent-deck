@@ -8763,7 +8763,7 @@ async fn remove_deck(
 /// counting `unanswered` creates as left.
 pub(crate) async fn sweep_deck(
     registry: &AgentPtyRegistry,
-    unanswered: &[String],
+    unanswered: &[crate::substrate::removal::Pending],
 ) -> crate::substrate::removal::DeckRemoval {
     use crate::substrate::removal::sweep;
     #[cfg(unix)]
@@ -8798,6 +8798,16 @@ pub(crate) async fn sweep_deck(
                     };
                     sweep(&mut space, &atespace, unanswered).await
                 }
+                // A deck that never created anything in its atespace, such as
+                // one installed before the Substrate owner's step, has
+                // nothing there to delete (PRD #2662 M9e review E9).
+                Err(_) if unanswered.is_empty() && crate::substrate::removal::never_created() => {
+                    DeckRemoval {
+                        atespace,
+                        deleted: 0,
+                        left: Vec::new(),
+                    }
+                }
                 Err(why) => unreachable(atespace, why),
             }
         }
@@ -8814,16 +8824,22 @@ pub(crate) async fn sweep_deck(
 struct NoAtespace;
 
 impl crate::substrate::removal::Atespace for NoAtespace {
-    async fn actors(&mut self) -> Result<Vec<String>, String> {
+    async fn actors(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
         Ok(Vec::new())
     }
-    async fn delete_actor(&mut self, _: &str) -> Result<(), String> {
+    async fn delete_actor(
+        &mut self,
+        _: &str,
+    ) -> Result<(), crate::substrate::removal::DeleteError> {
         Ok(())
     }
-    async fn templates(&mut self) -> Result<Vec<String>, String> {
+    async fn templates(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
         Ok(Vec::new())
     }
-    async fn delete_template(&mut self, _: &str) -> Result<(), String> {
+    async fn delete_template(
+        &mut self,
+        _: &str,
+    ) -> Result<(), crate::substrate::removal::DeleteError> {
         Ok(())
     }
 }

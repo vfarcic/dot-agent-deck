@@ -152,26 +152,31 @@ Removing a deck deletes every one of its agents and their sandboxes, uninstalls 
 
 - **Desktop app:** not offered yet. Removing a deck from the app's list of decks only takes it off the list; the deck keeps running in the cluster. Use the TUI or the command line.
 - **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the deck and how many agents it has; `Enter` removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. Once the deck is gone, `Enter` closes the TUI.
-- **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused or failed, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
+- **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused, failed or got no answer, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
 
-Once you confirm, the deck starts no more agents or dispatches, and its settings read **Being removed**. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints the same commands.
+From an agent's pane, `remote remove --uninstall`, `remote upgrade` of a deck in a cluster and `cluster-deck credentials` are refused, with a message asking the agent to ask you to do it.
+
+Once you confirm, the deck starts no more agents or dispatches, and in the TUI its settings read **Being removed**. It waits, up to a minute, for sandboxes Substrate is still deleting. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints them again only while the deck's workload or its link keys are still in the cluster, since it reads the deck's id from them; once Remove has deleted both, use the commands Remove printed.
 
 When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
 
 - **Removal is incomplete**: something the deck could not delete is listed with why and the command that deletes it by hand; the deck stays installed.
 - **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
-- **The deck did not answer**: nothing was removed, and the message gives the `helm uninstall` command and the owner's commands to remove it by hand.
+- **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the `helm uninstall` command and the commands a Substrate owner runs to remove it by hand.
+- **The deck's answer was lost**: the deck may have deleted some or all of its agents, and once it has begun it starts no agent. Nothing was uninstalled. Press Remove again: the deck carries on and says what is left. The message also gives the commands to remove it by hand.
 - **The deck is no longer in the cluster**: its keys and this entry are deleted, and the message says its sandboxes could not be checked, with the commands a Substrate owner runs to check and delete what is left.
 
 ## Upgrade a deck in a cluster
 
-**If the deck is managed another way, for example through GitOps with Argo CD or Flux, do not upgrade it here: upgrade it through that tool.** Upgrade runs `helm upgrade` with your Kubernetes access, keeping the deck's values, to this client's version, and waits for the new pod.
+**If the deck is managed another way, for example through GitOps with Argo CD or Flux, do not upgrade it here: upgrade it through that tool.** Upgrade runs `helm upgrade` with your Kubernetes access, keeping the deck's values, to this client's version, and waits until the new pod has replaced the old one and the deck runs.
 
 - **Desktop app:** not offered yet for a deck in a cluster; use the TUI or the command line.
-- **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning.
-- **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name.
+- **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. The warning stays at the top while `↑`/`↓` and `PgUp`/`PgDn` scroll a long list of decks or a long result.
+- **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name, and the command exits non-zero. `remote upgrade <name> --json` for a deck in a cluster is refused before anything runs.
 
 A deck that already runs this version is left as it is, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
+
+If a field of the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm refuses to upgrade it or change its credentials. The message names the field and the tool that set it, and for a label or an annotation gives the `kubectl` command that undoes the change; run it, then try again.
 
 ## Change a deck's credentials
 

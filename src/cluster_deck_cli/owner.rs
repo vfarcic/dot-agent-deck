@@ -145,7 +145,8 @@ pub fn run_remove(target: Target) -> Result<String, String> {
     let id = existing_deck_id(&target)?.ok_or_else(|| {
         format!(
             "namespace {} has no deck named {} that this computer can read. The commands need its id: remove it from DOT Deck, which prints them.",
-            target.namespace, target.name
+            crate::deck_list::shown_field(&target.namespace),
+            crate::deck_list::shown_field(&target.name)
         )
     })?;
     let installed = super::credentials::installed(&target, &id)?;

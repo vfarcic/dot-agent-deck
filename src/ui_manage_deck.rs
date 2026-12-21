@@ -34,6 +34,11 @@ pub enum Press {
     Delete,
     /// **Apply** the credentials list.
     Apply,
+    /// Scroll the text one line up or down, or a page.
+    ScrollUp,
+    ScrollDown,
+    PageUp,
+    PageDown,
 }
 
 /// Which part of a credential an edit changes.
@@ -94,6 +99,12 @@ pub(super) struct ManageDeck {
     pub(super) lines: Vec<String>,
     pub(super) result: Option<String>,
     rx: Option<mpsc::Receiver<Message>>,
+    /// The first line of the scrolled text in view, once the person
+    /// scrolled; `None` follows the newest line, or the selected row.
+    scroll: Option<usize>,
+    /// How many lines of scrolled text the last frame showed, and how many
+    /// there were: what a page is, and how far down it goes.
+    viewed: std::cell::Cell<(usize, usize)>,
 }
 
 impl ManageDeck {
@@ -104,6 +115,31 @@ impl ManageDeck {
             lines: Vec::new(),
             result: None,
             rx: None,
+            scroll: None,
+            viewed: std::cell::Cell::new((0, 0)),
+        }
+    }
+
+    /// Scroll by `by` lines, down when positive, within the text.
+    fn scroll_by(&mut self, by: isize) {
+        let (height, total) = self.viewed.get();
+        let most = total.saturating_sub(height);
+        let from = self.scroll.unwrap_or(self.followed()).min(most);
+        let to = from.saturating_add_signed(by).min(most);
+        // Back at the bottom of a run, it follows the newest line again.
+        self.scroll = match self.stage {
+            Stage::Running | Stage::Done { .. } if to == most => None,
+            _ => Some(to),
+        };
+    }
+
+    /// Where the text is when nobody scrolled: at its newest line while it
+    /// runs and once it is done, at its start otherwise.
+    fn followed(&self) -> usize {
+        let (height, total) = self.viewed.get();
+        match self.stage {
+            Stage::Running | Stage::Done { .. } => total.saturating_sub(height),
+            _ => 0,
         }
     }
 
@@ -200,7 +236,14 @@ pub(super) fn drain(ui: &mut UiState) {
                 ok,
                 forgotten,
             } => {
-                deck.result = Some(escape_control_and_bidi(&text));
+                // Escaped line by line: the result's line breaks are its
+                // own, and an escaped one would show as `\n`.
+                deck.result = Some(
+                    text.lines()
+                        .map(escape_control_and_bidi)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
                 deck.stage = Stage::Done { ok, forgotten };
                 finished = true;
             }
@@ -245,6 +288,10 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::Esc => Press::Back,
         KeyCode::Up if choosing => Press::Up,
         KeyCode::Down if choosing => Press::Down,
+        KeyCode::Up => Press::ScrollUp,
+        KeyCode::Down => Press::ScrollDown,
+        KeyCode::PageUp => Press::PageUp,
+        KeyCode::PageDown => Press::PageDown,
         KeyCode::Char('n') if choosing => Press::New,
         KeyCode::Char('p') if choosing => Press::Purpose,
         KeyCode::Char('d') if choosing => Press::Delete,
@@ -271,6 +318,20 @@ pub(super) fn paste(ui: &mut UiState, text: &str) {
 /// Act on `press`.
 pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
     let deck = ui.manage_deck.as_mut()?;
+    let page = deck.viewed.get().0.saturating_sub(1).max(1) as isize;
+    match press {
+        Press::ScrollUp => deck.scroll_by(-1),
+        Press::ScrollDown => deck.scroll_by(1),
+        Press::PageUp => deck.scroll_by(-page),
+        Press::PageDown => deck.scroll_by(page),
+        _ => {}
+    }
+    if matches!(
+        press,
+        Press::ScrollUp | Press::ScrollDown | Press::PageUp | Press::PageDown
+    ) {
+        return None;
+    }
     match (&deck.stage, press) {
         (Stage::Running, _) => None,
         (
@@ -288,6 +349,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
         }
         (Stage::Confirm, Press::Back) => {
             if matches!(deck.kind, Kind::Credentials { .. }) {
+                deck.scroll = None;
                 deck.stage = Stage::Choose;
             } else {
                 close(ui);
@@ -295,10 +357,13 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
             None
         }
         (Stage::Confirm, Press::Enter) => {
+            deck.scroll = None;
             run(deck);
             None
         }
         (Stage::Choose, press) => {
+            // Moving the selection brings it back into view.
+            deck.scroll = None;
             choose(deck, press);
             if deck.stage == Stage::Choose && press == Press::Back {
                 close(ui);
@@ -390,7 +455,8 @@ fn run(deck: &mut ManageDeck) {
                 &manage::Programs::this_computer(),
                 &entry,
                 &remotes,
-                &mut manage::ask_deck,
+                // The TUI is the person's client, as its settings screen is.
+                &mut |entry| manage::ask_deck(entry, false),
                 &mut |p| {
                     let text = match &p.done {
                         Ok(what) => format!("✓ {}: {what}", p.step.label()),
@@ -510,17 +576,51 @@ fn add(lines: &mut Vec<Line<'static>>, width: usize, s: &str, style: Style) {
     }
 }
 
-fn body_lines(deck: &ManageDeck, width: usize) -> Vec<Line<'static>> {
+/// What the overlay shows: lines that stay in view at its top, such as a
+/// warning; the lines below them, which scroll; and the line of the
+/// selected row, which is kept in view.
+struct Body {
+    pinned: Vec<Line<'static>>,
+    lines: Vec<Line<'static>>,
+    selected: Option<usize>,
+}
+
+fn body(deck: &ManageDeck, width: usize) -> Body {
+    let warning = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let mut pinned: Vec<Line<'static>> = Vec::new();
+    let mut selected = None;
+    match (&deck.kind, &deck.stage) {
+        (Kind::Remove { entry, agents }, Stage::Confirm) => add(
+            &mut pinned,
+            width,
+            &manage::remove_confirmation(&entry.name, *agents),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        (Kind::Upgrade { .. }, Stage::Confirm) => {
+            add(&mut pinned, width, manage::UPGRADE_WARNING, warning)
+        }
+        (Kind::Credentials { .. }, Stage::Confirm) => {
+            add(&mut pinned, width, manage::CHANGE_WARNING, warning)
+        }
+        _ => {}
+    }
+    if !pinned.is_empty() {
+        add(&mut pinned, width, "", Style::default());
+    }
+    let lines = body_lines(deck, width, &mut selected);
+    Body {
+        pinned,
+        lines,
+        selected,
+    }
+}
+
+fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     match (&deck.kind, &deck.stage) {
-        (Kind::Remove { entry, agents }, Stage::Confirm) => {
-            add(
-                &mut lines,
-                width,
-                &manage::remove_confirmation(&entry.name, *agents),
-                Style::default().add_modifier(Modifier::BOLD),
-            );
-            add(&mut lines, width, "", Style::default());
+        (Kind::Remove { .. }, Stage::Confirm) => {
             add(&mut lines, width, manage::NOT_DELETED, text_dim());
         }
         (Kind::Upgrade { entries }, Stage::Confirm) => {
@@ -534,15 +634,6 @@ fn body_lines(deck: &ManageDeck, width: usize) -> Vec<Line<'static>> {
                     names.join(", ")
                 ),
                 Style::default(),
-            );
-            add(&mut lines, width, "", Style::default());
-            add(
-                &mut lines,
-                width,
-                manage::UPGRADE_WARNING,
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
             );
         }
         (
@@ -581,6 +672,9 @@ fn body_lines(deck: &ManageDeck, width: usize) -> Vec<Line<'static>> {
                     _ => (shown(purpose), shown(secret)),
                 };
                 let marker = if i == *row { "› " } else { "  " };
+                if i == *row {
+                    *selected = Some(lines.len());
+                }
                 let style = if i == *row {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
@@ -627,15 +721,6 @@ fn body_lines(deck: &ManageDeck, width: usize) -> Vec<Line<'static>> {
                     }
                 ),
                 Style::default(),
-            );
-            add(&mut lines, width, "", Style::default());
-            add(
-                &mut lines,
-                width,
-                manage::CHANGE_WARNING,
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
             );
         }
         (_, Stage::Running | Stage::Done { .. }) => {
@@ -727,8 +812,12 @@ fn footer(deck: &ManageDeck) -> (&'static str, Vec<Button>) {
 pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(2));
     let inner_width = usize::from(popup_width.saturating_sub(2));
-    let lines = body_lines(deck, inner_width.saturating_sub(1));
-    let wanted = lines.len().saturating_add(3 + 2);
+    let Body {
+        pinned,
+        lines,
+        selected,
+    } = body(deck, inner_width.saturating_sub(1));
+    let wanted = pinned.len() + lines.len().saturating_add(3 + 2);
     let popup_height = wanted.min(usize::from(area.height.saturating_sub(2))) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
@@ -742,23 +831,54 @@ pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(A
     frame.render_widget(block, popup_area);
     let footer_height: u16 = 3.min(inner.height);
     let body_height = inner.height.saturating_sub(footer_height);
-    // The newest lines stay in view while it runs and once it is done.
-    let scroll = match deck.stage {
-        Stage::Running | Stage::Done { .. } => lines.len().saturating_sub(usize::from(body_height)),
-        _ => 0,
-    };
+    // A warning stays in view above what scrolls, leaving at least a line
+    // for it.
+    let pinned_height = u16::try_from(pinned.len())
+        .unwrap_or(u16::MAX)
+        .min(body_height.saturating_sub(1));
     frame.render_widget(
-        Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
-        Rect::new(inner.x, inner.y, inner.width, body_height),
+        Paragraph::new(pinned),
+        Rect::new(inner.x, inner.y, inner.width, pinned_height),
+    );
+    let scrolled_height = usize::from(body_height - pinned_height);
+    let most = lines.len().saturating_sub(scrolled_height);
+    deck.viewed.set((scrolled_height, lines.len()));
+    let top = match (deck.scroll, selected) {
+        (Some(top), _) => top.min(most),
+        // The selected row stays in view.
+        (None, Some(row)) => row
+            .saturating_sub(scrolled_height.saturating_sub(1))
+            .min(most),
+        (None, None) => deck.followed().min(most),
+    };
+    let overflows = most > 0;
+    frame.render_widget(
+        Paragraph::new(lines).scroll((u16::try_from(top).unwrap_or(u16::MAX), 0)),
+        Rect::new(
+            inner.x,
+            inner.y + pinned_height,
+            inner.width,
+            body_height - pinned_height,
+        ),
     );
     let footer_area = Rect::new(inner.x, inner.y + body_height, inner.width, footer_height);
     let (hint, buttons) = footer(deck);
+    let hint = if overflows && deck.stage != Stage::Choose {
+        let more = match (top > 0, top < most) {
+            (true, true) => "more above and below",
+            (true, false) => "more above",
+            _ => "more below",
+        };
+        format!("{hint} · ↑/↓ PgUp/PgDn scroll ({more})")
+    } else {
+        hint.to_string()
+    };
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(""),
             Line::from(""),
             Line::styled(
-                substrate_view::cut(hint, usize::from(inner.width)),
+                substrate_view::cut(&hint, usize::from(inner.width)),
                 text_dim(),
             ),
         ]),
@@ -1027,5 +1147,202 @@ mod tests {
         assert!(text.contains("Removal is incomplete"), "{text}");
         assert!(key(&mut ui, KeyCode::Esc).is_none());
         assert!(ui.manage_deck.is_none());
+    }
+
+    /// Scenario: At 80x24, open Upgrade for 60 decks in a cluster, a
+    /// credentials list of 30 rows and a result of 60 lines. The GitOps
+    /// warning stays at the top while the deck names scroll, the selected
+    /// row stays in view as Down moves to the last one, and PgUp and PgDn
+    /// reach the whole result.
+    #[spec("cluster/setup/089")]
+    #[test]
+    fn setup_089_long_text_scrolls_and_keeps_the_warning_and_selection_in_view() {
+        let warning_start = &manage::UPGRADE_WARNING[..30];
+        let entries: Vec<ClusterDeckEntry> = (0..60)
+            .map(|i| ClusterDeckEntry {
+                name: format!("deck-number-{i:02}"),
+                ..entry()
+            })
+            .collect();
+        let mut ui = opened(Kind::Upgrade { entries }, Stage::Confirm);
+        let (text, _) = drawn(&ui, 80, 24);
+        assert!(flattened(&text).contains(warning_start), "{text}");
+        assert!(text.contains("more below"), "{text}");
+        assert!(!text.contains("deck-number-59"), "{text}");
+        for _ in 0..10 {
+            key(&mut ui, KeyCode::PageDown);
+        }
+        let (text, _) = drawn(&ui, 80, 24);
+        assert!(
+            flattened(&text).contains(warning_start),
+            "the warning stays: {text}"
+        );
+        assert!(text.contains("deck-number-59"), "{text}");
+        assert!(text.contains("more above"), "{text}");
+
+        let rows: Vec<(String, String)> = (0..30)
+            .map(|i| {
+                (
+                    format!("git:host-{i:02}.example.com"),
+                    format!("team-a/git-{i:02}"),
+                )
+            })
+            .collect();
+        let mut ui = opened(
+            Kind::Credentials {
+                entry: entry(),
+                rows,
+                row: 0,
+                editing: None,
+                refusal: None,
+            },
+            Stage::Choose,
+        );
+        drawn(&ui, 80, 24);
+        for _ in 0..29 {
+            key(&mut ui, KeyCode::Down);
+            let (text, _) = drawn(&ui, 80, 24);
+            let row = match &ui.manage_deck.as_ref().unwrap().kind {
+                Kind::Credentials { row, .. } => *row,
+                _ => unreachable!(),
+            };
+            assert!(
+                text.contains(&format!("› git:host-{row:02}.example.com")),
+                "row {row} in view: {text}"
+            );
+        }
+
+        let mut ui = opened(
+            Kind::Remove {
+                entry: entry(),
+                agents: Some(1),
+            },
+            Stage::Done {
+                ok: false,
+                forgotten: false,
+            },
+        );
+        let deck = ui.manage_deck.as_mut().unwrap();
+        deck.result = Some(
+            (0..60)
+                .map(|i| format!("result line {i:02}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let (text, _) = drawn(&ui, 80, 24);
+        assert!(
+            text.contains("result line 59"),
+            "the end is in view: {text}"
+        );
+        assert!(!text.contains("result line 00"), "{text}");
+        for _ in 0..10 {
+            key(&mut ui, KeyCode::PageUp);
+        }
+        let (text, _) = drawn(&ui, 80, 24);
+        assert!(
+            text.contains("result line 00"),
+            "the start is reachable: {text}"
+        );
+        // The result opens with a blank line: two lines down, line 00 is
+        // out of view.
+        key(&mut ui, KeyCode::Down);
+        key(&mut ui, KeyCode::Down);
+        let (text, _) = drawn(&ui, 80, 24);
+        assert!(
+            text.contains("result line 01") && !text.contains("result line 00"),
+            "{text}"
+        );
+        assert!(ui.manage_deck.is_some(), "scrolling closes nothing");
+    }
+
+    /// A removal space that lists `actors` and deletes through the deck's
+    /// real control API client.
+    #[cfg(unix)]
+    struct Listed {
+        actors: Vec<String>,
+        space: crate::substrate::control::RemovalSpace,
+    }
+
+    #[cfg(unix)]
+    impl crate::substrate::removal::Atespace for Listed {
+        async fn actors(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
+            Ok(self.actors.clone())
+        }
+        async fn delete_actor(
+            &mut self,
+            name: &str,
+        ) -> Result<(), crate::substrate::removal::DeleteError> {
+            let deleted = self.space.delete_actor(name).await;
+            if deleted.is_ok() {
+                self.actors.retain(|a| a != name);
+            }
+            deleted
+        }
+        async fn templates(&mut self) -> Result<Vec<String>, crate::substrate::removal::Listing> {
+            Ok(Vec::new())
+        }
+        async fn delete_template(
+            &mut self,
+            _: &str,
+        ) -> Result<(), crate::substrate::removal::DeleteError> {
+            Ok(())
+        }
+    }
+
+    /// Scenario: Substrate's control API refuses the deck's delete of a
+    /// sandbox. The TUI's removal result says the removal is incomplete and
+    /// the deck stays, shows Substrate's reason and the command a Substrate
+    /// owner runs, and never shows the deck's token.
+    #[cfg(unix)]
+    #[spec("cluster/setup/090")]
+    #[test]
+    fn setup_090_a_refused_delete_is_shown_with_its_reason_and_the_owner_s_command() {
+        const TOKEN: &str =
+            "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJkZWNrLWRlY2sifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ";
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let removal = runtime.block_on(async {
+            let control = crate::substrate::control::refusing_control(
+                tonic::Code::FailedPrecondition,
+                "the deck may not delete actors here",
+                TOKEN,
+            )
+            .await;
+            let mut listed = Listed {
+                actors: vec!["a-1".into()],
+                space: crate::substrate::control::RemovalSpace {
+                    control,
+                    atespace: "dot-agent-deck-k7m2q4xa".into(),
+                },
+            };
+            crate::substrate::removal::sweep(&mut listed, "dot-agent-deck-k7m2q4xa", &[]).await
+        });
+        assert!(!removal.complete(), "{removal:?}");
+        let outcome = RemoveOutcome::Incomplete(removal);
+        let mut ui = opened(
+            Kind::Remove {
+                entry: entry(),
+                agents: Some(1),
+            },
+            Stage::Running,
+        );
+        let (tx, rx) = mpsc::channel();
+        ui.manage_deck.as_mut().unwrap().rx = Some(rx);
+        tx.send(Message::Finished {
+            text: outcome.render(),
+            ok: false,
+            forgotten: outcome.forgotten(),
+        })
+        .unwrap();
+        drain(&mut ui);
+        let (text, _) = drawn(&ui, 100, 24);
+        let words = flattened(&text);
+        assert!(words.contains("Removal is incomplete"), "{text}");
+        assert!(words.contains("The deck stays installed"), "{text}");
+        assert!(words.contains("may not delete actors here"), "{text}");
+        assert!(
+            words.contains("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa"),
+            "{text}"
+        );
+        assert!(!words.contains("eyJhbGci"), "{text}");
     }
 }

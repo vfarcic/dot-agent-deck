@@ -281,7 +281,7 @@ fn registry_016_the_cli_reports_a_broken_list_without_its_text() {
     }
 }
 
-/// Scenario: Register a deck in a cluster and no ssh remote, and pipe `dot-agent-deck remote upgrade --all --json`. Stdout is one report that lists the cluster deck as skipped, saying to upgrade it by name, the command exits 0, and neither `kubectl` nor `helm` is run, since its Helm upgrade asks first.
+/// Scenario: Register a deck in a cluster and no ssh remote, and pipe `dot-agent-deck remote upgrade --all --json`. Stdout is one report that lists the cluster deck as skipped, saying to upgrade it by name, and neither `kubectl` nor `helm` is run, since its Helm upgrade asks first. The command exits non-zero, since a deck was left out.
 #[spec("remote/upgrade/011")]
 #[test]
 fn upgrade_011_json_lists_a_deck_in_a_cluster_as_skipped() {
@@ -313,7 +313,11 @@ fn upgrade_011_json_lists_a_deck_in_a_cluster_as_skipped() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a deck left out is not a success; stdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     let report: serde_json::Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("one JSON report ({e}); stdout:\n{stdout}\nstderr:\n{stderr}"));
     let decks = report["decks"].as_array().expect("a deck per row");
@@ -334,4 +338,111 @@ fn upgrade_011_json_lists_a_deck_in_a_cluster_as_skipped() {
         "",
         "nothing is run for it"
     );
+}
+
+/// Run the deck with `args` over a registry holding one deck in a cluster
+/// and no ssh remote, with stand-in `kubectl` and `helm` that record being
+/// run and fail, and `env` on top. Answers the output and what was run.
+fn with_a_cluster_deck(args: &[&str], env: &[(&str, &str)]) -> (std::process::Output, String) {
+    let dir = common::harness_tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("remotes.toml"), "remotes = []\n").unwrap();
+    std::fs::write(at("cluster-decks.toml"), CLUSTER_DECK).unwrap();
+    for program in ["kubectl", "helm"] {
+        std::fs::write(
+            at(program),
+            format!(
+                "#!/bin/sh\necho {program} \"$@\" >> '{}'\nexit 1\n",
+                at("ran").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(at(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut command = Command::new(common::contained_deck_binary());
+    command
+        .args(args)
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("DOT_AGENT_DECK_REMOTES", at("remotes.toml"))
+        .env("DOT_AGENT_DECK_KUBECTL", at("kubectl"))
+        .env("DOT_AGENT_DECK_STATE_DIR", at("state"))
+        .stdin(Stdio::null());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let out = command.output().unwrap();
+    let ran = std::fs::read_to_string(at("ran")).unwrap_or_default();
+    (out, ran)
+}
+
+/// Scenario: Register a deck in a cluster and run `dot-agent-deck remote upgrade team-deck --json`. It is refused before anything runs: stdout is empty, stderr says to run it without `--json`, the exit status is non-zero, and neither `kubectl` nor `helm` is run.
+#[spec("cluster/setup/086")]
+#[test]
+fn setup_086_json_is_refused_for_a_deck_in_a_cluster_by_name() {
+    let (out, ran) =
+        with_a_cluster_deck(&["remote", "upgrade", "team-deck", "--json", "--yes"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains("without --json") && stderr.contains("Nothing was upgraded"),
+        "{stderr}"
+    );
+    assert_eq!(ran, "", "nothing is run");
+}
+
+/// Scenario: From a shell that carries a deck pane's identity, run `remote remove team-deck --uninstall --yes`, `remote upgrade team-deck --yes` and `cluster-deck credentials … --none --yes` against a registered deck in a cluster. Each is refused as a person's act, exits non-zero, and runs neither `kubectl` nor `helm`.
+#[spec("cluster/setup/087")]
+#[test]
+fn setup_087_an_agent_in_a_deck_pane_cannot_remove_upgrade_or_change_a_cluster_deck() {
+    let pane = [("DOT_AGENT_DECK_PANE_ID", "pane-7")];
+    for args in [
+        vec!["remote", "remove", "team-deck", "--uninstall", "--yes"],
+        vec!["remote", "upgrade", "team-deck", "--yes"],
+        vec![
+            "cluster-deck",
+            "credentials",
+            "--context",
+            "team-context",
+            "--namespace",
+            "team-namespace",
+            "--name",
+            "team-deck",
+            "--none",
+            "--yes",
+        ],
+    ] {
+        let (out, ran) = with_a_cluster_deck(&args, &pane);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(ran, "", "{args:?}: nothing is run");
+    }
+}
+
+/// Scenario: Run `remote remove` with `--uninstall` and a name that is not on the list, shaped like a GitHub token. It is refused, and neither stdout nor stderr repeats the name.
+#[spec("cluster/setup/088")]
+#[test]
+fn setup_088_an_unknown_name_is_refused_without_repeating_it() {
+    let token = format!("ghp_{}", "Zq8vN2kLm4".repeat(4).get(..36).unwrap());
+    let (out, ran) =
+        with_a_cluster_deck(&["remote", "remove", &token, "--uninstall", "--yes"], &[]);
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{all}");
+    assert!(!all.contains("ghp_") && !all.contains("Zq8vN2"), "{all}");
+    assert!(all.contains("not a deck in a cluster"), "{all}");
+    assert_eq!(ran, "");
 }

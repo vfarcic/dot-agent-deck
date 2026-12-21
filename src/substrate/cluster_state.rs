@@ -301,7 +301,7 @@ fn parse_format(bytes: &[u8]) -> Option<u64> {
 /// Where the actor map cannot be parsed and why, without its words: serde's
 /// own message repeats the value it refused, which may be a credential put
 /// in the wrong field (audit F2 of the combined M9c).
-fn parse_error(e: &serde_json::Error) -> String {
+pub(crate) fn parse_error(e: &serde_json::Error) -> String {
     use serde_json::error::Category;
     let what = match e.classify() {
         Category::Syntax => "it is not valid JSON",

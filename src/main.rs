@@ -4399,6 +4399,12 @@ fn main() -> ExitCode {
             } => match name.filter(|_| !all) {
                 // PRD #2662 M9e: a deck in a cluster upgrades through Helm.
                 Some(name) => match cluster_deck_entry(&name) {
+                    // Refused before anything runs: its Helm upgrade prints
+                    // prose and asks first (audit of M9e, E7).
+                    Some(_) if json => {
+                        eprintln!("Error: {} Nothing was upgraded.", CLUSTER_UPGRADE_NO_JSON);
+                        ExitCode::FAILURE
+                    }
                     Some(entry) => run_cluster_upgrade(&[entry], yes, chart),
                     None => run_remote_upgrade(&name, version, no_install, json),
                 },
@@ -4422,8 +4428,12 @@ fn main() -> ExitCode {
                         Vec::new()
                     };
                     let remotes = run_remote_upgrade_all(json, skipped);
-                    if clusters.is_empty() || json {
+                    if clusters.is_empty() {
                         remotes
+                    } else if json {
+                        // A deck left out is not a success (review of M9e,
+                        // D2): the report says which and why.
+                        ExitCode::FAILURE
                     } else {
                         match run_cluster_upgrade(&clusters, yes, chart) {
                             code if code == ExitCode::SUCCESS => remotes,
@@ -6628,16 +6638,44 @@ fn confirm_on_terminal(text: &str, question: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+/// PRD #2662 M9e: why `remote upgrade <a deck in a cluster> --json` is
+/// refused.
+const CLUSTER_UPGRADE_NO_JSON: &str = "a deck in a cluster is upgraded through Helm after a question, and --json neither asks nor reports it: run `dot-agent-deck remote upgrade` with its name and without --json.";
+
+/// PRD #2662 M9e review E1: what an agent in a deck pane is told when it
+/// asks to remove, upgrade or change a deck in a cluster, which is the
+/// person's to do. Nothing has been done when it is printed.
+fn refuse_an_agent_caller() -> Option<ExitCode> {
+    refuse_if_agent(dot_agent_deck::cluster_setup::manage::caller_is_agent())
+}
+
+/// [`refuse_an_agent_caller`] for a caller already known.
+fn refuse_if_agent(agent: bool) -> Option<ExitCode> {
+    if !agent {
+        return None;
+    }
+    eprintln!(
+        "Error: {}",
+        dot_agent_deck::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT
+    );
+    Some(ExitCode::FAILURE)
+}
+
 /// PRD #2662 M9e: `remote remove <name> --uninstall`.
 fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
     use dot_agent_deck::cluster_setup::manage;
     let Some(entry) = cluster_deck_entry(name) else {
-        let name = dot_agent_deck::deck_list::shown_field(name);
+        // The typed name is not repeated: it may be a credential pasted in
+        // the wrong place (audit of M9e, E3).
         eprintln!(
-            "'{name}' is not a deck in a cluster on this computer's list: --uninstall removes only those. Without it, `remote remove {name}` forgets the entry."
+            "That name is not a deck in a cluster on this computer's list: --uninstall removes only those. `dot-agent-deck remote list` shows the decks; without --uninstall, `remote remove` forgets an entry."
         );
         return ExitCode::FAILURE;
     };
+    let agent = manage::caller_is_agent();
+    if let Some(refused) = refuse_if_agent(agent) {
+        return refused;
+    }
     let text = manage::remove_confirmation(&entry.name, manage::agent_count(&entry));
     let question = format!(
         "{} {}?",
@@ -6653,7 +6691,8 @@ fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
         &manage::Programs::this_computer(),
         &entry,
         &remotes,
-        &mut manage::ask_deck,
+        // Refused above already; the deck refuses an agent caller as well.
+        &mut |entry| manage::ask_deck(entry, agent),
         &mut |line| match &line.done {
             Ok(what) => eprintln!("✓ {}: {what}", line.step.label()),
             Err(why) => eprintln!("✗ {}: {why}", line.step.label()),
@@ -6665,7 +6704,9 @@ fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
             match outcome {
                 manage::RemoveOutcome::Removed { .. }
                 | manage::RemoveOutcome::NotInCluster { .. } => ExitCode::SUCCESS,
-                manage::RemoveOutcome::NoAnswer { .. } => ExitCode::FAILURE,
+                manage::RemoveOutcome::NoAnswer { .. } | manage::RemoveOutcome::Unknown { .. } => {
+                    ExitCode::FAILURE
+                }
                 _ => ExitCode::from(4),
             }
         }
@@ -6684,6 +6725,9 @@ fn run_cluster_upgrade(
     chart: Option<String>,
 ) -> ExitCode {
     use dot_agent_deck::cluster_setup::manage;
+    if let Some(refused) = refuse_an_agent_caller() {
+        return refused;
+    }
     let names: Vec<String> = entries
         .iter()
         .map(|e| dot_agent_deck::deck_list::shown_field(&e.name))
@@ -6737,6 +6781,9 @@ fn run_cluster_credentials(
 ) -> ExitCode {
     use dot_agent_deck::cluster_setup::manage;
     use dot_agent_deck::substrate::credential_list::CredentialList;
+    if let Some(refused) = refuse_an_agent_caller() {
+        return refused;
+    }
     let fail = |why: String| {
         eprintln!("Error: {why}");
         ExitCode::FAILURE
@@ -6941,12 +6988,7 @@ async fn run_substrate_on(
     // The deck on this computer knows its agents by the processes above a
     // caller; without one, or with one too old to say, the pane's own variables
     // have to do.
-    let here = DaemonClient::new(client_attach_socket_path());
-    let asked = tokio::time::timeout(std::time::Duration::from_secs(5), here.caller_is_agent());
-    let agent = match asked.await {
-        Ok(Ok(Some(agent))) => agent,
-        _ => dot_agent_deck::trust_cli::in_deck_pane(),
-    };
+    let agent = dot_agent_deck::cluster_setup::manage::caller_is_agent_async().await;
     if agent && !agent_may {
         return refused(
             dot_agent_deck::control_plane::OTHER_DECKS_AGENT_REFUSED.into(),

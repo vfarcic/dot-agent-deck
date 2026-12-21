@@ -115,6 +115,25 @@ fn explains_a_refusal(code: tonic::Code) -> bool {
     )
 }
 
+/// PRD #2662 M9e: whether a call that failed with `code` was answered by
+/// Substrate, so that what it asked for was refused. A call that ran out of
+/// time or was cancelled, a connection that broke, and an answer that may
+/// come from part way through the work are not: the object may still
+/// appear.
+pub fn substrate_answered(code: tonic::Code) -> bool {
+    use tonic::Code;
+    !matches!(
+        code,
+        Code::Cancelled
+            | Code::Unknown
+            | Code::DeadlineExceeded
+            | Code::Unavailable
+            | Code::Internal
+            | Code::Aborted
+            | Code::DataLoss
+    )
+}
+
 fn status_error(status: &tonic::Status) -> ControlError {
     // A connection that broke arrives as a status with the failure as its
     // source; one the server answered has none.
@@ -308,7 +327,20 @@ impl Control {
                 ..Default::default()
             }),
         };
-        match self.client.create_actor_template(probe).await {
+        // PRD #2662 M9e: the probe is a create, so it goes through the
+        // removal's gate: refused once the deck is being removed, and noted
+        // until Substrate answers it.
+        let creating =
+            super::removal::begin_create(super::removal::Pending::template(EDITOR_PROBE_TEMPLATE))
+                .map_err(ControlError::Other)?;
+        let created = self.client.create_actor_template(probe).await;
+        if created
+            .as_ref()
+            .map_or_else(|s| substrate_answered(s.code()), |_| true)
+        {
+            creating.answered();
+        }
+        match created {
             Err(s) if s.code() == tonic::Code::InvalidArgument => Ok(true),
             Err(s) if s.code() == tonic::Code::PermissionDenied => Ok(false),
             Err(s) => Err(self.bearer.error(&s)),
@@ -360,6 +392,15 @@ impl Control {
         &mut self,
         template: api::ActorTemplate,
     ) -> Result<(), ControlError> {
+        self.create_actor_template_answered(template).await.0
+    }
+
+    /// [`Self::create_actor_template`], and whether Substrate answered it
+    /// ([`substrate_answered`]).
+    pub async fn create_actor_template_answered(
+        &mut self,
+        template: api::ActorTemplate,
+    ) -> (Result<(), ControlError>, bool) {
         match self
             .client
             .create_actor_template(api::CreateActorTemplateRequest {
@@ -367,9 +408,9 @@ impl Control {
             })
             .await
         {
-            Ok(_) => Ok(()),
-            Err(s) if s.code() == tonic::Code::AlreadyExists => Ok(()),
-            Err(s) => Err(self.bearer.error(&s)),
+            Ok(_) => (Ok(()), true),
+            Err(s) if s.code() == tonic::Code::AlreadyExists => (Ok(()), true),
+            Err(s) => (Err(self.bearer.error(&s)), substrate_answered(s.code())),
         }
     }
 
@@ -380,7 +421,19 @@ impl Control {
         name: &str,
         template: &str,
     ) -> Result<(), ControlError> {
-        self.client
+        self.create_actor_answered(atespace, name, template).await.0
+    }
+
+    /// [`Self::create_actor`], and whether Substrate answered it
+    /// ([`substrate_answered`]).
+    pub async fn create_actor_answered(
+        &mut self,
+        atespace: &str,
+        name: &str,
+        template: &str,
+    ) -> (Result<(), ControlError>, bool) {
+        let created = self
+            .client
             .create_actor(api::CreateActorRequest {
                 actor: Some(api::Actor {
                     metadata: Some(api::ResourceMetadata {
@@ -392,9 +445,14 @@ impl Control {
                     ..Default::default()
                 }),
             })
-            .await
-            .map(|_| ())
-            .map_err(|s| self.bearer.placement_error(&s))
+            .await;
+        match created {
+            Ok(_) => (Ok(()), true),
+            Err(s) => (
+                Err(self.bearer.placement_error(&s)),
+                substrate_answered(s.code()),
+            ),
+        }
     }
 
     /// Give the actor `actor` its egress policy.
@@ -512,11 +570,37 @@ pub struct RemovalSpace {
     pub atespace: String,
 }
 
+/// PRD #2662 M9e: a deletion that failed with `status`. Substrate answers
+/// `Aborted` while another operation on the object is under way, such as
+/// the deletion the deck's close of an agent started (KinD run of M9e,
+/// `kind/048`); that, and a call with no answer, is busy, and is asked
+/// again. Any other answer is a refusal.
+fn delete_error(control: &Control, status: &tonic::Status) -> super::removal::DeleteError {
+    use tonic::Code;
+    let why = control.bearer.error(status).to_string();
+    match status.code() {
+        Code::Aborted | Code::Unavailable | Code::DeadlineExceeded | Code::Cancelled => {
+            super::removal::DeleteError::Busy(why)
+        }
+        _ => super::removal::DeleteError::Refused(why),
+    }
+}
+
+/// PRD #2662 M9e: a list of the atespace that failed with `status`: absent
+/// when Substrate answered that the atespace does not exist.
+fn listing(control: &Control, status: &tonic::Status) -> super::removal::Listing {
+    if status.code() == tonic::Code::NotFound {
+        super::removal::Listing::Absent
+    } else {
+        super::removal::Listing::Failed(control.bearer.error(status).to_string())
+    }
+}
+
 /// The most pages a removal reads of one list: far past any deck's agents.
 const MAX_PAGES: usize = 100;
 
 impl super::removal::Atespace for RemovalSpace {
-    async fn actors(&mut self) -> Result<Vec<String>, String> {
+    async fn actors(&mut self) -> Result<Vec<String>, super::removal::Listing> {
         let mut names = Vec::new();
         let mut page_token = String::new();
         for _ in 0..MAX_PAGES {
@@ -531,7 +615,7 @@ impl super::removal::Atespace for RemovalSpace {
                     }),
                 })
                 .await
-                .map_err(|s| self.control.bearer.error(&s).to_string())?
+                .map_err(|s| listing(&self.control, &s))?
                 .into_inner();
             names.extend(
                 page.actors
@@ -543,18 +627,28 @@ impl super::removal::Atespace for RemovalSpace {
             }
             page_token = page.next_page_token;
         }
-        Err(format!("the list had more than {MAX_PAGES} pages"))
+        Err(super::removal::Listing::Failed(format!(
+            "the list had more than {MAX_PAGES} pages"
+        )))
     }
 
-    async fn delete_actor(&mut self, name: &str) -> Result<(), String> {
-        let atespace = self.atespace.clone();
-        self.control
-            .delete_actor(&atespace, name)
+    async fn delete_actor(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
+        match self
+            .control
+            .client
+            .delete_actor(api::DeleteActorRequest {
+                actor: Some(object_ref(&self.atespace, name)),
+                options: None,
+            })
             .await
-            .map_err(|e| e.to_string())
+        {
+            Ok(_) => Ok(()),
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
+            Err(s) => Err(delete_error(&self.control, &s)),
+        }
     }
 
-    async fn templates(&mut self) -> Result<Vec<String>, String> {
+    async fn templates(&mut self) -> Result<Vec<String>, super::removal::Listing> {
         let mut names = Vec::new();
         let mut page_token = String::new();
         for _ in 0..MAX_PAGES {
@@ -569,7 +663,7 @@ impl super::removal::Atespace for RemovalSpace {
                     }),
                 })
                 .await
-                .map_err(|s| self.control.bearer.error(&s).to_string())?
+                .map_err(|s| listing(&self.control, &s))?
                 .into_inner();
             names.extend(
                 page.actor_templates
@@ -581,10 +675,12 @@ impl super::removal::Atespace for RemovalSpace {
             }
             page_token = page.next_page_token;
         }
-        Err(format!("the list had more than {MAX_PAGES} pages"))
+        Err(super::removal::Listing::Failed(format!(
+            "the list had more than {MAX_PAGES} pages"
+        )))
     }
 
-    async fn delete_template(&mut self, name: &str) -> Result<(), String> {
+    async fn delete_template(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
         match self
             .control
             .client
@@ -596,7 +692,7 @@ impl super::removal::Atespace for RemovalSpace {
         {
             Ok(_) => Ok(()),
             Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
-            Err(s) => Err(self.control.bearer.error(&s).to_string()),
+            Err(s) => Err(delete_error(&self.control, &s)),
         }
     }
 }
@@ -809,9 +905,73 @@ pub(crate) fn refusal_for_test(message: &str) -> String {
         .to_string()
 }
 
+/// The deck's client, connected to a control API that refuses every call
+/// with `code` and `message`, in which `{authorization}` is the header the
+/// call carried, and that sends `token`. Unix only, like the `hyper` it
+/// serves with. A test's stand-in.
+#[cfg(all(test, unix))]
+pub(crate) async fn refusing_control(
+    code: tonic::Code,
+    message: &'static str,
+    token: &str,
+) -> Control {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let answer =
+            hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                let sent = request.headers()["authorization"].to_str().unwrap();
+                let status = tonic::Status::new(code, message.replace("{authorization}", sent));
+                std::future::ready(Ok::<_, std::convert::Infallible>(
+                    status.into_http::<tonic::body::Body>(),
+                ))
+            });
+        hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+            .serve_connection(hyper_util::rt::TokioIo::new(stream), answer)
+            .await
+    });
+    let channel = Endpoint::from_shared(format!("http://{address}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    Control::over(channel, BearerToken::new(token).unwrap())
+}
+
 #[cfg(test)]
 mod error_text_tests {
     use super::*;
+
+    /// PRD #2662 M9e review E2: a create Substrate refused is answered; one
+    /// that ran out of time, was cancelled or lost its connection is not,
+    /// since the object may still appear.
+    #[test]
+    fn a_create_is_answered_only_by_a_definite_answer() {
+        use tonic::Code;
+        for code in [
+            Code::InvalidArgument,
+            Code::PermissionDenied,
+            Code::NotFound,
+            Code::AlreadyExists,
+            Code::FailedPrecondition,
+            Code::ResourceExhausted,
+            Code::Unauthenticated,
+        ] {
+            assert!(substrate_answered(code), "{code:?}");
+        }
+        for code in [
+            Code::DeadlineExceeded,
+            Code::Cancelled,
+            Code::Unavailable,
+            Code::Unknown,
+            Code::Internal,
+            Code::Aborted,
+            Code::DataLoss,
+        ] {
+            assert!(!substrate_answered(code), "{code:?}");
+        }
+    }
 
     const TOKEN: &str =
         "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJkZWNrLWRlY2sifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ";
@@ -820,34 +980,9 @@ mod error_text_tests {
         BearerToken::new(TOKEN).unwrap()
     }
 
-    /// The deck's client, connected to a control API that refuses every call
-    /// with `code` and `message`, in which `{authorization}` is the header the
-    /// call carried. Unix only, like the `hyper` it serves with.
     #[cfg(unix)]
     async fn refused(code: tonic::Code, message: &'static str) -> Control {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let answer = hyper::service::service_fn(
-                move |request: hyper::Request<hyper::body::Incoming>| {
-                    let sent = request.headers()["authorization"].to_str().unwrap();
-                    let status = tonic::Status::new(code, message.replace("{authorization}", sent));
-                    std::future::ready(Ok::<_, std::convert::Infallible>(
-                        status.into_http::<tonic::body::Body>(),
-                    ))
-                },
-            );
-            hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), answer)
-                .await
-        });
-        let channel = Endpoint::from_shared(format!("http://{address}"))
-            .unwrap()
-            .connect()
-            .await
-            .unwrap();
-        Control::over(channel, bearer())
+        refusing_control(code, message, TOKEN).await
     }
 
     /// `text` in the frame the deck puts Substrate's words in.

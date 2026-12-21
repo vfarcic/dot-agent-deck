@@ -395,6 +395,109 @@ impl Install {
         assert_ne!(self.pod_uid(), before, "a changed list replaces the pod");
     }
 
+    /// Upgrade the installed deck through Helm to `chart`, keeping its values
+    /// and this checkout's images, so that Helm owns every field it changes;
+    /// then wait for its pod. Setup for a test, not the product's upgrade.
+    #[allow(dead_code)]
+    pub fn helm_upgrade_to(&self, chart: &Path) {
+        let command = format!(
+            "helm upgrade {} {} --kubeconfig {} --kube-context {} --namespace {} --reuse-values",
+            quote(&self.name),
+            quote(chart.to_str().unwrap()),
+            quote(self.cluster.kubeconfig.to_str().unwrap()),
+            quote(&self.cluster.context),
+            quote(&self.namespace),
+        );
+        self.helm(&command);
+        self.wait_rollout();
+    }
+
+    /// This checkout's agent image, as the install was given it.
+    #[allow(dead_code)]
+    pub fn agent_image(&self) -> String {
+        let images = std::fs::read_to_string(self.home.path().join("images.yaml")).unwrap();
+        images
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("agent: "))
+            .expect("images.yaml names the agent image")
+            .to_string()
+    }
+
+    /// Scale the deck's StatefulSet to `replicas`; at 0, wait until its pod
+    /// is gone.
+    #[allow(dead_code)]
+    pub fn scale(&self, replicas: u32) {
+        let out = self.kubectl(&[
+            "-n",
+            &self.namespace,
+            "scale",
+            &format!("statefulset/{}", self.workload()),
+            &format!("--replicas={replicas}"),
+        ]);
+        assert!(out.status.success(), "scale: {}", text(&out));
+        if replicas == 0 {
+            let out = self.kubectl(&[
+                "-n",
+                &self.namespace,
+                "wait",
+                "--for=delete",
+                &format!("pod/{}", self.pod()),
+                &format!("--timeout={ROLLOUT}"),
+            ]);
+            assert!(out.status.success(), "the deck's pod goes: {}", text(&out));
+        }
+    }
+
+    /// Run `script` with `sh` in a pod of its own that mounts the deck's
+    /// volume where the deck does, as the deck's user, and answer what it
+    /// printed. The deck's image has no shell, so this one uses the agent
+    /// image; scale the deck to 0 first ([`Self::scale`]), since the volume
+    /// is mounted by one pod at a time.
+    #[allow(dead_code)]
+    pub fn on_the_volume(&self, script: &str) -> String {
+        let name = format!("{}-volume", self.workload());
+        let overrides = serde_json::json!({
+            "apiVersion": "v1",
+            "spec": {
+                "restartPolicy": "Never",
+                "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532},
+                "containers": [{
+                    "name": name,
+                    "image": self.agent_image(),
+                    "command": ["sh", "-c", script],
+                    "volumeMounts": [{"name": "state", "mountPath": "/var/lib/dot-agent-deck"}],
+                }],
+                "volumes": [{"name": "state", "persistentVolumeClaim": {"claimName": format!("state-{}", self.pod())}}],
+            }
+        });
+        let run = |args: &[&str]| {
+            let out = self.kubectl(args);
+            assert!(out.status.success(), "{args:?}: {}", text(&out));
+            out
+        };
+        run(&[
+            "-n",
+            &self.namespace,
+            "run",
+            &name,
+            "--restart=Never",
+            &format!("--image={}", self.agent_image()),
+            &format!("--overrides={overrides}"),
+        ]);
+        run(&[
+            "-n",
+            &self.namespace,
+            "wait",
+            "--for=jsonpath={.status.phase}=Succeeded",
+            &format!("pod/{name}"),
+            &format!("--timeout={ROLLOUT}"),
+        ]);
+        let printed = String::from_utf8_lossy(&run(&["-n", &self.namespace, "logs", &name]).stdout)
+            .into_owned();
+        run(&["-n", &self.namespace, "delete", "pod", &name, "--wait=true"]);
+        printed
+    }
+
     /// The values file `prepare` writes for the deck `name`.
     fn values(&self, name: &str) -> PathBuf {
         self.home.path().join(format!("{name}.yaml"))

@@ -1841,7 +1841,7 @@ fn remove(install: &Install, name: &str) -> std::process::Output {
     install.cli(&["remote", "remove", name, "--uninstall", "--yes"].map(String::from))
 }
 
-/// Scenario: On the KinD cluster, install a deck, register it and start two stand-in agents through the link; one stays idle until it sleeps. `remote remove --uninstall --yes` deletes both agents and their template, uninstalls the deck and forgets it, and the Substrate owner's `kubectl ate delete atespace` then succeeds, which it does only for an empty atespace. A second deck has `RemoveDeck` sent to it directly, as a client killed after step 2 would leave it, then its pod deleted; the pod comes back refusing starts as being removed, and `remote remove --uninstall` finishes it. A third, applied from a plain render, is told to remove it from its repository first; a fourth, whose workload was deleted before Remove with an agent running, is reported as not checked.
+/// Scenario: On the KinD cluster, start a working and a sleeping stand-in agent on a deck and run `remote remove --uninstall --yes`: both sandboxes and their template are deleted, the deck is uninstalled and forgotten, and the owner's `kubectl ate delete atespace` then succeeds. A second deck sent `RemoveDeck` directly comes back from a deleted pod refusing starts, and Remove finishes it. A deck applied from a plain render is told to remove it from its repository first, and one whose workload is already gone is reported as not checked.
 #[spec("substrate/kind/048")]
 #[test]
 fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() {
@@ -1858,13 +1858,33 @@ fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() 
     );
     assert_eq!(set["ok"], true, "sleep_after: {set}");
     start_ready(&rt, &address, "kind048-work", "KIND048-WORK-READY");
-    start_ready(&rt, &address, "kind048-sleep", "KIND048-SLEEP-READY");
+    // The deck lets an agent sleep only once it reports that it is idle: this
+    // one says it finished, as an agent's hook does, right after its first
+    // line (KinD run of M9e: a plain shell loop never sleeps).
+    let reply = repository::request(
+        &address,
+        start_body(
+            &format!(
+                "{}; \"$DOT_AGENT_DECK_EXE\" agent-event --type finished; while IFS= read -r line; do printf 'ANSWER:%s\\n' \"$line\"; done",
+                answering("KIND048-SLEEP-READY")
+                    .split("; while")
+                    .next()
+                    .unwrap()
+            ),
+            "kind048-sleep",
+        ),
+    );
+    assert_eq!(reply["ok"], true, "the sleeping agent starts: {reply}");
+    // Its own actor, not any suspended one: Substrate keeps a template's
+    // golden actor suspended in the same atespace.
+    let asleep = || {
+        actors(&install).iter().any(|a| {
+            let a = a.to_string();
+            a.contains("kind048-sleep") && a.to_ascii_lowercase().contains("suspended")
+        })
+    };
     assert!(
-        common::wait_until(Duration::from_secs(240), || {
-            actors(&install)
-                .iter()
-                .any(|a| a.to_string().to_ascii_lowercase().contains("suspended"))
-        }),
+        common::wait_until(Duration::from_secs(240), asleep),
         "the idle agent sleeps before the removal: {:?}",
         actors(&install)
     );
@@ -2018,7 +2038,7 @@ fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() 
     );
 }
 
-/// Scenario: On the KinD cluster, install a deck and start a stand-in agent through the link, then mark the deck's workload as an older version and run `remote upgrade <name> --yes --chart <the checkout's chart>`. The upgrade goes through Helm, the pod is replaced, and the agent comes back with its conversation. Then a state format newer than the deck's own is written to its volume and the pod deleted: the deck refuses to start and changes nothing on its volume.
+/// Scenario: On the KinD cluster, install a deck, start a stand-in agent, make the deck older through Helm with a chart of an older appVersion, and run `remote upgrade <name> --yes --chart <the checkout's chart>`: the command returns once the pod is replaced, and the agent comes back with its conversation. Then, with the deck scaled down, a state format newer than its own is written to its volume from a pod of its own. Scaled up, the deck refuses to start and changes nothing on its volume.
 #[spec("substrate/kind/051")]
 #[test]
 fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_format() {
@@ -2030,16 +2050,39 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
     let link = link_connection(&rt, &install);
     let id = start_ready(&rt, link.connect_address(), "kind051-work", "KIND051-READY");
     drop(link);
-    install.kubectl_ok(&[
-        "-n",
-        &install.namespace,
-        "label",
-        "statefulset",
-        &install.workload(),
-        "app.kubernetes.io/version=0.0.1",
-        "--overwrite",
-    ]);
+    // The deck looks older through Helm's own change, a chart whose
+    // appVersion is older: a label set with `kubectl label` would be another
+    // tool's field, which Helm refuses to take over.
     let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+    let older = install.home.path().join("older-chart");
+    let copied = std::process::Command::new("cp")
+        .args(["-R", chart.to_str().unwrap(), older.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(copied.success(), "the chart is copied");
+    let manifest = older.join("Chart.yaml");
+    let yaml = std::fs::read_to_string(&manifest).unwrap();
+    let yaml: String = yaml
+        .lines()
+        .map(|l| {
+            if l.starts_with("appVersion:") {
+                "appVersion: \"0.0.1\"".to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&manifest, yaml).unwrap();
+    install.helm_upgrade_to(&older);
+    let link = link_connection(&rt, &install);
+    assert!(
+        common::wait_until(BACK, || common::agent_records_on(link.connect_address())
+            .iter()
+            .any(|r| r.id == id)),
+        "the working agent is back before the upgrade under test"
+    );
+    drop(link);
     let before = install.pod_uid();
     let upgraded = install.cli(&[
         "remote".to_string(),
@@ -2055,8 +2098,13 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
         text(&upgraded),
         install.deck_log()
     );
-    install.wait_rollout();
-    assert_ne!(install.pod_uid(), before, "the upgrade replaced the pod");
+    // No wait of the test's own: the command reports success only once the
+    // new pod replaced the old one and runs.
+    assert_ne!(
+        install.pod_uid(),
+        before,
+        "the upgrade replaced the pod before it said so"
+    );
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
     assert!(
@@ -2080,34 +2128,16 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
     drop(pane);
     drop(link);
 
-    let in_deck = |script: &str| {
-        install.kubectl(&[
-            "-n",
-            &install.namespace,
-            "exec",
-            &install.pod(),
-            "-c",
-            "deck",
-            "--",
-            "sh",
-            "-c",
-            script,
-        ])
-    };
+    // The deck's image has no shell: its volume is changed and read from a
+    // pod of its own while the deck is scaled down.
+    install.scale(0);
     let newer = format!(
         "f=$(find /var/lib/dot-agent-deck -name {}) && printf '{{\"format\":{}}}' > \"$f\" && ls -lR /var/lib/dot-agent-deck | md5sum",
         dot_agent_deck::substrate::cluster_state::FORMAT_FILE,
         dot_agent_deck::substrate::cluster_state::FORMAT + 1
     );
-    let listing = text(&in_deck(&newer));
-    install.kubectl_ok(&[
-        "-n",
-        &install.namespace,
-        "delete",
-        "pod",
-        &install.pod(),
-        "--wait=false",
-    ]);
+    let listing = install.on_the_volume(&newer);
+    install.scale(1);
     assert!(
         common::wait_until(BACK, || install
             .deck_log()
@@ -2115,7 +2145,8 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
         "the deck says why it stops: {}",
         install.deck_log()
     );
-    let after = text(&in_deck("ls -lR /var/lib/dot-agent-deck | md5sum"));
+    install.scale(0);
+    let after = install.on_the_volume("ls -lR /var/lib/dot-agent-deck | md5sum");
     assert_eq!(
         listing.lines().last(),
         after.lines().last(),
@@ -2123,7 +2154,7 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
     );
 }
 
-/// Scenario: On the KinD cluster, install a deck with one dummy git credential and start a stand-in agent, then run `cluster-deck credentials --credential … --yes --chart <the checkout's chart>` with a second dummy credential added. The deck's pod is replaced and lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+/// Scenario: On the KinD cluster, install a deck with a dummy credential for github.com and start a stand-in agent that sends the stub a request under github.com and gitlab.example.com, then run `cluster-deck credentials … --yes --chart <the checkout's chart>` adding gitlab.example.com with the same dummy Secret. The command returns once the pod is replaced and the deck lists the new credential. The running agent comes back and still gets only github.com's credential, while an agent started afterwards gets it for both hosts.
 #[spec("substrate/kind/055")]
 #[test]
 fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
@@ -2132,12 +2163,83 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
     };
     register(&install);
     let rt = repository::runtime();
+    const HOSTS: &str = "github-com gitlab-example-com";
+    const OWN: &str = "the-agents-own-authorization";
+    const INJECTED: &str = "Basic RFVNTVktR0lULUlOSkVDVEVE";
+    // An agent that sends each host a request for each line it reads, whose
+    // path is that line.
+    let start = |address: &Path, pane: &str| {
+        let script = format!(
+            "stty -echo; printf 'READY-%s\\n' {pane}; while read -r ask; do for h in {HOSTS}; do curl -s -m 20 -o /dev/null -H 'authorization: {OWN}' \"http://$h.{}/$ask\"; done; printf 'ASKED-%s\\n' \"$ask\"; done",
+            install.stub,
+        );
+        let reply = repository::request(address, start_body(&script, pane));
+        assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+        let id = reply["id"].as_str().unwrap().to_string();
+        let mut attached = rt
+            .block_on(DaemonClient::new(address.to_path_buf()).attach(&id))
+            .unwrap();
+        let mut seen = String::new();
+        rt.block_on(read_until(
+            &mut attached,
+            &mut seen,
+            &format!("READY-{pane}"),
+            FIRST_START,
+        ));
+        id
+    };
+    // The `authorization` each host received of agent `id`'s requests named
+    // `ask`, by host.
+    let ask = |address: &Path, id: &str, ask: &str| -> Vec<(String, String)> {
+        let ask = format!("{}-{ask}", install.namespace);
+        let mut pane = rt
+            .block_on(DaemonClient::new(address.to_path_buf()).attach(id))
+            .unwrap();
+        rt.block_on(pane.write_input(format!("{ask}\n").as_bytes()))
+            .unwrap();
+        let mut seen = String::new();
+        rt.block_on(read_until(
+            &mut pane,
+            &mut seen,
+            &format!("ASKED-{ask}"),
+            FIRST_START,
+        ));
+        let log = install.kubectl_ok(&["-n", "dad-stub", "logs", "deployment/stub"]);
+        let mut received: Vec<(String, String)> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| {
+                line["url"]
+                    .as_str()
+                    .is_some_and(|u| u.ends_with(&format!("/{ask}")))
+            })
+            .map(|line| {
+                let host = line["host"].as_str().unwrap_or_default();
+                (
+                    host.split('.').next().unwrap().to_string(),
+                    line["authorization"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect();
+        received.sort();
+        received
+    };
+    let got = |github: &str, gitlab: &str| {
+        vec![
+            ("github-com".to_string(), github.to_string()),
+            ("gitlab-example-com".to_string(), gitlab.to_string()),
+        ]
+    };
+
     let link = link_connection(&rt, &install);
-    let kept = start_ready(
-        &rt,
-        link.connect_address(),
-        "kind055-before",
-        "KIND055-BEFORE",
+    let kept = start(link.connect_address(), "kind055-before");
+    assert_eq!(
+        ask(link.connect_address(), &kept, "first"),
+        got(INJECTED, OWN),
+        "before the change, only github.com gets the credential"
     );
     drop(link);
     let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
@@ -2156,11 +2258,12 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
     let said = text(&changed);
     assert!(changed.status.success(), "{said}\n{}", install.deck_log());
     assert!(said.contains("until they are restarted"), "{said}");
-    install.wait_rollout();
+    // No wait of the test's own: the command reports success only once the
+    // new pod replaced the old one and runs.
     assert_ne!(
         install.pod_uid(),
         before,
-        "changed credentials replace the pod"
+        "changed credentials replaced the pod before the command said so"
     );
     let link = link_connection(&rt, &install);
     let address = link.connect_address().to_path_buf();
@@ -2178,6 +2281,15 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
             .any(|r| r.id == kept)),
         "the running agent comes back with the pod"
     );
-    // A new agent clones with the new list's git credential.
-    start_ready(&rt, &address, "kind055-after", "KIND055-AFTER");
+    assert_eq!(
+        ask(&address, &kept, "kept"),
+        got(INJECTED, OWN),
+        "the running agent keeps the list it started with"
+    );
+    let fresh = start(&address, "kind055-after");
+    assert_eq!(
+        ask(&address, &fresh, "fresh"),
+        got(INJECTED, INJECTED),
+        "an agent started after the change gets the new list"
+    );
 }
