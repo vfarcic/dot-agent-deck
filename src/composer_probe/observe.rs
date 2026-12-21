@@ -2972,12 +2972,26 @@ mod linux {
             self: &Arc<Self>,
             peer: std::io::Result<Option<OwnedFd>>,
         ) -> Option<Connection> {
-            // A refusal is logged with the step that refused, so a check whose
-            // helper got no answer shows whether the deck refused it.
+            self.connect_from(peer, None)
+        }
+
+        /// [`Self::connect`], naming `peer_pid` in the line a refusal logs:
+        /// the pid the connection's socket gives
+        /// ([`attest::peer_pid_to_log`]), never identity.
+        pub fn connect_from(
+            self: &Arc<Self>,
+            peer: std::io::Result<Option<OwnedFd>>,
+            peer_pid: Option<u32>,
+        ) -> Option<Connection> {
+            // A refusal is logged with the step that refused and the pid that
+            // asked (`peer_pid`, for the log only), so a check whose helper
+            // got no answer shows whether the deck refused it. Every hook of
+            // the agent asks too, and is refused as not the helper.
             let refused = |step: &str| {
                 tracing::debug!(
                     target: "composer_probe",
                     agent_id = %self.agent_id,
+                    peer_pid = peer_pid.unwrap_or(0),
                     step,
                     "editor helper connection refused"
                 );

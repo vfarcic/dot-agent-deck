@@ -9124,11 +9124,24 @@ async fn run_hook_loop_with_limits(
                                     // own refusals (`Observer::connect`): an
                                     // editor helper that got no answer then
                                     // shows why.
+                                    // `peer_pid` is for these lines only,
+                                    // never identity.
+                                    // SAFETY: the connection's own
+                                    // descriptor, owned by the halves alive
+                                    // in this task, borrowed only for this
+                                    // synchronous call.
+                                    #[cfg(target_os = "linux")]
+                                    let peer_pid = crate::composer_probe::attest::peer_pid_to_log(
+                                        unsafe {
+                                            std::os::fd::BorrowedFd::borrow_raw(composer_socket)
+                                        },
+                                    );
                                     #[cfg(target_os = "linux")]
                                     let withheld = |step: &str| {
                                         tracing::debug!(
                                             target: "composer_probe",
                                             agent_id = attested_agent.as_deref().unwrap_or("none"),
+                                            peer_pid = peer_pid.unwrap_or(0),
                                             claimed_pane = %escape_id_for_log(&question.pane_id),
                                             step,
                                             "editor helper capability withheld"
@@ -9163,7 +9176,7 @@ async fn run_hook_loop_with_limits(
                                             let peer =
                                                 crate::composer_probe::attest::peer_pidfd_of(socket);
                                             composer_conn = match tokio::task::spawn_blocking(
-                                                move || observer.connect(peer),
+                                                move || observer.connect_from(peer, peer_pid),
                                             )
                                             .await
                                             {

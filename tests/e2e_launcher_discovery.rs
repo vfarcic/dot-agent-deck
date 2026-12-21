@@ -299,17 +299,23 @@ fn check(f: &Fixture) {
     f.stable(&sent);
 }
 
-/// The daemon's log lines refusing a helper connection, by its step: the
-/// observer's refusals, and a capability the daemon withheld from this
-/// fixture's agent. Every hook asks for capabilities, so a withheld line
-/// counts only when it names this agent.
+/// The daemon's log lines refusing the helper this fixture's agent last
+/// started a connection, by their step: the observer's refusals and a
+/// capability the daemon withheld. Every hook of the agent asks for
+/// capabilities too and is refused as not the helper, so only a line naming
+/// the helper's own pid counts.
 fn helper_refused(f: &Fixture) -> Vec<String> {
-    let agent = format!("agent_id={} ", f.agent);
+    let started = live::read_json(&f.path("helper-started"));
+    let peer = format!(
+        "peer_pid={}",
+        started["pid"].as_u64().expect("the helper's pid")
+    );
     f.log_text()
         .lines()
         .filter(|line| {
-            line.contains("editor helper connection refused")
-                || (line.contains("editor helper capability withheld") && line.contains(&agent))
+            (line.contains("editor helper connection refused")
+                || line.contains("editor helper capability withheld"))
+                && line.split_whitespace().any(|field| field == peer)
         })
         .map(str::to_owned)
         .collect()
