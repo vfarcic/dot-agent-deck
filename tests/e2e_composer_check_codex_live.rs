@@ -425,7 +425,7 @@ fn probe_041_live_killed_helper_keeps_overlapping_typing() {
 // inbox/probe/043
 // ---------------------------------------------------------------------------
 
-/// Scenario: In real interactive Codex in an installed pane, with a test-owned client attached that answers Codex's cursor position queries as the desktop app's terminal does (a stand-in, not the desktop), type a draft and queue a sentinel task: while the draft shows, the deck neither checks nor rings, the task stays queued and nothing is typed. The person then empties the box, by Backspace in one round and by Ctrl+U in the next, so Codex draws its placeholder again over a touched box: the deck's check reads it empty, the doorbell rings, and that round's task is acted on and acknowledged after exactly one hand-over.
+/// Scenario: In real interactive Codex in an installed pane 100 columns wide, with a test-owned client attached that answers Codex's cursor position queries as the desktop app's terminal does (a stand-in, not the desktop), type a draft and queue a sentinel task: while the draft shows, the deck neither checks nor rings, the task stays queued and nothing is typed. The person then empties the box, by Backspace in one round and by Ctrl+U in the next, so Codex draws its placeholder again over a touched box: the deck's check reads it empty, the doorbell rings, and that round's task is acted on and acknowledged after exactly one hand-over. In the second round the session has a title, which wraps the status line under the box onto a second row before the box is emptied and still does after the delivery (PRD #2828: that check was refused, and the task stayed queued).
 #[spec("inbox/probe/043")]
 #[test]
 fn probe_043_live_a_touched_box_with_a_client_attached_is_checked_and_delivered() {
@@ -433,7 +433,10 @@ fn probe_043_live_a_touched_box_with_a_client_attached_is_checked_and_delivered(
     let trace_dir = common::harness_tempdir().unwrap();
     let trace = trace_dir.path().join("helper-trace");
     let trace_s = trace.display().to_string();
-    let codex = Installed::new(&[("DOT_AGENT_DECK_E2E_HELPER_TRACE", &trace_s)]);
+    let codex = Installed::sized(
+        &[("DOT_AGENT_DECK_E2E_HELPER_TRACE", &trace_s)],
+        TITLE_WRAPS,
+    );
     let helper_trace = || std::fs::read_to_string(&trace).unwrap_or_default();
     codex.assert_installed();
     codex.wait_armable();
@@ -466,6 +469,12 @@ fn probe_043_live_a_touched_box_with_a_client_attached_is_checked_and_delivered(
             "{means}: no check read the draft empty; {}",
             codex.evidence()
         );
+        // Codex has no title before its first prompt, so round one has none
+        // to wrap.
+        let titled = means == "ctrl-u";
+        if titled {
+            expect_wrapped_status(&codex, "before the box is emptied");
+        }
         let emptied_at = codex.log().len();
         if empty_keys.is_empty() {
             person.write(&"\x7f".repeat(draft.len()));
@@ -484,6 +493,9 @@ fn probe_043_live_a_touched_box_with_a_client_attached_is_checked_and_delivered(
             codex.evidence()
         );
         codex.done(&id, &name);
+        if titled {
+            expect_wrapped_status(&codex, "after the delivery");
+        }
         let log = codex.log()[emptied_at..].to_string();
         let at = |needle: &str| log.lines().position(|l| l.contains(needle));
         let (written, applied, rang) = (
@@ -654,6 +666,45 @@ fn probe_105_live_a_clients_cursor_reply_leaves_a_fresh_codex_untouched() {
         "105: rung with no check after {} client cursor replies: {}",
         answerer.answered(),
         codex.message(&id)
+    );
+}
+
+/// A pane (rows, columns) that holds Codex's model and the fixture's folder on
+/// one row of its status line and wraps the session's title: about 11 columns
+/// are left for it. Codex titles a session with its first prompt (the
+/// doorbell line, cut to 60 characters) until it has made a short one of its
+/// own; each one seen live (`Fetch waiting agent message`) was longer.
+const TITLE_WRAPS: (u16, u16) = (40, 100);
+
+/// The status line under Codex's box runs on from the row that shows the
+/// folder onto the next, which is neither blank nor the footer's hints.
+fn expect_wrapped_status(codex: &Installed, when: &str) {
+    let folder = codex_installed::project_dir(&codex.deck)
+        .display()
+        .to_string();
+    let wrapped = || {
+        let parser = codex.parser();
+        let screen = parser.screen();
+        let rows: Vec<String> = screen.rows(0, TITLE_WRAPS.1).collect();
+        let at = rows
+            .iter()
+            .rposition(|row| row.contains(" · ") && row.contains(&folder))?;
+        let next = rows.get(at + 1)?.strip_prefix("  ")?;
+        let title = !next.starts_with([' ', '←', '?']) && !next.is_empty();
+        title.then(|| format!("{}\n{}", rows[at].trim_end(), next.trim_end()))
+    };
+    let seen = std::cell::RefCell::new(None);
+    assert!(
+        common::wait_until(BUDGET, || {
+            *seen.borrow_mut() = wrapped();
+            seen.borrow().is_some()
+        }),
+        "the premise: {when}, the session's title wraps the status line; {}",
+        codex.evidence()
+    );
+    eprintln!(
+        "043 {when}, the status line wraps:\n{}",
+        seen.into_inner().unwrap()
     );
 }
 
