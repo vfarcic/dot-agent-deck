@@ -2002,9 +2002,10 @@ struct TrustPromptState {
     drawn_inner: Option<Rect>,
     purpose: TrustPromptPurpose,
     /// Whether it answers nothing for its first moment on screen
-    /// ([`Self::unarmed`]): a review the deck opened on its own, and one the
+    /// ([`Self::unarmed`]): a review the deck opened on its own, one the
     /// user's own key or click opened in the place of another
-    /// ([`wait_before_answering`]).
+    /// ([`wait_before_answering`]), and one whose labels first appeared after
+    /// its first frame ([`start_wait_when_drawn`]).
     waits: bool,
     /// When it was first drawn, or last showed its approve or cancel label
     /// after a frame that did not ([`record_flushed_confirmation`]; until it is
@@ -25573,13 +25574,21 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
 /// open before the agents are listed and the session is restored, which can
 /// outlast the whole wait, and a cancelled quit brings the notice back with
 /// the key that cancelled it perhaps still held.
-fn start_wait_when_drawn(ui: &mut UiState, mode: UiMode) {
+///
+/// `later` is a frame after the opening's first, which shows a choice the one
+/// before it did not. A review the user opened with `Enter` answers at once
+/// when its first frame shows its labels; one whose labels appear only later
+/// (the terminal was enlarged) waits as the others do, since a key or click
+/// already on its way would otherwise land on a label that has only just
+/// appeared.
+fn start_wait_when_drawn(ui: &mut UiState, mode: UiMode, later: bool) {
     let now = std::time::Instant::now();
     match mode {
         UiMode::StarPrompt | UiMode::AntigravityNotice => ui.reminder_opened_at = Some(now),
         UiMode::TrustPrompt => {
             if let Some(prompt) = ui.trust_prompt.as_mut() {
                 prompt.opened_at = now;
+                prompt.waits |= later;
             }
         }
         _ => {}
@@ -25612,13 +25621,12 @@ fn record_flushed_confirmation(ui: &mut UiState, flushed: &Buffer) {
                 interrupted_work_view::record_question(ui, &drawing.choices, flushed);
             }
             let (shown, buttons_shown, buttons) = drawing.read_back(flushed);
-            let appeared = before
-                .filter(|(drawn_for, ..)| *drawn_for == mode)
-                .is_none_or(|(_, choices, buttons)| {
-                    shown.adds_to(choices) || buttons_shown.adds_to(buttons)
-                });
+            let before = before.filter(|(drawn_for, ..)| *drawn_for == mode);
+            let appeared = before.is_none_or(|(_, choices, buttons)| {
+                shown.adds_to(choices) || buttons_shown.adds_to(buttons)
+            });
             if appeared {
-                start_wait_when_drawn(ui, mode);
+                start_wait_when_drawn(ui, mode, before.is_some());
             }
             ui.confirm_buttons_drawn = buttons_shown;
             ui.modal_button_rects = buttons;
@@ -54862,7 +54870,9 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let config = make_orchestration("review");
         let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
-        for (width, height) in [(12, 30), (100, 4)] {
+        // Too narrow for the label, too short for anything, and short enough to
+        // leave the review's text no row, which hides the label too.
+        for (width, height) in [(12, 30), (100, 4), (100, 6)] {
             let mut ui = default_ui();
             ui.mode = UiMode::PaneInput;
             poll_trust_requests(&mut ui, &requesting(&pc.view, 7, 1), pc.as_ref());
@@ -54893,6 +54903,52 @@ mod tests {
             assert!(
                 matches!(press(&mut ui), Action::ApproveProjectTrust),
                 "{width}x{height}: `a` after a pause"
+            );
+        }
+    }
+
+    /// Scenario: The user opens a review from the New Agent form with `Enter`
+    /// in a terminal too short to show `a approve and start`, then enlarges
+    /// it. An `a` the moment the label appears approves nothing; after a pause
+    /// `a` approves. The same review drawn whole at once takes `a` at once.
+    #[test]
+    fn reviews_004_a_review_opened_with_enter_waits_once_enlarged() {
+        for first in [(100, 4), (100, 30)] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            let open = open_request(std::path::Path::new(&pc.view.config_dir), &config);
+            dispatch_against(open, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            draw_sized(&mut ui, first.0, first.1);
+            draw_sized(&mut ui, 100, 30);
+            let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+            assert!(
+                refuse_undrawn_choice(&a, &ui).is_none(),
+                "the label is drawn"
+            );
+            let action = handle_trust_prompt_key(a, &mut ui);
+            if first == (100, 30) {
+                assert!(
+                    matches!(action, Action::ApproveProjectTrust),
+                    "drawn whole at once, it answers at once"
+                );
+                continue;
+            }
+            assert!(
+                matches!(action, Action::Continue) && ui.trust_prompt.is_some(),
+                "`a` approved as its label appeared"
+            );
+            ui.trust_prompt
+                .as_mut()
+                .expect("a review is open")
+                .opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            let action = handle_trust_prompt_key(a, &mut ui);
+            assert!(
+                matches!(action, Action::ApproveProjectTrust),
+                "`a` after a pause"
             );
         }
     }

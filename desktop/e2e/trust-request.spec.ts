@@ -168,6 +168,26 @@ test.describe("An in-deck approval request (issue #2330)", () => {
     expect(await calls(page, "desktop_approve_project_trust")).toEqual([]);
   });
 
+  /** Scenario: the review comes up at 300% zoom in the smallest window the app allows. Its text shows at least one line above Deny and Approve rather than shrinking to nothing, and the dialog scrolls to reach Deny, which still declines it. */
+  test("shows a line of the review above its buttons in the shortest window", async ({ page }) => {
+    // 1024x680, the window's minimum size, at the largest zoom level, 3.
+    await page.setViewportSize({ width: 341, height: 227 });
+    await open(page, [REQUEST]);
+    const dialog = review(page);
+    await expect(dialog).toBeVisible();
+    const body = dialog.getByTestId("project-trust-body");
+    const shown = await body.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const text = element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      return text / parseFloat(style.lineHeight);
+    });
+    expect(shown).toBeGreaterThanOrEqual(1);
+    await expect(dialog).toHaveAttribute("data-keys-ready", "true");
+    await dialog.getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(await calls(page, "desktop_deny_trust_request")).toEqual([{ deckId: REMOTE, id: 4, digest: "ab12" }]);
+  });
+
   /** Scenario: Esc pressed the moment the review comes up does nothing; once it has been up a moment, Esc declines it. */
   test("Esc declines only once the review has been up a moment", async ({ page }) => {
     await open(page, [REQUEST]);

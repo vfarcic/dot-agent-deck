@@ -679,7 +679,10 @@ pub fn render_asked(
         .collect();
     frame.render_widget(Paragraph::new(window), body_area);
 
-    let footer = (inner.height >= footer_rows).then(|| {
+    // The footer, and with it the approve label, only above a row of the
+    // review: a label with none of the text it approves is not drawn, so `a`
+    // and a click are refused as for any choice a frame does not show.
+    let footer = (body_rows > 0).then(|| {
         let row = inner.y + inner.height - 1;
         let mut spans = vec![Span::styled(
             action.footer(),
@@ -817,6 +820,27 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn the_approve_label_is_drawn_only_above_a_row_of_the_review() {
+        let chosen = orchestration("cat");
+        let view = view_of(&chosen, "never_approved");
+        for (height, drawn) in [(6, false), (7, true)] {
+            let buffer = render_to_buffer(&view, PromptAction::Start, 0usize, 100, height);
+            let screen = grid(&buffer);
+            assert_eq!(
+                screen.contains(PromptAction::Start.approve_label()),
+                drawn,
+                "100x{height}:\n{screen}"
+            );
+            if drawn {
+                assert!(
+                    screen.contains("Project:"),
+                    "100x{height}: a row of the review:\n{screen}"
+                );
+            }
+        }
     }
 
     #[test]

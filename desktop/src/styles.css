@@ -1065,7 +1065,11 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-dialog { width: min(620px, 100%); max-height: calc(100vh - 11vh - 40px); display: flex; flex-direction: column; }
 .trust-dialog > * { flex-shrink: 0; }
 .trust-dialog .button[aria-disabled="true"] { cursor: not-allowed; opacity: .46; }
-.confirm-dialog.trust-dialog .trust-body { min-height: 0; flex-shrink: 1; margin: 10px 0 12px; padding: 9px 11px; overflow: auto; text-align: left; font-size: var(--text-base); line-height: 1.5; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); }
+/* At least one line of the review shows above the buttons, at any zoom in the
+   window's minimum size: the dialog scrolls instead, as the TUI hides its
+   approve label until a row of the text is drawn. 1.5em is the body's line;
+   20px its padding and border, and 2px for rounding. */
+.confirm-dialog.trust-dialog .trust-body { min-height: calc(1.5em + 22px); flex-shrink: 1; margin: 10px 0 12px; padding: 9px 11px; overflow: auto; text-align: left; font-size: var(--text-base); line-height: 1.5; border: 1px solid var(--line); border-radius: 5px; background: var(--paper); }
 .trust-body .trust-field { overflow-wrap: anywhere; }
 .trust-body .trust-label { color: var(--muted); }
 .trust-body .trust-value { color: var(--ink); }
