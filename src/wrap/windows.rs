@@ -616,6 +616,100 @@ mod tests {
         );
     }
 
+    /// npm's `codex.cmd` in `dir`, as npm writes it for a package whose program
+    /// is a script for Node, and that script with the text `js`.
+    fn npms_codex(dir: &std::path::Path, js: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let script = dir.join(r"node_modules\@openai\codex\bin\codex.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, js).unwrap();
+        let launcher = dir.join("codex.cmd");
+        std::fs::write(
+            &launcher,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        (launcher, script)
+    }
+
+    /// The launcher npm writes for Codex runs a script with Node. The wrapper
+    /// starts that Node, here the one beside the launcher, with the script and
+    /// then each argument as it was given (PRD #2828).
+    #[test]
+    fn npms_codex_is_started_as_node_with_its_script() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let (launcher, script) = npms_codex(temp.path(), "");
+        let node = temp.path().join("node.exe");
+        std::fs::copy(
+            crate::platform::exe_lookup::system_program("ping.exe").unwrap(),
+            &node,
+        )
+        .unwrap();
+        let args = ["-c", r#"notify=["a", "b"]"#, r#"fix "the login" tests"#].map(String::from);
+        let launch = Launch::resolve(launcher.to_str().unwrap(), &args).expect("npm's codex.cmd");
+        assert!(same_file(&launch.program, &node), "{:?}", launch.program);
+        let (first, rest) = launch.args.split_first().expect("the script");
+        assert!(same_file(std::path::Path::new(first), &script), "{first}");
+        assert_eq!(rest, args);
+        assert!(launch.env.is_empty());
+    }
+
+    /// The same launcher with the real Node on `PATH`, started as the wrapper
+    /// starts it with its output redirected and in a pane's console, which quote
+    /// a command line with different code: the script reads back every argument
+    /// as it was given (PRD #2828).
+    #[test]
+    fn npms_codex_reads_back_every_argument_it_is_given() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let (launcher, script) = npms_codex(
+            temp.path(),
+            "require('fs').writeFileSync(__dirname + '/got.json', JSON.stringify(process.argv.slice(2)));",
+        );
+        let got = script.with_file_name("got.json");
+        let read_back = || -> Vec<String> {
+            let text = std::fs::read_to_string(&got).expect("the script ran");
+            std::fs::remove_file(&got).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        let args = [
+            "-c",
+            r#"notify=["a", "b"]"#,
+            r#"fix "the login" tests"#,
+            "one\ntwo",
+            r"C:\a b\",
+        ]
+        .map(String::from);
+        let launch = Launch::resolve(launcher.to_str().unwrap(), &args).expect("npm's codex.cmd");
+
+        stdout_of(pipe_command(&launch, None));
+        assert_eq!(read_back(), args, "with its output redirected");
+
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut child = pair
+            .slave
+            .spawn_command(console_command(&launch, None))
+            .unwrap();
+        // Read, so that a full console cannot hold the script up.
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("the script did not end in the console");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        drop(pair);
+        assert_eq!(read_back(), args, "in a console");
+    }
+
     fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
         std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
     }
