@@ -603,6 +603,18 @@ impl Frame {
             })
     }
 
+    /// After the deck's own Enter: the box drawn empty again, the cursor
+    /// where an empty box keeps it, on a clean screen with no dialog. As
+    /// [`Self::empty_and_ready`] says, a placeholder needs the cursor too
+    /// (PR #2918).
+    pub fn submitted_empty(&self) -> bool {
+        self.clean
+            && self.dialog.is_none()
+            && self.composer.as_ref().is_some_and(|c| {
+                !c.hidden && c.cursor_at_end && (c.placeholder || c.text.is_empty())
+            })
+    }
+
     /// The composer holds exactly `text`, the cursor right after it.
     pub fn holds_exactly(&self, text: &str) -> bool {
         self.composer
@@ -2488,6 +2500,28 @@ mod gap_withdrawal_tests {
                 hidden: false,
             }),
             ..Frame::default()
+        }
+    }
+
+    /// PR #2918: the readers after typing, a withdrawal's check that the
+    /// box is empty again and a typed press's check that it was submitted,
+    /// take the placeholder, and an empty box, only with the cursor where an
+    /// empty box keeps it.
+    #[test]
+    fn the_readers_after_typing_ask_for_the_cursor_in_the_box() {
+        for (placeholder, text) in [(true, "Try \"fix the bug\""), (false, "")] {
+            let mut frame = composer(text, placeholder);
+            assert!(frame.submitted_empty(), "{text:?}");
+            assert_eq!(frame.placeholder_empty(), placeholder, "{text:?}");
+            frame.composer.as_mut().unwrap().cursor_at_end = false;
+            assert!(
+                !frame.submitted_empty(),
+                "submitted, cursor elsewhere: {text:?}"
+            );
+            assert!(
+                !frame.placeholder_empty(),
+                "withdrawn, cursor elsewhere: {text:?}"
+            );
         }
     }
 

@@ -2526,13 +2526,7 @@ impl AgentPtyRegistry {
         }
         let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);
         loop {
-            if let Some(frame) = frame_now()
-                && frame.clean
-                && frame.dialog.is_none()
-                && frame.composer.as_ref().is_some_and(|c| {
-                    !c.hidden && c.cursor_at_end && (c.placeholder || c.text.is_empty())
-                })
-            {
+            if frame_now().is_some_and(|frame| frame.submitted_empty()) {
                 return TypeOutcome::Submitted;
             }
             if Instant::now() >= submit_until || !generation.open() {
