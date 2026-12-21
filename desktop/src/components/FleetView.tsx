@@ -10,6 +10,7 @@ import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MARKS, FLEET_PAGE_MAX_BYTES, FLEET_PAG
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
+import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { fleetViewLines } from "../lib/fleetViewLines";
@@ -1745,9 +1746,9 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     replacePresses(keyedSet(base, key, change(base.get(key))));
   };
   /* When the listing shown arrived, as this frame saw it come: each listing brings its own deliveries. One already shown when the frame was drawn arrived at a time it cannot know. */
-  const listing = useRef<{ deliveries: readonly FleetDelivery[]; at: number | undefined }>({ deliveries: ctx.dispatcher.deliveries, at: undefined });
-  if (listing.current.deliveries !== ctx.dispatcher.deliveries) listing.current = { deliveries: ctx.dispatcher.deliveries, at: Date.now() };
-  const stageOf = (press: PagePress, now: DrawContext): FleetPagePressStage | undefined => fleetPageStageOf(press, now.dispatcher, now.controls.pressPhaseFor?.(now.dispatcher, press.requestId), listing.current.deliveries === now.dispatcher.deliveries ? listing.current.at : undefined);
+  const listing = useRef<{ deliveries: readonly FleetDelivery[]; at: number | undefined }>({ deliveries: fleetListedDeliveries(ctx.dispatcher.deliveries), at: undefined });
+  if (listing.current.deliveries !== fleetListedDeliveries(ctx.dispatcher.deliveries)) listing.current = { deliveries: fleetListedDeliveries(ctx.dispatcher.deliveries), at: Date.now() };
+  const stageOf = (press: PagePress, now: DrawContext): FleetPagePressStage | undefined => fleetPageStageOf(press, now.dispatcher, now.controls.pressPhaseFor?.(now.dispatcher, press.requestId), listing.current.deliveries === fleetListedDeliveries(now.dispatcher.deliveries) ? listing.current.at : undefined);
   const stages = new Map<string, FleetPagePressStage>();
   for (const [key, press] of presses) {
     const stage = stageOf(press, ctx);

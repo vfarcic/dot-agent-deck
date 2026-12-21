@@ -965,3 +965,44 @@ test("desktop/fleet-view/047 — a new receipt in the dock does not reset a scro
   expect(await preview.evaluate((el) => el.scrollTop), "the preview stays where the user scrolled it").toBeCloseTo(scrolled, -1);
   expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
 });
+
+/// Scenario: the deck lists a press of the page as not sent, so the dock shows its line with a ×. In the light and the dark theme, in Chromium and WebKit, the × is drawn as the app's other dismiss buttons are, a small icon with no box of the browser's own, no other button of the dock has the browser's default edge, and Tab shows a focus ring on the ×. Enter on it takes the line away and sends nothing.
+test("desktop/fleet-view/046 — the dock's dismiss button has the app's look and a focus ring", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [{ requestId: "not-sent", sourceComponentId: "page", text: "Ship build 41", sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: "t-not-sent", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input" }] as never;
+    hook.push(next);
+  });
+  const dock = page.locator(".fleet-dock").first();
+  const dismiss = dock.getByRole("button", { name: "Dismiss" });
+  await expect(dismiss).toBeVisible();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const look = await dismiss.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      return { background: style.backgroundColor, border: style.borderTopWidth, width: box.width, height: box.height };
+    });
+    expect(look, colorScheme).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", width: 22, height: 22 });
+    const middle = (el: Element) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; };
+    const off = await dismiss.evaluate(middle) - await dock.locator(".fleet-delivery-text").first().evaluate(middle);
+    expect(Math.abs(off), `${colorScheme}: the × is level with the text it closes`).toBeLessThanOrEqual(1.5);
+    const edges = await dock.locator("button").evaluateAll((all) => all.map((el) => getComputedStyle(el).borderTopStyle));
+    expect(edges, `${colorScheme}: no button of the dock has the browser's own edge`).not.toContain("outset");
+  }
+  /* Away and back with Tab: a focus a script gives need not show the ring. */
+  await dismiss.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
+  const ring = await dismiss.evaluate((el) => { const style = getComputedStyle(el); return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) }; });
+  expect(ring).toEqual({ style: "solid", width: 2 });
+  await page.keyboard.press("Enter");
+  await expect(dismiss).toHaveCount(0);
+  expect((await calls(page)).controls, "dismissing sends nothing").toEqual([]);
+});

@@ -87,7 +87,6 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /** Issue #2616 — the shell's: open a checked issue, pull request or CI page in the app's browser. Answers why not, or `undefined`. */
   openReference?: (target: FleetReferenceTarget) => string | undefined;
 }): FleetViewState {
-  const fleetViews = runtime.fleetViews;
   /* Why a Refresh did not ask its dispatcher, one notice per deck and
      dispatcher, shown on that dispatcher: a Refresh that asks clears only its
      own dispatcher's notice, and one dispatcher's notice never replaces
@@ -115,8 +114,11 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   const [ownPresses] = useState(createFleetPressStore);
   const store = runtime.fleetPresses ?? ownPresses;
   const pressVersion = useSyncExternalStore(store.subscribe, store.version);
-  /* The runtime reconciles its store with every listing itself; this covers a store of the hook's own. */
-  useEffect(() => store.reconcile(fleetViews), [fleetViews, store]);
+  /* The deck's listings, with what it answered since about a press it had listed as waiting (`endedNotSent`). */
+  const arrivedViews = runtime.fleetViews;
+  const fleetViews = store.asListed(arrivedViews);
+  /* The runtime reconciles its store with every listing itself; this covers a store of the hook's own. As it arrived, since the store tells a new listing by that. */
+  useEffect(() => store.reconcile(arrivedViews), [arrivedViews, store]);
   /* What the user picked or typed, by deck and dispatcher, for the view it
      was done in: the view's identity (`viewId`) as well as its revision, so a
      dispatcher replaced in the same pane at the same revision starts from its
@@ -362,6 +364,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
         const notSent = fleetTypedNotSent(answer.typedState);
         if (notSent !== undefined) {
           store.refused(entry);
+          store.endedNotSent(control.deckId, last.requestId, answer.typedState === "cancelled" ? "cancelled" : "failed");
           heard?.({ answer: "refused", why: notSent });
           return notSent;
         }
@@ -531,6 +534,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
         const notSent = fleetTypedNotSent(answer.typedState);
         const outcome: FleetSentOutcome | undefined = notSent !== undefined ? { state: "not_delivered", sentAt: new Date().toISOString(), detail: notSent.replace(/^Not sent: /, "") }
           : answer.typedState === "delivered" ? { state: "delivered", sentAt: new Date().toISOString() } : undefined;
+        if (notSent !== undefined) store.endedNotSent(deckId, last.requestId, answer.typedState === "cancelled" ? "cancelled" : "failed");
         updateMessage(key, (now) => ({ ...now, sending: false, sent: change((one) => (outcome === undefined ? one : { ...one, outcome }))(settle(now.sent)) }));
         return undefined;
       }
@@ -581,7 +585,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return why;
   }, [sendMessage, store]);
 
-  /* Issue #2620 — Cancel: a press or message the deck has not typed yet is taken off its queue, and nothing of it is sent, so nothing warns about it if its dispatcher then stops (issue #2876). */
+  /* Issue #2620 — Cancel: a press or message the deck has not typed yet is taken off its queue, and nothing of it is sent, so once the deck says so it holds nothing, and nothing warns about it if its dispatcher then stops (issue #2876). A cancel the deck refused, or whose answer was lost, settles nothing. */
   const cancelPress = useCallback(async (deckId: string, delivery: FleetDelivery): Promise<string | undefined> => {
     const cancel = latest.current.runtime.cancelTypedPress;
     if (!cancel) return NO_CANCELLING;
@@ -591,7 +595,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     } catch (error) {
       return `Not cancelled: ${fleetErrorWords(error)}`;
     }
-    store.neverSent(deckId, delivery.requestId);
+    store.endedNotSent(deckId, delivery.requestId, "cancelled", delivery);
     void latest.current.runtime.listFleetViews?.();
     return undefined;
   }, [store]);

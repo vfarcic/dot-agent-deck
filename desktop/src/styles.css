@@ -1128,7 +1128,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    screen — an agent that started and has not been listed yet. */
 .overview-banner { padding: 8px 10px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--amber-rim); border-radius: 5px; color: var(--amber-ink); background: var(--amber-bright); font-size: var(--text-base); }
 .overview-banner span { flex: 1; }
-.overview-banner button { width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 3px; color: inherit; background: transparent; cursor: pointer; }
+.overview-banner button, .fleet-restart-lost-dismiss { width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 3px; color: inherit; background: transparent; cursor: pointer; }
 .daemon-new-agent { flex: 0 0 auto; margin-left: auto; }
 .daemon-pips + .daemon-new-agent { margin-left: 0; }
 .daemon-upgrade { flex: 0 0 auto; margin-left: auto; }
@@ -2185,6 +2185,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-field-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fleet-field-problem { color: var(--red); font-size: var(--text-xs); }
 .fleet-delivery { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: var(--text-sm); color: var(--muted); }
+/* Taller than the line of text it closes: centred on that line, and adding no height to it. */
+.fleet-restart-lost-dismiss { margin-block: -3px; }
 .fleet-delivery-text { color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-delivery.is-delivered .fleet-delivery-state { color: var(--green); }
 .fleet-delivery.is-not_delivered, .fleet-delivery.is-uncertain { color: var(--red); }

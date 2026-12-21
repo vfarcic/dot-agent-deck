@@ -4,7 +4,8 @@ import { FLEET_LIMITS } from "./fleetLimits";
 import { FLEET_PAGE_COMPONENT, fleetPageDecisionOf } from "./fleetPage";
 import { createFleetMessageStore, fleetMessageOwner, fleetMessagesOpen, type FleetMessageStore } from "./fleetMessages";
 import { fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
-import { fleetPageListing, fleetPressMayArrive } from "./fleetPageListing";
+import { createFleetNotSent, fleetNotSentDelivery, type FleetNotSentState } from "./fleetNotSent";
+import { fleetPageListedStage, fleetPageListing, fleetPageNotSentView, fleetPressMayArrive } from "./fleetPageListing";
 import { fleetPressButton, fleetStructuredKey, type FleetKeptPress } from "./fleetPressHold";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
@@ -203,8 +204,18 @@ export interface FleetPressStore {
   clearKept: (requestId: string) => void;
   /** Whether the user let go of a press ({@link clearKept}, {@link dismiss}): whatever a listing shows of it holds nothing. */
   cleared: (requestId: string) => boolean;
-  /** The deck says nothing of a press or message was sent (cancelled, or a message refused): no warning comes of it, and one already shown goes. */
+  /** The deck refused a message, which it lists nowhere: no warning comes of it, and one already shown goes. */
   neverSent: (deckId: string, requestId: string) => void;
+  /**
+   * The deck answered that a press or message it took was not sent (`state`: a
+   * successful Cancel, or Check again): it is settled now, whether or not a
+   * listing ever says so, and one that shows it still on its way is older than
+   * this answer and changes nothing ({@link asListed}). No warning comes of it.
+   * `listed` is its delivery as the listing showed it, when one did.
+   */
+  endedNotSent: (deckId: string, requestId: string, state: FleetNotSentState, listed?: FleetDelivery) => void;
+  /** The listings as they read with every {@link endedNotSent} answer: what is drawn, and what {@link reconcile} reads. The same object while no answer changes it. */
+  asListed: <T extends Readonly<Record<string, FleetViews>> | undefined>(fleetViews: T) => T;
   /** Every kept press of one dispatcher, with the component it was made in. */
   keptOf: (deckId: string, pane: string, agentId: string, incarnation: string | undefined) => FleetKeptPress<FleetPageButtonPress>[];
   /** When the deck's last listing arrived, in milliseconds since the epoch; `undefined` until one has. */
@@ -314,7 +325,9 @@ export function createFleetPressStore(): FleetPressStore {
     lostPresses = [...lostPresses, ...fresh].slice(-LOST_KEPT);
     return true;
   };
-  /* Each deck's last listing and when it arrived. */
+  /* What the deck answered was not sent. */
+  const notSent = createFleetNotSent(IDS_KEPT);
+  /* Each deck's last listing, as it arrived, and when. */
   const listings = new Map<string, { views: FleetViews; at: number }>();
   /* PRD #2737 (PR #2759 review) — the Not sent page receipts the user dismissed, by deck. */
   const dismissedReceipts = new Map<string, Set<string>>();
@@ -349,14 +362,14 @@ export function createFleetPressStore(): FleetPressStore {
     changed();
   };
   /* The kept press of `requestId` changed, or let go of; answers whether one was kept. */
-  const changeKept = (requestId: string, change: (press: FleetPageButtonPress) => FleetPageButtonPress | undefined): boolean => {
+  const changeKept = (requestId: string, change: (press: FleetPageButtonPress, page: string) => FleetPageButtonPress | undefined): boolean => {
     let found = false;
     for (const [page, kept] of pageButtons) {
       const entry = [...kept].find(([, press]) => press.requestId === requestId);
       if (entry === undefined) continue;
       found = true;
       const [key, press] = entry;
-      const now = change(press);
+      const now = change(press, page);
       if (now === press) continue;
       const next = new Map(kept);
       if (now === undefined) next.delete(key);
@@ -460,8 +473,9 @@ export function createFleetPressStore(): FleetPressStore {
       }
       return uncertain.length > 0;
     },
-    reconcile: (fleetViews, decks) => {
+    reconcile: (arrived, decks) => {
       let dirty = false;
+      const fleetViews = notSent.read(arrived);
       /* `removed`: the user no longer has the deck. `undefined`: no listing of a deck the user still has, so its presses and lines stay. */
       const rowOf = (control: FleetControlIdentity) => {
         if (decks !== undefined && !decks.has(control.deckId)) return "removed" as const;
@@ -531,7 +545,8 @@ export function createFleetPressStore(): FleetPressStore {
           dirty = true;
         }
       }
-      for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
+      /* As it arrived: an answer that changes how a listing reads makes it no later one. */
+      for (const [deckId, views] of Object.entries(arrived ?? {})) {
         if (listings.get(deckId)?.views === views) continue;
         listings.set(deckId, { views, at: Date.now() });
         /* A press the deck took and this listing may lack reads by when the listing arrived (`FleetPageButtonPress.sentAt`): drawn again, since nothing else here may have changed. */
@@ -702,6 +717,29 @@ export function createFleetPressStore(): FleetPressStore {
       warnNoMore(requestId);
       if (dropLost(deckId, requestId)) changed();
     },
+    endedNotSent: (deckId, requestId, state, listed) => {
+      notSent.hear(requestId, state);
+      warnNoMore(requestId);
+      dropLost(deckId, requestId);
+      /* As a listing that says so settles it (`fleetPageListing`), so it holds nothing with no listing at all. */
+      changeKept(requestId, (press, page) => {
+        const stage = fleetPageListedStage(press, fleetNotSentDelivery(listed ?? { requestId, sourceComponentId: "", text: press.text, sentAt: "", state: "not_delivered" }, state));
+        const settled: FleetPageButtonPress = { ...press, listed: true, ...(stage !== undefined ? { settled: stage } : {}) };
+        const notSentView = fleetPageNotSentView(settled, pageViews.get(page) ?? "");
+        return notSentView === undefined ? settled : { ...settled, notSentView };
+      });
+      /* A structured control's taken press marks it pressed, and holds its decision, until its non-delivery is known. */
+      if (listed !== undefined) for (const entry of taken.values()) if (entry.requestIds.includes(requestId)) entry.failures.set(requestId, fleetNotSentDelivery(listed, state));
+      /* A message goes back into its field as any that was not delivered does (`reconcileFleetMessages`). */
+      if (listed !== undefined) {
+        for (const [key, field] of messages.snapshot()) {
+          if (field.sent?.some((sent) => sent.requestId === requestId && sent.outcome === undefined) !== true) continue;
+          messages.update(key, (now) => ({ ...now, sent: now.sent?.map((sent) => (sent.requestId === requestId ? { ...sent, outcome: { state: "not_delivered", sentAt: listed.sentAt, ...(state === "cancelled" ? { detail: "cancelled before anything was typed" } : {}) } } : sent)) }));
+        }
+      }
+      changed();
+    },
+    asListed: notSent.read,
     receiptDismissed: (deckId, requestId) => dismissedReceipts.get(deckId)?.has(requestId) === true,
     pageButtons: (page) => pageButtons.get(page),
     keepPageButtons,
