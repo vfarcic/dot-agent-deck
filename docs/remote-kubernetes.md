@@ -44,7 +44,7 @@ Once the deck is added, the screen shows whether it is ready, and checks again u
 
 ### Change install settings
 
-On a deck in a cluster, press `,` and `Enter` on a setting marked **set at install** to open **Change install settings**. It lists what the install fixed, and the agents' default size: `Enter` edits the CPU or the memory and `Enter` again saves it to the deck at once, for agents started afterwards. `a` (**Ask an agent**) shows the command that starts the agent on this computer, which changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` goes back.
+On a deck in a cluster, press `,` and `Enter` on a setting marked **set at install** to open **Change install settings**. It lists what the install fixed, and the agents' default size: `Enter` edits the CPU or the memory and `Enter` again saves it to the deck at once, for agents started afterwards. `a` (**Ask an agent**) shows the command that starts the agent on this computer, which changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` goes back. `c` (**Change credentials**) opens the deck's credentials list to change: see [Change a deck's credentials](#change-a-decks-credentials).
 
 ## Check a cluster before you install
 
@@ -143,6 +143,43 @@ dot-agent-deck substrate allow pypi.org --pane <pane id> --deck team-deck  # for
 It works for decks in clusters. For a deck on a server you reach over ssh, run the command on that server.
 
 **Agents may change sizes only.** In an agent's pane of another deck, `substrate set --deck <name>` takes `size.cpu` and `size.memory`, and everything else is refused with a message asking the agent to ask you. An agent running on the deck itself is refused the sizes too. This prevents mistakes. It is not a security boundary: a program that runs as you, with your access to the cluster, can do what you can.
+
+## Remove a deck in a cluster
+
+Removing a deck deletes every one of its agents and their sandboxes, uninstalls the deck and deletes its keys and this computer's entry for it, after one confirmation. Nothing is saved first. Your credential Secrets, the namespace and branches on the remote are not deleted.
+
+- **Desktop app:** not offered yet. Removing a deck from the app's list of decks only takes it off the list; the deck keeps running in the cluster. Use the TUI or the command line.
+- **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the deck and how many agents it has; `Enter` removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. Once the deck is gone, `Enter` closes the TUI.
+- **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused or failed, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
+
+Once you confirm, the deck starts no more agents or dispatches, and its settings read **Being removed**. When it ends, the deck prints the commands a Substrate owner runs to finish: delete the deck's atespace, which succeeds only when it is empty, and take the deck out of the router's allow-list and the credentials grant. `dot-agent-deck cluster-deck owner-commands --remove` prints the same commands.
+
+When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
+
+- **Removal is incomplete**: something the deck could not delete is listed with why and the command that deletes it by hand; the deck stays installed.
+- **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
+- **The deck did not answer**: nothing was removed, and the message gives the `helm uninstall` command and the owner's commands to remove it by hand.
+- **The deck is no longer in the cluster**: its keys and this entry are deleted, and the message says its sandboxes could not be checked, with the commands a Substrate owner runs to check and delete what is left.
+
+## Upgrade a deck in a cluster
+
+**If the deck is managed another way, for example through GitOps with Argo CD or Flux, do not upgrade it here: upgrade it through that tool.** Upgrade runs `helm upgrade` with your Kubernetes access, keeping the deck's values, to this client's version, and waits for the new pod.
+
+- **Desktop app:** not offered yet for a deck in a cluster; use the TUI or the command line.
+- **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning.
+- **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters, except with `--json`.
+
+A deck that already runs this version is left as it is, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
+
+## Change a deck's credentials
+
+The deck's credentials are one list, fixed at install. Changing it replaces the deck's pod through Helm, with the same warning as Upgrade about decks managed another way. Agents started afterwards get the new list; a running agent keeps the credentials it started with until it is restarted.
+
+- **Desktop app:** not offered yet; use the TUI or the command line.
+- **TUI:** in **Change install settings**, press `c` (**Change credentials**). `↑`/`↓` choose a row, `Enter` edits its Secret, `p` what it is for, `n` adds one, `d` deletes one, and `a` (**Apply**) asks once with the new list before it runs.
+- **Command line:** `dot-agent-deck cluster-deck credentials --context <context> --namespace <namespace> --name <name> --credential anthropic=agent-secrets/anthropic/api-key …` with the whole new list, or `--none` for no credentials. It asks first; `--yes` skips the question.
+
+Each row names a Kubernetes Secret, never its value. After a change, a Substrate owner runs `dot-agent-deck cluster-deck owner-commands` again, so the deck may use each new Secret.
 
 ## When the connection fails
 

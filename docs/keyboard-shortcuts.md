@@ -79,7 +79,7 @@ Command mode (press `Ctrl+D` first if you are typing in a pane).
 | `s` or `S` | Open the [Schedules](scheduled-tasks.md) manager |
 | `o` | Open the selected agent's [pull request](session-management.md#pull-request-badge) in your browser (`$BROWSER` when set); with no browser, the status line shows its address. In the desktop app: click the badge |
 | `m` | Open the **Host of this deck** overlay ([Session Management](session-management.md#check-the-machine-a-deck-runs-on)) |
-| `u` | Open the [upgrade dialog](upgrading.md#upgrade-from-the-tui) while the footer shows an update notice |
+| `u` | Open the [upgrade dialog](upgrading.md#upgrade-from-the-tui) while the footer shows an update notice; attached to a deck in a cluster, [upgrade that deck](remote-kubernetes.md#upgrade-a-deck-in-a-cluster) through Helm |
 | `a` / `c` | While the footer says the deck restarted: list the agents it stopped / dismiss the notice ([Troubleshooting](troubleshooting.md#the-deck-restarted-and-its-agents-disappeared)) |
 | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) after a restart |
 | `y` / `n` | Approve / deny a permission request when the selected card shows **Needs Input** (otherwise `n` starts a new agent) |
@@ -263,12 +263,13 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `open_scheduled_tasks` | `s` | Open the Schedules manager |
 | `open_pull_request` | `o` | Open the selected agent's pull request |
 | `open_upgrade` | `u` | Open the upgrade dialog |
-| `upgrade_all_daemons` | `U` | Upgrade every remote daemon older than this TUI ([Upgrading a Remote](remote-upgrade.md#upgrade-every-remote-at-once)) |
+| `upgrade_all_daemons` | `U` | Upgrade every remote daemon older than this TUI ([Upgrading a Remote](remote-upgrade.md#upgrade-every-remote-at-once)); attached to a deck in a cluster, every deck in a cluster on this computer's list ([Upgrade a deck in a cluster](remote-kubernetes.md#upgrade-a-deck-in-a-cluster)) |
 | `scroll_pane_up` / `scroll_pane_down` | `PageUp` / `PageDown` | Scroll the focused pane back / forward |
 | `host_metrics` | `m` | Open the Host of this deck overlay |
 | `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#set-the-deck-up-from-the-tui) form |
 | `blocked_hosts` | `b` | Open the selected agent's [Blocked hosts](substrate-credentials.md#when-an-agent-is-blocked) list, for an agent in Substrate |
 | `add_deck` | `A` | Open [Add a deck](remote-kubernetes.md#add-a-deck-from-the-tui), to add a deck on another machine or in a Kubernetes cluster |
+| `remove_deck` | `D` | Attached to a deck in a cluster: [remove it](remote-kubernetes.md#remove-a-deck-in-a-cluster), after one confirmation |
 | `restart_notice` / `dismiss_restart_notice` | `a` / `c` | Show / dismiss the restart notice |
 | `copy_mode` | `v` | Open copy mode |
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |
