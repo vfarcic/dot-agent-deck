@@ -14,17 +14,23 @@
 //! Lane 2: it spends the developer's Claude credential on the agent, which
 //! runs on this computer. The deck in the cluster gets only the cluster's
 //! dummy git Secret (`scripts/substrate-kind.sh secret --dummy`); no model
-//! key goes into the cluster. Everything the install changes is in a
-//! namespace of this run's own and is undone by the install helper's cleanup
-//! (`tests/support/cluster_install.rs`), which also removes what the owner's
-//! step adds to the shared router allow-list and credential policy. Without
+//! key goes into the cluster. The install helper's cleanup
+//! (`tests/support/cluster_install.rs`) removes the Helm release, this run's
+//! namespace, the deck's actors and the cluster-wide entries the install and
+//! the owner's step add (the router allow-list, the credential policy, the
+//! roles in `ate-system`); the deck list the agent writes is in the test's
+//! own HOME. A command the agent runs beyond those is not the cleanup's to
+//! undo. Without
 //! the cluster, its fixtures or a Claude credential the test prints `SKIP:`
 //! and returns; `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` turns that into a failure.
 //!
-//! The agent is allowed `Bash` only for the deck's own CLI, `kubectl` and
-//! `helm`, so anything else it tries stops at Claude Code's prompt, which no
-//! one answers. It runs with the user's kubeconfig, the KinD cluster's admin
-//! context: this is no sandbox against a command it chose to run there.
+//! The start command's allow rules give `Bash` only to the deck's own CLI,
+//! `kubectl` and `helm`, and the test's own HOME holds no Claude Code setting
+//! that adds one; settings outside that HOME (a managed policy on this
+//! computer, say) are not the test's to control. A command no allow rule
+//! covers stops at Claude Code's prompt, which no one answers. The agent runs
+//! with the KinD cluster's admin context: this is no sandbox against a
+//! command it chose to run there.
 
 dot_agent_deck_test_harness::link!();
 

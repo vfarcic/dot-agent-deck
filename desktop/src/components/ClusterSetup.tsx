@@ -459,7 +459,9 @@ export function ClusterSetup({
       return;
     }
     if (event.altKey || event.ctrlKey || event.metaKey || typing(event.target)) return;
-    const press: Record<string, (() => void) | undefined> = screen.kind === "settings" ? { c: check, i: install } : screen.kind === "added" ? { o: onOpenDeck ? openNow : undefined } : {};
+    /* `a` adds the found deck the keyboard is on, as `a` adds the TUI's selected one. */
+    const foundId = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>("[data-found-id]")?.dataset.foundId : undefined;
+    const press: Record<string, (() => void) | undefined> = screen.kind === "settings" ? { c: check, i: install, a: foundId ? () => add(foundId) : undefined } : screen.kind === "added" ? { o: onOpenDeck ? openNow : undefined } : {};
     const run = press[event.key];
     if (!run) return;
     event.preventDefault();
@@ -596,7 +598,7 @@ export function ClusterSetup({
           found.ok.decks.length === 0 ? <p className="settings-hint">{WORDS.foundNone}</p> : (
             <ul>
               {found.ok.decks.map((deck) => (
-                <li key={deck.id} data-testid={`cluster-setup-found-${deck.id}`}>
+                <li key={deck.id} data-testid={`cluster-setup-found-${deck.id}`} data-found-id={deck.id}>
                   <span>{`${deck.name} · namespace ${deck.namespace}, ${deck.running ? "running" : "not running"}`}</span>
                   {deck.here ? <span className="settings-hint">{` · on this computer as ${deck.here}`}</span> : deck.addable ? (
                     <button type="button" className="button secondary compact" data-testid={`cluster-setup-add-${deck.id}`} onClick={() => add(deck.id)}>{WORDS.add}</button>

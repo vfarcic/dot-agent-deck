@@ -1,6 +1,6 @@
 ---
 source: src/ui_add_deck.rs
-assertion_line: 2147
+assertion_line: 2154
 expression: text
 ---
                                                                                                     
@@ -21,8 +21,8 @@ expression: text
  │    /home/dev/.config/dot-agent-deck/cluster-values/team-a.team-deck.0123456789abcdef.yaml,     │ 
  │    which names the deck, its size and its credentials' Secrets.                                │ 
  │                                                                                                │ 
- │  Nothing is installed: you run the command it shows, or commit the values file where your      │ 
- │  GitOps tool reads it.                                                                         │ 
+ │  The deck is not installed yet: you run the command it shows, or commit the values file where  │ 
+ │  your GitOps tool reads it.                                                                    │ 
  │                                                                                                │ 
  │  [Write them and show the command Enter] [Back Esc]                                            │ 
  │  Enter writes them and shows the command · Esc back to the settings                            │ 

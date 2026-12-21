@@ -689,22 +689,47 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
     });
 }
 
-/// `text` wrapped to `width`, the first line after `first` and the rest after
-/// `rest` (both counted in the width). A word wider than that, such as a long
-/// path, is broken across lines instead of running past the border.
+/// `text` wrapped to `width` terminal cells, the first line after `first` and
+/// the rest after `rest` (both counted in the width). A word wider than that,
+/// such as a long path, is broken across lines instead of running past the
+/// border. A line is wider than `width` only when the indent leaves less room
+/// than one of its characters takes.
 pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
-    let room = width
-        .saturating_sub(first.chars().count().max(rest.chars().count()))
-        .max(8);
-    wrap_words(text, room)
+    use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+    // Measured in terminal cells, so a wide character counts two.
+    let room = width.saturating_sub(first.width().max(rest.width())).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let cells = word.width();
+        if used > 0 && used + 1 + cells <= room {
+            line.push(' ');
+            line.push_str(word);
+            used += 1 + cells;
+            continue;
+        }
+        if used > 0 {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        // A word wider than the room is broken, at least one character a
+        // line, rather than cut at the border.
+        for c in word.chars() {
+            let cell = c.width().unwrap_or(0);
+            if used > 0 && used + cell > room {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push(c);
+            used += cell;
+        }
+    }
+    if used > 0 || !line.is_empty() {
+        lines.push(line);
+    }
+    lines
         .into_iter()
-        .flat_map(|line| {
-            let chars: Vec<char> = line.chars().collect();
-            chars
-                .chunks(room)
-                .map(|piece| piece.iter().collect::<String>())
-                .collect::<Vec<_>>()
-        })
         .enumerate()
         .map(|(i, line)| {
             if i == 0 {
@@ -1258,6 +1283,31 @@ mod tests {
             .collect::<Vec<_>>()
             .join("");
         assert!(joined.contains(&path), "{lines:?}");
+    }
+    /// A line is measured in terminal cells: wide characters (a CJK path,
+    /// say) count two, so no line is wider than the width asked for, even a
+    /// width narrower than the indent plus a few cells.
+    #[test]
+    fn lines_are_measured_in_terminal_cells() {
+        use unicode_width::UnicodeWidthStr as _;
+        let path = format!("/home/{}/kubeconfig", "設定".repeat(12));
+        let text = format!("the kubeconfig {path} names the cluster");
+        for width in [24, 10] {
+            let lines = wrapped("  • ", "    ", &text, width);
+            for line in &lines {
+                assert!(
+                    line.width() <= width,
+                    "{line:?} is {} cells in {lines:?}",
+                    line.width()
+                );
+            }
+            let joined: String = lines
+                .iter()
+                .map(|line| line.trim_start_matches("  • ").trim_start())
+                .collect::<Vec<_>>()
+                .join("");
+            assert!(joined.contains(&path), "{lines:?}");
+        }
     }
     use crate::substrate::cluster_deck::fixture::install;
     use crate::substrate::settings::{self, SubstrateSettings};

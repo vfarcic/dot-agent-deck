@@ -81,6 +81,11 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   const [installView, setInstallView] = useState(false);
   const [askedAgent, setAskedAgent] = useState(false);
   const openAddDeck = useContext(AddDeckOpener);
+  /* Ask an agent: Add a deck on the cluster where this window has it, or the command to run. */
+  const askAgent = () => {
+    if (openAddDeck) openAddDeck({ where: "cluster", intro: WORDS.askAgentHere });
+    else setAskedAgent(true);
+  };
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -246,7 +251,18 @@ export function SubstratePanel(_props: SettingsPanelProps) {
       )}
 
       {loaded.state === "ready" && installView && (
-        <div className="substrate-install-settings" data-testid="substrate-install-settings">
+        <div
+          className="substrate-install-settings"
+          data-testid="substrate-install-settings"
+          onKeyDown={(event) => {
+            /* `a` asks an agent, as in the TUI's Change install settings; a letter typed into a field is typing. */
+            if (event.key !== "a" || event.altKey || event.ctrlKey || event.metaKey || edit !== undefined) return;
+            const target = event.target;
+            if (target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))) return;
+            event.preventDefault();
+            askAgent();
+          }}
+        >
           <h3>{WORDS.changeInstallSettings}</h3>
           <p className="settings-hint">{WORDS.installSettingsLead}</p>
           <table className="substrate-settings" data-testid="substrate-install-fixed">
@@ -335,10 +351,7 @@ export function SubstratePanel(_props: SettingsPanelProps) {
               className="button secondary"
               data-testid="substrate-ask-agent-button"
               disabled={edit !== undefined}
-              onClick={() => {
-                if (openAddDeck) openAddDeck({ where: "cluster", intro: WORDS.askAgentHere });
-                else setAskedAgent(true);
-              }}
+              onClick={askAgent}
             >
               <Bot size={13} aria-hidden="true" /> {WORDS.askAnAgent}
             </button>

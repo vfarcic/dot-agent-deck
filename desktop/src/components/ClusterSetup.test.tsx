@@ -239,6 +239,21 @@ describe("Set it up by hand, the review's and the audit's fixes (PRD #2662 M9d)"
     expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "new-deck" }), "show_command", expect.any(Function));
   });
 
+  /// Scenario: Tab to a found deck's Add button and press a, as a in the TUI adds the selected found deck. The deck is added and its readiness shown; a typed into a field is only typing.
+  it("desktop/cluster-setup/010: a adds the found deck the keyboard is on, as in the TUI", async () => {
+    const api = fixtureClusterSetupApi();
+    const addFound = vi.spyOn(api, "addFound");
+    open(api);
+    await ready();
+    fireEvent.keyDown(input("Deck name"), { key: "a" });
+    expect(addFound).not.toHaveBeenCalled();
+    const add = within(screen.getByTestId("cluster-setup-found-r3v13wdk")).getByRole("button", { name: "Add" });
+    add.focus();
+    fireEvent.keyDown(add, { key: "a" });
+    await screen.findByTestId("cluster-setup-added");
+    expect(addFound).toHaveBeenCalledWith(expect.any(String), "kind-dot", "r3v13wdk");
+  });
+
   /// Scenario: Without helm, press Prepare and show the command twice, let the second list open the confirmation and confirm it, then let the first list arrive while the install runs. The install's progress stays on screen and the dialog stays busy.
   it("desktop/cluster-setup/009: a list that arrives during an install leaves the install's screen and busy state alone", async () => {
     const base = fixtureClusterSetupApi({ helm: "missing" });

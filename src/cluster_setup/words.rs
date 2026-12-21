@@ -47,7 +47,7 @@ pub const WRITES_SECRETS: &str = "In namespace {namespace}: the deck's two link 
 /// The file it writes on this computer.
 pub const WRITES_VALUES: &str = "On this computer: the values file {path}, which names the deck, its size and its credentials' Secrets.";
 /// Under what it writes.
-pub const SHOW_COMMAND_TAIL: &str = "Nothing is installed: you run the command it shows, or commit the values file where your GitOps tool reads it.";
+pub const SHOW_COMMAND_TAIL: &str = "The deck is not installed yet: you run the command it shows, or commit the values file where your GitOps tool reads it.";
 /// The button that writes them and shows the command.
 pub const CONFIRM_WRITE: &str = "Write them and show the command";
 /// The lead of the screen **Prepare and show the command** ends on.

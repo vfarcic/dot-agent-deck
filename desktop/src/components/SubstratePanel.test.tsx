@@ -425,6 +425,29 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(opener).toHaveBeenCalledWith({ where: "cluster", intro: CLUSTER_SETUP_WORDS.askAgentHere });
   });
 
+  /** Scenario: in Change install settings, press a, as a in the TUI's Change install settings: Add a deck opens on the cluster choice with what to tell the agent; a typed into the size field is only typing. */
+  it("desktop/cluster-setup/010: a asks an agent from Change install settings, as in the TUI", async () => {
+    const opener = vi.fn();
+    await act(async () => {
+      render(
+        <AddDeckOpener.Provider value={opener}>
+          <SettingsBridgeProvider value={bridge(fixtureSubstrateApi())}>
+            <SubstratePanel settings={DEFAULT_DESKTOP_SETTINGS} onSave={vi.fn()} mode="live" />
+          </SettingsBridgeProvider>
+        </AddDeckOpener.Provider>,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
+    const view = screen.getByTestId("substrate-install-settings");
+    const field = view.querySelector("input");
+    if (field) {
+      fireEvent.keyDown(field, { key: "a" });
+      expect(opener).not.toHaveBeenCalled();
+    }
+    fireEvent.keyDown(screen.getByTestId("substrate-install-back"), { key: "a" });
+    expect(opener).toHaveBeenCalledWith({ where: "cluster", intro: CLUSTER_SETUP_WORDS.askAgentHere });
+  });
+
   /** Scenario: with no Add a deck around the panel, Ask an agent shows the command to run on this computer and what to tell the agent. */
   it("desktop/cluster-setup/004: without Add a deck, Ask an agent shows the command", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));

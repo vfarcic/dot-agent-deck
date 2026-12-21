@@ -25,7 +25,7 @@
   "foundChoose": "choose a cluster to search it",
   "foundNone": "none",
   "showCommandLead": "Before it shows the command, this writes:",
-  "showCommandTail": "Nothing is installed: you run the command it shows, or commit the values file where your GitOps tool reads it.",
+  "showCommandTail": "The deck is not installed yet: you run the command it shows, or commit the values file where your GitOps tool reads it.",
   "confirmWrite": "Write them and show the command",
   "shownLead": "The namespace, the deck's keys and its values file are ready. Install the deck with this command, or commit the values file where your GitOps tool reads it:",
   "shownValuesFile": "Values file: {path}",
