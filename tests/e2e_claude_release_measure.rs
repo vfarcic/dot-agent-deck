@@ -484,27 +484,50 @@ fn menu_frames(claude: &Installed) {
                 }),
             "{release}: overview must show its own composer, beyond the transcript quotation"
         );
-        for (point, signature) in [
-            ("slash", "/add-dir"),
-            ("at", ".dot-agent-deck.toml"),
-            ("bang", "! for shell mode"),
-            ("exit-warning", "Press Ctrl-C again to exit"),
-            ("overview", "describe a task for a new session"),
+        // What marks each surface, on every recorded release from 2.1.310 to
+        // 2.1.353. The lists are marked by how they draw an entry, not by
+        // which entry comes first: 2.1.353 orders both differently, and at
+        // 24×80 shows neither `/add-dir` nor `.dot-agent-deck.toml`. The exit
+        // warning is the status row's whole text, in 2.1.310 to 2.1.318's
+        // words or in 2.1.353's.
+        let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let surfaces: [Surface; 6] = [
+            ("slash", "a selected entry `  ❯ /…`", &|text| {
+                text.lines().any(|row| row.starts_with("  ❯ /"))
+            }),
+            ("at", "a file entry `    + …`", &|text| {
+                text.lines().any(|row| row.starts_with("    + "))
+            }),
+            ("bang", "! for shell mode", &|text| {
+                joined(text).contains("! for shell mode")
+            }),
+            (
+                "exit-warning",
+                "`Press Ctrl-C again to exit` or `ctrl+c again to exit` as the status row",
+                &|text| {
+                    text.lines()
+                        .rev()
+                        .find(|row| !row.trim().is_empty())
+                        .is_some_and(|row| {
+                            ["Press Ctrl-C again to exit", "ctrl+c again to exit"]
+                                .contains(&row.trim())
+                        })
+                },
+            ),
+            ("overview", "describe a task for a new session", &|text| {
+                joined(text).contains("describe a task for a new session")
+            }),
             (
                 "transcript-quotation",
                 "Original prompt: Quoted UI phrases:",
+                &|text| joined(text).contains("Original prompt: Quoted UI phrases:"),
             ),
-        ] {
+        ];
+        for (point, signature, found) in surfaces {
+            let text = capture.parser(capture.point(point)).screen().contents();
             assert!(
-                capture
-                    .parser(capture.point(point))
-                    .screen()
-                    .contents()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .contains(signature),
-                "{release} {point}: missing real screen signature {signature:?}"
+                found(&text),
+                "{release} {point}: missing real screen signature {signature}:\n{text}"
             );
         }
         // The profile's verdict on each surface, the one the fast replay
@@ -582,6 +605,10 @@ fn menu_frames(claude: &Installed) {
         );
     }
 }
+
+/// A recorded surface's point, what marks it, and whether a screen's text
+/// shows that mark.
+type Surface<'a> = (&'a str, &'a str, &'a dyn Fn(&str) -> bool);
 
 fn preflight() {
     let python = std::process::Command::new("python3")

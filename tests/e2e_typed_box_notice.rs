@@ -35,9 +35,13 @@ const TIP: &str = "talk with Claude out loud · /speak live";
 const TIP_CELLS: &str =
     "\x1b[38;2;168;168;168mtalk with Claude out loud · \x1b[38;2;177;185;249m/speak live\x1b[0m";
 
-/// What Claude Code puts in the status row after a first Ctrl+C. The deck
-/// must not type while it shows: another Ctrl+C, or a key, acts on it.
-const EXIT_WARNING: &str = "Press Ctrl-C again to exit";
+/// What Claude Code 2.1.353 puts in the status row after a first Ctrl+C, in
+/// grey from its third column (recorded at 24×80 on 2026-12-20; releases up
+/// to 2.1.318 wrote `Press Ctrl-C again to exit`, which the fast tier's
+/// `doorbell_036_every_exit_warning_claude_writes_is_refused` still draws).
+/// The deck must not type while it shows: another Ctrl+C, or a key, acts on
+/// it.
+const EXIT_WARNING: &str = "ctrl+c again to exit";
 
 /// How soon a press must be typed once its box can be read as empty.
 const SOON: Duration = Duration::from_secs(12);
