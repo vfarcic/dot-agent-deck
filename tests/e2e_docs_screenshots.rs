@@ -4452,7 +4452,9 @@ fn docs_screenshot_add_deck_where() {
     deck.wait_for_string("No active agents");
     deck.send_keys(b"A");
     capture(&deck, "add-deck-where", |grid| {
-        grid.contains("Where should the new deck run?") && grid.contains("set it up by hand")
+        grid.contains("Where should the new deck run?")
+            && grid.contains("set it up by hand")
+            && !grid.contains("asking the deck")
     });
 }
 
@@ -4506,7 +4508,11 @@ fn docs_screenshot_add_deck_settings() {
     capture(&deck, "add-deck-settings", |grid| {
         grid.contains("helm v3.16.2+g13654a5 found")
             && grid.contains("review")
-            && grid.contains("team-deck")
+            && grid.lines().any(|line| {
+                line.contains("Deck name")
+                    && line.contains(" team-deck")
+                    && !line.contains("such as")
+            })
     });
 }
 
