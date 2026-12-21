@@ -26,6 +26,7 @@ pub mod form;
 pub mod install;
 pub mod readiness;
 pub mod tools;
+pub mod words;
 
 use std::path::PathBuf;
 

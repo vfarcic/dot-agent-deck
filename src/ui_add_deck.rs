@@ -607,7 +607,7 @@ fn start_agent(ui: &mut UiState) -> Option<Action> {
     if !deck.here {
         deck.message = Some(match deck.choice {
             Where::Cluster => setup::elsewhere_words(),
-            Where::Ssh => "The agent that adds a deck on another machine runs on your own computer, where your ssh keys are, and this view is attached to a deck elsewhere. Run this in a terminal on your computer: dot-agent-deck remote setup".to_string(),
+            Where::Ssh => setup::words::SSH_ELSEWHERE.to_string(),
         });
         return None;
     }
@@ -615,10 +615,7 @@ fn start_agent(ui: &mut UiState) -> Option<Action> {
         Some(Ok(agents)) => match agents.get(deck.agent) {
             Some((_, command)) => command.clone(),
             None => {
-                deck.message = Some(
-                    "No supported agent is installed on this computer, so none can be started. Install one (dot-agent-deck docs installation), or set it up by hand."
-                        .into(),
-                );
+                deck.message = Some(setup::words::NO_AGENT_INSTALLED.into());
                 return None;
             }
         },
@@ -867,12 +864,11 @@ fn add_found(deck: &mut AddDeck) {
         return;
     };
     if let Some(name) = &row.here {
-        deck.message = Some(format!("It is already on this computer as {name}."));
+        deck.message = Some(setup::words::fill(setup::words::ALREADY_HERE, "name", name));
         return;
     }
     let Some(entry) = row.entry.clone() else {
-        deck.message =
-            Some("Its labels are not a deck's name and id, so it cannot be added.".into());
+        deck.message = Some(setup::words::NOT_A_DECK.into());
         return;
     };
     deck.message = Some(format!("Adding {}…", entry.name));
@@ -1034,9 +1030,9 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 "  ",
                 "  ",
                 if deck.choice == Where::Cluster {
-                    "The agent asks which cluster, where, which credentials and what size, then runs the deck's commands, asking before each write."
+                    setup::words::CLUSTER_AGENT_EXPLAINS
                 } else {
-                    "The agent asks for the machine's address, the user and a name, installs the deck there and adds it here."
+                    setup::words::SSH_AGENT_EXPLAINS
                 },
                 dim,
             );
@@ -1075,7 +1071,11 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                         )
                     }
                     Row::Advanced => {
-                        format!("{marker}{} Advanced", if deck.advanced { "▾" } else { "▸" })
+                        format!(
+                            "{marker}{} {}",
+                            if deck.advanced { "▾" } else { "▸" },
+                            setup::words::ADVANCED
+                        )
                     }
                     Row::Credential(i) => {
                         let row = &deck.form.credentials[*i];
@@ -1189,8 +1189,14 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
             lines.push(Line::from(""));
             lines.push(Line::styled(format!("  {}:", setup::FOUND_TITLE), bold));
             match &deck.found {
-                None if deck.finding => lines.push(Line::styled("    … searching", dim)),
-                None => lines.push(Line::styled("    choose a cluster to search it", dim)),
+                None if deck.finding => lines.push(Line::styled(
+                    format!("    {}", setup::words::FOUND_SEARCHING),
+                    dim,
+                )),
+                None => lines.push(Line::styled(
+                    format!("    {}", setup::words::FOUND_CHOOSE),
+                    dim,
+                )),
                 Some(Err(why)) => wrap(
                     &mut lines,
                     "    ",
@@ -1199,7 +1205,10 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                     red,
                 ),
                 Some(Ok(found)) if found.decks.is_empty() => {
-                    lines.push(Line::styled("    none", dim));
+                    lines.push(Line::styled(
+                        format!("    {}", setup::words::FOUND_NONE),
+                        dim,
+                    ));
                 }
                 Some(Ok(found)) => {
                     for (i, row) in found.decks.iter().enumerate() {
@@ -1257,7 +1266,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 );
             }
             if deck.installing {
-                lines.push(Line::styled("  Installing…", dim));
+                lines.push(Line::styled(format!("  {}", setup::words::INSTALLING), dim));
             } else if deck.install_failed.is_some() {
                 lines.push(Line::from(""));
                 lines.push(Line::styled(
@@ -1271,7 +1280,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &mut lines,
                 "  ",
                 "  ",
-                "The namespace, the deck's keys and its values file are ready. Install the deck with this command, or commit the values file where your GitOps tool reads it:",
+                setup::words::SHOWN_LEAD,
                 text_primary(),
             );
             lines.push(Line::from(""));
@@ -1281,7 +1290,11 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &mut lines,
                 "  ",
                 "  ",
-                &format!("Values file: {}", shown.values_file.display()),
+                &setup::words::fill(
+                    setup::words::SHOWN_VALUES_FILE,
+                    "path",
+                    &shown.values_file.display().to_string(),
+                ),
                 text_primary(),
             );
             for line in shown.values.lines().take(12) {
@@ -1295,7 +1308,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &mut lines,
                 "  ",
                 "  ",
-                "Once it runs, add it on this computer:",
+                setup::words::SHOWN_ADD,
                 text_primary(),
             );
             wrap(&mut lines, "    ", "      ", &shown.add, bold);
@@ -1303,7 +1316,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &mut lines,
                 "  ",
                 "  ",
-                "and give a Substrate owner the commands this prints:",
+                setup::words::SHOWN_OWNER,
                 text_primary(),
             );
             wrap(&mut lines, "    ", "      ", &shown.owner, bold);
@@ -1313,15 +1326,15 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                 &mut lines,
                 "  ",
                 "  ",
-                &format!(
-                    "{} is on this computer: dot-agent-deck connect {} opens it.",
-                    entry.name, entry.name
-                ),
+                &setup::words::fill(setup::words::ADDED, "name", &entry.name),
                 green,
             );
             lines.push(Line::from(""));
             match &deck.readiness {
-                None => lines.push(Line::styled("  Checking whether it is ready…", dim)),
+                None => lines.push(Line::styled(
+                    format!("  {}", setup::words::CHECKING_READINESS),
+                    dim,
+                )),
                 Some(readiness) => {
                     let style = if readiness.is_ready() {
                         green
@@ -1359,8 +1372,12 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
                         }
                         lines.push(Line::styled(
                             format!(
-                                "  Checked again every {} seconds.",
-                                READINESS_POLL.as_secs()
+                                "  {}",
+                                setup::words::fill(
+                                    setup::words::CHECKED_AGAIN,
+                                    "seconds",
+                                    &READINESS_POLL.as_secs().to_string()
+                                )
                             ),
                             dim,
                         ));
@@ -1386,7 +1403,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
 /// not drawn, so a key pasted into the wrong field does not stay on screen.
 fn shown_value(value: &str) -> String {
     if crate::substrate::repository::holds_credential(value) {
-        "(not shown: it looks like a credential)".to_string()
+        setup::words::NOT_SHOWN_CREDENTIAL.to_string()
     } else {
         escape_control_and_bidi(value)
     }

@@ -6,6 +6,7 @@ mod appearance;
 mod cluster_decks;
 #[cfg(all(test, unix))]
 mod cluster_kind_tests;
+mod cluster_setup;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
@@ -2201,6 +2202,27 @@ async fn substrate_allow(
         }
         None => crate::substrate::allow(&daemon.client, &host, None).await,
     }
+}
+
+/// PRD #2662 M9d: the readiness of cluster deck `deck_id`, from its own
+/// connection check, for the readiness lines on its section of the Dashboard.
+#[tauri::command]
+async fn cluster_setup_deck_readiness(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::cluster_setup::ReadinessDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let entry = crate::settings::EndpointId::parse(&deck_id)
+        .ok()
+        .and_then(|id| match crate::cluster_decks::find(&id) {
+            Some(dot_agent_deck::daemon_client::Endpoint::Cluster(entry)) => Some(entry),
+            _ => None,
+        });
+    Ok(crate::cluster_setup::deck_readiness(&daemon.client, entry.as_ref()).await)
 }
 
 /// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
@@ -6386,6 +6408,16 @@ pub fn run() {
             substrate_set,
             substrate_allow,
             substrate_test,
+            cluster_setup_deck_readiness,
+            cluster_setup::cluster_setup_tools,
+            cluster_setup::cluster_setup_contexts,
+            cluster_setup::cluster_setup_review,
+            cluster_setup::cluster_setup_check,
+            cluster_setup::cluster_setup_found,
+            cluster_setup::cluster_setup_add_found,
+            cluster_setup::cluster_setup_install,
+            cluster_setup::cluster_setup_readiness,
+            cluster_setup::cluster_setup_blanket_approval,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,

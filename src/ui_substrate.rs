@@ -994,9 +994,7 @@ fn install_lines(
     for line in wrapped(
         "  ",
         "  ",
-        "The agents' default size is saved to the deck at once, for agents started afterwards. \
-         The other settings were set when the deck was installed and change only with the \
-         deck's install.",
+        crate::cluster_setup::words::INSTALL_SETTINGS_LEAD,
         width,
     ) {
         lines.push(Line::styled(line, text_dim()));
@@ -1038,7 +1036,7 @@ fn install_lines(
     }
     lines.push(Line::from(""));
     lines.push(Line::styled(
-        "  Agent size",
+        format!("  {}", crate::cluster_setup::words::AGENT_SIZE),
         text_primary().add_modifier(Modifier::BOLD),
     ));
     for i in form.size_rows() {
@@ -1083,8 +1081,7 @@ fn install_lines(
         for line in wrapped(
             "  ",
             "  ",
-            "Run this in a terminal on your own computer, then tell the agent the deck and the \
-             size, such as \"give team-deck's agents 16Gi\":",
+            crate::cluster_setup::words::ASK_AGENT_ELSEWHERE,
             width,
         ) {
             lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
