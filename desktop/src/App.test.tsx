@@ -30,6 +30,7 @@ vi.mock("./components/TerminalViewport", () => ({
 import { DeckShell } from "./App";
 import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
 import { fixtureSubstrateApi } from "./lib/substrate";
+import { fixtureClusterSetupApi } from "./lib/clusterSetup";
 
 /**
  * A settings store with the shape the real bridges have: `getSettings` answers
@@ -385,6 +386,22 @@ describe("DeckShell", () => {
 
     expect(settings).toHaveBeenCalledWith(selected.connection.deckId);
     expect(settings).not.toHaveBeenCalledWith("deck-00000000000000aa");
+  });
+
+  /// Scenario: two connected decks on the Dashboard, one of them in a cluster and waiting for the Substrate owner's step (PRD #2662 M9d). Only the cluster deck's section says why it is not ready, with the owner's command, and its readiness is asked of that deck alone.
+  it("cluster/setup/084: shows a cluster deck's readiness on its section of the Dashboard", async () => {
+    const cluster = createFixtureSnapshot("connected");
+    cluster.connection = { ...cluster.connection, deckId: "cluster-k7m2q4xa", clusterDeck: true };
+    const local = createFixtureSnapshot("connected");
+    const clusterSetup = fixtureClusterSetupApi({ deckReady: false });
+    const asked = vi.spyOn(clusterSetup, "deckReadiness");
+    render(<DeckShell runtime={runtime({ snapshot: local, fleet: [local, cluster], clusterSetup })} initialView={{ kind: "overview" }} />);
+    const readiness = await screen.findByTestId("cluster-deck-readiness");
+    expect(readiness).toHaveTextContent("Waiting for the Substrate owner's step");
+    expect(readiness).toHaveTextContent("owner-commands");
+    expect(screen.getAllByTestId("cluster-deck-readiness")).toHaveLength(1);
+    expect(asked).toHaveBeenCalledWith("cluster-k7m2q4xa");
+    expect(asked).not.toHaveBeenCalledWith(local.connection.deckId);
   });
 
   /**

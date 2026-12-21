@@ -1070,6 +1070,45 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .add-deck-choices .button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
 .add-deck-command { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--muted); }
 .add-deck-command input { padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); }
+/* PRD #2662 M9d — Add a deck's first step, and Set it up by hand for a deck in a cluster. */
+.add-deck-dialog.is-by-hand { width: min(760px, 100%); }
+.add-deck-where { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 6px; }
+.add-deck-where legend { padding: 0; margin-bottom: 4px; font-weight: 600; font-size: var(--text-base); }
+.add-deck-where-choice { display: flex; align-items: center; gap: 8px; font-size: var(--text-base); }
+.cluster-setup { display: flex; flex-direction: column; gap: 10px; }
+.cluster-setup-fields { display: flex; flex-direction: column; gap: 8px; }
+.cluster-setup-field { grid-template-columns: 132px minmax(0, 1fr); width: 100%; }
+.cluster-setup-control { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.cluster-setup-control .settings-input, .cluster-setup-control select { width: 100%; }
+.cluster-setup-advanced { align-self: flex-start; padding: 2px 0; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.cluster-setup-credentials { display: flex; flex-direction: column; gap: 6px; }
+.cluster-setup-credential { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.cluster-setup-credential .settings-error { grid-column: 1 / -1; }
+.cluster-setup-tools, .cluster-setup-lines, .cluster-setup-progress ul, .cluster-setup-found ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.cluster-setup-tools li { display: flex; align-items: flex-start; gap: 6px; }
+.cluster-setup-tools li.is-pass, .cluster-setup-progress li.is-pass { color: var(--green); }
+.cluster-setup-tools li.is-fail, .cluster-setup-progress li.is-fail { color: var(--red-ink); }
+.cluster-setup-tools li.is-warn { color: var(--amber-ink); }
+.cluster-setup-progress li.is-note { color: var(--muted); padding-left: 16px; }
+.cluster-setup-lines li.is-fail .substrate-mark { color: var(--red-ink); }
+.cluster-setup-lines li.is-pass .substrate-mark { color: var(--teal); }
+.cluster-setup-lines li.is-warn .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines li.is-info .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines .substrate-remedy { display: block; padding-left: 16px; color: var(--muted); }
+.cluster-setup-found h3 { margin: 0 0 4px; font-size: var(--text-base); }
+.cluster-setup-found li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cluster-setup-shown p, .cluster-setup-added p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-command, .cluster-setup-values { margin: 0; padding: 6px 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all; }
+.cluster-setup-values { max-height: 12em; color: var(--muted); }
+.cluster-setup-added-lead { color: var(--green); }
+.cluster-readiness { display: flex; flex-direction: column; gap: 5px; }
+.cluster-readiness p { margin: 0; }
+.cluster-readiness.is-ready .cluster-readiness-headline { color: var(--green); }
+.cluster-deck-readiness { margin: 0 12px 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--amber); border-radius: var(--radius); background: var(--paper); font-size: var(--text-base); }
+.cluster-deck-readiness p { margin: 0; }
+.substrate-install-settings { display: flex; flex-direction: column; gap: 8px; }
+.substrate-install-settings h3, .substrate-install-settings h4 { margin: 0; }
+.substrate-ask-agent p { margin: 0 0 4px; }
 /* Issue #2663 — Add a deck, at the foot of the Dashboard. */
 .overview-add-deck { display: flex; justify-content: center; padding: 14px 0 6px; }
 

@@ -7,6 +7,7 @@ import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
+import { fixtureClusterSetupApi } from "../lib/clusterSetup";
 import { ADD_DECK_AGENT_NAME, AddDeckDialog } from "./AddDeck";
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: () => <pre>synthetic terminal</pre> }));
@@ -69,10 +70,18 @@ async function expectStart(current: DeckRuntimeState, command: string) {
   expect(screen.queryByRole("dialog", { name: "Add a daemon" })).not.toBeInTheDocument();
 }
 
+/** The first step's Start: nothing starts before it is pressed (PRD #2662 M9d). */
+const START = { name: "Start the agent" } as const;
+
+/** Add a deck opened, and its first step moved to Another machine (SSH), the choice the tests before PRD #2662 M9d were written for. */
+async function openOnSsh() {
+  fireEvent.click(addDeck());
+  fireEvent.click(await screen.findByRole("radio", { name: "Another machine (SSH)" }));
+}
+
 async function chooseAgent(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: new RegExp(name, "i") }));
-  const start = screen.queryByRole("button", { name: /^Start(?: agent)?$/i });
-  if (start) fireEvent.click(start);
+  fireEvent.click(screen.getByRole("button", START));
 }
 
 beforeEach(() => {
@@ -88,30 +97,35 @@ describe("Add a deck from the Dashboard", () => {
     expect(addDeck()).toBeVisible();
   });
 
-  /// Scenario: The local daemon has a configured launcher and the Dashboard also shows remote daemons. Press Add a deck and start that launcher locally in HOME without a picker, even when default_dir points elsewhere.
-  it("starts the local default command directly", async () => {
+  /// Scenario: The local daemon has a configured launcher and the Dashboard also shows remote daemons. Press Add a deck: the launcher is listed first and chosen, nothing starts until Start the agent, which starts it locally in HOME even when default_dir points elsewhere.
+  it("chooses the local default command first and starts it on Start the agent", async () => {
     const current = runtime({ defaultCommand: "devbox run agent", defaultDir: "/projects/unrelated", installedAgents: ["claude", "codex"] });
     await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
+    const picker = await screen.findByRole("group", { name: "Agent" });
+    expect(within(picker).getAllByRole("button")[0]).toHaveAttribute("aria-pressed", "true");
+    expect(current.runAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", START));
     await expectStart(current, "devbox run agent");
-    expect(screen.queryByRole("button", { name: /Other…/i })).not.toBeInTheDocument();
     expect(current.newAgentOptions).toHaveBeenCalledWith(FIXTURE_DAEMON_ID);
   });
 
-  /// Scenario: No launcher is configured and Codex is the one detected agent. Press Add a deck and start Codex on the local daemon without asking the user to choose.
-  it("starts the single installed agent directly", async () => {
+  /// Scenario: No launcher is configured and Codex is the one detected agent. Press Add a deck: Codex is already chosen, and Start the agent starts it on the local daemon.
+  it("chooses the single installed agent", async () => {
     const current = runtime({ installedAgents: ["codex"] });
     await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
+    expect(await screen.findByRole("button", { name: "Codex" })).toHaveAttribute("aria-pressed", "true");
+    expect(current.runAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", START));
     await expectStart(current, "codex");
-    expect(screen.queryByRole("button", { name: /Other…/i })).not.toBeInTheDocument();
   });
 
   /// Scenario: Claude and Codex are installed, so Add a deck offers both and Other. Choose Codex, remount the app, and open Add a deck again; Codex remains pre-selected and nothing starts before the user chooses.
   it("offers installed agents and remembers the chosen agent on the next opening", async () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
     const first = await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     expect(await screen.findByRole("button", { name: "Claude Code" })).toBeVisible();
     expect(screen.getByRole("button", { name: /Codex/i })).toBeVisible();
     expect(screen.getByRole("button", { name: /Other…/i })).toBeVisible();
@@ -126,11 +140,11 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).not.toHaveBeenCalled();
   });
 
-  /// Scenario: No supported agent is installed on this machine. Add a deck explains that, links installation instructions, names the remote add CLI as the manual route, and still offers Other for an undetected launcher.
+  /// Scenario: No supported agent is installed on this machine. Add a deck explains that, links installation instructions, names the remote add CLI as the manual route on Another machine (SSH), and still offers Other for an undetected launcher.
   it("explains the empty detection result and offers the manual and typed-command routes", async () => {
     const current = runtime();
     await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     expect(await screen.findByText(/no supported agent/i)).toBeVisible();
     const install = screen.getByRole("link", { name: /install/i });
     expect(install).toHaveAttribute("href", expect.stringMatching(/installation/));
@@ -143,10 +157,10 @@ describe("Add a deck from the Dashboard", () => {
   it("starts the command typed through Other", async () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
     await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     fireEvent.click(await screen.findByRole("button", { name: /Other…/i }));
     fireEvent.change(screen.getByRole("textbox", { name: /command/i }), { target: { value: "devbox run custom-agent --model small" } });
-    fireEvent.click(screen.getByRole("button", { name: /^Start(?: agent)?$/i }));
+    fireEvent.click(screen.getByRole("button", START));
     await expectStart(current, "devbox run custom-agent --model small");
   });
 
@@ -154,10 +168,10 @@ describe("Add a deck from the Dashboard", () => {
   it("desktop/add-deck/001: closes its own dialog after a successful start under StrictMode", async () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
     render(<StrictMode><DeckShell runtime={current} initialView={{ kind: "overview" }} /></StrictMode>);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
     fireEvent.click(await within(dialog).findByRole("button", { name: /Codex/i }));
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    fireEvent.click(within(dialog).getByRole("button", START));
     await expectStart(current, "codex");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
   });
@@ -167,12 +181,12 @@ describe("Add a deck from the Dashboard", () => {
     const current = runtime({ installedAgents: ["claude", "codex"] });
     vi.mocked(current.runAction).mockRejectedValueOnce(new Error("The daemon is busy; try again."));
     render(<StrictMode><DeckShell runtime={current} initialView={{ kind: "overview" }} /></StrictMode>);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
     fireEvent.click(await within(dialog).findByRole("button", { name: /Codex/i }));
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    fireEvent.click(within(dialog).getByRole("button", START));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The daemon is busy; try again.");
-    const retry = within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i });
+    const retry = within(dialog).getByRole("button", START);
     expect(retry).toBeEnabled();
     expect(within(dialog).getByRole("button", { name: /Cancel/i })).toBeEnabled();
     fireEvent.click(retry);
@@ -180,39 +194,37 @@ describe("Add a deck from the Dashboard", () => {
     expect(current.runAction).toHaveBeenCalledTimes(2);
   });
 
-  /// Scenario: Add a deck starts at once, with the local daemon's configured launcher or with the one installed agent, and the daemon refuses that start. The dialog shows the refusal over the agent picker, so the user can choose another agent or type a command through Other…, and the agent chosen there starts (Greptile, PR #2676). Opened again, the same start is tried first and refused again, and the picker it falls back to has Codex, the agent that last started, already selected (auditor review R18).
+  /// Scenario: The daemon refuses the start of the configured launcher, or of the one installed agent, each chosen for the user. The dialog shows the refusal over the agent picker, so the user can choose another agent or type a command through Other…, and the agent chosen there starts (Greptile, PR #2676). Opened again, the first choice is chosen again: the configured launcher, or Codex, the agent that last started (auditor review R18).
   it.each([
     ["the configured launcher", { defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] }],
     ["the single installed agent", { installedAgents: ["codex"] }],
   ] as const)("desktop/add-deck/002: a refused start of %s falls back to the picker", async (_, options) => {
-    const current = runtime({ ...options, installedAgents: [...options.installedAgents] });
+    const current = runtime({ ...options, installedAgents: [...options.installedAgents], authoringKinds: ["schedule", "dispatcher", "add-deck", "add-cluster-deck"] });
     vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "The daemon refused the command." });
     await mount(current);
-    fireEvent.click(addDeck());
+    await openOnSsh();
     const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    fireEvent.click(await within(dialog).findByRole("button", START));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("The daemon refused the command.");
     expect(within(dialog).getByRole("button", { name: /Other…/i })).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: /Codex/i }));
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Start(?: agent)?$/i }));
+    fireEvent.click(within(dialog).getByRole("button", START));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a deck/i })).not.toBeInTheDocument());
     expect(current.runAction).toHaveBeenCalledTimes(2);
     expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: "codex", authoringKind: "add-deck" }));
-
-    // Reopened: the configured start is still tried first, and refused again.
-    const first = "defaultCommand" in options ? options.defaultCommand : "codex";
-    vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "The daemon refused the command again." });
+    // Reopened: the first choice is chosen again, and nothing starts by itself.
     fireEvent.click(addDeck());
     const again = await screen.findByRole("dialog", { name: /Add a deck/i });
-    expect(await within(again).findByRole("alert")).toHaveTextContent("The daemon refused the command again.");
-    expect(current.runAction).toHaveBeenCalledTimes(3);
-    expect(current.runAction).toHaveBeenLastCalledWith(expect.objectContaining({ type: "start_agent", command: first }));
-    expect(within(again).getByRole("button", { name: /Codex/i })).toHaveAttribute("aria-pressed", "true");
+    const picker = await within(again).findByRole("group", { name: "Agent" });
+    expect(within(picker).getAllByRole("button")[0]).toHaveAttribute("aria-pressed", "true");
+    if (!("defaultCommand" in options)) expect(within(again).getByRole("button", { name: /Codex/i })).toHaveAttribute("aria-pressed", "true");
+    expect(current.runAction).toHaveBeenCalledTimes(2);
   });
 
-  /// Scenario: Claude and Codex are installed, so Add a deck opens its picker. The explanation says the agent stops for what only the user can do, and that a password or sudo prompt is a command the user runs in their own terminal rather than typing a secret into the agent's pane.
+  /// Scenario: Claude and Codex are installed, so Add a deck opens its picker; choose Another machine (SSH). The explanation says the agent stops for what only the user can do, and that a password or sudo prompt is a command the user runs in their own terminal rather than typing a secret into the agent's pane.
   it("desktop/add-deck/004: tells the user a password or sudo prompt is run in their own terminal", async () => {
     await mount(runtime({ installedAgents: ["claude", "codex"] }));
-    fireEvent.click(addDeck());
+    await openOnSsh();
     const dialog = await screen.findByTestId("add-deck-dialog");
     expect(dialog).toHaveTextContent("stops for anything only you can do: a password or sudo prompt is a command it gives you to run in your own terminal.");
     expect(dialog).not.toHaveTextContent(/type it into|into the pane|in this pane/i);
@@ -245,9 +257,116 @@ describe("Add a deck from the Dashboard", () => {
 
     const value = runtime({ installedAgents: ["codex"] });
     await mount(value);
-    fireEvent.click(addDeck());
+    await openOnSsh();
+    fireEvent.click(await screen.findByRole("button", START));
     await waitFor(() => expect(value.runAction).toHaveBeenCalledTimes(1));
     expect(value.runAction).toHaveBeenCalledWith(expect.objectContaining({ displayName: shared, authoringKind: "add-deck" }));
+  });
+});
+
+/*
+ * PRD #2662 M9d — the first step asks where the deck runs, as the TUI's
+ * Add a deck does: Another machine (SSH) or a Kubernetes cluster
+ * (Substrate), the agent that installs it, and Set it up by hand.
+ */
+describe("Add a deck's first step", () => {
+  const BOTH = ["schedule", "dispatcher", "add-deck", "add-cluster-deck"];
+
+  function withSetup(options: Partial<Options>, setup = fixtureClusterSetupApi()): DeckRuntimeState {
+    return { ...runtime(options), clusterSetup: setup };
+  }
+
+  /// Scenario: Press Add a deck with Codex installed on a deck that can brief both setup agents. The first step asks where the deck runs, with Kubernetes cluster (Substrate) chosen, explains what the cluster agent asks, offers Set it up by hand, and Start the agent starts Codex with the cluster agent's kind in HOME.
+  it("cluster/setup/082: opens on the cluster and starts the cluster agent with its kind", async () => {
+    const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    expect(within(dialog).getByRole("group", { name: "Where should the new deck run?" })).toBeVisible();
+    expect(within(dialog).getByRole("radio", { name: "Kubernetes cluster (Substrate)" })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Another machine (SSH)" })).not.toBeChecked();
+    expect(within(dialog).getByTestId("add-deck-explains")).toHaveTextContent(/^The agent asks which cluster/);
+    expect(within(dialog).getByRole("button", { name: /Set it up by hand/ })).toBeEnabled();
+    const start = await within(dialog).findByRole("button", START);
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({
+      type: "start_agent", deckId: FIXTURE_DAEMON_ID, authoringKind: "add-cluster-deck", command: "codex", cwd: HOME.path, displayName: ADD_DECK_AGENT_NAME,
+    })));
+  });
+
+  /// Scenario: The local daemon is from before the cluster agent, so it does not list add-cluster-deck. On Kubernetes cluster (Substrate) Start the agent is off and the dialog says to upgrade the daemon or set it up by hand; Another machine (SSH) still starts the add-deck agent.
+  it("cluster/setup/082: a daemon that cannot brief the cluster agent leaves Start off on the cluster", async () => {
+    const current = withSetup({ installedAgents: ["codex"] });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    expect(await within(dialog).findByTestId("add-deck-kind-missing")).toHaveTextContent(/too old.*Set it up by hand/);
+    expect(within(dialog).getByRole("button", START)).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Another machine (SSH)" }));
+    expect(within(dialog).queryByTestId("add-deck-kind-missing")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Set it up by hand/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", START));
+    await waitFor(() => expect(current.runAction).toHaveBeenCalledWith(expect.objectContaining({ authoringKind: "add-deck", command: "codex" })));
+  });
+
+  /// Scenario: The daemon's configured command carries Claude Code's option that skips its questions. On Kubernetes cluster (Substrate) Start the agent is off before anything is asked, with the deck's sentence naming the option; choosing an installed agent without it turns Start back on, and Another machine (SSH) is not checked at all.
+  it("cluster/setup/082: a command that would skip the agent's questions is refused before the start", async () => {
+    const current = withSetup({ defaultCommand: "claude --dangerously-skip-permissions", installedAgents: ["codex"], authoringKinds: BOTH });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    expect(await within(dialog).findByTestId("add-deck-blanket")).toHaveTextContent(/^The agent that sets up a deck in a cluster .*without --dangerously-skip-permissions\.$/);
+    expect(within(dialog).getByRole("button", START)).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", START)).toBeEnabled());
+    expect(within(dialog).queryByTestId("add-deck-blanket")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Another machine (SSH)" }));
+    fireEvent.click(within(dialog).getByTestId("add-deck-agent-default"));
+    expect(within(dialog).queryByTestId("add-deck-blanket")).toBeNull();
+    expect(within(dialog).getByRole("button", START)).toBeEnabled();
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: The deck refuses a cluster agent's start anyway (a launcher that adds the option itself). The dialog shows the daemon's sentence over the picker, and nothing else is started.
+  it("cluster/setup/082: the daemon's refusal of the start is shown", async () => {
+    const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
+    vi.mocked(current.runAction).mockResolvedValueOnce({ ok: false, message: "the agent that sets up a deck in a cluster starts without the options that let it run commands without asking" });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    const start = await within(dialog).findByRole("button", START);
+    await waitFor(() => expect(start).toBeEnabled());
+    fireEvent.click(start);
+    expect(await within(dialog).findByTestId("add-deck-error")).toHaveTextContent(/run commands without asking/);
+    expect(within(dialog).getByTestId("add-deck-picker")).toBeVisible();
+    expect(current.runAction).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: Press Add a deck, then m: the dialog becomes Add a deck in a Kubernetes cluster, the settings screen; Escape goes back to the first step with the cluster still chosen, and Set it up by hand opens it again.
+  it("cluster/setup/082: m opens Set it up by hand and Escape comes back", async () => {
+    const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    await within(dialog).findByTestId("add-deck-picker");
+    fireEvent.keyDown(dialog, { key: "m" });
+    expect(await screen.findByRole("dialog", { name: "Add a deck in a Kubernetes cluster" })).toBeVisible();
+    expect(screen.getByTestId("cluster-setup")).toBeVisible();
+    fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "Escape" });
+    expect(await screen.findByRole("dialog", { name: /^Add a deck$/ })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Kubernetes cluster (Substrate)" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Set it up by hand/ }));
+    expect(await screen.findByTestId("cluster-setup")).toBeVisible();
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Change install settings' Ask an agent opens Add a deck on the cluster with the sentence that says what to tell the agent.
+  it("cluster/setup/082: opened from Ask an agent, it leads with what to tell the agent", async () => {
+    const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });
+    render(<AddDeckDialog runtime={current} onClose={vi.fn()} opening={{ where: "cluster", intro: "Start the agent that adds a deck in a cluster on this computer, then tell it the deck and the size." }} />);
+    expect(await screen.findByTestId("add-deck-intro")).toHaveTextContent(/tell it the deck and the size/);
+    expect(screen.getByRole("radio", { name: "Kubernetes cluster (Substrate)" })).toBeChecked();
   });
 });
 
@@ -282,12 +401,14 @@ describe("Add a deck watches the agent it started", () => {
     const base = current.fleet;
     const onClose = vi.fn();
     const onStarted = vi.fn();
-    const view = render(<AddDeckDialog runtime={current} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
-    const list = (listed: boolean, reach: Reach = "connected") => view.rerender(<AddDeckDialog runtime={{ ...current, fleet: fleetWith(base, listed, reach) }} onClose={onClose} onStarted={onStarted} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
+    const view = render(<AddDeckDialog runtime={current} onClose={onClose} onStarted={onStarted} opening={{ where: "ssh" }} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
+    // Nothing starts by itself (PRD #2662 M9d): press Start the agent once the first choice is chosen.
+    void screen.findByRole("button", START).then((start) => waitFor(() => expect(start).toBeEnabled()).then(() => fireEvent.click(start)));
+    const list = (listed: boolean, reach: Reach = "connected") => view.rerender(<AddDeckDialog runtime={{ ...current, fleet: fleetWith(base, listed, reach) }} onClose={onClose} onStarted={onStarted} opening={{ where: "ssh" }} settleMs={SETTLE_MS} appearTimeoutMs={2_000} />);
     return { current, onClose, onStarted, list };
   }
 
-  /// Scenario: The local daemon has a default command, so Add a deck starts it at once and the daemon accepts. The dialog stays open saying the agent was started while the daemon lists it, and only once the agent has stayed listed does it hand over to the agent's pane; it never closes without opening one.
+  /// Scenario: The local daemon has a default command, and Start the agent starts it; the daemon accepts. The dialog stays open saying the agent was started while the daemon lists it, and only once the agent has stayed listed does it hand over to the agent's pane; it never closes without opening one.
   it("desktop/add-deck/010: opens the started agent's pane once it has stayed up", async () => {
     const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent" });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
@@ -300,7 +421,7 @@ describe("Add a deck watches the agent it started", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  /// Scenario: Add a deck starts the default command at once (several agents are installed too); the daemon accepts and lists the agent, and the agent then disappears from the listing before it has stayed up. The dialog stays open over the picker, says the agent stopped as soon as it started and names the command; it opens no pane and does not close.
+  /// Scenario: Add a deck starts the default command (several agents are installed too); the daemon accepts and lists the agent, and the agent then disappears from the listing before it has stayed up. The dialog stays open over the picker, says the agent stopped as soon as it started and names the command; it opens no pane and does not close.
   it("desktop/add-deck/011: an agent gone right after its start leaves the dialog open saying so", async () => {
     const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
@@ -319,7 +440,7 @@ describe("Add a deck watches the agent it started", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  /// Scenario: Add a deck starts the default command at once and the daemon lists the agent; then the window loses the local deck for a moment, so its listing is empty, and gets it back with the agent still there. The dialog does not take the lost connection for the agent stopping: it keeps waiting, and then opens the agent's pane. While it waits, its button reads Close, since the agent runs whether or not the dialog stays.
+  /// Scenario: Add a deck starts the default command and the daemon lists the agent; then the window loses the local deck for a moment, so its listing is empty, and gets it back with the agent still there. The dialog does not take the lost connection for the agent stopping: it keeps waiting, and then opens the agent's pane. While it waits, its button reads Close, since the agent runs whether or not the dialog stays.
   it("desktop/add-deck/011: a deck the window briefly cannot read is not the agent stopping", async () => {
     const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent" });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
@@ -338,7 +459,7 @@ describe("Add a deck watches the agent it started", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  /// Scenario: Add a deck starts the default command at once and the daemon accepts; then the window loses the local deck and does not get it back. Once the disconnect outlasts the appearance bound, the dialog stops saying the agent is starting: it says the daemon stopped answering, that whether the agent runs is not known, and to look for it on the Dashboard before starting another. It opens no pane, offers no picker and does not close.
+  /// Scenario: Add a deck starts the default command and the daemon accepts; then the window loses the local deck and does not get it back. Once the disconnect outlasts the appearance bound, the dialog stops saying the agent is starting: it says the daemon stopped answering, that whether the agent runs is not known, and to look for it on the Dashboard before starting another. It opens no pane, offers no picker and does not close.
   it("desktop/add-deck/011: a deck that stays unreachable ends the wait saying the agent's state is not known", async () => {
     const { current, onClose, onStarted, list } = started({ defaultCommand: "devbox run agent", installedAgents: ["claude", "codex"] });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));
@@ -390,7 +511,7 @@ describe("Add a deck watches the agent it started", () => {
     }
   });
 
-  /// Scenario: Add a deck starts the one installed agent at once; the daemon accepts, and the agent is never listed before the appearance bound runs out. The dialog says the agent stopped, instead of closing on an agent nobody can see.
+  /// Scenario: Add a deck starts the one installed agent; the daemon accepts, and the agent is never listed before the appearance bound runs out. The dialog says the agent stopped, instead of closing on an agent nobody can see.
   it("desktop/add-deck/011: an accepted agent that is never listed leaves the dialog open saying so", async () => {
     const { current, onClose, onStarted } = started({ installedAgents: ["codex"] });
     await waitFor(() => expect(current.runAction).toHaveBeenCalledTimes(1));

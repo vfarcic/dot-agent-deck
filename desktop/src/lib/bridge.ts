@@ -1,4 +1,5 @@
 import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -1118,7 +1119,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -1298,6 +1299,12 @@ export interface DeckBridge {
    * Optional: a bridge without it offers no Substrate section controls.
    */
   readonly substrate?: SubstrateApi;
+  /**
+   * PRD #2662 M9d — Add a deck in a Kubernetes cluster by hand, and a cluster
+   * deck's readiness (`lib/clusterSetup.ts`). Optional: a bridge without it
+   * offers no Set it up by hand and no readiness lines.
+   */
+  readonly clusterSetup?: ClusterSetupApi;
   /**
    * Rename the stored deck `deck` — the row as the window shows it — to `name`
    * in the shared deck list (issue #1426), resolving with the settings as they
@@ -2604,6 +2611,16 @@ const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
   "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again each time it starts."],
 };
 
+/** The cluster setup fixture's options from the preview's URL (PRD #2662 M9d). */
+function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureClusterSetupApi>[0] {
+  const params = new URLSearchParams(search);
+  return {
+    helm: params.get("cluster-helm") === "missing" ? "missing" : "found",
+    deckReady: params.get("cluster-readiness") !== "owner",
+    addedReady: params.get("cluster-added") === "ready",
+  };
+}
+
 function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubstrateApi>[0] {
   const params = new URLSearchParams(search);
   const check = params.get("substrate-check");
@@ -2633,6 +2650,14 @@ class FixtureDeckBridge implements DeckBridge {
    * problem with the settings (`FIXTURE_SUBSTRATE_PROBLEMS`).
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
+  /**
+   * PRD #2662 M9d — the preview's cluster setup, the TUI capture's stand-in
+   * cluster: `cluster-helm=missing` makes Install show the command,
+   * `cluster-readiness=owner` makes every cluster deck's section wait for the
+   * Substrate owner's step, and `cluster-added=ready` makes a deck added by
+   * hand ready at once.
+   */
+  readonly clusterSetup = fixtureClusterSetupApi(clusterSetupFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
    * PRD #2119: the preview answers Generate config as a daemon that posted the
    * request would, with the sentence the app shows for it. Nothing is sent.
@@ -3619,7 +3644,7 @@ class FixtureDeckBridge implements DeckBridge {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
       agents: fixtureAgentRegistry(),
-      authoringKinds: ["schedule", "dispatcher", "add-deck"],
+      authoringKinds: ["schedule", "dispatcher", "add-deck", "add-cluster-deck"],
       installedAgents: fixtureInstalledAgents(),
       ...remembered,
     };
@@ -3840,6 +3865,7 @@ export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
   /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
   readonly substrate = tauriSubstrateApi(() => this.getInvoke());
+  readonly clusterSetup = tauriClusterSetupApi(() => this.getInvoke());
   /*
    * # Every per-agent map below is keyed by `boundAgentKey(target)`
    *

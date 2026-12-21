@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import { SettingsBridgeProvider, type SettingsBridge } from "../lib/settingsBridge";
 import { fixtureSubstrateApi, ONLY_IN_A_CLUSTER, WITHHELD_VALUE, type SubstrateApi, type SubstrateDeckChoice } from "../lib/substrate";
+import { CLUSTER_SETUP_WORDS } from "../lib/clusterSetup";
+import { AddDeckOpener } from "./AddDeck";
 import { SubstratePanel } from "./SubstratePanel";
 
 const LOCAL: SubstrateDeckChoice = { id: "deck-local", label: "Local daemon" };
@@ -39,7 +41,7 @@ const pinned = (name: string) => `${name}@sha256:6a1d6c1e0f4b2c7d8e9f00112233445
 const IMAGE = pinned("registry.example.test/agent");
 
 describe("Settings → Substrate (PRD #2662)", () => {
-  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words: the image unset, the size the installation's default; the ones the installation fixed, its agent image among them, have no Edit button. */
+  /** Scenario: the section reads the deck's settings and shows each row with its value and the TUI's source words: the image unset, the size the installation's default; the ones the installation fixed, its agent image among them, have no Edit button, only Change install settings (PRD #2662 M9d). */
   it("shows each setting with its value and where it comes from", async () => {
     await renderPanel(bridge(fixtureSubstrateApi()));
 
@@ -50,11 +52,12 @@ describe("Settings → Substrate (PRD #2662)", () => {
     expect(row("size.memory")).toHaveTextContent("default");
     for (const key of ["control_api", "router", "atespace", "agent_image"]) {
       expect(row(key)).toHaveTextContent("set at install");
-      expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
+      expect(within(row(key)).queryByRole("button", { name: /^Edit / })).not.toBeInTheDocument();
+      expect(within(row(key)).getByRole("button", { name: `Change install settings: ${key}` })).toBeEnabled();
     }
   });
 
-  /** Scenario: the deck was installed with an Anthropic key and a git token; the section lists each with its Secret and what it is sent to, marked set at install, with no Edit button, and a deck installed with none says so. */
+  /** Scenario: the deck was installed with an Anthropic key and a git token; the section lists each with its Secret and what it is sent to, marked set at install, with no Edit button but Change install settings, and a deck installed with none says so. */
   it("lists the credentials the deck was installed with, read-only", async () => {
     const api = fixtureSubstrateApi();
     await renderPanel(bridge(api));
@@ -65,7 +68,8 @@ describe("Settings → Substrate (PRD #2662)", () => {
       expect(row(key)).toHaveTextContent(secret);
       expect(row(key)).toHaveTextContent("set at install");
       expect(row(key)).toHaveTextContent(sentTo);
-      expect(within(row(key)).queryByRole("button")).not.toBeInTheDocument();
+      expect(within(row(key)).queryByRole("button", { name: /^Edit / })).not.toBeInTheDocument();
+      expect(within(row(key)).getByRole("button", { name: `Change install settings: ${key}` })).toBeEnabled();
     }
     for (const key of ["credentials", "credentials.anthropic", "credentials.git:github.com"]) {
       await expect(api.set("deck-local", key, "other/anthropic/api-key")).rejects.toThrow(key);
@@ -377,6 +381,58 @@ describe("Settings → Substrate (PRD #2662)", () => {
 
     expect(within(row("image")).getByTestId("substrate-description")).toHaveTextContent("A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires.");
     expect(screen.getByLabelText("New value for image")).toHaveAccessibleDescription("A project's own container image for this deck's agents, in place of agent_image, pinned by digest (name@sha256:…), as Substrate requires.");
+  });
+
+  /** Scenario: press Change install settings on agent_image, a setting the installation fixed: the view lists what the install fixed, read-only, then Agent size with the agents' CPU and memory; a memory typed there is saved to the deck at once and shown; Back returns to the whole list. */
+  it("cluster/setup/085: Change install settings shows the fixed values read-only and saves the size at once", async () => {
+    const api = fixtureSubstrateApi();
+    const set = vi.spyOn(api, "set");
+    await renderPanel(bridge(api));
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: agent_image" }));
+    const view = screen.getByTestId("substrate-install-settings");
+    expect(view).toHaveTextContent(CLUSTER_SETUP_WORDS.installSettingsLead);
+    const fixed = within(view).getByTestId("substrate-install-fixed");
+    for (const key of ["control_api", "router", "atespace", "agent_image"]) {
+      expect(within(fixed).getByTestId(`substrate-install-row-${key}`)).toHaveTextContent("set at install");
+    }
+    expect(within(fixed).queryAllByRole("button")).toHaveLength(0);
+    expect(within(view).getByRole("heading", { name: "Agent size" })).toBeVisible();
+    fireEvent.click(within(view).getByRole("button", { name: "Edit size.memory" }));
+    fireEvent.change(screen.getByLabelText("New value for size.memory"), { target: { value: "16Gi" } });
+    await act(async () => { fireEvent.click(within(view).getByRole("button", { name: "Save" })); });
+    await act(async () => {});
+    expect(set).toHaveBeenCalledWith("deck-local", "size.memory", "16Gi");
+    expect(row("size.memory")).toHaveTextContent("16Gi");
+    fireEvent.click(screen.getByTestId("substrate-install-back"));
+    expect(screen.queryByTestId("substrate-install-settings")).not.toBeInTheDocument();
+    expect(row("image")).toBeVisible();
+  });
+
+  /** Scenario: in Change install settings, Ask an agent opens Add a deck on the cluster choice with the sentence that says what to tell the agent; in a window with no Add a deck around it, it shows the command to run on this computer instead, as the TUI does. */
+  it("cluster/setup/085: Ask an agent opens Add a deck on the cluster, or shows the command", async () => {
+    const opener = vi.fn();
+    await act(async () => {
+      render(
+        <AddDeckOpener.Provider value={opener}>
+          <SettingsBridgeProvider value={bridge(fixtureSubstrateApi())}>
+            <SubstratePanel settings={DEFAULT_DESKTOP_SETTINGS} onSave={vi.fn()} mode="live" />
+          </SettingsBridgeProvider>
+        </AddDeckOpener.Provider>,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ask an agent" }));
+    expect(opener).toHaveBeenCalledWith({ where: "cluster", intro: CLUSTER_SETUP_WORDS.askAgentHere });
+  });
+
+  /** Scenario: with no Add a deck around the panel, Ask an agent shows the command to run on this computer and what to tell the agent. */
+  it("cluster/setup/085: without Add a deck, Ask an agent shows the command", async () => {
+    await renderPanel(bridge(fixtureSubstrateApi()));
+    fireEvent.click(screen.getByRole("button", { name: "Change install settings: router" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ask an agent" }));
+    const shown = screen.getByTestId("substrate-ask-agent");
+    expect(shown).toHaveTextContent(CLUSTER_SETUP_WORDS.askAgentElsewhere);
+    expect(shown).toHaveTextContent("dot-agent-deck remote setup --cluster");
   });
 
   /** Scenario: a window with no deck bridge says it cannot reach a deck rather than rendering controls that do nothing. */

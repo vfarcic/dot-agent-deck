@@ -231,6 +231,7 @@ export const WITHHELD_VALUE = "(not shown: the saved value is not valid)";
 
 /** The fixture's subset of the daemon's validation (`src/substrate/settings.rs`), in its words, enough for the preview and the docs screenshots. It checks a size's form only, not whether the deck can count it. */
 function fixtureRefusal(key: string, value: string): string | undefined {
+  // The daemon's refusal (`FIXED_AT_INSTALL`): Save never writes such a key. A client opens Change install settings on it instead (PRD #2662 M9d), where only the agents' size is edited.
   if (FIXTURE_INSTALL.some(([k]) => k === key)) return `${key} is set at install and cannot be changed here`;
   if (!FIXTURE_KEYS.some(([k]) => k === key)) return `unknown Substrate setting "${key}"`;
   // The daemon never repeats a value it refuses (MD1 fix round 3), and neither does the fixture: the person's field shows what they typed.

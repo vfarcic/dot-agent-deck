@@ -621,7 +621,7 @@ export interface NewAgentOption {
  * `schedule` and `dispatcher` Mode options, spelled as the wire spells them. A closed set: the crate refuses any other value rather
  * than starting a plain agent with no seed.
  */
-export type AuthoringKind = "schedule" | "dispatcher" | "add-deck";
+export type AuthoringKind = "schedule" | "dispatcher" | "add-deck" | "add-cluster-deck";
 
 /**
  * What the New agent form needs to know about one deck (PRD #1223 M4).
@@ -2429,6 +2429,12 @@ export interface DeckRuntimeState {
    * controls.
    */
   substrate?: import("./lib/substrate").SubstrateApi;
+  /**
+   * PRD #2662 M9d — Add a deck in a Kubernetes cluster by hand on this
+   * computer, and a cluster deck's readiness. Optional: a render-only runtime
+   * offers neither.
+   */
+  clusterSetup?: import("./lib/clusterSetup").ClusterSetupApi;
   /**
    * Deck naming (issue #1426): rename a stored deck, derive the name an added
    * one would get, and check a name against the shared library's rule.
