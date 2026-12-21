@@ -661,9 +661,29 @@ pub(crate) fn check_endpoint_len(endpoint: &Path) -> io::Result<()> {
             "the socket path {} is too long: {bytes} bytes, and this system allows {limit}. \
              Set XDG_RUNTIME_DIR to a shorter directory, or, where DOT_AGENT_DECK_SOCKET or \
              DOT_AGENT_DECK_ATTACH_SOCKET names the socket, name a shorter path there",
-            endpoint.display()
+            shown_path(endpoint)
         ),
     ))
+}
+
+/// The longest part of a socket path [`check_endpoint_len`] repeats.
+const SHOWN_PATH_LIMIT: usize = 240;
+
+/// `endpoint` as an error may show it (audit F4 of the combined M9c): it
+/// comes from the environment, so every control and bidi character is
+/// escaped, a long one is cut to its first [`SHOWN_PATH_LIMIT`] characters,
+/// and one holding what the deck's token detector recognises is not shown.
+fn shown_path(endpoint: &Path) -> String {
+    let text = endpoint.to_string_lossy();
+    if crate::substrate::repository::holds_credential(&text) {
+        return "(not shown: it may hold a credential)".to_string();
+    }
+    let escaped = crate::untrusted_text::escape_control_and_bidi(&text);
+    let mut shown: String = escaped.chars().take(SHOWN_PATH_LIMIT).collect();
+    if shown.len() < escaped.len() {
+        shown.push('…');
+    }
+    shown
 }
 
 /// Encode `endpoint` as a filesystem `AF_UNIX` address, returning the address
@@ -749,6 +769,35 @@ pub(crate) mod tests {
         }
         let fits = "/".repeat(max_endpoint_path_len());
         assert!(check_endpoint_len(Path::new(&fits)).is_ok());
+    }
+
+    /// A socket path from the environment is shown escaped, cut short when
+    /// it is long, and not at all when it holds a token; the byte count and
+    /// what to do are kept (audit F4 of the combined M9c).
+    #[test]
+    fn a_long_socket_path_is_shown_safely() {
+        let token = format!("ghp_{}", "Fk7x2m9q4w".repeat(4).get(..36).unwrap());
+        let said = |path: String| {
+            check_endpoint_len(Path::new(&path))
+                .unwrap_err()
+                .to_string()
+        };
+        let with_token = said(format!("/run/{token}/{}", "x".repeat(200)));
+        assert!(!with_token.contains("ghp_"), "{with_token}");
+        assert!(with_token.contains("is too long") && with_token.contains("Set XDG_RUNTIME_DIR"));
+        let controls = said(format!("/run/a\u{1b}[31m\nb\u{202e}/{}", "x".repeat(200)));
+        assert!(
+            !controls.contains('\u{1b}')
+                && !controls.contains('\n')
+                && !controls.contains('\u{202e}'),
+            "{controls:?}"
+        );
+        let huge = said(format!("/{}", "y".repeat(100_000)));
+        assert!(huge.len() < 1_000, "{} bytes", huge.len());
+        assert!(
+            huge.contains("100001 bytes"),
+            "the count is the whole path's"
+        );
     }
 
     /// How long the reproduction waits for a connect to come back before

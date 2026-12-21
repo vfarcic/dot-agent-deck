@@ -314,8 +314,15 @@ fn reason_of(stderr: &[u8], status: std::process::ExitStatus) -> String {
 
 /// `text`, which `kubectl` wrote, as a reason may quote it: its tail, with
 /// every control and bidi character escaped so it shows as text, after
-/// `kubectl said:` so a reader knows whose words they are.
+/// `kubectl said:` so a reader knows whose words they are. When the whole of
+/// `text` holds what the deck's token detector
+/// ([`crate::substrate::repository::holds_credential`]) recognises, none of
+/// it is repeated.
 pub fn kubectl_said(text: &str) -> String {
+    if crate::substrate::repository::holds_credential(text) {
+        return "kubectl said something that is not shown, since it may hold a credential"
+            .to_string();
+    }
     format!(
         "kubectl said: {}",
         crate::untrusted_text::escape_control_and_bidi(&tail(text))
@@ -640,6 +647,45 @@ async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `kubectl` wrote while the deck's pods were listed is not
+    /// repeated when it holds a token; text with none is quoted as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_token_kubectl_wrote_is_never_repeated() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let token = format!("ghp_{}", "Fk7x2m9q4w".repeat(4).get(..36).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("kubectl");
+        let padding = "x".repeat(REASON_LIMIT * 2);
+        crate::test_isolation::write_script(
+            &stub,
+            format!("#!/bin/sh\necho '{padding} auth helper failed with {token}' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deck = ClusterDeckEntry {
+            name: "team-deck".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: None,
+            context: "kind-dot".into(),
+            namespace: "team-a".into(),
+        };
+        let error = Kubectl::with_program(stub.as_os_str(), &deck)
+            .deck_id_named("team-deck")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("ghp_"), "{error}");
+        assert!(
+            error.contains("not shown, since it may hold a credential"),
+            "{error}"
+        );
+        assert_eq!(
+            kubectl_said("connection refused"),
+            "kubectl said: connection refused"
+        );
+    }
 
     /// The Secret's output lands in one buffer that is never reallocated, so
     /// no earlier, unerased copy of it is left behind; past the capacity the

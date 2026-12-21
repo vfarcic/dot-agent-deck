@@ -146,9 +146,14 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Whether [`granted`] could have made it: the credential goes to its own
-    /// host and names a Secret. Checked on one read back from the deck's
-    /// actor map ([`super::cluster_state`]).
+    /// Whether its shape is one [`granted`] makes: the credential goes to
+    /// its own host and names a Secret with a reference's syntax. Checked on
+    /// one read back from the deck's actor map ([`super::cluster_state`]).
+    /// It does not check that the deck issued this grant to this agent, that
+    /// its Secret is on any install list, or that a git grant names the key
+    /// [`granted`] would: the actor map is trusted state, readable and
+    /// writable by the deck's user alone, and whoever can write it can act
+    /// as the deck already.
     pub fn is_sound(&self) -> bool {
         let host = self.host.as_str();
         let own_host = match self.credential {

@@ -13,7 +13,7 @@ A deck has one list of credentials, fixed when it is installed. Each row says wh
 | `openai` | `namespace/secret/key`, holding an OpenAI API key | `api.openai.com` | Codex, and OpenCode with OpenAI models |
 | `git:<host>`, such as `git:github.com` | `namespace/secret`, with the key `basic`, and `token` for `github.com` | `basic` to that host, for `git` over HTTPS; for `git:github.com`, `token` to `api.github.com`, for `gh` | every agent |
 
-Each value is sent to the hosts in its row and to no others. A site you allow for agents gets no credential. For a second git host, add a row with a Secret of its own.
+Each value is sent to the hosts in its row and to no others. Allowing a site for agents adds no credential to it. For a second git host, add a row with a Secret of its own.
 
 The agent starts with a placeholder where the key would be, such as `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` and a `~/.codex/auth.json` sign-in for Codex, `GH_TOKEN` for `gh`, and a git setting that sends the placeholder to each git host. Substrate's gateway swaps the placeholder for the Secret's value on the agent's requests to that host, so the key is not in the sandbox: the agent's environment and files hold only the placeholder. An agent whose credential is not listed starts without it. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential and loses the old one's.
 
@@ -86,7 +86,9 @@ An agent in Substrate reaches these hosts, and is blocked from every other:
 | Setting | Default | What it is |
 | --- | --- | --- |
 | `network.allow` | — | Hosts every agent on this deck may reach, comma-separated: `docs.example.com,*.example.org`. A `*.` covers one level of subdomain. No scheme, port or path. |
-| `network.defaults` | on | `off` drops the package registries from the list. |
+| `network.defaults` | on | `off` drops the package registries from the list, `github.com` among them. |
+
+**GitHub with `network.defaults` off.** With the defaults off, an agent reaches `github.com` only when the deck was installed with a `git:github.com` credential, or `github.com` is in `network.allow` or allowed for that agent. A public repository needs no credential: add `github.com` to `network.allow` to clone it.
 
 Changing either setting reaches the agents already running as well as new ones, so a site you take out is withdrawn from them too. A change that adds a site is refused, and nothing is saved, when a running agent has no room for it; one that only takes sites out is always saved.
 

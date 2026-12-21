@@ -505,18 +505,109 @@ pub const NAMESPACE_POLICY_KEY: &str = "namespace-policy.yaml";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantFinding {
     /// The policy was read: these namespaces (none when the atespace is not
-    /// listed, or there is no policy).
+    /// listed, or there is no policy), each for every Secret in it.
     Allowed(Vec<String>),
+    /// The policy was read, and at least one of the atespace's grants admits
+    /// only the Secrets a `secretSelector` picks: each grant as written. A
+    /// Secret is admitted when any one grant for its namespace admits it.
+    Selective(Vec<NamespaceGrant>),
     /// The policy could not be read, for this reason.
     Unreadable(String),
     /// The check did not get as far as reading it, for this reason.
     NotChecked(String),
 }
 
+/// Which Secrets in a namespace one grant admits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSelector {
+    /// Those carrying every one of these labels.
+    Labels(std::collections::BTreeMap<String, String>),
+    /// A selector this check does not evaluate, such as `matchExpressions`.
+    NotEvaluated,
+}
+
+/// One namespace one policy entry grants an atespace, and which of its
+/// Secrets: every one when `selector` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceGrant {
+    pub namespace: String,
+    pub selector: Option<SecretSelector>,
+}
+
+impl NamespaceGrant {
+    /// Whether this grant admits a Secret in `namespace` labelled `labels`;
+    /// `None` when its selector is not evaluated.
+    pub fn admits(
+        &self,
+        namespace: &str,
+        labels: &std::collections::BTreeMap<String, String>,
+    ) -> Option<bool> {
+        if self.namespace != namespace {
+            return Some(false);
+        }
+        match &self.selector {
+            None => Some(true),
+            Some(SecretSelector::Labels(wanted)) => {
+                Some(wanted.iter().all(|(k, v)| labels.get(k) == Some(v)))
+            }
+            Some(SecretSelector::NotEvaluated) => None,
+        }
+    }
+}
+
+/// Whether any of `grants` admits a Secret in `namespace` labelled `labels`,
+/// as the credential provider decides (any one grant is enough); `None`
+/// when none admits it and one whose selector is not evaluated might.
+pub fn admitted(
+    grants: &[NamespaceGrant],
+    namespace: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+) -> Option<bool> {
+    let mut unknown = false;
+    for grant in grants {
+        match grant.admits(namespace, labels) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => unknown = true,
+        }
+    }
+    if unknown { None } else { Some(false) }
+}
+
 /// The namespaces `atespace` may use Secrets from in the policy text
 /// `policy` ([`NAMESPACE_POLICY_KEY`]'s value): `policies`, each with an
-/// `atespace` and its `allowedNamespaces`.
+/// `atespace` and its `allowedNamespaces`, whatever Secret selector a grant
+/// carries ([`namespace_grants`] keeps them).
 pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, String> {
+    let mut allowed: Vec<String> = Vec::new();
+    for grant in namespace_grants(policy, atespace)? {
+        if !allowed.contains(&grant.namespace) {
+            allowed.push(grant.namespace);
+        }
+    }
+    Ok(allowed)
+}
+
+/// What `policy` grants `atespace`, as [`GrantFinding::Allowed`] when no
+/// grant carries a Secret selector, otherwise [`GrantFinding::Selective`].
+pub fn grant_finding(policy: &str, atespace: &str) -> Result<GrantFinding, String> {
+    let grants = namespace_grants(policy, atespace)?;
+    if grants.iter().any(|g| g.selector.is_some()) {
+        return Ok(GrantFinding::Selective(grants));
+    }
+    let mut allowed: Vec<String> = Vec::new();
+    for grant in grants {
+        if !allowed.contains(&grant.namespace) {
+            allowed.push(grant.namespace);
+        }
+    }
+    Ok(GrantFinding::Allowed(allowed))
+}
+
+/// Each namespace each policy entry for `atespace` grants in `policy`, with
+/// the entry's `secretSelector`: `matchLabels` is evaluated, anything else
+/// in it is [`SecretSelector::NotEvaluated`].
+pub fn namespace_grants(policy: &str, atespace: &str) -> Result<Vec<NamespaceGrant>, String> {
     use yaml_rust2::{Yaml, YamlLoader};
     let docs = YamlLoader::load_from_str(policy)
         .map_err(|e| format!("its {NAMESPACE_POLICY_KEY} is not YAML: {e}"))?;
@@ -537,11 +628,42 @@ pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, S
         if entry["atespace"].as_str() != Some(atespace) {
             continue;
         }
+        let selector = match &entry["secretSelector"] {
+            Yaml::BadValue | Yaml::Null => None,
+            Yaml::Hash(fields) => {
+                let mut labels = std::collections::BTreeMap::new();
+                let mut evaluated = true;
+                for (field, value) in fields {
+                    match (field.as_str(), value) {
+                        (Some("matchLabels"), Yaml::Hash(pairs)) => {
+                            for (k, v) in pairs {
+                                match (k.as_str(), v.as_str()) {
+                                    (Some(k), Some(v)) => {
+                                        labels.insert(k.to_string(), v.to_string());
+                                    }
+                                    _ => evaluated = false,
+                                }
+                            }
+                        }
+                        (Some("matchLabels"), Yaml::Null) => {}
+                        (Some("matchExpressions"), Yaml::Array(e)) if e.is_empty() => {}
+                        _ => evaluated = false,
+                    }
+                }
+                Some(if evaluated {
+                    SecretSelector::Labels(labels)
+                } else {
+                    SecretSelector::NotEvaluated
+                })
+            }
+            _ => Some(SecretSelector::NotEvaluated),
+        };
         if let Yaml::Array(namespaces) = &entry["allowedNamespaces"] {
             for namespace in namespaces.iter().filter_map(Yaml::as_str) {
-                if !allowed.iter().any(|n| n == namespace) {
-                    allowed.push(namespace.to_string());
-                }
+                allowed.push(NamespaceGrant {
+                    namespace: namespace.to_string(),
+                    selector: selector.clone(),
+                });
             }
         }
     }
@@ -573,40 +695,73 @@ pub fn credentials_piece(
     );
     let namespaces = list.namespaces();
     let wanted = namespaces.join(", ");
-    match grant {
+    // The namespaces granted for every Secret, and those granted only for
+    // the Secrets a selector picks.
+    let (open, selective): (Vec<&str>, Vec<&str>) = match grant {
         GrantFinding::Allowed(allowed) => {
-            let missing: Vec<&str> = namespaces
-                .iter()
-                .filter(|n| !allowed.contains(n))
-                .map(String::as_str)
-                .collect();
-            if missing.is_empty() {
-                CheckPiece::pass(
-                    id,
-                    format!("{serving} Atespace {atespace} may use Secrets in {wanted}."),
-                )
-            } else {
-                let missing = missing.join(", ");
-                CheckPiece::fail(
-                    id,
-                    format!(
-                        "{serving} Atespace {atespace} may not use Secrets in {missing}, so the credentials kept there are not given to its agents."
-                    ),
-                    format!(
-                        "Ask the cluster's admin to list {missing} under atespace {atespace}'s allowedNamespaces in the {NAMESPACE_POLICY_KEY} of ConfigMap {}/{NAMESPACE_POLICY}, then restart deployment/k8s-credential-provider there.",
-                        SYSTEM_NAMESPACE
-                    ),
-                )
-            }
+            (allowed.iter().map(String::as_str).collect(), Vec::new())
         }
-        GrantFinding::Unreadable(why) | GrantFinding::NotChecked(why) => CheckPiece::new(
+        GrantFinding::Selective(grants) => (
+            grants
+                .iter()
+                .filter(|g| g.selector.is_none())
+                .map(|g| g.namespace.as_str())
+                .collect(),
+            grants
+                .iter()
+                .filter(|g| g.selector.is_some())
+                .map(|g| g.namespace.as_str())
+                .collect(),
+        ),
+        GrantFinding::Unreadable(why) | GrantFinding::NotChecked(why) => {
+            return CheckPiece::new(
+                id,
+                PieceState::Info,
+                format!(
+                    "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {why}."
+                ),
+            );
+        }
+    };
+    let missing: Vec<&str> = namespaces
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !open.contains(n) && !selective.contains(n))
+        .collect();
+    let selected: Vec<&str> = namespaces
+        .iter()
+        .map(String::as_str)
+        .filter(|n| !open.contains(n) && selective.contains(n))
+        .collect();
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        return CheckPiece::fail(
+            id,
+            format!(
+                "{serving} Atespace {atespace} may not use Secrets in {missing}, so the credentials kept there are not given to its agents."
+            ),
+            format!(
+                "Ask the cluster's admin to list {missing} under atespace {atespace}'s allowedNamespaces in the {NAMESPACE_POLICY_KEY} of ConfigMap {}/{NAMESPACE_POLICY}, then restart deployment/k8s-credential-provider there.",
+                SYSTEM_NAMESPACE
+            ),
+        );
+    }
+    if !selected.is_empty() {
+        // The deck reads no Secret, so it cannot tell whether its Secrets
+        // carry the labels a selector asks for.
+        return CheckPiece::new(
             id,
             PieceState::Info,
             format!(
-                "{serving} The deck cannot tell whether atespace {atespace} may use Secrets in {wanted}: {why}."
+                "{serving} Atespace {atespace} may use only the Secrets in {} that the Substrate owner's secretSelector picks; whether the deck's Secrets carry its labels is not checked here. `dot-agent-deck cluster-deck verify` checks them.",
+                selected.join(", ")
             ),
-        ),
+        );
     }
+    CheckPiece::pass(
+        id,
+        format!("{serving} Atespace {atespace} may use Secrets in {wanted}."),
+    )
 }
 
 /// The `snapshots` piece: always a note.
@@ -873,8 +1028,8 @@ async fn read_grant(kube: &KubeClient, atespace: &str) -> GrantFinding {
     {
         Ok(map) => {
             let text = map["data"][NAMESPACE_POLICY_KEY].as_str().unwrap_or("");
-            match granted_namespaces(text, atespace) {
-                Ok(allowed) => GrantFinding::Allowed(allowed),
+            match grant_finding(text, atespace) {
+                Ok(finding) => finding,
                 Err(why) => GrantFinding::Unreadable(format!(
                     "{}/{NAMESPACE_POLICY} could not be read: {why}",
                     SYSTEM_NAMESPACE
@@ -1658,5 +1813,65 @@ mod tests {
     #[test]
     fn the_clients_wait_longer_than_the_check_runs() {
         assert!(super::super::TEST_TIMEOUT > CHECK_BUDGET + FILE_TIMEOUT);
+    }
+
+    /// A grant's Secret selector is kept: `matchLabels` is evaluated, any
+    /// other selector is not, and any one grant admitting a Secret is
+    /// enough. The deck's own check, which reads no Secret, does not say a
+    /// selected Secret may be used.
+    #[test]
+    fn a_secret_selector_is_kept_and_any_grant_admits() {
+        let atespace = "dot-agent-deck-k7m2q4xa";
+        let policy = format!(
+            "policies:\n- atespace: {atespace}\n  allowedNamespaces: [keys]\n  secretSelector:\n    matchLabels: {{app: deck}}\n- atespace: {atespace}\n  allowedNamespaces: [keys, more]\n  secretSelector:\n    matchExpressions: [{{key: app, operator: Exists}}]\n- atespace: other\n  allowedNamespaces: [keys]\n"
+        );
+        let grants = namespace_grants(&policy, atespace).unwrap();
+        assert_eq!(grants.len(), 3);
+        assert_eq!(
+            granted_namespaces(&policy, atespace).unwrap(),
+            ["keys", "more"]
+        );
+        let labels = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            admitted(&grants, "keys", &labels(&[("app", "deck")])),
+            Some(true)
+        );
+        assert_eq!(
+            admitted(&grants, "keys", &labels(&[])),
+            None,
+            "the expression might admit it"
+        );
+        assert_eq!(
+            admitted(&grants[..1], "keys", &labels(&[("app", "x")])),
+            Some(false)
+        );
+        assert_eq!(admitted(&grants, "elsewhere", &labels(&[])), Some(false));
+        assert!(matches!(
+            grant_finding(&policy, atespace).unwrap(),
+            GrantFinding::Selective(_)
+        ));
+        let open = format!("policies:\n- atespace: {atespace}\n  allowedNamespaces: [keys]\n");
+        assert_eq!(
+            grant_finding(&open, atespace).unwrap(),
+            GrantFinding::Allowed(vec!["keys".into()])
+        );
+
+        let list =
+            crate::substrate::credential_list::listed(&[("anthropic", "keys/anthropic/api-key")]);
+        let piece = credentials_piece(&list, atespace, &grant_finding(&policy, atespace).unwrap());
+        assert_eq!(piece.state, PieceState::Info, "{piece:?}");
+        assert!(
+            piece.message.contains(
+                "only the Secrets in keys that the Substrate owner's secretSelector picks"
+            ),
+            "{piece:?}"
+        );
+        let piece = credentials_piece(&list, atespace, &grant_finding(&open, atespace).unwrap());
+        assert_eq!(piece.state, PieceState::Pass, "{piece:?}");
     }
 }

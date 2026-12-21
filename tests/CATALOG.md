@@ -21630,6 +21630,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** whether the deck may use the Secrets, which nothing can say before the deck exists.
 - **Platform coverage:** mac+linux.
 
+##### substrate/install/029 — `verify` honours the Substrate owner's Secret selector.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a grant whose `secretSelector.matchLabels` does not match the Secret's labels warns, exit 3, with how to fix it; matching labels and a grant with no selector pass; a selector with `matchExpressions` is noted as not checked. Only reads run.
+- **Does not assert:** a real credential provider refusing the Secret.
+- **Platform coverage:** mac+linux.
+
 #### substrate/deck
 
 ##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
