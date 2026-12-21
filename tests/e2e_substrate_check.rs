@@ -266,6 +266,7 @@ fn check_003_substrate_test_passes_every_piece_against_kind() {
             "control_api",
             "atespace",
             "credentials",
+            "certificate_requests",
             "router_identity",
             "router",
             "router_scope",
