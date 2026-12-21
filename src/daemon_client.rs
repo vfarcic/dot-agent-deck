@@ -10081,7 +10081,7 @@ mod tests {
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "dispatcher", "add-deck"],
+            ["schedule", "dispatcher", "add-deck", "add-cluster-deck"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }
