@@ -2972,12 +2972,29 @@ mod linux {
             self: &Arc<Self>,
             peer: std::io::Result<Option<OwnedFd>>,
         ) -> Option<Connection> {
+            // A refusal is logged with the step that refused, so a check whose
+            // helper got no answer shows whether the deck refused it.
+            let refused = |step: &str| {
+                tracing::debug!(
+                    target: "composer_probe",
+                    agent_id = %self.agent_id,
+                    step,
+                    "editor helper connection refused"
+                );
+            };
             let mut kernel = LinuxKernel::default();
-            let pinned = attest::pin(&mut kernel, Sighting::Peer(peer)).ok()?;
+            let Ok(pinned) = attest::pin(&mut kernel, Sighting::Peer(peer)) else {
+                refused("pin");
+                return None;
+            };
             if exe_id(pinned.pid) != Some(self.helper_id) {
+                refused("executable");
                 return None;
             }
-            let slot = Slot::take(&self.connections, &CONNECTIONS)?;
+            let Some(slot) = Slot::take(&self.connections, &CONNECTIONS) else {
+                refused("budget");
+                return None;
+            };
             let key = key_of(&pinned);
             let fresh: Held = Arc::new(pinned);
             let departure = Arc::new(Departure::default());

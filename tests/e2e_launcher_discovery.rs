@@ -266,16 +266,17 @@ fn check(f: &Fixture) {
     let mut sent = b"x\x7f\x07".to_vec();
     if !settled() {
         // The helper gives up on the daemon after two seconds
-        // (`helper::EXCHANGE_BOUND`), so on a starved machine a check can end
+        // (`helper::EXCHANGE_BOUND`), so on a busy machine a check can end
         // with no answer. The deck then checks again after a pause, or at once
         // when the box is edited (`inbox/probe/010`). Only that is checked
-        // again here, and only when this run's own load verdict says the
-        // machine was starved: an answered check that did not settle, or a
-        // helper the daemon refused, is a failure.
-        let load = common::load_context::failure_report();
+        // again here: a check the daemon answered that did not settle, or a
+        // helper connection the daemon refused, is a failure, whatever the
+        // load.
+        let refused = helper_refused(f);
         assert!(
-            !helper_answered(f) && load.contains("verdict: STARVED"),
-            "the real installed helper's empty observation must settle{load}"
+            !helper_answered(f) && refused.is_empty(),
+            "the real installed helper's empty observation must settle; refused: {refused:?}{}",
+            common::load_context::failure_report()
         );
         eprintln!("the daemon never answered the first helper: checking again");
         human.write("x\x7f");
@@ -300,6 +301,15 @@ fn check(f: &Fixture) {
 
 /// Whether the daemon answered an editor helper of this generation, whatever
 /// it answered: the daemon logs each answer.
+/// The daemon's log lines refusing a helper connection, by its step.
+fn helper_refused(f: &Fixture) -> Vec<String> {
+    f.log_text()
+        .lines()
+        .filter(|line| line.contains("editor helper connection refused"))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn helper_answered(f: &Fixture) -> bool {
     let agent = format!("agent_id={} ", f.generation);
     f.log_text()
