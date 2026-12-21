@@ -188,6 +188,28 @@ pub const PTY_RESIZE_DIM_MAX: u16 = 4096;
 /// life of a very wide terminal. See [`AgentPtyRegistry::resize`].
 static OVERSIZED_RESIZE_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// A running repaint nudge's entry in [`AgentPtyRegistry::repaint_nudges`],
+/// removed on drop while `armed`: the nudge task disarms it where it ends the
+/// nudge itself, so an entry a newer nudge registered after that is never
+/// taken, and a task that panics or is dropped before then leaves none.
+struct NudgeEntry {
+    registry: Arc<AgentPtyRegistry>,
+    agent_id: String,
+    armed: bool,
+}
+
+impl Drop for NudgeEntry {
+    fn drop(&mut self) {
+        if self.armed {
+            self.registry
+                .repaint_nudges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.agent_id);
+        }
+    }
+}
+
 /// Normalize a requested PTY geometry to what the child process will actually
 /// be given: each axis clamped to [`PTY_RESIZE_DIM_MAX`].
 ///
@@ -19131,9 +19153,17 @@ impl AgentPtyRegistry {
         let registry = Arc::clone(self);
         let agent_id = agent_id.to_string();
         tokio::spawn(async move {
+            // A task that panics or is dropped mid-nudge takes its entry with
+            // it, so a press does not wait as busy for good.
+            let mut entry = NudgeEntry {
+                registry: Arc::clone(&registry),
+                agent_id: agent_id.clone(),
+                armed: true,
+            };
             loop {
                 if !registry.nudge_shrink(&agent_id) {
                     registry.repaint_nudges.lock().unwrap().remove(&agent_id);
+                    entry.armed = false;
                     return;
                 }
                 let gap =
@@ -19141,6 +19171,7 @@ impl AgentPtyRegistry {
                 tokio::time::sleep(gap).await;
                 registry.nudge_restore(&agent_id);
                 if !registry.nudge_finish(&agent_id) {
+                    entry.armed = false;
                     return;
                 }
                 // The follow-up waits a gap too: a shrink right after the
@@ -29953,6 +29984,33 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// Scenario: A repaint nudge starts on a `cat` pane with a long gap, and its task is dropped in the middle of the gap with the runtime it runs on, as a task that panics or is cancelled ends. Its entry goes with it, so the pane no longer reads as nudged and a press does not wait as busy for good.
+    #[spec("inbox/doorbell/044")]
+    #[test]
+    fn doorbell_044_a_nudge_task_that_ends_early_leaves_no_entry() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, _) = ledger_pane(&registry, "pane-nudge-aborted");
+        registry
+            .repaint_nudge_gap_ms
+            .store(60_000, Ordering::Relaxed);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            registry.nudge_repaint(&id);
+            // The task runs to its gap's sleep.
+            tokio::task::yield_now().await;
+        });
+        assert!(registry.repaint_nudge_in_flight(&id), "the nudge started");
+        drop(runtime);
+        assert!(
+            !registry.repaint_nudge_in_flight(&id),
+            "the entry outlived its task"
+        );
+        registry.shutdown_all();
+    }
+
     /// Codex's start-up header for `version`, drawn the way Codex 0.164.0
     /// draws it: `OpenAI` at row 1, column 5.
     fn codex_header(version: &str) -> Vec<u8> {
@@ -31571,6 +31629,54 @@ mod spawn_tests {
             typed.starts_with(b"HUMAN\x15("),
             "{:?}",
             String::from_utf8_lossy(&typed)
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: The deck rings the model editor, and a repaint nudge starts after the ring's admission read and before its transaction begins (registered from the admission's last check). The ring ends with nothing written (layout) and no deck byte reaches the pane; once the nudge is over the next ring is typed and submitted.
+    #[spec("inbox/doorbell/044")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_044_a_nudge_started_after_the_ring_was_admitted_keeps_it_waiting() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-nudge-gap", OnEnter::Submit);
+        let started = Arc::new(AtomicBool::new(false));
+        let report = {
+            let (registry, id, started) = (
+                Arc::clone(&registry),
+                editor.id.clone(),
+                Arc::clone(&started),
+            );
+            editor
+                .ring_with(move || {
+                    // What `nudge_begin` registers, without its resize task.
+                    if !started.swap(true, Ordering::SeqCst) {
+                        registry
+                            .repaint_nudges
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), false);
+                    }
+                    async { true }
+                })
+                .await
+        };
+        assert!(started.load(Ordering::SeqCst), "the check ran");
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::Layout)),
+            "{report:?}"
+        );
+        assert!(
+            editor.typed().is_empty(),
+            "a deck byte reached the pane: {:?}",
+            String::from_utf8_lossy(&editor.typed())
+        );
+        registry.repaint_nudges.lock().unwrap().remove(&editor.id);
+        assert_eq!(
+            editor.ring().await.outcome,
+            RingOutcome::Txn(Outcome::Submitted),
+            "control"
         );
         registry.shutdown_all();
     }
