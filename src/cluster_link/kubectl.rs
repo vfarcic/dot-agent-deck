@@ -47,6 +47,7 @@ use zeroize::Zeroizing;
 use super::registry::ClusterDeckEntry;
 use super::tls::LinkIdentity;
 use super::{ACCEPTED_DECK_KEY, CLIENT_CERT_KEY, CLIENT_KEY_KEY, LINK_PORT};
+use crate::deck_list::{hide_credentials, shown_field};
 
 /// The environment variable naming the `kubectl` to run, when it is not the
 /// one on `PATH`.
@@ -236,7 +237,7 @@ impl Kubectl {
         if !output.status.success() {
             return Err(KubectlError::Failed(format!(
                 "kubectl could not list the pods in {}: {}",
-                self.namespace,
+                shown_field(&self.namespace),
                 reason_of(&output.stderr, output.status)
             )));
         }
@@ -251,6 +252,10 @@ impl Kubectl {
             .collect();
         ids.sort();
         ids.dedup();
+        // PRD #2662 M9b (recheck 7): reported as the deck list shows them;
+        // kubectl was given them as written.
+        let name = shown_field(name);
+        let namespace = shown_field(&self.namespace);
         match ids.as_slice() {
             [id] if super::is_deck_id(id) => Ok(id.clone()),
             [_] => Err(KubectlError::Failed(format!(
@@ -258,12 +263,11 @@ impl Kubectl {
                 super::LABEL_ID
             ))),
             [] => Err(KubectlError::Failed(format!(
-                "no deck named {name} runs in namespace {} of context {}",
-                self.namespace, self.context
+                "no deck named {name} runs in namespace {namespace} of context {}",
+                shown_field(&self.context)
             ))),
             _ => Err(KubectlError::Failed(format!(
-                "more than one deck is named {name} in namespace {}: pass its id with --id",
-                self.namespace
+                "more than one deck is named {name} in namespace {namespace}: pass its id with --id"
             ))),
         }
     }
@@ -303,11 +307,13 @@ fn reason_of(stderr: &[u8], status: std::process::ExitStatus) -> String {
 
 /// `text`, which `kubectl` wrote, as a reason may quote it: its tail, with
 /// every control and bidi character escaped so it shows as text, after
-/// `kubectl said:` so a reader knows whose words they are.
+/// `kubectl said:` so a reader knows whose words they are. A token in it is
+/// hidden first ([`hide_credentials`]): `kubectl` repeats a context it does
+/// not find.
 pub fn kubectl_said(text: &str) -> String {
     format!(
         "kubectl said: {}",
-        crate::untrusted_text::escape_control_and_bidi(&tail(text))
+        crate::untrusted_text::escape_control_and_bidi(&tail(&hide_credentials(text)))
     )
 }
 
@@ -321,6 +327,7 @@ fn secret_refusal(
     context: &str,
     namespace: &str,
 ) -> String {
+    let (context, namespace) = (shown_field(context), shown_field(namespace));
     // Matched on the bytes as captured, so no copy of what kubectl said is
     // made outside the erasing buffer it was read into (M9b recheck 2).
     let has = |needle: &str| {
@@ -360,7 +367,10 @@ fn tail(text: &str) -> String {
     while !text.is_char_boundary(start) {
         start += 1;
     }
-    format!("…{}", &text[start..])
+    // Not from the middle of a word: half a token is no longer known as one.
+    let cut = &text[start..];
+    let whole = cut.find(char::is_whitespace).map_or(cut, |at| &cut[at..]);
+    format!("…{}", whole.trim_start())
 }
 
 /// The fields of a Secret the link reads, each erased when dropped.
@@ -629,6 +639,68 @@ async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662 M9b (recheck 7): what a failed `kubectl` is reported as shows
+    /// the deck's context, namespace and name as the deck list does, and
+    /// hides a token `kubectl` repeated, before cutting what it said.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_kubectl_failure_never_prints_a_field_the_list_hides() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::process::ExitStatusExt as _;
+        let token = format!("ghp_{}", "F".repeat(36));
+        let dir = crate::test_temp::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        for value in [format!("{token}.prod"), "ctx-\u{202e}evil".to_string()] {
+            let mut said = Vec::new();
+            for cause in [
+                "error: context was not found for specified context: x",
+                "Unable to connect to the server",
+                "You must be logged in",
+                "(NotFound)",
+                "(Forbidden)",
+            ] {
+                said.push(secret_refusal(
+                    cause.as_bytes(),
+                    std::process::ExitStatus::from_raw(256),
+                    "dot-agent-deck-k7m2q4xa-link-client",
+                    &value,
+                    &value,
+                ));
+            }
+            let deck = ClusterDeckEntry {
+                name: value.clone(),
+                id: "k7m2q4xa".into(),
+                kubeconfig: None,
+                context: value.clone(),
+                namespace: value.clone(),
+            };
+            for script in [
+                "echo '{\"items\":[]}'",
+                "echo '{\"items\":[{\"metadata\":{\"labels\":{}}}]}'",
+                "echo \"error: $1 is no context\" >&2; exit 1",
+            ] {
+                crate::test_isolation::write_script(&program, format!("#!/bin/sh\n{script}\n"))
+                    .unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let kubectl = Kubectl::with_program(&program, &deck);
+                let Err(KubectlError::Failed(why)) = kubectl.deck_id_named(&value).await else {
+                    panic!("no deck is there to find");
+                };
+                said.push(why);
+            }
+            let long = format!("error: {value} {}", "x".repeat(REASON_LIMIT - 20));
+            said.push(kubectl_said(&long));
+            // A flood is cut as it is read, before anything is hidden in it.
+            let flood = format!("{value} {}", "x".repeat(REASON_LIMIT - 20));
+            said.push(kubectl_said(&tail(&flood)));
+            let raw: Vec<&String> = said
+                .iter()
+                .filter(|line| line.contains("FFFF") || line.contains('\u{202e}'))
+                .collect();
+            assert!(raw.is_empty(), "printed as written: {raw:#?}");
+        }
+    }
 
     /// The Secret's output lands in one buffer that is never reallocated, so
     /// no earlier, unerased copy of it is left behind; past the capacity the

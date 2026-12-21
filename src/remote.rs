@@ -189,7 +189,8 @@ pub struct SshOutput {
 #[derive(Debug, Error)]
 pub enum SshError {
     #[error(
-        "Could not reach {host}:{port}. Check the host is up and ssh is exposed on this port.\nDetails: {detail}"
+        "Could not reach {shown_host}:{port}. Check the host is up and ssh is exposed on this port.\nDetails: {detail}",
+        shown_host = crate::deck_list::shown_field(host)
     )]
     ConnectionRefused {
         host: String,
@@ -197,20 +198,29 @@ pub enum SshError {
         detail: String,
     },
     #[error(
-        "ssh authentication to {target} failed. Check your key (`--key`) or `~/.ssh/config`.\nDetails: {detail}"
+        "ssh authentication to {shown_target} failed. Check your key (`--key`) or `~/.ssh/config`.\nDetails: {detail}",
+        shown_target = crate::deck_list::shown_field(target)
     )]
     AuthFailed { target: String, detail: String },
-    #[error("ssh I/O error contacting {target}: {source}")]
+    #[error(
+        "ssh I/O error contacting {shown_target}: {source}",
+        shown_target = crate::deck_list::shown_field(target)
+    )]
     Io {
         target: String,
         #[source]
         source: std::io::Error,
     },
     #[error(
-        "ssh failed: host key not yet trusted for {target}. If this is a first-time connection, run `{remedy}` once to accept the host key, then retry. If the key has changed unexpectedly, investigate before connecting."
+        "ssh failed: host key not yet trusted for {shown_target}. If this is a first-time connection, run `{shown_remedy}` once to accept the host key, then retry. If the key has changed unexpectedly, investigate before connecting.",
+        shown_target = crate::deck_list::shown_field(target),
+        shown_remedy = crate::deck_list::shown_field(remedy)
     )]
     HostKeyVerificationFailed { target: String, remedy: String },
-    #[error("ssh to {target} failed: {detail}")]
+    #[error(
+        "ssh to {shown_target} failed: {detail}",
+        shown_target = crate::deck_list::shown_field(target)
+    )]
     Other { target: String, detail: String },
 }
 
@@ -248,8 +258,12 @@ pub enum SshError {
 /// receives a stripped value, so its escape became a second line of defence
 /// and the doctor quotes the residue rather than the escaped original. See its
 /// doc comment — that trade is recorded there.
+///
+/// A token in it is hidden, as in a deck list
+/// ([`crate::deck_list::hide_credentials`]): ssh repeats the host it was
+/// given, and a hand-edited `remotes.toml` can hold one there (PRD #2662 M9b).
 pub(crate) fn scrub_remote_text(s: &str) -> String {
-    strip_control_and_bidi(s, true).trim().to_string()
+    crate::deck_list::hide_credentials(strip_control_and_bidi(s, true).trim())
 }
 
 /// Map ssh's stderr output (when the process exited with 255) onto a typed
@@ -2328,12 +2342,14 @@ pub struct AddOptions {
 #[derive(Debug, Error)]
 pub enum RemoteAddError {
     #[error(
-        "A remote named '{name}' already exists. Use `dot-agent-deck remote remove {name}` first or pick a different name."
+        "A remote named '{shown_name}' already exists. Use `dot-agent-deck remote remove {shown_name}` first or pick a different name.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     DuplicateName { name: String },
     /// PRD #2662 M9b: a deck in a cluster has the name.
     #[error(
-        "A deck in a cluster is already named '{name}'. Names are unique across remote decks and decks in clusters: use `dot-agent-deck remote remove {name}` first or pick a different name."
+        "A deck in a cluster is already named '{shown_name}'. Names are unique across remote decks and decks in clusters: use `dot-agent-deck remote remove {shown_name}` first or pick a different name.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     NameHeldByClusterDeck { name: String },
     #[error("Invalid remote name: {0}.")]
@@ -2426,7 +2442,8 @@ pub enum RemoteAddError {
     /// PRD #164: `remote upgrade` on a Windows host, which it cannot install
     /// onto.
     #[error(
-        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `dot-agent-deck remote test {name}`."
+        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `dot-agent-deck remote test {shown_name}`.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     WindowsUpgradeUnavailable { name: String },
     #[error(transparent)]
@@ -2963,7 +2980,8 @@ fn install_or_upgrade(
     if found.local_bin {
         let _ = writeln!(
             out,
-            "Remote '{name}' has two dot-agent-deck installs: Homebrew's at {binary} and a copy at {REMOTE_INSTALL_PATH}. The deck uses the Homebrew one and leaves the other untouched. Remove it (`{cleanup}`) — an older dot-agent-deck client still runs it on `connect`.",
+            "Remote '{shown}' has two dot-agent-deck installs: Homebrew's at {binary} and a copy at {REMOTE_INSTALL_PATH}. The deck uses the Homebrew one and leaves the other untouched. Remove it (`{cleanup}`) — an older dot-agent-deck client still runs it on `connect`.",
+            shown = crate::deck_list::shown_field(name),
             binary = binary.as_str(),
             cleanup = target.command_line(&format!("rm {REMOTE_INSTALL_PATH}")),
         );
@@ -3011,7 +3029,8 @@ fn install_or_upgrade(
         };
         let _ = writeln!(
             out,
-            "Remote '{name}' runs dot-agent-deck {landed} from Homebrew ({binary}), not the requested {version}. {next}; the registry records {landed}.",
+            "Remote '{shown}' runs dot-agent-deck {landed} from Homebrew ({binary}), not the requested {version}. {next}; the registry records {landed}.",
+            shown = crate::deck_list::shown_field(name),
             binary = binary.as_str(),
         );
     }
@@ -3215,7 +3234,7 @@ fn add_windows(
         let _ = writeln!(
             out,
             "Remote '{}' runs dot-agent-deck {landed} ({}), not the requested {version}. The deck does not install onto Windows; the registry records {landed}.",
-            opts.name,
+            crate::deck_list::shown_field(&opts.name),
             found.as_str(),
         );
     }
@@ -3268,11 +3287,11 @@ fn add_windows(
     let _ = writeln!(
         out,
         "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
-        opts.name,
-        opts.target,
+        crate::deck_list::shown_field(&opts.name),
+        crate::deck_list::shown_field(&opts.target),
         entry.version,
         found.as_str(),
-        opts.name,
+        crate::deck_list::shown_field(&opts.name),
     );
     Ok(entry)
 }
@@ -3432,11 +3451,11 @@ pub fn add_reporting_to(
     let _ = writeln!(
         out,
         "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
-        opts.name,
-        opts.target,
+        crate::deck_list::shown_field(&opts.name),
+        crate::deck_list::shown_field(&opts.target),
         entry.version,
         installed.remote_binary(),
-        opts.name,
+        crate::deck_list::shown_field(&opts.name),
     );
 
     Ok(entry)
@@ -3560,7 +3579,8 @@ fn write_table_row(
 #[derive(Debug, Error)]
 pub enum RemoteRemoveError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{shown_name}'. Run `dot-agent-deck remote list` to see configured remotes.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     UnknownName { name: String },
     #[error(transparent)]
@@ -3593,7 +3613,8 @@ pub struct UpgradeOptions {
 #[derive(Debug, Error)]
 pub enum RemoteUpgradeError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{shown_name}'. Run `dot-agent-deck remote list` to see configured remotes.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     UnknownName { name: String },
     /// The install + version-check pipeline shared with `add` already covers
@@ -3608,7 +3629,8 @@ pub enum RemoteUpgradeError {
     /// another address while the upgrade ran (PRD #1487, Greptile
     /// 4208066970). Nothing is recorded over the row.
     #[error(
-        "the deck list's row for '{name}' was changed to reach a different machine while the upgrade ran, so the result was not recorded over it. Check the row with `dot-agent-deck remote list` and run the upgrade again."
+        "the deck list's row for '{shown_name}' was changed to reach a different machine while the upgrade ran, so the result was not recorded over it. Check the row with `dot-agent-deck remote list` and run the upgrade again.",
+        shown_name = crate::deck_list::shown_field(name)
     )]
     RouteChanged { name: String },
     /// The new build is already in place on the remote, and a step after it —
@@ -3754,7 +3776,7 @@ pub fn upgrade_entry_reporting_to(
         let _ = writeln!(
             out,
             "Remote '{}' no longer has a Homebrew install of dot-agent-deck; it now uses {REMOTE_INSTALL_PATH}.",
-            opts.name
+            crate::deck_list::shown_field(&opts.name)
         );
     }
 
@@ -3817,7 +3839,8 @@ pub fn upgrade_entry_reporting_to(
     let _ = writeln!(
         out,
         "Upgraded remote '{}' to version {}.",
-        opts.name, updated.version,
+        crate::deck_list::shown_field(&opts.name),
+        updated.version,
     );
 
     Ok(updated)

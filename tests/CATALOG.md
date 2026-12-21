@@ -10570,8 +10570,8 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/connect/009 — `connect` with no name offers the cluster decks too.
 - **Layer:** CLI (`tests/deck_registry_cli.rs`), as `remote/connect/008`.
 - **Agent:** none.
-- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written.
-- **Does not assert:** a reachable cluster or the attach itself; `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
+- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written, and the error that follows shows the context as the picker does; with a fabricated token in a name, a host and a context, `connect` and `remote` `add`, `remove`, `upgrade`, `test` and `doctor` print it in no message.
+- **Does not assert:** a reachable cluster or the attach itself; the messages a retried ssh connect prints (unit tests in `src/connect.rs`); `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
 - **Platform coverage:** mac+linux.
 
 ### Upgrading this machine's copies (issue #1635)

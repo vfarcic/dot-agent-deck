@@ -112,7 +112,7 @@ pub fn host_label(endpoint: &Endpoint) -> String {
         Endpoint::Local(_) => THIS_MACHINE.to_string(),
         Endpoint::Remote(remote) => remote.describe(),
         // PRD #2662 M9b: the cluster deck's own name, as `connect` takes it.
-        Endpoint::Cluster(deck) => deck.name.clone(),
+        Endpoint::Cluster(deck) => crate::deck_list::shown_field(&deck.name),
     }
 }
 
@@ -642,7 +642,7 @@ fn record_found(deck: &RemoteDeck<impl SshExecutor>) {
     {
         tracing::warn!(
             target: "remote",
-            deck = %entry.name,
+            deck = %crate::deck_list::shown_field(&entry.name),
             %error,
             "found the deck's Homebrew binary but could not record it in the deck list"
         );
@@ -1694,5 +1694,30 @@ mod tests {
             host_label(&Endpoint::Remote(endpoint())),
             "deploy@build-box:2222"
         );
+    }
+
+    /// PRD #2662 M9b (recheck 7): the label every client gives a deck hides a
+    /// host or a name holding a token, as the deck list does, while ssh is
+    /// still given the host as written.
+    #[test]
+    fn a_decks_label_never_shows_a_host_or_a_name_the_list_hides() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let remote = RemoteEndpoint::new(
+            Hostname::parse(&format!("{token}.example")).unwrap(),
+            RemoteSocketPath::parse("/run/deck/attach.sock").unwrap(),
+        );
+        assert!(remote.destination().user_host().contains(&token));
+        let cluster = crate::cluster_link::registry::ClusterDeckEntry {
+            name: format!("{token}.prod"),
+            id: "abcdefgh".into(),
+            kubeconfig: None,
+            context: "c".into(),
+            namespace: "n".into(),
+        };
+        for endpoint in [Endpoint::Remote(remote), Endpoint::Cluster(cluster)] {
+            for label in [host_label(&endpoint), endpoint.describe()] {
+                assert_eq!(label, crate::deck_list::HIDDEN_CREDENTIAL);
+            }
+        }
     }
 }

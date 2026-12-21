@@ -156,6 +156,32 @@ pub fn shown_field(value: &str) -> String {
     }
 }
 
+/// PRD #2662 M9b (recheck 7): `text`, which another program wrote (`ssh`,
+/// `kubectl`), with each token a deck list would hide replaced by
+/// [`HIDDEN_CREDENTIAL`]: such a program repeats the host or the context it
+/// was given. A text that hides one behind percent-escapes is hidden whole.
+pub fn hide_credentials(text: &str) -> String {
+    let in_token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let run = rest.find(|c| !in_token(c)).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(run);
+        shown.push_str(if crate::substrate::settings::is_credential_token(word) {
+            HIDDEN_CREDENTIAL
+        } else {
+            word
+        });
+        let gap = after.find(in_token).unwrap_or(after.len());
+        shown.push_str(&after[..gap]);
+        rest = &after[gap..];
+    }
+    if crate::substrate::repository::holds_credential(&shown) {
+        return HIDDEN_CREDENTIAL.to_string();
+    }
+    shown
+}
+
 /// The longest deck name [`validate_deck_name`] accepts.
 pub const MAX_DECK_NAME_BYTES: usize = 64;
 
@@ -761,15 +787,22 @@ impl DeckRef<'_> {
 /// Why [`add`] refused to add a row.
 #[derive(Debug, Error)]
 pub enum AddDeckError {
-    #[error("A remote named '{name}' already exists.")]
+    #[error(
+        "A remote named '{shown_name}' already exists.",
+        shown_name = shown_field(name)
+    )]
     DuplicateName { name: String },
     /// PRD #2662 M9b: a deck in a cluster has the name; names are unique
     /// across both lists ([`crate::cluster_link::registry::name_holder`]).
     #[error(
-        "A deck in a cluster is already named '{name}'. Names are unique across remote decks and decks in clusters."
+        "A deck in a cluster is already named '{shown_name}'. Names are unique across remote decks and decks in clusters.",
+        shown_name = shown_field(name)
     )]
     NameHeldByClusterDeck { name: String },
-    #[error("A remote with id '{id}' already exists.")]
+    #[error(
+        "A remote with id '{shown_id}' already exists.",
+        shown_id = shown_field(id)
+    )]
     DuplicateId { id: String },
     #[error("Invalid remote name: {0}.")]
     InvalidName(#[from] DeckNameError),
@@ -1297,7 +1330,10 @@ pub enum RenameDeckError {
          is now; try again."
     )]
     Changed,
-    #[error("A daemon named '{name}' already exists.")]
+    #[error(
+        "A daemon named '{shown_name}' already exists.",
+        shown_name = shown_field(name)
+    )]
     DuplicateName { name: String },
     #[error("Invalid daemon name: {0}.")]
     InvalidName(#[from] DeckNameError),
@@ -1583,6 +1619,15 @@ mod tests {
         assert_eq!(shown_field(&format!("{token}.prod")), HIDDEN_CREDENTIAL);
         assert_eq!(shown_field(&format!("a/{token}")), HIDDEN_CREDENTIAL);
         assert_eq!(shown_field("ctx-\u{202e}x\u{1b}"), "ctx-\\u{202e}x\\u{1b}");
+        assert_eq!(
+            hide_credentials(&format!("ssh: no host {token}.example, {token}: gone\nté")),
+            format!("ssh: no host {HIDDEN_CREDENTIAL}.example, {HIDDEN_CREDENTIAL}: gone\nté"),
+        );
+        assert_eq!(
+            hide_credentials(&format!("at https%3A%2F%2F{}", token.replace('_', "%5F"))),
+            HIDDEN_CREDENTIAL
+        );
+        assert_eq!(hide_credentials("no such host"), "no such host");
         let long = shown_field(&"l".repeat(10_000));
         assert_eq!(long.chars().count(), 121, "{long}");
         assert!(long.ends_with('…'));

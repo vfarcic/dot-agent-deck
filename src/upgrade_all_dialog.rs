@@ -37,7 +37,7 @@ use crate::daemon_upgrade_batch::{
     BatchDeck, BatchEvent, BatchPlan, BatchReport, DeckCheck, DeckReport, DeckStatus,
     RemoteBatchDeck, check_all, no_report, run_plan, stop_set_count,
 };
-use crate::untrusted_text::{REMOTE_MESSAGE_MAX_BYTES, display_line, display_message};
+use crate::untrusted_text::{REMOTE_MESSAGE_MAX_BYTES, display_message};
 
 /// The dialog's title, the same words as the desktop's and the help entry's.
 pub const TITLE: &str = "Upgrade all daemons";
@@ -373,7 +373,7 @@ impl UpgradeAllDialog {
     /// arrives.
     pub fn body_lines(&self) -> Vec<(String, Style)> {
         let mut lines = Vec::new();
-        let deck = |name: &str| display_line(name, crate::untrusted_text::REMOTE_NAME_MAX_BYTES);
+        let deck = crate::deck_list::shown_field;
         match &self.phase {
             Phase::Checking => lines.push((CHECKING.to_string(), plain())),
             Phase::Failed { reason, started } => {
@@ -463,7 +463,7 @@ impl UpgradeAllDialog {
         else {
             return Vec::new();
         };
-        let deck = display_line(&question.deck, crate::untrusted_text::REMOTE_NAME_MAX_BYTES);
+        let deck = crate::deck_list::shown_field(&question.deck);
         let mut lines = Vec::new();
         if question.stale {
             lines.push((

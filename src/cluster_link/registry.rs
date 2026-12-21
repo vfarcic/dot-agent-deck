@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::deck_list::shown_field;
 use crate::remote::RemoteConfigError;
 
 /// The file's name, beside `remotes.toml`.
@@ -132,25 +133,42 @@ impl ClusterDeckEntry {
         if !super::is_deck_id(&self.id) {
             return Err(format!(
                 "deck {}: the deck id is not a deck id (eight characters, a-z and 2-7)",
-                self.name
+                shown_field(&self.name)
             ));
         }
         if !is_dns_label(&self.namespace) {
             return Err(format!(
                 "deck {}: the namespace is not a Kubernetes namespace name",
-                self.name
+                shown_field(&self.name)
             ));
         }
         if self.context.is_empty() || self.context.chars().any(char::is_control) {
             return Err(format!(
                 "deck {}: the context is empty or holds a control character",
-                self.name
+                shown_field(&self.name)
             ));
         }
         if kubeconfig.is_some_and(|path| path.is_empty()) {
-            return Err(format!("deck {}: the kubeconfig path is empty", self.name));
+            return Err(format!(
+                "deck {}: the kubeconfig path is empty",
+                shown_field(&self.name)
+            ));
         }
         Ok(())
+    }
+}
+
+impl ClusterDeckEntry {
+    /// What `remote add --kubernetes` prints once the deck is registered.
+    pub fn added_line(&self) -> String {
+        format!(
+            "Added {} (deck {}, context {}, namespace {}). Open it with `dot-agent-deck connect {}`.",
+            shown_field(&self.name),
+            self.id,
+            shown_field(&self.context),
+            shown_field(&self.namespace),
+            shown_field(&self.name)
+        )
     }
 }
 
@@ -212,7 +230,7 @@ impl ClusterDecksFile {
             deck.validate().map_err(refused)?;
             for (earlier, other) in file.decks[..row].iter().enumerate() {
                 let shared = if other.name == deck.name {
-                    format!("the name {}", deck.name)
+                    format!("the name {}", shown_field(&deck.name))
                 } else if other.id == deck.id {
                     format!("the deck id {}", deck.id)
                 } else {
@@ -255,13 +273,13 @@ fn add_locked(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
         Some(NameHolder::Remote) => {
             return Err(format!(
                 "a remote deck is already named {}: names are unique across remote decks and decks in clusters",
-                entry.name
+                shown_field(&entry.name)
             ));
         }
         Some(NameHolder::ClusterDeck) => {
             return Err(format!(
                 "a deck in a cluster is already named {}",
-                entry.name
+                shown_field(&entry.name)
             ));
         }
         None => {}
@@ -270,8 +288,9 @@ fn add_locked(remotes: &Path, entry: ClusterDeckEntry) -> Result<(), String> {
     let mut file = ClusterDecksFile::load(&path).map_err(|e| e.to_string())?;
     if let Some(same) = file.decks.iter().find(|deck| deck.id == entry.id) {
         return Err(format!(
-            "deck {} is already registered, as {:?}",
-            entry.id, same.name
+            "deck {} is already registered, as \"{}\"",
+            entry.id,
+            shown_field(&same.name)
         ));
     }
     file.decks.push(entry);
@@ -300,6 +319,51 @@ pub fn remove(remotes: &Path, name: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use spec::spec;
+
+    /// PRD #2662 M9b (recheck 7): what registering a deck prints, and why a
+    /// registration or a list is refused, show each field as the deck list
+    /// does. The values are kept as written.
+    #[test]
+    fn registering_a_deck_never_prints_a_field_the_list_hides() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let entry = |name: &str, id: &str, context: &str| ClusterDeckEntry {
+            name: name.into(),
+            id: id.into(),
+            kubeconfig: None,
+            context: context.into(),
+            namespace: "team-a".into(),
+        };
+        let named = format!("{token}.prod");
+        let hidden = crate::deck_list::HIDDEN_CREDENTIAL;
+        let line = entry("team", "abcdefgh", &named).added_line();
+        assert!(line.contains(&format!("context {hidden}")), "{line}");
+        assert!(!line.contains(&token), "{line}");
+        let line = entry("team", "abcdefgh", "ctx-\u{202e}evil").added_line();
+        assert!(line.contains("ctx-\\u{202e}evil"), "{line}");
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let remotes = dir.path().join("remotes.toml");
+        add(&remotes, entry(&named, "abcdefgh", "one")).expect("registered as written");
+        let mut said = vec![
+            entry(&named, "abcdefgh", "one").added_line(),
+            add(&remotes, entry(&named, "bcdefghi", "two")).expect_err("the name is taken"),
+            add(&remotes, entry("other", "abcdefgh", "two")).expect_err("the id is taken"),
+            entry(&named, "not-an-id", "one")
+                .validate()
+                .expect_err("a bad id"),
+        ];
+        let path = path_beside(&remotes);
+        let twice = std::fs::read_to_string(&path).unwrap().repeat(2);
+        std::fs::write(&path, twice).unwrap();
+        said.push(
+            ClusterDecksFile::load(&path)
+                .expect_err("one name on two rows")
+                .to_string(),
+        );
+        for line in said {
+            assert!(line.contains(hidden) && !line.contains(&token), "{line}");
+        }
+    }
 
     fn entry(name: &str, id: &str) -> ClusterDeckEntry {
         ClusterDeckEntry {

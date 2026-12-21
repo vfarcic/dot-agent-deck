@@ -139,11 +139,13 @@ const SSH_TRANSPORT_FAILURE_EXIT_CODE: i32 = 255;
 #[derive(Debug, Error)]
 pub enum RemoteConnectError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{shown_name}'. Run `dot-agent-deck remote list` to see configured remotes.",
+        shown_name = shown_field(name)
     )]
     UnknownName { name: String },
     #[error(
-        "Remote '{name}' is not an ssh row of remotes.toml, so connect cannot open it. Remove it with `dot-agent-deck remote remove {name}`; a deck in a Kubernetes cluster is registered with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>`."
+        "Remote '{shown_name}' is not an ssh row of remotes.toml, so connect cannot open it. Remove it with `dot-agent-deck remote remove {shown_name}`; a deck in a Kubernetes cluster is registered with `dot-agent-deck remote add <name> --kubernetes --context <context> --namespace <namespace>`.",
+        shown_name = shown_field(name)
     )]
     NotAnSshRow { name: String },
     #[error(
@@ -157,7 +159,8 @@ pub enum RemoteConnectError {
     /// itself complained about — that's almost always more diagnostic than
     /// any wrapping we could do.
     #[error(
-        "Could not reach remote '{name}': {detail}\nCheck your ssh config (`~/.ssh/config`), the host is up, and the network path is open."
+        "Could not reach remote '{shown_name}': {detail}\nCheck your ssh config (`~/.ssh/config`), the host is up, and the network path is open.",
+        shown_name = shown_field(name)
     )]
     HostUnreachable { name: String, detail: String },
     /// ssh reached the host but could not establish a requested remote
@@ -165,7 +168,8 @@ pub enum RemoteConnectError {
     /// sshd policy refusal, so direct the user to the doctor instead of
     /// guessing which side is at fault.
     #[error(
-        "SSH forwarding failed for remote '{name}': {detail}\nThe remote port may already be bound, or `AllowTcpForwarding` may be disabled on the remote. Run `dot-agent-deck remote doctor {name}` to distinguish the cause."
+        "SSH forwarding failed for remote '{shown_name}': {detail}\nThe remote port may already be bound, or `AllowTcpForwarding` may be disabled on the remote. Run `dot-agent-deck remote doctor {shown_name}` to distinguish the cause.",
+        shown_name = shown_field(name)
     )]
     ForwardFailed { name: String, detail: String },
     /// The remote is reachable but `dot-agent-deck` isn't installed (or
@@ -173,13 +177,17 @@ pub enum RemoteConnectError {
     /// upgrade` because that re-runs the install pipeline against the same
     /// registry entry.
     #[error(
-        "Remote '{name}' is reachable but `dot-agent-deck` was not found at {install_path}. Run `dot-agent-deck remote upgrade {name}` to (re)install."
+        "Remote '{shown_name}' is reachable but `dot-agent-deck` was not found at {install_path}. Run `dot-agent-deck remote upgrade {shown_name}` to (re)install.",
+        shown_name = shown_field(name)
     )]
     RemoteBinaryMissing { name: String, install_path: String },
     /// Could not even spawn ssh (e.g. ssh binary not on PATH, fork failed).
     /// Distinct from `HostUnreachable` — that one means ssh ran and
     /// reported a transport error, this one means ssh itself never started.
-    #[error("Failed to spawn `ssh` for remote '{name}': {source}")]
+    #[error(
+        "Failed to spawn `ssh` for remote '{shown_name}': {source}",
+        shown_name = shown_field(name)
+    )]
     SpawnFailed {
         name: String,
         #[source]
@@ -200,7 +208,8 @@ pub enum RemoteConnectError {
     /// quoting it at the user described a comparison that measured nothing.
     /// [`probe_remote_protocol`] carries the full reasoning.
     #[error(
-        "Remote '{name}' did not answer the `daemon hello` handshake, so its `dot-agent-deck` is too old or the install is broken. Run `dot-agent-deck remote upgrade {name}` to reinstall."
+        "Remote '{shown_name}' did not answer the `daemon hello` handshake, so its `dot-agent-deck` is too old or the install is broken. Run `dot-agent-deck remote upgrade {shown_name}` to reinstall.",
+        shown_name = shown_field(name)
     )]
     RemoteHandshakeUnsupported { name: String },
     /// PRD #76 M2.21: the remote daemon answered the handshake but flagged
@@ -209,7 +218,8 @@ pub enum RemoteConnectError {
     /// investigate the remote daemon rather than to upgrade either binary.
     /// `message` carries any `error` string the remote included, when present.
     #[error(
-        "Remote '{name}' rejected the protocol handshake{message_suffix}.\nInvestigate the remote daemon (logs, recent restarts, disk space) before retrying.",
+        "Remote '{shown_name}' rejected the protocol handshake{message_suffix}.\nInvestigate the remote daemon (logs, recent restarts, disk space) before retrying.",
+        shown_name = shown_field(name),
         message_suffix = if message.is_empty() { String::new() } else { format!(": {message}") }
     )]
     RemoteHandshakeError { name: String, message: String },
@@ -229,7 +239,8 @@ pub enum RemoteConnectError {
     /// `is_reachability_error` leaves it fatal: a remote that floods a probe
     /// will flood the retry too.
     #[error(
-        "Remote '{name}' produced more than {cap} bytes from `{probe}`, so the reply is a fragment and was not parsed.\nA probe answer is normally well under a kilobyte — investigate the remote binary and the shell startup files that run before it."
+        "Remote '{shown_name}' produced more than {cap} bytes from `{probe}`, so the reply is a fragment and was not parsed.\nA probe answer is normally well under a kilobyte — investigate the remote binary and the shell startup files that run before it.",
+        shown_name = shown_field(name)
     )]
     ProbeOutputTruncated {
         name: String,
@@ -1085,6 +1096,7 @@ pub fn print_upgrade_progress(
     out: &mut dyn Write,
 ) {
     use crate::daemon_upgrade::UpgradeStage;
+    let name = shown_field(name);
     let line = match progress.stage {
         UpgradeStage::Installing => format!("Installing the new build on '{name}'..."),
         UpgradeStage::Restarting => format!("Asking the daemon on '{name}' to restart..."),
@@ -1133,6 +1145,7 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     if crate::version::is_unknown_version(local_version) {
         return Ok(None);
     }
+    let shown_name = shown_field(name);
     if crate::version::is_unknown_version(remote_version) {
         if is_tty {
             let shown = crate::untrusted_text::display_line(
@@ -1143,15 +1156,17 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
             // `remote upgrade` refuses when it carries other build metadata,
             // so it is named only when it would work.
             let fix = if crate::remote::validate_version_string(local_version).is_ok() {
-                format!("`dot-agent-deck remote upgrade {name}` installs {local_version} there.")
+                format!(
+                    "`dot-agent-deck remote upgrade {shown_name}` installs {local_version} there."
+                )
             } else {
                 format!(
-                    "`dot-agent-deck remote upgrade {name} --version <x.y.z>` installs a release there."
+                    "`dot-agent-deck remote upgrade {shown_name} --version <x.y.z>` installs a release there."
                 )
             };
             writeln!(
                 output,
-                "Remote '{name}' runs a dot-agent-deck build that does not know its own version ({shown}), so no upgrade is offered. {fix}"
+                "Remote '{shown_name}' runs a dot-agent-deck build that does not know its own version ({shown}), so no upgrade is offered. {fix}"
             )?;
             output.flush()?;
         }
@@ -1177,7 +1192,7 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     );
     write!(
         output,
-        "Remote '{name}' runs {remote_version}; you have {local_version}{agents_note}. Upgrade and connect? [y/N] "
+        "Remote '{shown_name}' runs {remote_version}; you have {local_version}{agents_note}. Upgrade and connect? [y/N] "
     )?;
     output.flush()?;
 
@@ -1338,6 +1353,7 @@ enum TransportFailureKind {
 /// stderr. `attempt` is the 1-based number of the attempt that just failed;
 /// the message advertises `attempt + 1`, the one we're about to make.
 fn retry_message(kind: TransportFailureKind, name: &str, attempt: usize) -> String {
+    let name = shown_field(name);
     let next = attempt + 1;
     match kind {
         // Live session dropped — "connection lost" is accurate here.
@@ -1354,6 +1370,14 @@ fn retry_message(kind: TransportFailureKind, name: &str, attempt: usize) -> Stri
             )
         }
     }
+}
+
+/// PRD #148: the stderr line printed when the last attempt failed too.
+fn give_up_message(name: &str) -> String {
+    let name = shown_field(name);
+    format!(
+        "connection to '{name}' lost and could not be re-established after {MAX_CONNECT_ATTEMPTS} attempts — giving up."
+    )
 }
 
 /// PRD #148: shared bounded-retry decision for a transport failure on attempt
@@ -1380,10 +1404,7 @@ fn on_transport_failure(
     if attempt >= MAX_CONNECT_ATTEMPTS {
         // Budget exhausted: the remote stayed unreachable across every attempt.
         restore_local_terminal();
-        eprintln!(
-            "connection to '{}' lost and could not be re-established after {} attempts — giving up.",
-            name, MAX_CONNECT_ATTEMPTS
-        );
+        eprintln!("{}", give_up_message(name));
         return Some(SSH_TRANSPORT_FAILURE_EXIT_CODE);
     }
     // Message goes to stderr, between the handed-over terminal sessions.
@@ -1411,6 +1432,7 @@ enum ConnectPhase {
 /// phases fail for different reasons and a user watching one stall for ten
 /// seconds is the person best placed to know which.
 fn progress_line(name: &str, phase: ConnectPhase) -> String {
+    let name = shown_field(name);
     match phase {
         ConnectPhase::BinaryProbe => format!("Connecting to '{name}'… checking the remote deck"),
         ConnectPhase::Handshake => format!("Connecting to '{name}'… waiting for the handshake"),
@@ -1769,7 +1791,7 @@ pub fn run_connect<R: BufRead, W: Write>(
         {
             eprintln!(
                 "warning: connected to '{}' but could not record its Homebrew binary: {e}",
-                entry.name
+                shown_field(&entry.name)
             );
         }
 
@@ -1887,7 +1909,8 @@ pub fn run_connect<R: BufRead, W: Write>(
             if let Err(e) = touch_last_connected(&entry.name, remotes_path) {
                 eprintln!(
                     "warning: connect to '{}' succeeded but the registry update failed: {}",
-                    entry.name, e
+                    shown_field(&entry.name),
+                    e
                 );
             }
         }
@@ -3147,6 +3170,99 @@ mod tests {
             0,
             "the terminal is never handed to a host we could not reach"
         );
+    }
+
+    /// PRD #2662 M9b (recheck 7): what `connect` says about a deck after it
+    /// was chosen shows the deck's name as the picker does: a name holding a
+    /// token is hidden, and a control or bidi character is escaped. Every
+    /// message a failed or retried connect prints is asked.
+    #[test]
+    fn a_connect_message_never_prints_a_name_the_picker_hides() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        for (name, shown) in [
+            (format!("{token}.prod"), crate::deck_list::HIDDEN_CREDENTIAL),
+            (
+                "deck-\u{202e}evil\u{1b}[2J".to_string(),
+                "deck-\\u{202e}evil",
+            ),
+        ] {
+            let of = || name.clone();
+            let detail = || "said by ssh".to_string();
+            let errors = [
+                RemoteConnectError::UnknownName { name: of() },
+                RemoteConnectError::NotAnSshRow { name: of() },
+                RemoteConnectError::HostUnreachable {
+                    name: of(),
+                    detail: detail(),
+                },
+                RemoteConnectError::ForwardFailed {
+                    name: of(),
+                    detail: detail(),
+                },
+                RemoteConnectError::RemoteBinaryMissing {
+                    name: of(),
+                    install_path: "/bin/deck".into(),
+                },
+                RemoteConnectError::SpawnFailed {
+                    name: of(),
+                    source: std::io::Error::other("no ssh"),
+                },
+                RemoteConnectError::RemoteHandshakeUnsupported { name: of() },
+                RemoteConnectError::RemoteHandshakeError {
+                    name: of(),
+                    message: String::new(),
+                },
+                RemoteConnectError::ProbeOutputTruncated {
+                    name: of(),
+                    probe: "daemon hello",
+                    cap: 1,
+                },
+            ];
+            let mut said: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            said.push(retry_message(
+                TransportFailureKind::SessionDropped,
+                &name,
+                1,
+            ));
+            said.push(retry_message(
+                TransportFailureKind::StillUnreachable,
+                &name,
+                1,
+            ));
+            said.push(give_up_message(&name));
+            for stage in [
+                crate::daemon_upgrade::UpgradeStage::Installing,
+                crate::daemon_upgrade::UpgradeStage::Restarting,
+                crate::daemon_upgrade::UpgradeStage::Verifying,
+            ] {
+                let mut out = Vec::new();
+                let progress = crate::daemon_upgrade::UpgradeProgress {
+                    stage,
+                    detail: None,
+                };
+                print_upgrade_progress(&name, &progress, &mut out);
+                said.push(String::from_utf8(out).unwrap());
+            }
+            said.push(
+                UpgradeOutcome::Restarted {
+                    from_version: "1".into(),
+                    to_version: "2".into(),
+                    stopped: Default::default(),
+                }
+                .summary(&name),
+            );
+            said.push(progress_line(&name, ConnectPhase::BinaryProbe));
+            said.push(progress_line(&name, ConnectPhase::Handshake));
+            let raw: Vec<&String> = said
+                .iter()
+                .filter(|line| {
+                    line.contains(&token)
+                        || line.contains(['\u{202e}', '\u{1b}'])
+                        || !line.contains(shown)
+                })
+                .collect();
+            assert!(raw.is_empty(), "printed as written: {raw:#?}");
+        }
     }
 
     #[test]

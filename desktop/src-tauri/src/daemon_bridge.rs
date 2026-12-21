@@ -2300,7 +2300,7 @@ pub(crate) async fn start_deck_daemon(endpoint: &Endpoint) -> StartOutcome {
                 failure: dot_agent_deck::daemon_start::StartFailure::StartFailed,
                 message: format!(
                     "{} runs in its cluster, which starts it: the app does not start it.",
-                    deck.name
+                    dot_agent_deck::deck_list::shown_field(&deck.name)
                 ),
                 detail: None,
             })
@@ -2343,7 +2343,12 @@ pub(crate) fn cluster_disconnected_reason(
 ) -> DisconnectedReason {
     DisconnectedReason::Unknown(dot_agent_deck::daemon_start::StartProblem {
         failure: dot_agent_deck::daemon_start::StartFailure::CheckFailed,
-        message: problem.unwrap_or_else(|| format!("Opening {name} through kubectl port-forward.")),
+        message: problem.unwrap_or_else(|| {
+            format!(
+                "Opening {} through kubectl port-forward.",
+                dot_agent_deck::deck_list::shown_field(name)
+            )
+        }),
         detail: None,
     })
 }

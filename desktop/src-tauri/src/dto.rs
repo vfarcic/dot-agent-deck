@@ -348,7 +348,8 @@ pub struct ObservedDeckDto {
     /// connect <name>` takes (issue #1426). Absent for the local deck and for
     /// a remote deck whose stored name is not a valid deck name, which is
     /// then named by [`Self::label`]. A validated slug
-    /// ([`dot_agent_deck::deck_list::DeckName`]), so it needs no scrubbing.
+    /// ([`dot_agent_deck::deck_list::DeckName`]), shown as a deck list shows
+    /// it: one holding a token is hidden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -4094,7 +4095,9 @@ pub(crate) fn unconfigured_fleet() -> Vec<UnconfiguredDeckDto> {
             deck_id: unconfigured_deck_id(&deck.id),
             label: safe_display_text(deck.label),
             reason: UNCONFIGURED_DECK_REASON.to_string(),
-            name: deck.name.map(|name| name.as_str().to_string()),
+            name: deck
+                .name
+                .map(|name| dot_agent_deck::deck_list::shown_field(name.as_str())),
         })
         .collect()
 }
@@ -4141,7 +4144,7 @@ fn deck_names(
         .iter()
         .flat_map(|endpoints| endpoints.remote.iter())
         .filter_map(|row| {
-            let name = row.name.as_ref()?.as_str().to_string();
+            let name = dot_agent_deck::deck_list::shown_field(row.name.as_ref()?.as_str());
             Some((Endpoint::Remote(row.endpoint()?).identity(), name))
         })
         .collect()
