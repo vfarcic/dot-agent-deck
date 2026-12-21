@@ -3308,6 +3308,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** how `statusCheckRollup` becomes the CI result (`session/pr/001` and the `pull_request` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/pane/018 — An agent that has not reported reads its type and Idle, and a shell reads No agent (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_ended_role.rs`, `ended-role-after-work` fixture).
+- **Agent:** none (a stand-in named `claude` that sends no hook event).
+- **Asserts:** the card of a role whose command is `claude` reads `ClaudeCode` and Idle and the stats bar counts it, although no hook event ever arrives.
+- **Why it exists:** the desktop app showed such an agent as running and the TUI as `No agent`, so the two clients named one agent's state differently.
+- **Does not assert:** the desktop app's words (`desktop/src-tauri/src/dto.rs`, `desktop/src/components/AgentOverview.test.tsx`).
+- **Platform coverage:** mac+linux.
+
 #### dashboard/prompt
 
 ##### dashboard/prompt/001 — A turn the agent's harness submits itself does not replace the card's prompt (issue #1993).
@@ -5489,6 +5497,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** Create a dispatcher while the TUI subscriber drops its session events. The daemon still binds the seed to the correct pane and its in-pane CLI fetch acknowledges and visibly renders the seed.
 - **Test:** `pane_input_044_a_seed_whose_session_start_the_deck_missed_is_still_delivered` in `tests/e2e_seed_late_announcement.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
+- **Platform coverage:** mac+linux.
+
+##### prompt/pane-input/045 — A paste over the limit is dropped whole, with a notice, and its tail is never typed into the pane (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pane_input.rs`).
+- **Agent:** none (a restored `cat` pane).
+- **Asserts:** after a bracketed paste of `MAX_PASTE_BYTES + 1` bytes with no end marker, the bar reads `Paste dropped: it is longer than 8 MiB`; a line sent before the end marker reaches neither the pane nor its echo; a line typed after the marker does.
+- **Why it exists:** crossterm buffered an unterminated bracketed paste without a limit, so anything that writes to the deck's terminal could grow the deck's memory without end.
+- **Does not assert:** how much memory the parser keeps, an end marker split across reads, or the longest paste that still arrives whole (the vendored crate's own tests, `vendor/crossterm/VENDORED.md`).
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
@@ -8784,6 +8800,14 @@ without depending on the config struct API.
 - **Why it exists:** a role that died at spawn left a `No agent` card (`pane-__dead` when it was rebuilt as a dead slot) that selecting deleted as stale, with no word of which role died or why. Red before the fix: the card read `No agent · reviewer` for the whole wait while the daemon already listed the exit, because the role's pane keeps its attach open and nothing told the TUI the agent was gone; the daemon's `role_ended` broadcast is what closes it.
 - **Does not assert:** the dead-slot shape a reconnect or a daemon-started (dispatched) orchestration produces, which the L1 tests `the_card_grid_draws_a_reported_dead_slot_as_its_exited_role` and `enter_on_an_exited_role_keeps_its_card_and_says_why` in `src/ui.rs` cover; the desktop's row for the same role (`desktop/src/components/AgentOverview.test.tsx`); a real agent.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `sh` stand-in role).
+
+##### orchestration/ended-role/002 — The stats bar stops counting a role that exited (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_ended_role.rs`, `ended-role-after-work` fixture).
+- **Agent:** none (`cat` and shell stand-ins; the worker reports hook events and then exits).
+- **Asserts:** the bar counts the worker while it works; once its card reads Exited, the bar counts it neither as active nor under any status, as the desktop app's counts do.
+- **Why it exists:** the bar read `3 active │ 3 error` above cards that all said Exited.
+- **Does not assert:** the desktop app's counts (`desktop/src/components/AgentOverview.test.tsx`), or a kept or failed Substrate start, which still counts as an error.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/remit
 

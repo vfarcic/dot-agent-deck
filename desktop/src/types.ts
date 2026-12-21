@@ -37,9 +37,10 @@ export type AgentStatus = "queued" | "running" | "needs_input" | "waiting" | "id
 /**
  * The daemon's own status words (`DesktopAgentDto["status"]`), which `AgentStatus`
  * merges. A status is SHOWN in these words (`statusWord` in `lib/statusWords.ts`,
- * issue #2411), never in the merged column's.
+ * issue #2411), never in the merged column's. `no_agent` is the crate's own word
+ * for a pane whose command is no agent the deck knows, such as a shell.
  */
-export type DaemonAgentStatus = "running" | "thinking" | "working" | "compacting" | "waiting_for_input" | "waiting" | "idle" | "error" | "blocked" | "unknown";
+export type DaemonAgentStatus = "no_agent" | "thinking" | "working" | "compacting" | "waiting_for_input" | "waiting" | "idle" | "error" | "blocked" | "unknown";
 
 /**
  * Issue #714: why an agent is `blocked` — the agent reported that its provider

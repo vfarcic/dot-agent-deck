@@ -2,7 +2,7 @@ import { useMemo, useRef } from "react";
 import { BellRing, ChevronLeft, ChevronRight, IdCard, SquareTerminal, Unplug, X } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
-import { cardStatusClass, cardStatusLabel } from "../lib/agentCards";
+import { cardEntryStatus, cardStatusClass, cardStatusLabel } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity } from "../lib/displayText";
 import { usePaneCards, type PaneCardsChannel } from "../lib/paneCards";
 import { reportRefusal } from "../lib/appControls";
@@ -45,7 +45,7 @@ export function EndedCardPane({ view, paneCards, tab, onTabChange, onClose }: {
   const card = cards?.shownFor(view.deckId) ? cards.cardFor(view.deckId, view.agentId, view.incarnation) : undefined;
   /* The name and status the card last showed, for while it is not available. */
   const last = useRef<{ name: string; status: string }>({ name: view.agentId, status: "stopped" });
-  if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: card.entry.status };
+  if (card) last.current = { name: displayIdentity(card.entry.name, DISPLAY_LIMITS.name, card.entry.pane_id), status: cardEntryStatus(card.entry) };
   const { name, status } = last.current;
   /* PRD #2662 M3: once the deck no longer lists the agent, its ended role says where it ran. */
   const placement = card ? cards?.endedFor(card)?.placement : undefined;

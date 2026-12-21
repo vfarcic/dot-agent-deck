@@ -21,8 +21,10 @@ import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshot
 import { tuiStatusWords } from "../test/tuiStatusWords";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
+import { cardEntryStatus, cardStatusLabel } from "../lib/agentCards";
+import { statusWord, statusWordLabel } from "../lib/statusWords";
 import { UNREPORTED } from "../types";
-import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
+import type { AgentSession, DaemonAgentStatus, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
 
 /**
  * The overview's central claim is that it mounts no terminal. Spying on the
@@ -3342,6 +3344,24 @@ describe("Waiting in the status counts (issue #1757)", () => {
       { status: "waiting", count: 2 },
       { status: "idle", count: 1 },
     ]);
+  });
+
+  /// Scenario: count a group holding an idle agent, one that has not reported yet (which reads Idle) and a pane that runs no agent the deck knows. The pane's row says `no agent` and no count includes it, as the TUI's stats bar counts none (CLAUDE.md rule 22).
+  it("leaves a pane that runs no agent out of the status counts", () => {
+    const of = (daemonStatus: DaemonAgentStatus) => ({ status: statusFromDaemon(daemonStatus), daemonStatus }) as unknown as OverviewAgent;
+    expect(countByStatus([of("idle"), of("idle"), of("no_agent")])).toEqual([{ status: "idle", count: 2 }]);
+    expect(statusWordLabel(statusWord(of("no_agent")))).toBe("no agent");
+  });
+
+  /// Scenario: read the status word of cards the daemon sent. A card whose pane runs no agent the deck knows reads `no agent`, as its table row does, whatever word its status carries; one whose agent has not reported yet reads `idle`; a stopped or failed one keeps its own word.
+  it("reads the card of a pane that runs no agent as no agent", () => {
+    const word = (agent_type: string | null, status: string) => cardStatusLabel(cardEntryStatus({ agent_type, status }));
+    expect(word(null, "unknown")).toBe("no agent");
+    expect(word(null, "idle")).toBe("no agent");
+    expect(word("claude_code", "unknown")).toBe("idle");
+    expect(word("claude_code", "working")).toBe("working");
+    expect(word(null, "stopped")).toBe("stopped");
+    expect(word(null, "error")).toBe("error");
   });
 });
 

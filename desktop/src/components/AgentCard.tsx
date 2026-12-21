@@ -2,7 +2,7 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 import { BellRing, ChevronDown, ChevronUp, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { cardIncarnation, cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
+import { cardEntryStatus, cardIncarnation, cardStatusClass, cardStatusLabel, disabledReasonSentence, exactTextSegments, hasMarkers, MARKER_CLOSE, MARKER_OPEN, markerTitle, resultSentence, type CardResults, needsYouSentence, placedCardKey, type PlacedCard } from "../lib/agentCards";
 import { cardTone, issueLabels, referenceUrl, referenceView, rollupSegments, rollupSentence, type CardKind, type IssueLabelView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle, domIdentity } from "../lib/displayText";
 import { reportRefusal, cardRefOf, type AppControls } from "../lib/appControls";
@@ -378,7 +378,8 @@ export function AgentCard({ card, controls, results, place, ended, placement, bl
   const refs = place.tree ? entry.checked_refs ?? [] : [];
   const labelled = refs.map((reference) => ({ reference, labels: issueLabels(reference) })).find(({ labels }) => labels.length > 0);
   const ref = cardRef(card);
-  const statusText = cardStatusLabel(entry.status);
+  const shownStatus = cardEntryStatus(entry);
+  const statusText = cardStatusLabel(shownStatus);
   /* Close is the card's own Close action, the same token and the same
      confirmation (D12); it is drawn only when the daemon offers one. */
   const close = entry.actions.find((action) => action.kind === "close");
@@ -476,7 +477,7 @@ export function AgentCard({ card, controls, results, place, ended, placement, bl
             Its name starts with the kind and status it shows, so a screen reader announces them (round 2 review). */}
         <button type="button" className={`agent-card-meta${placementText ? " has-placement" : ""}`} data-testid="agent-card-details" aria-label={`${place.kind} ${statusText}${placementText ? `, ${placementVerb} ${placementText}` : ""}${endedText ? `, ${endedText}` : ""}: open ${name}`} title={displayTitle(metaTitle)}>
           <span className="agent-card-kind" data-testid="agent-card-kind">{place.kind}</span>
-          <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-status">{statusText}</span>
+          <span className={`status-label card-status ${cardStatusClass(shownStatus)}`} data-testid="agent-card-status">{statusText}</span>
           {placementText && <span className="placement-badge" data-testid="agent-card-placement">{placementText}</span>}
           {ended && endedText && <span className="agent-card-ended" data-testid="agent-card-ended" title={displayTitle(ended.headline)}>{endedText}</span>}
         </button>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 
-import { cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
+import { cardEntryStatus, cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle } from "../lib/displayText";
 import { agentTypeText, issueLabels, referenceDetail, referenceView } from "../lib/agentCardsTree";
 import { reportRefusal, cardRefOf } from "../lib/appControls";
@@ -99,7 +99,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, placement, no
           <section className="agent-card-section agent-card-panel-part" aria-label="Checked by the deck" data-testid="agent-card-panel-deck">
             <h3>Status <SourceBadge source="deck" /></h3>
             <p className="agent-card-panel-status">
-              <span className={`status-label card-status ${cardStatusClass(entry.status)}`} data-testid="agent-card-panel-status">{cardStatusLabel(entry.status)}</span>
+              <span className={`status-label card-status ${cardStatusClass(cardEntryStatus(entry))}`} data-testid="agent-card-panel-status">{cardStatusLabel(cardEntryStatus(entry))}</span>
               {agentTypeText(entry.agent_type) && <span className="agent-card-agent-type" data-testid="agent-card-panel-agent-type">{displayText(agentTypeText(entry.agent_type)!, DISPLAY_LIMITS.name)}</span>}
               {placementText && <span className="placement-badge" data-testid="agent-card-panel-placement" title={`${ended || readOnly ? "Ran" : "Runs"} in ${placementText}`}>{placementText}</span>}
             </p>

@@ -2379,8 +2379,11 @@ struct UiState {
     /// the pane's renames because it restarted or has no name, and they are
     /// taken back ([`take_back_rename`]).
     held_labels: HashMap<String, RefusedLabel>,
-    /// Issue #308: maps pane_id → the agent type its config DECLARED
-    /// (`agent = "…"` on the role), for panes that made a declaration.
+    /// Issue #308: maps pane_id → the agent type this pane was STARTED with:
+    /// what its config declared (`agent = "…"` on the role), else what its
+    /// command names (`AgentType::from_command`). That is the type the
+    /// daemon's record carries, which the desktop shows (PRD #2662, CLAUDE.md
+    /// rule 22), so an agent that has not reported reads the same in both.
     ///
     /// Kept beside `SessionState.agent_type` rather than written into it,
     /// because the two answer different questions. `SessionState.agent_type`
@@ -2389,10 +2392,10 @@ struct UiState {
     /// off it, which is why a declaration was never seeded into it; PRD #1666
     /// removed them with the typed delivery.
     ///
-    /// A declaration is nonetheless real knowledge, and the whole point of
-    /// issue #308 is that the card should show it immediately. So it lands
-    /// here, is read only by [`render_session_card`], and changes nothing but
-    /// what is drawn. The same split PRD #225 made between
+    /// It is nonetheless real knowledge, and the whole point of issue #308 is
+    /// that the card should show it immediately. So it lands here, is read
+    /// only through [`shown_agent_type`], for the card and the stats bar, and
+    /// changes nothing but what is drawn. The same split PRD #225 made between
     /// `RunningAgent::agent_type` (observed, badge) and `spawn_agent_type`
     /// (launch), one layer up.
     ///
@@ -2406,8 +2409,10 @@ struct UiState {
     /// rehydrated id before allocating again. So a leftover entry can only be
     /// looked up by the pane that put it there.
     ///
-    /// Only orchestration ROLE panes can carry a declaration, so they are the
-    /// only panes ever inserted — at spawn and on session restore.
+    /// Inserted for the panes this deck starts or adds itself: orchestration
+    /// role panes, at spawn and on session restore, and the New agent form's.
+    /// A pane learned from the daemon's records carries its type on its
+    /// session.
     pane_declared_agent: HashMap<String, AgentType>,
     /// Issue #1965: dead-slot pane id ([`dead_slot_pane_id`]) → the role whose
     /// agent exited there, as the daemon reported it
@@ -4974,6 +4979,43 @@ fn ended_role_for<'a>(
         .map(|held| &held.role)
 }
 
+/// The agent type a card shows: the one its agent reported, else the one its
+/// pane was started with ([`UiState::pane_declared_agent`]). `None` reads `No
+/// agent`.
+fn shown_agent_type<'a>(
+    session: &'a SessionState,
+    started_with: Option<&'a AgentType>,
+) -> &'a AgentType {
+    match (&session.agent_type, started_with) {
+        (AgentType::None, Some(started_with)) => started_with,
+        (reported, _) => reported,
+    }
+}
+
+/// The stats bar's counts, over the cards as they read and as the desktop
+/// counts them (CLAUDE.md rule 22): a role whose card says it exited has no
+/// agent any more and is left out, and an agent that has not reported counts
+/// by the type its pane was started with.
+fn dashboard_stats(ui: &UiState, state: &AppState) -> crate::state::DashboardStats {
+    state.stats_of(state.sessions.values().filter_map(|session| {
+        let pane_id = session.pane_id.as_deref();
+        let exited = pane_id.is_some_and(|pane_id| {
+            ended_role_for(
+                ui,
+                pane_id,
+                session.agent_id.as_deref(),
+                &session.incarnation,
+            )
+            .is_some()
+        });
+        let started_with = pane_id.and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
+        (!exited).then(|| {
+            let shown = shown_agent_type(session, started_with);
+            (session, *shown != AgentType::None)
+        })
+    }))
+}
+
 /// Issue #1965: for each synthetic dead slot in `role_pane_ids`, remember the
 /// role whose agent exited there, so its card says which role died and why.
 /// Matched on the orchestration instance's id and the role's index, the two
@@ -6479,9 +6521,9 @@ fn surface_one_orchestration(
                     .insert(role.pane_id.clone(), role_config.name.clone());
                 ui.pane_names
                     .insert(role.pane_id.clone(), role_config.name.clone());
-                if let Some(declared) = role_config.declared_agent_type() {
+                if let Some(agent_type) = role_config.resolved_agent_type() {
                     ui.pane_declared_agent
-                        .insert(role.pane_id.clone(), declared);
+                        .insert(role.pane_id.clone(), agent_type);
                 }
                 // Bring the newly-spawned role into view — only the focused
                 // role pane's box is drawn (every other slot reserves zero rows, PRD #311), so
@@ -14642,7 +14684,8 @@ fn dispatch_action(
                                 // so a reconnect's hydration carries the
                                 // right type. The local placeholder stays
                                 // at `None` until each role's first
-                                // `SessionStart` hook fires.
+                                // `SessionStart` hook fires; the card shows
+                                // `pane_declared_agent`'s type until then.
                                 for ((id, agent_id), attached_on) in role_pane_ids
                                     .iter()
                                     .zip(role_agent_ids.iter())
@@ -14700,9 +14743,10 @@ fn dispatch_action(
                                 // the whole point for a launcher command, and
                                 // the only option at all for an agent that
                                 // announces itself late (Codex) or never (Pi).
-                                if let Some(declared) = role.declared_agent_type() {
+                                // PRD #2662: so does one whose command names it.
+                                if let Some(agent_type) = role.resolved_agent_type() {
                                     ui.pane_declared_agent
-                                        .insert(role_pane_ids[i].clone(), declared);
+                                        .insert(role_pane_ids[i].clone(), agent_type);
                                 }
                             }
                             // Issue #523: the pane the tab seated as the
@@ -14912,12 +14956,12 @@ fn dispatch_action(
                                     new_agent_id,
                                     learned_from,
                                 );
-                                // PRD #2662 M9a: the type the daemon's record
-                                // carries, for the card of a start that fails
-                                // for good.
-                                if let Some(agent_type) = started_agent_type {
-                                    st.note_pane_start_agent_type(&new_id, agent_type);
-                                }
+                            }
+                            // PRD #2662: the type the daemon's record carries,
+                            // for the card until the agent's first hook, which
+                            // may never come.
+                            if let Some(agent_type) = started_agent_type {
+                                ui.pane_declared_agent.insert(new_id.clone(), agent_type);
                             }
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
@@ -19038,10 +19082,13 @@ fn restore_orchestration_tab(
         // declared badge, so a session restore looks
         // like the tab that was saved rather than
         // reverting every launcher role to
-        // "No agent".
-        if let Some(declared) = role.declared_agent_type() {
+        // "No agent". A role that was not started runs none.
+        if let Some(agent_type) = role
+            .resolved_agent_type()
+            .filter(|_| !is_dead_slot_pane_id(&role_pane_ids[i]))
+        {
             ui.pane_declared_agent
-                .insert(role_pane_ids[i].clone(), declared);
+                .insert(role_pane_ids[i].clone(), agent_type);
         }
     }
     // Re-capture the orchestration metadata onto the
@@ -24767,16 +24814,12 @@ fn render_card_grid(
                 if n <= 9 { Some(n as u8) } else { None }
             };
             let card_area = col_chunks[col_idx];
-            // Issue #308: what this pane's config said it runs, for a launcher
-            // command that says nothing itself. Consulted only while the pane's
-            // agent has not identified itself.
-            // PRD #2662 M9a: a card whose start failed for good shows the type
-            // its start was given, as the desktop does; it never hears a hook.
-            let declared_agent_type = session.pane_id.as_deref().and_then(|pane_id| {
-                ui.pane_declared_agent
-                    .get(pane_id)
-                    .or_else(|| placements.and_then(|st| st.start_failed_agent_type(pane_id)))
-            });
+            // Issue #308: what this pane was started with, consulted only while
+            // its agent has not identified itself.
+            let declared_agent_type = session
+                .pane_id
+                .as_deref()
+                .and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
             // Issue #1757: the tick only drives the blinking dot, and a card
             // whose `Idle` is still settling must not blink yet — it may turn
             // Waiting — so it draws on the tick of a lit dot.
@@ -25265,7 +25308,7 @@ fn render_frame(
             .split(vertical[1]);
             frame.render_widget(msg, inner[1]);
 
-            render_stats_bar(frame, &state.aggregate_stats(), vertical[2]);
+            render_stats_bar(frame, &dashboard_stats(ui, state), vertical[2]);
         }
         let ctx_buttons = dashboard_context_buttons(
             &ui.keybindings,
@@ -25310,7 +25353,7 @@ fn render_frame(
             Some(&state.orchestrator_pane_ids),
             Some(state),
         );
-        render_stats_bar(frame, &state.aggregate_stats(), stats_area);
+        render_stats_bar(frame, &dashboard_stats(ui, state), stats_area);
     }
 
     // Full-width hints bar
@@ -32032,13 +32075,13 @@ fn render_session_card(
     // PRD #341 M4: which mode the deck is being rendered in. Only the selected
     // card's accent reads it (see `selected_card_border_style`).
     mode: UiMode,
-    // Issue #308: the agent this pane's config DECLARED, for a pane that made a
-    // declaration and whose agent has not identified itself yet. Used ONLY when
-    // the observed `session.agent_type` is still the neutral placeholder, so an
-    // agent that has reported always wins — a declaration cannot keep
-    // mislabelling a card once the pane says otherwise. `None` for every pane
-    // with no declaration, which is every pane before this key existed and the
-    // default for the L1 render seams.
+    // Issue #308: the agent this pane was started with, by its config's
+    // declaration or its command, for a pane whose agent has not identified
+    // itself yet. Used ONLY when the observed `session.agent_type` is still the
+    // neutral placeholder, so an agent that has reported always wins — a
+    // declaration cannot keep mislabelling a card once the pane says otherwise.
+    // `None` for a pane that names no agent, and the default for the L1 render
+    // seams.
     declared_agent_type: Option<&AgentType>,
     // Issue #413: the instant the bottom border's `Last:` field is measured
     // against. Passed in, never read here, so a card renders as a pure function
@@ -32068,17 +32111,11 @@ fn render_session_card(
     restarted: &[String],
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
-    // identifies nothing, so without the declaration this stays
+    // identifies nothing, so without a declaration this stays
     // `AgentType::None` and the card reads "No agent" — for Codex, until the
     // first delegated task, because it posts nothing before its first turn.
     // Note this is a display decision and nothing more.
-    let shown_agent_type = if session.agent_type == crate::event::AgentType::None {
-        declared_agent_type
-            .cloned()
-            .unwrap_or(crate::event::AgentType::None)
-    } else {
-        session.agent_type.clone()
-    };
+    let shown_agent_type = shown_agent_type(session, declared_agent_type).clone();
     let is_placeholder = shown_agent_type == crate::event::AgentType::None;
     // PRD #2662 M9a (rule 22): an agent whose start failed for good never
     // ran, so it reads Error, as the desktop's row, pane and card do, rather
@@ -33855,10 +33892,11 @@ pub fn render_card_for_mode_to_buffer(
     )
 }
 
-/// Issue #308 L1 seam: render one session card with a pane DECLARATION in play
-/// — the `agent = "…"` a role or mode wrote in `.dot-agent-deck.toml`, which the
-/// deck keeps in `UiState::pane_declared_agent` and hands to the renderer beside
-/// the session.
+/// Issue #308 L1 seam: render one session card with the agent type its pane was
+/// STARTED with in play — the `agent = "…"` a role wrote in
+/// `.dot-agent-deck.toml`, or else the agent its command names — which the deck
+/// keeps in `UiState::pane_declared_agent` and hands to the renderer beside the
+/// session.
 ///
 /// This exists because the declared badge has exactly one interesting branch and
 /// no other public seam can reach it. `render_session_card` shows
@@ -46453,6 +46491,56 @@ mod tests {
         assert!(!text.contains("pane-__dead"), "{text}");
     }
 
+    /// Scenario: a role reported Working and used a tool, and beside it a
+    /// second agent is Idle; the bar counts both. The daemon then announces
+    /// that the role exited: its card says Exited, and the bar counts the
+    /// second agent alone, as the desktop's counts do (CLAUDE.md rule 22). A
+    /// restart that puts another agent in the pane is counted again.
+    #[test]
+    fn the_stats_bar_leaves_out_a_role_whose_card_says_exited() {
+        let mut st = AppState::default();
+        for (pane, status, tools) in [
+            ("7", SessionStatus::Working, 3),
+            ("8", SessionStatus::Idle, 2),
+        ] {
+            let sid = st.insert_placeholder_session(
+                pane.into(),
+                Some("/work".into()),
+                Some(AgentType::ClaudeCode),
+                Some(pane.into()),
+            );
+            let session = st.sessions.get_mut(&sid).unwrap();
+            session.status = status;
+            session.tool_count = tools;
+        }
+        let bar = |ui: &UiState, st: &AppState| {
+            buffer_to_string(&render_stats_bar_to_buffer(&dashboard_stats(ui, st), 80, 1))
+        };
+        let mut ui = default_ui();
+        let before = bar(&ui, &st);
+        assert!(
+            before.contains("2 active") && before.contains("1 working"),
+            "{before}"
+        );
+
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .queue_ended_role(ended_reviewer(), crate::daemon_client::Incarnation::UNNAMED);
+        drain_ended_roles(&state, &mut ui);
+        let after = bar(&ui, &st);
+        assert!(
+            after.contains("1 active") && after.contains("1 idle") && !after.contains("working"),
+            "{after}"
+        );
+        assert_eq!(dashboard_stats(&ui, &st).total_tools, 2, "{after}");
+
+        let sid = crate::state::placeholder_session_id("7");
+        st.sessions.get_mut(&sid).unwrap().agent_id = Some("9".into());
+        let restarted = bar(&ui, &st);
+        assert!(restarted.contains("2 active"), "{restarted}");
+    }
+
     /// Scenario: the daemon announces that the reviewer role exited; the next
     /// frame remembers it under the role's pane and under the dead slot a
     /// rebuilt tab would give the role, so its card says why. Once
@@ -48334,10 +48422,10 @@ mod tests {
                 ..PlacementView::default()
             },
         );
-        if let Some(agent_type) = started {
-            state.note_pane_start_agent_type("7", agent_type);
-        }
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        if let Some(agent_type) = started {
+            ui.pane_declared_agent.insert("7".into(), agent_type);
+        }
         ui.display_names.insert("s-7".into(), "widgets".into());
         let sessions: Vec<&SessionState> = state.sessions.values().collect();
         let id = "s-7".to_string();
@@ -48360,7 +48448,11 @@ mod tests {
             })
             .unwrap();
         let grid = buffer_to_string(terminal.backend().buffer());
-        let stats = buffer_to_string(&render_stats_bar_to_buffer(&state.aggregate_stats(), 80, 1));
+        let stats = buffer_to_string(&render_stats_bar_to_buffer(
+            &dashboard_stats(&ui, &state),
+            80,
+            1,
+        ));
         (grid, stats)
     }
 
@@ -48368,7 +48460,9 @@ mod tests {
     /// good names the type its start was given (from its command), as the
     /// desktop names it from the daemon's record, and the stats bar counts it
     /// under error, as the desktop's counts do. A card whose agent merely has
-    /// not reported yet still reads `No agent` and is not counted.
+    /// not reported yet names its type and reads Idle, and is counted there; a
+    /// command that names no agent the deck knows reads `No agent` and is not
+    /// counted. The desktop says the same of both (`map_agent`).
     #[test]
     fn a_failed_start_names_its_type_and_counts_as_an_error() {
         let (grid, stats) = start_failed_grid(Some(AgentType::ClaudeCode), true);
@@ -48382,16 +48476,32 @@ mod tests {
         assert!(stats.contains("1 active"), "{stats}");
         assert!(stats.contains("1 error"), "{stats}");
 
-        // An ordinary pane that has not heard from its agent is unchanged.
+        // An agent that has not reported yet, or never will because its hooks
+        // are not installed, is still the agent its command started.
         let (grid, stats) = start_failed_grid(Some(AgentType::ClaudeCode), false);
         let title = grid
             .lines()
             .find(|l| l.contains("widgets"))
             .unwrap_or_default();
-        assert!(title.contains("No agent"), "{grid}");
-        assert!(!title.contains("ClaudeCode"), "{grid}");
         assert!(
-            stats.contains("0 active") && !stats.contains("error"),
+            title.contains("ClaudeCode") && title.contains("Idle"),
+            "{grid}"
+        );
+        assert!(!title.contains("No agent"), "{grid}");
+        assert!(
+            stats.contains("1 active") && stats.contains("1 idle"),
+            "{stats}"
+        );
+
+        // A command that names no agent the deck knows, such as a shell.
+        let (grid, stats) = start_failed_grid(None, false);
+        let title = grid
+            .lines()
+            .find(|l| l.contains("widgets"))
+            .unwrap_or_default();
+        assert!(title.contains("No agent"), "{grid}");
+        assert!(
+            stats.contains("0 active") && !stats.contains("idle"),
             "{stats}"
         );
 

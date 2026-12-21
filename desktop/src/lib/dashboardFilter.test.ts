@@ -161,12 +161,12 @@ describe("dashboard filter kinds follow what the daemon recorded", () => {
 });
 
 describe("dashboard filter statuses follow the status columns", () => {
-  // A hookless agent reports `running`, and a compacting one `compacting`: the
-  // dashboard's status column shows both as Working, so the Working filter has
-  // to keep them. A word that is not one of the filter's own falls into the
-  // filter status of the column it is shown in.
+  // A compacting agent reports `compacting`, which the dashboard's Working
+  // column holds, and a pane that runs no agent `no_agent`, which its Idle one
+  // does. A word that is not one of the filter's own falls into the filter
+  // status of the column it is shown in.
   const fleet: FilterAgent[] = [
-    agent("hookless", { status: "running" }),
+    agent("shell", { status: "no_agent" }),
     agent("compacting", { status: "compacting" }),
     agent("shouting", { status: "WORKING" as FilterAgent["status"] }),
     agent("thinking", { status: "thinking" }),
@@ -174,11 +174,11 @@ describe("dashboard filter statuses follow the status columns", () => {
     agent("idle"),
   ];
 
-  /// Scenario: filter a fleet holding a hookless `running` agent, a `compacting` one and an upper-case `WORKING` one by Working. All three are in the dashboard's Working column, so all three stay, and Thinking stays its own status.
+  /// Scenario: filter a fleet holding a pane that runs no agent, a `compacting` agent and an upper-case `WORKING` one by Working. The two agents are in the dashboard's Working column, so both stay; the pane is not at work, so only the Idle filter keeps it, and Thinking stays its own status.
   it("keeps every agent the Working column shows under the Working filter", () => {
-    expect(ids(filter({ statuses: ["working"] }), fleet)).toEqual(["hookless", "compacting", "shouting"]);
+    expect(ids(filter({ statuses: ["working"] }), fleet)).toEqual(["compacting", "shouting"]);
     expect(ids(filter({ statuses: ["thinking"] }), fleet)).toEqual(["thinking"]);
-    expect(ids(filter({ statuses: ["idle"] }), fleet)).toEqual(["unknown", "idle"]);
+    expect(ids(filter({ statuses: ["idle"] }), fleet)).toEqual(["shell", "unknown", "idle"]);
   });
 
 });
