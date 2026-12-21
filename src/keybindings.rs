@@ -128,6 +128,8 @@ pub enum Action {
     /// a deck on another machine or in a Kubernetes cluster, or sets one up
     /// in a cluster by hand.
     AddDeck,
+    /// PRD #2662 M9e: Remove deck, on a deck in a cluster.
+    RemoveDeck,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -502,6 +504,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "add_deck",
         default: "A",
         description: "Add a deck",
+    },
+    // PRD #2662 M9e: Remove deck, on a deck in a cluster. `D` is free in
+    // command mode. Last in canonical order, for the reason `add_deck` is.
+    ActionSpec {
+        action: Action::RemoveDeck,
+        section: Section::Dashboard,
+        name: "remove_deck",
+        default: "D",
+        description: "Remove deck",
     },
 ];
 
@@ -1780,10 +1791,15 @@ new_pane = "D"
             c.binding(Action::NewPane).is_unbound(),
             "later normalized-equivalent binding must be unbound, not silently co-firing"
         );
+        // PRD #2662 M9e: `remove_deck`'s default is `D` too, which adds its
+        // own warning; this test is about the one naming `new_pane`.
         assert_eq!(
-            warnings.iter().filter(|w| w.contains("conflict")).count(),
+            warnings
+                .iter()
+                .filter(|w| w.contains("conflict") && w.contains("'new_pane'"))
+                .count(),
             1,
-            "exactly one conflict warning expected: {warnings:?}"
+            "exactly one conflict warning for new_pane expected: {warnings:?}"
         );
 
         // (b) dispatch yields AT MOST ONE action for the colliding event, in

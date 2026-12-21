@@ -426,6 +426,9 @@ pub enum UiMode {
     /// key (default `A`). Its state lives in `UiState::add_deck`
     /// ([`add_deck_view`]).
     AddDeck,
+    /// PRD #2662 M9e: Remove deck, Upgrade or the credentials list of the
+    /// attached deck in a cluster ([`manage_deck_view`]).
+    ManageDeck,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -2161,6 +2164,8 @@ struct UiState {
     /// PRD #2662 M9d: whether the attached deck in a cluster is ready, for
     /// the footer.
     attached_readiness: add_deck_view::AttachedReadiness,
+    /// PRD #2662 M9e: Remove deck, Upgrade or the credentials list, while open.
+    manage_deck: Option<manage_deck_view::ManageDeck>,
     /// PRD #2662 M5a: the blocked hosts list, while it is open.
     blocked: Option<blocked_view::BlockedDialog>,
     /// PRD #2662 M9a: New agent on a deck in a cluster, from its opening until
@@ -3176,6 +3181,7 @@ impl UiState {
             substrate: Default::default(),
             add_deck: Default::default(),
             attached_readiness: Default::default(),
+            manage_deck: None,
             blocked: None,
             repository_form: None,
             trust_prompt: None,
@@ -7308,6 +7314,12 @@ pub enum Action {
     OpenAddDeck,
     /// PRD #2662 M9d: a key or click in the Add a deck overlay.
     AddDeck(add_deck_view::Press),
+    /// PRD #2662 M9e: ask before removing the attached deck in a cluster
+    /// (default `D`).
+    OpenRemoveDeck,
+    /// PRD #2662 M9e: a key or click in the Remove deck, Upgrade or
+    /// credentials overlay.
+    ManageDeck(manage_deck_view::Press),
     /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
     OpenBlockedHosts,
     /// PRD #2662 M5a: a key or click in the blocked hosts list.
@@ -8271,6 +8283,10 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     // PRD #2662 M9d: and into the Add a deck overlay's.
     if ui.mode == UiMode::AddDeck {
         add_deck_view::paste(ui, text);
+        return;
+    }
+    if ui.mode == UiMode::ManageDeck {
+        manage_deck_view::paste(ui, text);
         return;
     }
     if ui.mode == UiMode::RepositoryForm {
@@ -11399,6 +11415,10 @@ fn handle_normal_key(
     if kb.matches(KbAction::AddDeck, &key) {
         return Action::OpenAddDeck;
     }
+    // PRD #2662 M9e: Remove deck, on a deck in a cluster. Needs no card.
+    if kb.matches(KbAction::RemoveDeck, &key) {
+        return Action::OpenRemoveDeck;
+    }
     // PRD #2662 M5a: the selected card's blocked hosts (default `b`). The
     // dispatcher resolves the card.
     if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
@@ -13010,6 +13030,8 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::SubstrateConnection
         // PRD #2662 M9d: and Add a deck.
         || mode == UiMode::AddDeck
+        // PRD #2662 M9e: and Remove deck, Upgrade and the credentials list.
+        || mode == UiMode::ManageDeck
         // PRD #2662 M9a: and New agent on a deck in a cluster.
         || mode == UiMode::RepositoryForm
     {
@@ -13332,6 +13354,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::SubstrateConnection
             // PRD #2662 M9d: and Add a deck's.
             | UiMode::AddDeck
+            // PRD #2662 M9e: and Remove deck's, Upgrade's and the credentials list's.
+            | UiMode::ManageDeck
             // PRD #2662 M5a: and the blocked hosts list's.
             | UiMode::BlockedHosts
             // PRD #2662 M9a: and New agent's on a deck in a cluster.
@@ -13392,6 +13416,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::SubstrateConnection
         // PRD #2662 M9d: and Add a deck.
         | UiMode::AddDeck
+        // PRD #2662 M9e: and Remove deck, Upgrade and the credentials list.
+        | UiMode::ManageDeck
         // PRD #2662 M5a: and the blocked hosts list.
         | UiMode::BlockedHosts
         // PRD #2662 M9a: and New agent on a deck in a cluster.
@@ -15379,6 +15405,22 @@ fn dispatch_action(
         Action::OpenSubstrateConnection => substrate_view::open(ui),
         Action::Substrate(press) => substrate_view::press(ui, press),
         Action::OpenAddDeck => add_deck_view::open(ui),
+        Action::OpenRemoveDeck => manage_deck_view::open_remove(ui),
+        Action::ManageDeck(press) => {
+            if let Some(action) = manage_deck_view::press(ui, press) {
+                return dispatch_action(
+                    action,
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
         Action::AddDeck(press) => {
             if let Some(action) = add_deck_view::press(ui, press) {
                 return dispatch_action(
@@ -15428,8 +15470,18 @@ fn dispatch_action(
                 notice.scroll = notice.scroll.saturating_add_signed(by);
             }
         }
-        Action::OpenUpgrade => open_upgrade_dialog(ui),
-        Action::OpenUpgradeAll => open_upgrade_all_dialog(ui),
+        // PRD #2662 M9e: on a deck in a cluster, `u` and `U` upgrade through
+        // Helm, behind the warning.
+        Action::OpenUpgrade => {
+            if !manage_deck_view::open_upgrade(ui, false) {
+                open_upgrade_dialog(ui)
+            }
+        }
+        Action::OpenUpgradeAll => {
+            if !manage_deck_view::open_upgrade(ui, true) {
+                open_upgrade_all_dialog(ui)
+            }
+        }
         Action::UpgradeAllChoose(choice) => {
             if let Some((dialog, _)) = ui.upgrade_all.as_mut() {
                 let effect = dialog.choose(choice);
@@ -20478,6 +20530,7 @@ fn handle_key_event(
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
             UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
             UiMode::AddDeck => add_deck_view::handle_key(key, ui),
+            UiMode::ManageDeck => manage_deck_view::handle_key(key, ui),
             UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
             UiMode::RepositoryForm => repository_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
@@ -22156,6 +22209,7 @@ pub fn run_tui(
             substrate_view::drain(&mut ui);
             add_deck_view::drain(&mut ui);
             add_deck_view::poll_attached(&mut ui);
+            manage_deck_view::drain(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
@@ -25532,6 +25586,11 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     }
     if ui.mode == UiMode::AddDeck {
         ui.modal_button_rects = add_deck_view::render(frame, area, &ui.add_deck);
+    }
+    if ui.mode == UiMode::ManageDeck
+        && let Some(deck) = ui.manage_deck.as_ref()
+    {
+        ui.modal_button_rects = manage_deck_view::render(frame, area, deck);
     }
     if ui.mode == UiMode::SubstrateConnection {
         ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
@@ -29504,6 +29563,8 @@ fn render_help_overlay(
         Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
         // PRD #2662 M9d: Add a deck.
         Line::from(format!("  {:<16}Add a deck", n(KbAction::AddDeck))),
+        // PRD #2662 M9e: Remove deck, on a deck in a cluster.
+        Line::from(format!("  {:<16}Remove deck", n(KbAction::RemoveDeck))),
     ];
 
     let column_width: u16 = 50;
@@ -64398,6 +64459,11 @@ mod substrate_view;
 #[path = "ui_add_deck.rs"]
 mod add_deck_view;
 pub use add_deck_view::take_open_after_exit;
+
+/// PRD #2662 M9e: Remove deck, Upgrade and the credentials list of a deck in
+/// a cluster.
+#[path = "ui_manage_deck.rs"]
+mod manage_deck_view;
 
 // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
 #[path = "ui_blocked.rs"]

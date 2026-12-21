@@ -1,5 +1,6 @@
 ---
 source: src/ui_substrate.rs
+assertion_line: 1344
 expression: text
 ---
                                                                                 
@@ -22,6 +23,6 @@ expression: text
  │  and the size, such as "give team-deck's agents 16Gi":                     │ 
  │    dot-agent-deck remote setup --cluster                                   │ 
  │                                                                            │ 
- │  [Edit Enter] [Ask an agent a] [Back Esc]                                  │ 
- │  ↑/↓ select a size · Enter edit · a ask an agent · Esc back                │ 
+ │  [Edit Enter] [Ask an agent a] [Change credentials c] [Back Esc]           │ 
+ │  ↑/↓ select a size · Enter edit · a ask an agent · c credentials · Esc back│ 
  └────────────────────────────────────────────────────────────────────────────┘

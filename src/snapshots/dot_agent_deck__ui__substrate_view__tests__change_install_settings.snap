@@ -1,5 +1,6 @@
 ---
 source: src/ui_substrate.rs
+assertion_line: 1318
 expression: text
 ---
                                                                                                     
@@ -23,6 +24,6 @@ expression: text
  │   size.memory       4Gi                                                         default        │ 
  │                                                                                                │ 
  │                                                                                                │ 
- │  [Edit Enter] [Ask an agent a] [Back Esc]                                                      │ 
- │  ↑/↓ select a size · Enter edit · a ask an agent · Esc back                                    │ 
+ │  [Edit Enter] [Ask an agent a] [Change credentials c] [Back Esc]                               │ 
+ │  ↑/↓ select a size · Enter edit · a ask an agent · c credentials · Esc back                    │ 
  └────────────────────────────────────────────────────────────────────────────────────────────────┘

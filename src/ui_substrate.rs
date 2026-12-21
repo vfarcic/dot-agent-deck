@@ -70,6 +70,9 @@ pub enum Press {
     /// PRD #2662 M9d: on **Change install settings**, show how to ask an
     /// agent to change the installed deck.
     AskAgent,
+    /// PRD #2662 M9e: on **Change install settings**, change the credentials
+    /// list and apply it.
+    Credentials,
     Close,
 }
 
@@ -83,6 +86,9 @@ enum Status {
     Failed(String),
     Ready,
 }
+
+/// PRD #2662 M9e: the button that opens the credentials list to change.
+pub(super) const CHANGE_CREDENTIALS: &str = "Change credentials";
 
 /// A daemon answer, tagged with the opening it was asked for.
 enum Answer {
@@ -513,6 +519,7 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::PageUp => Press::PageUp,
         KeyCode::Enter | KeyCode::Char('e') => Press::Edit,
         KeyCode::Char('a') if ui.substrate.install_view => Press::AskAgent,
+        KeyCode::Char('c') if ui.substrate.install_view => Press::Credentials,
         KeyCode::Char('t') if !ui.substrate.install_view => Press::Test,
         _ => return Action::Continue,
     };
@@ -653,6 +660,19 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
             }
         }
         Press::AskAgent => form.asked_agent = form.install_view,
+        Press::Credentials if form.install_view => {
+            let rows = form
+                .settings
+                .iter()
+                .flat_map(|view| view.entries.iter())
+                .filter_map(|entry| {
+                    let purpose = entry.key.strip_prefix("credentials.")?;
+                    Some((purpose.to_string(), entry.value.clone()?))
+                })
+                .collect();
+            super::manage_deck_view::open_credentials(ui, rows);
+        }
+        Press::Credentials => {}
         // Back from Change install settings to the whole form.
         Press::Close if form.install_view => {
             form.install_view = false;
@@ -770,8 +790,30 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         }
         (Status::Ready, Some(view)) => view,
     };
+    // PRD #2662 M9e: a deck being removed says so above everything else.
+    if view.being_removed {
+        for line in wrapped(
+            "  ",
+            "  ",
+            &format!(
+                "{}: {}",
+                crate::substrate::removal::BEING_REMOVED_STATE,
+                crate::substrate::removal::BEING_REMOVED
+            ),
+            width,
+        ) {
+            lines.push(Line::styled(
+                line,
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        lines.push(Line::from(""));
+    }
     if form.install_view {
-        return (install_lines(form, view, width), 0);
+        lines.extend(install_lines(form, view, width));
+        return (lines, 0);
     }
 
     // The path on the label's line when both fit, otherwise on a line of
@@ -1141,7 +1183,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
     } else if !ready {
         "  Esc close"
     } else if form.install_view {
-        "  ↑/↓ select a size · Enter edit · a ask an agent · Esc back"
+        "  ↑/↓ select a size · Enter edit · a ask an agent · c credentials · Esc back"
     } else if overflow > 0 {
         "  ↑/↓ select · Enter edit · t test the connection · PgUp/PgDn scroll · Esc close"
     } else {
@@ -1178,6 +1220,12 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 "a",
                 Action::Substrate(Press::AskAgent),
                 true,
+            ),
+            Button::new(
+                CHANGE_CREDENTIALS,
+                "c",
+                Action::Substrate(Press::Credentials),
+                crate::cluster_link::connection::attached().is_some(),
             ),
             Button::new("Back", "Esc", Action::Substrate(Press::Close), true),
         ]
