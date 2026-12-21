@@ -138,14 +138,13 @@ pub const HIDDEN_CREDENTIAL: &str = "(hidden: it looks like a credential)";
 
 /// PRD #2662 M9b audit F2: a deck list's field (a host, a context, a
 /// namespace) as a deck list prints it. A hand-edited list can hold
-/// anything, so a field holding a known token anywhere in it
-/// ([`crate::substrate::repository::holds_credential`], the broader detector)
-/// is not printed at all; any other has its control and bidi characters
+/// anything, so a field holding a token [`hide_credentials`] hides is not
+/// printed at all; any other has its control and bidi characters
 /// escaped and is cut to 120 characters. Only the display changes: what the
 /// deck reaches, `kubectl`'s context included, is the field as written.
 pub fn shown_field(value: &str) -> String {
     const MAX_CHARS: usize = 120;
-    if holds_credential(value) {
+    if hide_credentials(value) != value {
         return HIDDEN_CREDENTIAL.to_string();
     }
     let shown = crate::untrusted_text::escape_control_and_bidi(value);
@@ -169,7 +168,9 @@ fn holds_credential(text: &str) -> bool {
 /// `kubectl`), with each token a deck list would hide replaced by
 /// [`HIDDEN_CREDENTIAL`]: such a program repeats the host or the context it
 /// was given. A token split by control or bidi characters is hidden with
-/// them; a text that hides one behind percent-escapes is hidden whole.
+/// them, and with whatever follows it up to the next character neither a
+/// token nor such a character holds; a text that hides one behind
+/// percent-escapes is hidden whole.
 ///
 /// It knows a token by its beginning and its length, so `text` is hidden
 /// before it is cut, and text already cut loses its cut word first
@@ -187,18 +188,19 @@ pub fn hide_credentials(text: &str) -> String {
             .find(|c| !in_token(c) && !unseen(c))
             .unwrap_or(rest.len());
         let (words, after) = rest.split_at(run);
-        if is_credential_token(&words.replace(unseen, "")) {
-            shown.push_str(HIDDEN_CREDENTIAL);
-        } else {
-            for part in words.split_inclusive(unseen) {
-                let word = part.trim_end_matches(unseen);
-                shown.push_str(if is_credential_token(word) {
-                    HIDDEN_CREDENTIAL
-                } else {
-                    word
-                });
-                shown.push_str(&part[word.len()..]);
+        // A token may begin after any character that splits it, as a column
+        // begins after a tab (PRD #2662 M9b recheck 3, B1).
+        let mut begins = std::iter::once(0).chain(
+            words
+                .match_indices(unseen)
+                .map(|(at, split)| at + split.len()),
+        );
+        match begins.find(|at| is_credential_token(&words[*at..].replace(unseen, ""))) {
+            Some(at) => {
+                shown.push_str(&words[..at]);
+                shown.push_str(HIDDEN_CREDENTIAL);
             }
+            None => shown.push_str(words),
         }
         let gap = after
             .find(|c| in_token(c) || unseen(c))
@@ -216,22 +218,44 @@ pub fn hide_credentials(text: &str) -> String {
 /// client shows it: without control and bidi characters
 /// ([`crate::untrusted_text::strip_control_and_bidi`]) and without a token
 /// ([`hide_credentials`]). Looked for before and after the stripping, which
-/// can join a token to the line before it as well as join its two halves.
+/// can join a token to the text before it as well as join its two halves.
+/// Shown on one line (`keep_newlines` false), each line break is a space: a
+/// line break ends a token ([`hide_credentials`]), and a capture may be cut
+/// at one ([`ends_word`]), so lines stay apart as words, and the stripping
+/// joins no part of a token to the line before it.
 pub fn shown_text(text: &str, keep_newlines: bool) -> String {
+    let hidden = hide_credentials(text);
+    let hidden = if keep_newlines {
+        hidden
+    } else {
+        hidden.replace('\n', " ")
+    };
     hide_credentials(&crate::untrusted_text::strip_control_and_bidi(
-        &hide_credentials(text),
+        &hidden,
         keep_newlines,
     ))
 }
 
-/// Drop the last word of `bytes`, which a capture's cap ended: the first
-/// half of a token is no longer known as one ([`hide_credentials`]).
+/// Drop the last word of `bytes`, which a capture's cap ended, back to the
+/// last space or line break ([`ends_word`]): the first half of a token is no longer known
+/// as one ([`hide_credentials`]).
 pub(crate) fn drop_cut_word(bytes: &mut Vec<u8>) {
     let whole = bytes
         .iter()
-        .rposition(u8::is_ascii_whitespace)
+        .rposition(|byte| ends_word(*byte))
         .map_or(0, |at| at + 1);
     bytes.truncate(whole);
+}
+
+/// PRD #2662 M9b recheck 3, B1: whether a capture of another program's
+/// output may end a word at `byte`, keeping what is before it whole when it
+/// cuts what follows ([`drop_cut_word`], `kubectl`'s reader). Only a space or
+/// a line break, which end a token for [`hide_credentials`] and stay between
+/// words wherever the text is shown ([`shown_text`]); a tab, a carriage
+/// return or another control character does not, since a token is read
+/// across it.
+pub(crate) fn ends_word(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\n')
 }
 
 /// The longest deck name [`validate_deck_name`] accepts.
@@ -1660,6 +1684,22 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662 M9b recheck 3, finding B1: a token a control or bidi
+    /// character splits is hidden though such a character also joins it to
+    /// the word before it, as the columns of a table are joined.
+    #[test]
+    fn a_split_token_after_a_tab_is_hidden() {
+        let (first, rest) = ("ghp_FFFFFFFFFFFFFFFF", "F".repeat(20));
+        for unseen in ['\t', '\r', '\u{202e}'] {
+            let text = format!("NAME{unseen}{first}{unseen}{rest} is not found");
+            assert_eq!(
+                hide_credentials(&text),
+                format!("NAME{unseen}{HIDDEN_CREDENTIAL} is not found")
+            );
+            assert_eq!(shown_field(&text), HIDDEN_CREDENTIAL);
+        }
+    }
 
     /// PRD #2662 M9b audit F2: a deck list's field is shown hidden when it
     /// holds a fabricated token anywhere in it, escaped when it holds control

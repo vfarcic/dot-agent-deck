@@ -358,9 +358,9 @@ fn secret_refusal(
     }
 }
 
-/// The last [`REASON_LIMIT`] bytes of `text`, from the start of a word where
-/// one starts in them. That is for the reader; it protects no token, since a
-/// cut can still fall inside one, so `text` is hidden first
+/// The last [`REASON_LIMIT`] bytes of `text`, from the start of a word, after
+/// a space, where one starts in them. That is for the reader; it protects no
+/// token, since a cut can still fall inside one, so `text` is hidden first
 /// ([`hide_credentials`]).
 fn tail(text: &str) -> String {
     let text = text.trim();
@@ -372,42 +372,53 @@ fn tail(text: &str) -> String {
         start += 1;
     }
     let cut = &text[start..];
-    let whole = cut.find(char::is_whitespace).map_or(cut, |at| &cut[at..]);
+    let whole = cut
+        .find(|c: char| c.is_ascii() && crate::deck_list::ends_word(c as u8))
+        .map_or(cut, |at| &cut[at..]);
     format!("…{}", whole.trim_start())
 }
 
 /// The end of what a running `kubectl` has written to standard error, for a
-/// reason to quote. A token is hidden before anything is cut, so what is
-/// kept holds no part of one (PRD #2662 M9b recheck 2, A3): each word is held
-/// as written until a space ends it, however many reads it comes in, then
-/// hidden and kept, and only hidden text is cut.
+/// reason to quote. Text is hidden ([`hide_credentials`]) before anything is
+/// cut (PRD #2662 M9b recheck 2, A3): each word is held as written until a
+/// space ends it, however many reads it comes in, then hidden and kept; only
+/// hidden text is cut, and a word longer than is kept is dropped whole. A
+/// word ends only where a capture may end one ([`crate::deck_list::ends_word`]):
+/// a tab or a carriage return inside a token, or a character a read cuts in
+/// two, does not split it (M9b recheck 3, B1). So a cut leaves nothing of a
+/// token [`hide_credentials`] would know in the whole text; the word still
+/// being read when a reason is taken is shown as far as it was read.
 #[derive(Default)]
 struct Said {
     /// The whole words read, hidden, and their tail once there are many.
     shown: String,
-    /// The word still being read, as written.
-    word: String,
+    /// The word still being read, as written: bytes, so that a character a
+    /// read cuts in two is decoded whole.
+    word: Vec<u8>,
     /// The word being read is longer than is kept, so none of it is.
     dropping: bool,
 }
 
 impl Said {
-    fn push(&mut self, text: &str) {
+    fn push(&mut self, bytes: &[u8]) {
+        use crate::deck_list::ends_word;
         const MOST: usize = 4 * REASON_LIMIT;
-        for part in text.split_inclusive(char::is_whitespace) {
-            let word = part.trim_end();
+        for part in bytes.split_inclusive(|byte| ends_word(*byte)) {
+            let ended = part.last().is_some_and(|byte| ends_word(*byte));
+            let word = &part[..part.len() - usize::from(ended)];
             if !self.dropping {
-                self.word.push_str(word);
+                self.word.extend_from_slice(word);
                 if self.word.len() > MOST {
                     self.word.clear();
                     self.dropping = true;
                     self.shown.push('…');
                 }
             }
-            if word.len() < part.len() {
+            if ended {
                 let word = std::mem::take(&mut self.word);
-                self.shown.push_str(&hide_credentials(&word));
-                self.shown.push_str(&part[part.trim_end().len()..]);
+                self.shown
+                    .push_str(&hide_credentials(&String::from_utf8_lossy(&word)));
+                self.shown.push(' ');
                 self.dropping = false;
             }
             if self.shown.len() > MOST {
@@ -421,7 +432,7 @@ impl Said {
     /// What it said, as a reason quotes it ([`kubectl_said`]); `None` when it
     /// said nothing.
     fn reason(&self) -> Option<String> {
-        let said = format!("{}{}", self.shown, self.word);
+        let said = format!("{}{}", self.shown, String::from_utf8_lossy(&self.word));
         (!said.trim().is_empty()).then(|| kubectl_said(&said))
     }
 }
@@ -555,7 +566,7 @@ async fn run_once(
                 }
                 keep.lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .push(&String::from_utf8_lossy(&buf[..n]));
+                    .push(&buf[..n]);
             }
         });
     }
@@ -744,7 +755,7 @@ mod tests {
             // A flood is cut as it is read.
             let mut flood = Said::default();
             for _ in 0..10 {
-                flood.push(&format!("{value} {}", "x".repeat(REASON_LIMIT - 20)));
+                flood.push(format!("{value} {}", "x".repeat(REASON_LIMIT - 20)).as_bytes());
             }
             said.push(flood.reason().expect("it said something"));
             let raw: Vec<&String> = said
@@ -775,13 +786,30 @@ mod tests {
         };
         // The reader keeps the end of what it read, in reads of 1024 bytes:
         // each length puts the token somewhere else around the cut.
+        let mut texts = Vec::new();
         for before in (2380..2500).step_by(6).chain([1000, 1010, 3050]) {
-            let written = dir.path().join("said");
-            let text = format!(
+            texts.push(format!(
                 "{}/{token}/{}",
                 "x".repeat(before),
                 "y".repeat(3072usize.saturating_sub(before + token.len() + 2))
-            );
+            ));
+        }
+        // PRD #2662 M9b recheck 3, finding B1: a control or bidi character
+        // inside a token ends no word, wherever the cut falls.
+        let (first, rest) = token.split_at(20);
+        for unseen in ['\t', '\r', '\u{85}', '\u{202e}'] {
+            for after in (540..600).step_by(5) {
+                texts.push(format!(
+                    "{} {first}{unseen}{rest} {}\n",
+                    "x".repeat(2000),
+                    "y".repeat(after)
+                ));
+            }
+            // A read ends inside the character, where it has several bytes.
+            texts.push(format!("{} {first}{unseen}{rest}\n", "x".repeat(1002)));
+        }
+        for text in texts {
+            let written = dir.path().join("said");
             std::fs::write(&written, &text).unwrap();
             crate::test_isolation::write_script(
                 &program,
@@ -796,7 +824,7 @@ mod tests {
             };
             assert!(
                 !why.contains("FFFF"),
-                "part of the token was shown (after {before} bytes): {why}"
+                "part of the token was shown: {why}\nof {text:?}"
             );
         }
     }

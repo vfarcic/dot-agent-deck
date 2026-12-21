@@ -1965,12 +1965,23 @@ mod tests {
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", runtime.path()) };
         let split = token.replace("FFFF", "FF\u{202e}FF");
         let capped = |cap: usize| format!("{} {}", "x".repeat(cap - 13), token.repeat(2));
+        // The cap falls eight letters after `gap`, which follows the token's
+        // first twenty characters.
+        let cut_after = |gap: &str| {
+            let (first, rest) = token.split_at(20);
+            let before = "x".repeat(PROXY_STDERR_CAP as usize - 30);
+            format!("{before} {first}{gap}{rest}")
+        };
         for said in [
             format!("ssh: Could not resolve hostname\n{token}\nno such host"),
             format!("ssh: Could not resolve hostname {split}: no such host"),
             format!("{token}: Host key verification failed."),
             // `remote_tunnel`'s probe and the proxy's child keep as much.
             capped(PROXY_STDERR_CAP as usize),
+            // M9b recheck 3, finding B1: a tab or a carriage return inside
+            // the token ends no word.
+            cut_after("\t"),
+            cut_after("\r"),
         ] {
             let dir = crate::test_temp::tempdir().unwrap();
             let (words, args) = (dir.path().join("said"), dir.path().join("args"));
