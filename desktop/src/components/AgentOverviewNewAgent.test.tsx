@@ -296,6 +296,8 @@ describe("the overview keeps a closed New agent form (issue 1247)", () => {
   async function fillForm() {
     fireEvent.click(screen.getByTestId("overview-new-agent"));
     fireEvent.click(await screen.findByText("api"));
+    // Until that directory's listing arrives, Use this directory still means the one before.
+    await waitFor(() => expect(screen.queryByText("api")).toBeNull());
     fireEvent.click(await screen.findByTestId("new-agent-use-directory"));
     await waitFor(() => expect(screen.getByTestId("new-agent-name")).toBeEnabled());
     fireEvent.change(screen.getByTestId("new-agent-name"), { target: { value: "billing worker" } });

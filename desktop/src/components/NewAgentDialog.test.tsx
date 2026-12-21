@@ -1694,7 +1694,8 @@ describe("New agent dialog — authoring agents (PRD #1223 M7)", () => {
 
     await waitFor(() => expect(screen.getByTestId("new-agent-dir")).toHaveTextContent(leaf.path));
     await waitFor(() => expect(screen.getByTestId("new-agent-mode-dispatcher")).toBeEnabled());
-    expect(pressed()).toBe("none");
+    // The draft's Mode is chosen in an effect after the commit that offers the row.
+    await waitFor(() => expect(pressed()).toBe("none"));
   });
 
   /**
