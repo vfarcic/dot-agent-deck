@@ -1146,13 +1146,18 @@ const CLAUDE_MENU_VERDICTS: [(&str, bool); 7] = [
     ("exit-warning", false),
 ];
 
-/// Scenario: Replay Claude Code 2.1.353's menu captures at 50×200, in the indexed dark theme and in the light theme, at each surface the live test records. The empty box must read as empty and ready in both, the light theme's placeholder included, which 2.1.353 draws in colour 240 and not dim; every other surface keeps its verdict (live run of 2026-12-20, PR #2918).
+/// Scenario: Replay Claude Code 2.1.353's menu captures at 50×200, in the indexed dark theme and in its three light palettes, at each surface the live test records. The empty box must read as empty and ready in each, although the light palettes draw the placeholder in one colour and not dim (indexed 240, truecolor 95,95,95, ANSI bright black); every other surface keeps its verdict (live runs of 2026-12-20 and 2026-12-21, PR #2918).
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_claude_353_light_placeholder_leaves_the_box_empty() {
     let p = &CLAUDE_PROFILE;
     let mut wrong = Vec::new();
-    for set in ["50x200", "light-50x200"] {
+    for set in [
+        "50x200",
+        "light-50x200",
+        "truecolor-light-50x200",
+        "light-ansi-50x200",
+    ] {
         let trace = fixture(&format!("claude-inbox/r5wake/claude-2.1.353-menus-{set}"));
         for (point, expected) in CLAUDE_MENU_VERDICTS {
             let grid = trace.grid(point);
