@@ -22414,6 +22414,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real GitOps controller.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/048 — A removed deck leaves an empty atespace, from every point a removal can stop.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), four decks in namespaces of their own that it deletes; self-skips without the cluster.
+- **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
+- **Asserts:** `remote remove --uninstall --yes` deletes a working and a sleeping agent, uninstalls the deck and forgets it, and the owner's `kubectl ate delete atespace` succeeds; a deck sent `RemoveDeck` directly, its client gone and its pod deleted, comes back refusing starts as being removed and is finished by Remove; a deck from a plain render is left installed with the repository message and exit status 4; one whose workload was deleted first, with an agent running, is forgotten and reported as not checked, its sandbox left for the owner.
+- **Does not assert:** a deletion Substrate refuses (`src/substrate/removal.rs`'s `a_refused_deletion_is_left_and_remove_again_finishes` covers it against a stand-in atespace), or the TUI's confirmation (`cluster/setup/082`).
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+
+##### substrate/kind/051 — An upgrade keeps a working agent; an older deck refuses a newer format.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** a stand-in that answers each typed line; no agent and no credential.
+- **Asserts:** with the workload labelled as an older version, `remote upgrade <name> --yes --chart <checkout chart>` replaces the pod through Helm and the agent comes back answering; a state format above the deck's own, written to its volume, stops the restarted deck with the newer-format reason and changes no file on the volume.
+- **Does not assert:** a real older release's image, or a published chart.
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+
+##### substrate/kind/055 — Changed credentials replace the pod and reach new agents.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** stand-ins; dummy Secrets only.
+- **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+- **Does not assert:** that each host receives its own value (`substrate/kind/045`).
+- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+
 #### substrate/secret
 
 ##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
@@ -23509,7 +23530,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** L1 + insta (`src/ui_substrate.rs`), at 100×30 and 80×24.
 - **Agent:** none.
 - **Asserts:** the view lists what the install fixed and lets only the sizes be chosen and edited; **Ask an agent** shows the command to run on this computer; Escape returns to the whole form on the row chosen before.
-- **Does not assert:** Apply on the credentials, which a later slice adds.
+- **Does not assert:** Apply on the credentials (`cluster/setup/084`).
 - **Platform coverage:** mac+linux.
 
 ##### cluster/setup/081 — The setup agent never starts with an option that skips its questions.
@@ -23517,6 +23538,36 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none; the commands are refused before anything runs, and the one started is `cat`.
 - **Asserts:** for Claude Code, Codex, OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option; a command that keeps asking starts; Pi has no such option.
 - **Does not assert:** a launcher that adds an option the command does not show.
+- **Platform coverage:** mac+linux.
+
+### Removing, upgrading and changing a deck in a cluster (PRD #2662 M9e)
+
+##### cluster/setup/082 — Remove deck asks once, naming the deck and its agents.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the confirmation names the deck and its agents, says nothing is saved first and what is not deleted, and offers **Remove deck** and **Cancel**; Escape closes it having run nothing.
+- **Does not assert:** the removal itself (`substrate/kind/048`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/083 — Upgrade warns about GitOps before anything runs.
+- **Layer:** L1 (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the screen names the decks, says helm upgrades each to this client's version keeping its values, and shows the GitOps warning once for one deck or several.
+- **Does not assert:** the upgrade (`substrate/kind/051`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/084 — The credentials list is edited, then applied behind a warning.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** rows are added, edited and deleted; Apply asks with the new list and the GitOps warning; a purpose the list refuses keeps the list open with the reason and applies nothing.
+- **Does not assert:** the change through Helm (`substrate/kind/055`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/085 — A finished removal leaves the TUI; an incomplete one stays.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a removal that forgot the deck shows its steps and what is not deleted, and Enter leaves the TUI; an incomplete one shows what is left and Escape only closes it.
+- **Does not assert:** the steps' order (`src/cluster_setup/manage.rs`'s stand-in tests).
 - **Platform coverage:** mac+linux.
 
 ## Desktop decks in clusters (PRD #2662)

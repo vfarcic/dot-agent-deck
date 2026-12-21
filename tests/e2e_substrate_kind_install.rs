@@ -1814,3 +1814,370 @@ fn kind_043_the_capture_reader_finds_split_plaintext_and_the_private_scalar() {
         "the split scalar is found in the reassembled stream"
     );
 }
+
+/// The deck's actors in its atespace, as `kubectl ate` prints each.
+fn actors(install: &Install) -> Vec<serde_json::Value> {
+    let out = install.ate(&["get", "actors", "-a", &install.atespace(), "-o", "json"]);
+    let listed: serde_json::Value = serde_json::from_str(&out)
+        .unwrap_or_else(|e| panic!("kubectl ate lists the actors as JSON ({e}): {out}"));
+    listed["actors"].as_array().cloned().unwrap_or_default()
+}
+
+/// Start a stand-in through the link, and wait until it prints `ready`.
+fn start_ready(rt: &tokio::runtime::Runtime, address: &Path, pane: &str, ready: &str) -> String {
+    let reply = repository::request(address, start_body(&answering(ready), pane));
+    assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+    let id = reply["id"].as_str().unwrap().to_string();
+    let mut attached = rt
+        .block_on(DaemonClient::new(address.to_path_buf()).attach(&id))
+        .unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(&mut attached, &mut seen, ready, FIRST_START));
+    id
+}
+
+/// `remote remove <name> --uninstall --yes`, as this computer's client.
+fn remove(install: &Install, name: &str) -> std::process::Output {
+    install.cli(&["remote", "remove", name, "--uninstall", "--yes"].map(String::from))
+}
+
+/// Scenario: On the KinD cluster, install a deck, register it and start two stand-in agents through the link; one stays idle until it sleeps. `remote remove --uninstall --yes` deletes both agents and their template, uninstalls the deck and forgets it, and the Substrate owner's `kubectl ate delete atespace` then succeeds, which it does only for an empty atespace. A second deck has `RemoveDeck` sent to it directly, as a client killed after step 2 would leave it, then its pod deleted; the pod comes back refusing starts as being removed, and `remote remove --uninstall` finishes it. A third, applied from a plain render, is told to remove it from its repository first; a fourth, whose workload was deleted before Remove with an agent running, is reported as not checked.
+#[spec("substrate/kind/048")]
+#[test]
+fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() {
+    let Some(install) = Install::first("kind048", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let set = repository::request(
+        &address,
+        serde_json::json!({"op":"set-substrate-setting","key":"sleep_after","value":"1m"}),
+    );
+    assert_eq!(set["ok"], true, "sleep_after: {set}");
+    start_ready(&rt, &address, "kind048-work", "KIND048-WORK-READY");
+    start_ready(&rt, &address, "kind048-sleep", "KIND048-SLEEP-READY");
+    assert!(
+        common::wait_until(Duration::from_secs(240), || {
+            actors(&install)
+                .iter()
+                .any(|a| a.to_string().to_ascii_lowercase().contains("suspended"))
+        }),
+        "the idle agent sleeps before the removal: {:?}",
+        actors(&install)
+    );
+    drop(link);
+
+    let removed = remove(&install, &install.name);
+    let said = text(&removed);
+    assert_eq!(
+        removed.status.code(),
+        Some(0),
+        "{said}\n{}",
+        install.deck_log()
+    );
+    assert!(said.contains("its atespace is empty"), "{said}");
+    assert!(
+        said.contains(" delete atespace "),
+        "the owner's step: {said}"
+    );
+    assert!(actors(&install).is_empty(), "no actor is left");
+    install.ate(&["delete", "atespace", &install.atespace()]);
+    let gone = install.kubectl(&[
+        "-n",
+        &install.namespace,
+        "get",
+        "statefulset",
+        &install.workload(),
+    ]);
+    assert!(!gone.status.success(), "the deck is uninstalled");
+    assert!(
+        !text(&install.cli(&["remote", "list"].map(String::from))).contains(&install.name),
+        "the entry is forgotten"
+    );
+
+    // A removal begun by the deck, the client gone after step 2, and the pod
+    // deleted: the deck comes back still being removed.
+    let second = Install::first("kind048b", None).expect("the cluster is still there");
+    register(&second);
+    let link = link_connection(&rt, &second);
+    let address = link.connect_address().to_path_buf();
+    start_ready(&rt, &address, "kind048b-work", "KIND048B-READY");
+    let removal = repository::request(&address, serde_json::json!({"op":"remove-deck"}));
+    assert_eq!(removal["ok"], true, "RemoveDeck: {removal}");
+    drop(link);
+    let before = second.pod_uid();
+    second.kubectl_ok(&[
+        "-n",
+        &second.namespace,
+        "delete",
+        "pod",
+        &second.pod(),
+        "--wait=false",
+    ]);
+    assert!(
+        common::wait_until(BACK, || second
+            .kubectl(&[
+                "-n",
+                &second.namespace,
+                "get",
+                "pod",
+                &second.pod(),
+                "-o",
+                "jsonpath={.metadata.uid}"
+            ])
+            .stdout
+            != before.as_bytes()),
+        "the pod comes back"
+    );
+    second.wait_rollout();
+    let link = link_connection(&rt, &second);
+    let address = link.connect_address().to_path_buf();
+    let refused = repository::request(
+        &address,
+        start_body(&answering("KIND048B-AGAIN"), "kind048b-again"),
+    );
+    assert_ne!(
+        refused["ok"], true,
+        "a deck being removed starts nothing: {refused}"
+    );
+    assert!(refused.to_string().contains("being removed"), "{refused}");
+    drop(link);
+    let finished = remove(&second, &second.name);
+    assert_eq!(finished.status.code(), Some(0), "{}", text(&finished));
+
+    // From a plain render: its agents go, and the person is told to remove
+    // it from its repository.
+    let plain = install.add_deck("kind048-plain", true);
+    let added = install.cli(&prepend(
+        "remote",
+        "add",
+        &[
+            "kind048-plain".to_string(),
+            "--kubernetes".into(),
+            "--context".into(),
+            install.cluster.context.clone(),
+            "--namespace".into(),
+            install.namespace.clone(),
+            "--kubeconfig".into(),
+            install.cluster.kubeconfig.display().to_string(),
+        ],
+    ));
+    assert!(added.status.success(), "{}", text(&added));
+    let told = remove(&install, "kind048-plain");
+    assert_eq!(told.status.code(), Some(4), "{}", text(&told));
+    assert!(
+        text(&told).contains("installed from a repository (a plain render)"),
+        "{}",
+        text(&told)
+    );
+    assert!(
+        install
+            .kubectl(&[
+                "-n",
+                &install.namespace,
+                "get",
+                "statefulset",
+                &dot_agent_deck::cluster_link::workload_name(&plain)
+            ])
+            .status
+            .success(),
+        "a deck from a repository is not uninstalled"
+    );
+
+    // Its workload deleted first, with an agent running: not checked.
+    let fourth = Install::first("kind048d", None).expect("the cluster is still there");
+    register(&fourth);
+    let link = link_connection(&rt, &fourth);
+    start_ready(
+        &rt,
+        link.connect_address(),
+        "kind048d-work",
+        "KIND048D-READY",
+    );
+    drop(link);
+    fourth.kubectl_ok(&[
+        "-n",
+        &fourth.namespace,
+        "delete",
+        "statefulset",
+        &fourth.workload(),
+    ]);
+    let unchecked = remove(&fourth, &fourth.name);
+    let said = text(&unchecked);
+    assert_eq!(unchecked.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("is no longer in the cluster") && said.contains("could not check"),
+        "{said}"
+    );
+    assert!(
+        !actors(&fourth).is_empty(),
+        "its agent's sandbox is still there, for the owner"
+    );
+}
+
+/// Scenario: On the KinD cluster, install a deck and start a stand-in agent through the link, then mark the deck's workload as an older version and run `remote upgrade <name> --yes --chart <the checkout's chart>`. The upgrade goes through Helm, the pod is replaced, and the agent comes back with its conversation. Then a state format newer than the deck's own is written to its volume and the pod deleted: the deck refuses to start and changes nothing on its volume.
+#[spec("substrate/kind/051")]
+#[test]
+fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_format() {
+    let Some(install) = Install::first("kind051", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let id = start_ready(&rt, link.connect_address(), "kind051-work", "KIND051-READY");
+    drop(link);
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "label",
+        "statefulset",
+        &install.workload(),
+        "app.kubernetes.io/version=0.0.1",
+        "--overwrite",
+    ]);
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+    let before = install.pod_uid();
+    let upgraded = install.cli(&[
+        "remote".to_string(),
+        "upgrade".into(),
+        install.name.clone(),
+        "--yes".into(),
+        "--chart".into(),
+        chart.display().to_string(),
+    ]);
+    assert!(
+        upgraded.status.success(),
+        "{}\n{}",
+        text(&upgraded),
+        install.deck_log()
+    );
+    install.wait_rollout();
+    assert_ne!(install.pod_uid(), before, "the upgrade replaced the pod");
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    assert!(
+        common::wait_until(BACK, || common::agent_records_on(&address)
+            .iter()
+            .any(|r| r.id == id)),
+        "the working agent comes back after the upgrade"
+    );
+    let mut pane = rt
+        .block_on(DaemonClient::new(address.clone()).attach(&id))
+        .unwrap();
+    rt.block_on(pane.write_input(b"after-the-upgrade\r"))
+        .unwrap();
+    let mut seen = String::new();
+    rt.block_on(read_until(
+        &mut pane,
+        &mut seen,
+        "ANSWER:after-the-upgrade",
+        SHOWN,
+    ));
+    drop(pane);
+    drop(link);
+
+    let in_deck = |script: &str| {
+        install.kubectl(&[
+            "-n",
+            &install.namespace,
+            "exec",
+            &install.pod(),
+            "-c",
+            "deck",
+            "--",
+            "sh",
+            "-c",
+            script,
+        ])
+    };
+    let newer = format!(
+        "f=$(find /var/lib/dot-agent-deck -name {}) && printf '{{\"format\":{}}}' > \"$f\" && ls -lR /var/lib/dot-agent-deck | md5sum",
+        dot_agent_deck::substrate::cluster_state::FORMAT_FILE,
+        dot_agent_deck::substrate::cluster_state::FORMAT + 1
+    );
+    let listing = text(&in_deck(&newer));
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "delete",
+        "pod",
+        &install.pod(),
+        "--wait=false",
+    ]);
+    assert!(
+        common::wait_until(BACK, || install
+            .deck_log()
+            .contains(dot_agent_deck::substrate::cluster_state::NEWER)),
+        "the deck says why it stops: {}",
+        install.deck_log()
+    );
+    let after = text(&in_deck("ls -lR /var/lib/dot-agent-deck | md5sum"));
+    assert_eq!(
+        listing.lines().last(),
+        after.lines().last(),
+        "nothing on its volume changed"
+    );
+}
+
+/// Scenario: On the KinD cluster, install a deck with one dummy git credential and start a stand-in agent, then run `cluster-deck credentials --credential … --yes --chart <the checkout's chart>` with a second dummy credential added. The deck's pod is replaced and lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+#[spec("substrate/kind/055")]
+#[test]
+fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
+    let Some(install) = Install::first("kind055", None) else {
+        return;
+    };
+    register(&install);
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let kept = start_ready(
+        &rt,
+        link.connect_address(),
+        "kind055-before",
+        "KIND055-BEFORE",
+    );
+    drop(link);
+    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
+    let before = install.pod_uid();
+    let mut args = prepend("cluster-deck", "credentials", &install.target_args());
+    args.extend([
+        "--credential".to_string(),
+        format!("git:github.com={}", install.secret),
+        "--credential".into(),
+        format!("git:gitlab.example.com={}", install.secret),
+        "--yes".into(),
+        "--chart".into(),
+        chart.display().to_string(),
+    ]);
+    let changed = install.cli(&args);
+    let said = text(&changed);
+    assert!(changed.status.success(), "{said}\n{}", install.deck_log());
+    assert!(said.contains("until they are restarted"), "{said}");
+    install.wait_rollout();
+    assert_ne!(
+        install.pod_uid(),
+        before,
+        "changed credentials replace the pod"
+    );
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let settings =
+        repository::request(&address, serde_json::json!({"op":"get-substrate-settings"}));
+    assert!(
+        settings
+            .to_string()
+            .contains("credentials.git:gitlab.example.com"),
+        "the deck lists the new credential: {settings}"
+    );
+    assert!(
+        common::wait_until(BACK, || common::agent_records_on(&address)
+            .iter()
+            .any(|r| r.id == kept)),
+        "the running agent comes back with the pod"
+    );
+    // A new agent clones with the new list's git credential.
+    start_ready(&rt, &address, "kind055-after", "KIND055-AFTER");
+}
