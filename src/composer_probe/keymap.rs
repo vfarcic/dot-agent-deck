@@ -1426,53 +1426,82 @@ pub fn codex_cwd_display(cwd: &Path, home: Option<&Path>) -> Option<String> {
 /// a larger one counts as holding such a sibling.
 pub const SIBLING_SCAN_ENTRIES: usize = 65_536;
 
+/// What stands for a cell of Codex's status line that isn't one printable
+/// character one column wide (a wide character, an emoji joined from several)
+/// in `crate::doorbell_screen::codex_status_line`. No cell reads as a control
+/// character, so nothing Codex draws spells it.
+pub const CODEX_UNREADABLE: char = '\u{1a}';
+
+/// The directories beside `cwd` whose status line Codex would draw as
+/// `cwd`'s own ([`codex_siblings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CodexSiblings {
+    /// One whose line reads as `cwd` and a thread name.
+    separator: bool,
+    /// One named like `cwd` and trailing blanks, which reads as `cwd` with
+    /// nothing after it too.
+    blank: bool,
+}
+
+/// [`codex_siblings`]'s `separator`.
+pub fn codex_separator_siblings(cwd: &Path) -> bool {
+    codex_siblings(cwd).separator
+}
+
 /// Whether the directory holding `cwd` has an entry whose name is `cwd`'s
 /// own name followed by [`CODEX_STATUS_SEPARATOR`] and is a directory, or a
 /// symlink to one (the Greptile review's P1 on issue #2130): a directory
 /// Codex could be moved into whose status line reads as `cwd` and a thread
-/// name. A name that goes on with any run of blanks and then `·` or nothing
-/// counts too, since Codex drops the blanks where it wraps the line
-/// ([`codex_session_cwd`]): `proj ` and `proj  · copy` wrap to the rows of
-/// `proj`. An entry whose type can't be read counts. For `/` itself, an entry
-/// of `/` whose name starts like that. A directory that can't be read,
-/// or holds more than [`SIBLING_SCAN_ENTRIES`] entries, counts as holding
-/// one, which can only hold more checks. File I/O, unbounded in time like
-/// [`read_source`]: call it with no lock held.
-pub fn codex_separator_siblings(cwd: &Path) -> bool {
+/// name. A name that goes on with any run of blanks, or none, and then `·` or
+/// nothing counts too, since Codex drops the blanks where it wraps the line
+/// ([`codex_session_cwd`]) and the row's trailing ones are trimmed: `proj `,
+/// `proj  · copy` and, after a hyphen, `proj-· copy` wrap to the rows of
+/// `proj` or `proj-`. An entry whose type can't be read counts. For `/`
+/// itself, an entry of `/` whose name starts like that. A directory that
+/// can't be read, or holds more than [`SIBLING_SCAN_ENTRIES`] entries, counts
+/// as holding a `separator` one, which can only hold more checks; `blank` is
+/// only one that was seen, since it holds a line with no thread name as well.
+/// File I/O, unbounded in time like [`read_source`]: call it with no lock
+/// held.
+fn codex_siblings(cwd: &Path) -> CodexSiblings {
     let (dir, name) = match (cwd.parent(), cwd.file_name()) {
         (Some(parent), Some(name)) => (parent, name.to_string_lossy()),
         _ => (cwd, "".into()),
     };
-    let alike = |entry: &str| {
-        entry.strip_prefix(&*name).is_some_and(|rest| {
-            let after = rest.trim_start_matches(' ');
-            after.len() < rest.len() && (after.is_empty() || after.starts_with('·'))
-        })
+    let mut found = CodexSiblings {
+        separator: false,
+        blank: false,
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return true;
+        found.separator = true;
+        return found;
     };
-    let mut seen = 0usize;
-    for entry in entries {
-        seen += 1;
-        if seen > SIBLING_SCAN_ENTRIES {
-            return true;
+    for (seen, entry) in entries.enumerate() {
+        if seen >= SIBLING_SCAN_ENTRIES {
+            found.separator = true;
+            break;
         }
-        match entry {
-            // Only a directory, a symlink to one included, is somewhere
-            // Codex could be moved into; one whose type can't be read
-            // counts (Qodo's review on #2407).
-            Ok(entry) if alike(&entry.file_name().to_string_lossy()) => {
-                match std::fs::metadata(entry.path()) {
-                    Ok(meta) if !meta.is_dir() => {}
-                    _ => return true,
-                }
-            }
-            Ok(_) => {}
-            Err(_) => return true,
+        let Ok(entry) = entry else {
+            found.separator = true;
+            continue;
+        };
+        let entry_name = entry.file_name();
+        let entry_name = entry_name.to_string_lossy();
+        let Some(rest) = entry_name.strip_prefix(&*name).filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let blank = rest.trim_start().is_empty();
+        // Only a directory, a symlink to one included, is somewhere Codex
+        // could be moved into; one whose type can't be read counts (Qodo's
+        // review on #2407).
+        if (blank || rest.trim_start().starts_with('·'))
+            && std::fs::metadata(entry.path()).map_or(true, |meta| meta.is_dir())
+        {
+            found.separator = true;
+            found.blank |= blank;
         }
     }
-    false
+    found
 }
 
 /// Whether Codex's status line `status_line` shows the directory `cwd` the
@@ -1501,7 +1530,9 @@ pub fn codex_separator_siblings(cwd: &Path) -> bool {
 /// A break inside the item that reads as a directory is [`Hold::Footer`]:
 /// Codex drops the blanks where it breaks, so the rows don't say which
 /// directory it is, and it may be `cwd` with more after it (`/srv/proj`,
-/// then `copy`).
+/// then `copy`). So is a [`CODEX_UNREADABLE`] inside it; one in another item
+/// changes nothing. A row holding only a `·` is [`Hold::Footer`] too: it may
+/// be a separator with its blanks gone, which would hide the item after it.
 ///
 /// The status line is Codex's own drawing, and a configured one can show a
 /// thread name that reads as a directory; this reads what Codex shows, it
@@ -1514,19 +1545,24 @@ pub fn codex_session_cwd(
 ) -> Result<(), Hold> {
     let line = status_line.ok_or(Hold::Footer)?;
     let expected = codex_cwd_display(cwd, home).ok_or(Hold::Footer)?;
+    if line.split('\n').any(|row| row == "·") {
+        return Err(Hold::Footer);
+    }
     // A break beside the separator took its blank with it.
     let line = line
         .replace(" ·\n", CODEX_STATUS_SEPARATOR)
         .replace("\n· ", CODEX_STATUS_SEPARATOR);
     let items: Vec<&str> = line.split(CODEX_STATUS_SEPARATOR).collect();
-    let mut directories = items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| item.starts_with('/') || **item == "~" || item.starts_with("~/"));
+    let mut directories = items.iter().enumerate().filter(|(_, item)| {
+        item.starts_with('/')
+            || item.strip_prefix('~').is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(['/', '\n', CODEX_UNREADABLE])
+            })
+    });
     let (Some((at, &shown)), None) = (directories.next(), directories.next()) else {
         return Err(Hold::Footer);
     };
-    if shown.contains('\n') {
+    if shown.contains(['\n', CODEX_UNREADABLE]) {
         return Err(Hold::Footer);
     }
     if shown == expected {
@@ -1980,9 +2016,9 @@ struct CodexReadsState {
     /// How many bookkeeping rewrites this generation has accepted, which is
     /// how many times `last` has changed.
     rewrites: u8,
-    /// [`codex_separator_siblings`] for the session's directory as the last
-    /// [`CodexReads::check`] found it; `true` until one has.
-    siblings: bool,
+    /// [`codex_siblings`] for the session's directory as the last
+    /// [`CodexReads::check`] found it; until one has, a `separator` one.
+    siblings: CodexSiblings,
 }
 
 /// The most bookkeeping rewrites of `config.toml` one Codex generation
@@ -2008,7 +2044,10 @@ impl CodexReads {
                 last: baseline.read.clone(),
                 held: None,
                 rewrites: 0,
-                siblings: true,
+                siblings: CodexSiblings {
+                    separator: true,
+                    blank: false,
+                },
             }),
         }
     }
@@ -2020,11 +2059,11 @@ impl CodexReads {
     /// before its own lock, which guards only the comparison: call it with
     /// no lock held.
     /// It also scans the session directory's parent
-    /// ([`codex_separator_siblings`]) for [`CodexReads::session`], which
+    /// ([`codex_siblings`]) for [`CodexReads::session`], which
     /// does no I/O of its own.
     pub fn check(&self, precedence: &[KeymapSource]) -> Result<(), Hold> {
         if let Some(session) = self.session.as_ref() {
-            let siblings = codex_separator_siblings(&session.cwd);
+            let siblings = codex_siblings(&session.cwd);
             self.lock().siblings = siblings;
         }
         self.settle(self.read(), precedence)
@@ -2050,8 +2089,13 @@ impl CodexReads {
             status_line,
             &session.cwd,
             session.home.as_deref(),
-            state.siblings,
+            state.siblings.separator,
         );
+        // A directory named like it and trailing blanks draws the same line
+        // even with no thread name.
+        if compared == Ok(()) && state.siblings.blank {
+            return Err(Hold::Footer);
+        }
         if compared == Err(Hold::Changed) {
             state.held = Some(Hold::Changed);
         }

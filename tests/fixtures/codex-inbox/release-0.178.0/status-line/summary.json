@@ -106,6 +106,33 @@
     "  ← for agents · ? for shortcuts"
    ],
    "home": "/var/tmp/dad-2828-status-path/home"
+  },
+  "wide": {
+   "size": [
+    50,
+    90
+   ],
+   "spawn_cwd": "/var/tmp/dad-2828-status-wide/work/project",
+   "cd": "/var/tmp/dad-2828-status-wide/other/project",
+   "prompt": "ログイン画面の不具合を修正してください 👩‍💻 ⚠️ パスワードを忘れた場合の手順も確認して、結果を日本語で短くまとめてください",
+   "footer": [
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-wide/work/project · ログイン画面の不具合",
+    "  を修正してください 👩 ⚠  パスワードを忘れた場合の手順も確認して、結果を日本語で短くまと",
+    "  め…",
+    "  ← for agents · ? for shortcuts                                ⚠ 3 warnings · f2 to view"
+   ],
+   "cd_footer": [
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-wide/other/project · ログイン画面の不具合",
+    "  を修正してください 👩 ⚠  パスワードを忘れた場合の手順も確認して、結果を日本語で短くまと",
+    "  め…",
+    "  ← for agents · ? for shortcuts"
+   ],
+   "home": "/var/tmp/dad-2828-status-wide/home",
+   "recorder_sha256": "f3a4bed69fa6a3aab140075c738c9bd6ab3ae056507a0076e685c7945ac7d9a3"
   }
  },
  "files": {
@@ -138,6 +165,18 @@
    "cut": "cd_cut",
    "bytes": 11365,
    "sha256": "d939eda7b0201049b8e48082882adb919c40942b33a74c285a2c8aea8f427cad"
+  },
+  "wide-50x90-titled.bin": {
+   "launch": "wide",
+   "cut": "cut",
+   "bytes": 13227,
+   "sha256": "37550de1bf77f1e5b61cd9dea4b14eef8f3f6e4d1adc2095092b534da68dab78"
+  },
+  "wide-50x90-cd.bin": {
+   "launch": "wide",
+   "cut": "cd_cut",
+   "bytes": 19296,
+   "sha256": "5e7945c460cef2507af71ae1a742f33d03a662baf14f78eb56a266a159bd0f08"
   }
  }
 }

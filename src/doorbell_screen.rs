@@ -604,13 +604,13 @@ const CODEX_STATUS_ROWS: usize = 3;
 /// without a `/cd` or `/worktree`); 0.178.0 wraps it once the thread's name
 /// makes it wider than the pane (PRD #2828). No row holds a `\n` of its own,
 /// so each one is where Codex broke the line, and what stood there (a blank,
-/// several, or nothing after a hyphen or a slash) isn't known.
+/// several, or nothing after a hyphen or a slash) isn't known. A wide
+/// character, or one joined from several, reads as
+/// [`crate::composer_probe::keymap::CODEX_UNREADABLE`]
+/// ([`codex_status_row`]).
 ///
 /// `None` when the screen isn't [`codex_ready`], there is no such row or more
-/// than [`CODEX_STATUS_ROWS`], something is drawn in a row's indent, or a
-/// cell holds anything but one printable character one column wide: a wide
-/// character's second cell reads as nothing, which would misspell the line,
-/// so a line holding one isn't read at all.
+/// than [`CODEX_STATUS_ROWS`], or a row can't be read.
 pub fn codex_status_line(grid: &Grid) -> Option<String> {
     if !codex_ready(grid) {
         return None;
@@ -633,27 +633,55 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// One row of [`codex_status_line`], `None` when it can't be read.
+/// One row of [`codex_status_line`]. `None` when something is drawn in its
+/// indent, a cell holds a control character, or a wide character isn't
+/// followed by the empty cell that is its second half.
+///
+/// A cell that isn't one printable character one column wide reads as
+/// [`CODEX_UNREADABLE`], and a wide one's second half as nothing, so the text
+/// around it stands as Codex drew it: Codex moves the cursor after each wide
+/// character (measured on 0.178.0, PRD #2828). It doesn't after one it takes
+/// for narrow, so if this parser takes that one for wide, the rest of the row
+/// stands further right and its end may be gone. A row holding such a cell
+/// and drawn to its last column therefore ends with a [`CODEX_UNREADABLE`],
+/// and isn't read when it ends in a `·`, which that would hide.
 fn codex_status_row(grid: &Grid, row: u16) -> Option<String> {
+    use crate::composer_probe::keymap::CODEX_UNREADABLE;
     use unicode_width::UnicodeWidthChar;
     if (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !cell.blank())) {
         return None;
     }
+    let cells = grid.cells.get(row as usize)?;
     let mut line = String::new();
-    for cell in grid
-        .cells
-        .get(row as usize)?
-        .iter()
-        .skip(CODEX_INDENT as usize)
-    {
-        let mut chars = cell.text.chars();
-        match (chars.next(), chars.next()) {
-            (None, _) => line.push(' '),
-            (Some(c), None) if !c.is_control() && c.width() == Some(1) => line.push(c),
-            _ => return None,
+    let mut unreadable = false;
+    let mut cells_left = cells.iter().skip(CODEX_INDENT as usize);
+    while let Some(cell) = cells_left.next() {
+        let Some(first) = cell.text.chars().next() else {
+            line.push(' ');
+            continue;
+        };
+        if cell.text.chars().any(char::is_control) {
+            return None;
+        }
+        let wide = first.width() == Some(2);
+        if wide && !cells_left.next().is_some_and(|half| half.text.is_empty()) {
+            return None;
+        }
+        if wide || first.width() != Some(1) || cell.text.chars().nth(1).is_some() {
+            unreadable = true;
+            line.push(CODEX_UNREADABLE);
+        } else {
+            line.push(first);
         }
     }
-    Some(line.trim_end().to_string())
+    let mut line = line.trim_end().to_string();
+    if unreadable && grid.row_extent(row) + 1 >= grid.cols {
+        if line.ends_with('·') {
+            return None;
+        }
+        line.push(CODEX_UNREADABLE);
+    }
+    Some(line)
 }
 
 /// Issue #2385: how far above the composer's prompt row [`turn_running`]

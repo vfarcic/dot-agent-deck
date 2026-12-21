@@ -126,7 +126,7 @@ These stop the check until Codex restarts:
 - the folder on Codex's status line changes after `/cd`, `/worktree` or `/resume`;
 - Codex's home is inside a folder its sandbox may write to (the project folder, a `writable_roots` entry, an `--add-dir` folder, `/tmp` or `TMPDIR`): move `CODEX_HOME` out of it.
 
-While the status line's folder is cut short or split across two rows (widen the pane), or hidden, the deck pauses checking.
+While the status line's folder is cut short or split across two rows (widen the pane), hidden, or named with an emoji or a wide character such as a Japanese one, the deck pauses checking.
 
 ## Turn the doorbell off for an agent
 

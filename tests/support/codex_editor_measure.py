@@ -38,7 +38,7 @@ Modes:
   cwd      issue #2130: Codex's status line and Ctrl+G after `/cd` into a
            project that binds the editor to F6, and back
   worktree issue #2130: the same after `/worktree` (git `work`)
-  title-deck, title-path, title-before, title-after
+  title-deck, title-path, title-before, title-after, title-wide
            PRD #2828: Codex's status line once its first prompt is the
            session's title and wraps, and after `/cd`
   sandbox-home  issue #2127: which directory Codex hands its editor a file
@@ -923,14 +923,18 @@ class Recorder:
     # launch per mode, at a size of its own; `cut` and `cd_cut` are how much
     # of its `.bin` draws the ready screen before and after the move. `before`
     # and `after` are as wide as makes the line break right before and right
-    # after the separator that follows the folder.
+    # after the separator that follows the folder. `wide` titles the session
+    # with characters two columns wide, a joined emoji and one Codex draws
+    # wide by a variation selector.
 
     def run_title(self, key):
         global ROWS, COLS
         prompt = '(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch'
+        if key == 'wide':
+            prompt = 'ログイン画面の不具合を修正してください 👩\u200d💻 ⚠\ufe0f パスワードを忘れた場合の手順も確認して、結果を日本語で短くまとめてください'
         cwd, other = self.root / 'work/project', self.root / 'other/project'
         shown = len(f'  nollm-model default · {cwd}')
-        ROWS, COLS = {'deck': (50, 110), 'path': (30, 54), 'before': (24, shown + 1),
+        ROWS, COLS = {'deck': (50, 110), 'path': (30, 54), 'wide': (50, 90), 'before': (24, shown + 1),
                       'after': (24, shown + 3)}[key]
         extra = ''
         for d in (cwd, other):
@@ -1105,7 +1109,7 @@ def inner(mode, root, binary, release, digest, pyte_path):
         {'editor': rec.run_editor, 'startup': rec.run_startup, 'config-writes': rec.run_config_writes,
          'e1f': rec.run_e1f, 'keymap': rec.run_keymap,
          'forms': rec.run_forms, 'cwd': rec.run_cwd, 'worktree': rec.run_worktree,
-         **{f'title-{k}': (lambda k=k: rec.run_title(k)) for k in ('deck', 'path', 'before', 'after')},
+         **{f'title-{k}': (lambda k=k: rec.run_title(k)) for k in ('deck', 'path', 'before', 'after', 'wide')},
          'sandbox-home': rec.run_sandbox_home}[mode]()
     except Exception as exc:
         import traceback
