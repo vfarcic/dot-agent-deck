@@ -3741,6 +3741,12 @@ impl AgentBus {
         )
     }
 
+    /// How many layout edges no repaint nudge made
+    /// ([`crate::evidence_state::EvidenceState::outside_edges`]).
+    pub fn outside_edges(&self) -> u64 {
+        self.state.lock().unwrap().evidence.outside_edges()
+    }
+
     /// The current frame and where it stands, read in one hold, while the
     /// evidence state is Clean (R-D-U2-01).
     pub fn clean_frame_marked(
@@ -33134,6 +33140,64 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// Scenario: A model editor's pane is narrowed while a message waits and the editor never redraws, so its screen stays Dirty; the tick spends the episode's one refresh nudge. The pane is then narrowed again, a real resize the editor also leaves unread, as a Windows redraw that reaches the deck in two writes after a narrower resize is left unread (issue #2940). The tick sends one more nudge for it, and no third: the nudge's own shrink and restore do not let it fire again.
+    #[spec("inbox/doorbell/041")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_041_a_resize_after_the_spent_nudge_lets_it_fire_once_more() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-041-again", OnEnter::Submit);
+        editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        let cols = EDITOR_COLS - 20;
+        registry.resize(&editor.id, EDITOR_ROWS, cols).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !registry.doorbell_evidence_dirty(&editor.id) {
+            assert!(
+                Instant::now() < deadline,
+                "the resize never left the screen Dirty"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let edges_before = editor.bus.evidence().1;
+        let state = idle_with_mail(&editor).await;
+        let bell = crate::doorbell::spawn(
+            registry.clone(),
+            state,
+            tick_config(Duration::from_millis(150)),
+        );
+        // `edges` edges since the first resize, with no nudge running.
+        let settled_at = |edges: u64, what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let registry = Arc::clone(&registry);
+            let bus = Arc::clone(&editor.bus);
+            let what = what.to_string();
+            async move {
+                while bus.evidence().1 < edges_before + edges
+                    || !registry.repaint_nudges.lock().unwrap().is_empty()
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "{what}: {} edges",
+                        bus.evidence().1 - edges_before
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        settled_at(2, "the first nudge never finished").await;
+        // Narrower again, by a real resize.
+        registry.resize(&editor.id, EDITOR_ROWS, cols - 5).unwrap();
+        settled_at(5, "no nudge after a resize once the first was spent").await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(
+            editor.bus.evidence().1,
+            edges_before + 5,
+            "one more nudge, and none for the nudge's own edges"
+        );
+        assert!(editor.typed().is_empty(), "nothing reaches a Dirty pane");
+        bell.abort();
+        registry.shutdown_all();
+    }
+
     /// Scenario: The doorbell tick rings a model editor that drops the deck's Enter, with a 60-second stall window. The ring ends unresolved and the inbox names uncertain_input at once, without waiting out the stall window.
     #[spec("inbox/doorbell/041")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -33731,6 +33795,45 @@ mod spawn_tests {
 
     fn still_admitted() -> TypedAdmissionCheck {
         Arc::new(|| TypedAdmission::Holds)
+    }
+
+    /// Scenario: A Claude Code 2.1.310 model editor shows its empty composer, Clean, but a size change applied to its pane leaves its redraw wait two seconds ahead, as the doorbell's nudge leaves Codex 0.178.0's (issue #2940). A card's press then types nothing and waits for the agent to be ready; once the wait has run out, the press goes in as one paste with one Enter and is submitted.
+    #[spec("fleet-view/typed/024")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn typed_024_a_press_waits_out_the_agents_redraw_wait() {
+        use crate::typed_delivery::WaitReason;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-press-redraw-wait", OnEnter::Submit);
+        editor.wait_clean();
+        editor
+            .bus
+            .input()
+            .size_change(Instant::now() + Duration::from_secs(2));
+        let ahead = editor
+            .bus
+            .input()
+            .query_wait_estimate()
+            .expect("an estimate");
+        assert!(ahead > Instant::now(), "the redraw wait stands ahead");
+        assert_eq!(
+            press(&editor, still_admitted()).await,
+            doorbell_ring::TypeOutcome::NotTyped(WaitReason::AgentNotReady),
+            "a press while the agent may still be blocked"
+        );
+        assert!(editor.typed().is_empty(), "nothing typed");
+        while Instant::now() <= ahead {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            press(&editor, still_admitted()).await,
+            doorbell_ring::TypeOutcome::Submitted
+        );
+        assert_eq!(
+            editor.typed(),
+            format!("\x1b[200~{PRESSED}\x1b[201~\r").into_bytes(),
+            "one paste and one Enter"
+        );
+        registry.shutdown_all();
     }
 
     /// Scenario: Press a card's button that types text into a Claude Code pane. The text goes in as one paste with one Enter and is submitted. Press again in a pane that goes back to line editing once the text has arrived, as when the agent ended and the shell under it took over: the text stays in the box, no Enter is pressed, and the press ends left in the input.

@@ -285,6 +285,10 @@ pub struct EvidenceState {
     rows: u16,
     cols: u16,
     layout_epoch: u64,
+    /// The layout edges no repaint nudge made: a real resize or a profile
+    /// learned. The doorbell's evidence-refresh nudge, once per episode, may
+    /// fire again after one of these (issue #2940), never after its own.
+    outside_edges: u64,
     out_seq: u64,
     status: EvidenceStatus,
     parser: Option<crate::vt_work::MeteredParser>,
@@ -378,6 +382,7 @@ impl EvidenceState {
             rows,
             cols,
             layout_epoch: 0,
+            outside_edges: 0,
             out_seq: 0,
             status,
             parser,
@@ -436,6 +441,12 @@ impl EvidenceState {
 
     pub fn layout_epoch(&self) -> u64 {
         self.layout_epoch
+    }
+
+    /// How many layout edges no repaint nudge made ([`EdgeReason::Resize`],
+    /// [`EdgeReason::ProfileLearned`]).
+    pub fn outside_edges(&self) -> u64 {
+        self.outside_edges
     }
 
     pub fn out_seq(&self) -> u64 {
@@ -954,6 +965,9 @@ impl EvidenceState {
         self.rows = rows;
         self.cols = cols;
         self.layout_epoch += 1;
+        if !matches!(reason, EdgeReason::NudgeShrink | EdgeReason::NudgeRestore) {
+            self.outside_edges += 1;
+        }
         self.widths.record(cols);
         self.profile?;
         self.parser = None;
@@ -983,6 +997,7 @@ impl EvidenceState {
         }
         self.profile = Some(profile);
         self.layout_epoch += 1;
+        self.outside_edges += 1;
         self.wider = false;
         self.parser = None;
         self.drop_twins();

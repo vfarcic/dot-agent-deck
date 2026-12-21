@@ -838,6 +838,17 @@ impl AgentPtyRegistry {
         })
     }
 
+    /// How many layout edges no repaint nudge made in `agent_id`'s
+    /// generation, 0 for one that is gone: the doorbell's evidence-refresh
+    /// nudge may fire again in an episode once this moves (issue #2940).
+    pub fn doorbell_outside_edges(&self, agent_id: &str) -> u64 {
+        let bus = {
+            let inner = self.inner.lock();
+            inner.agents.get(agent_id).map(|a| Arc::clone(&a.bus))
+        };
+        bus.map_or(0, |bus| bus.outside_edges())
+    }
+
     /// PRD #1666 part 3 (Q35-18b, O1; A1 §4.3, A2 §6, A3 §6.4): whether
     /// `agent_id`'s evidence-refresh nudge may fire at `now`: its evidence
     /// is Dirty or Pending and `now` has reached its generation's query-wait
@@ -2227,6 +2238,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             epoch: admitted_epoch,
+            redraw_waiting,
             ..
         } = reads;
         let typing = match typing {
@@ -2239,7 +2251,10 @@ impl AgentPtyRegistry {
         if !(drained && marks.outstanding == 0) {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
-        if !frame.clean || frame.dialog.is_some() {
+        // Issue #2940: while the agent may still be blocked on a query its
+        // profile says it waits on after a size change, a press is held as a
+        // ring is (`txn::Admission::redraw_waiting`).
+        if !frame.clean || frame.dialog.is_some() || redraw_waiting {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
         }
         // What the composer showed when the press was admitted, when that was

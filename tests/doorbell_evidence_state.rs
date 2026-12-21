@@ -1596,7 +1596,7 @@ fn nudged_codex() -> (Run, impl Fn(&str) -> usize) {
     })
 }
 
-/// Scenario: Replay real Codex 0.178.0 started in a 46 × 117 pane, as the PTY read it in a lane-2 run of `orchestration/remit/015` (issue #2940): the deck's resize to the size it already had, then the doorbell's nudge to 116 columns and back, which Codex answers one size change at a time, two seconds apart, with a redraw for 116 columns and then one for 117. The deck takes the first on what reads the same at both widths, agreement or Codex's logo; that ends when the second reads differently at 116, and the deck then takes the second on its width witness, the rules across the whole width and the notice at the right edge, however the stream is cut. The frame it takes last is Codex's empty input box.
+/// Scenario: Replay real Codex 0.178.0 in a pane the deck resized to 46 × 117 before Codex wrote anything, as the PTY read it in a lane-2 run of `orchestration/remit/015` (issue #2940): that first resize from the spawn size, then the doorbell's nudge to 116 columns and back, which Codex answers one size change at a time, two seconds apart, with a redraw for 116 columns and then one for 117. The deck takes the first on what reads the same at both widths, agreement or Codex's logo; that ends when the second reads differently at 116, and the deck then takes the second on its width witness, the rules across the whole width and the notice at the right edge, however the stream is cut. The frame it takes last is Codex's empty input box.
 #[spec("inbox/doorbell/044")]
 #[test]
 fn doorbell_044_codex_answering_a_nudge_is_taken_on_its_rule_and_notice() {

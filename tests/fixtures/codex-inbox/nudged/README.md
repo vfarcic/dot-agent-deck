@@ -2,11 +2,11 @@
 
 `codex-0.178.0-nudged-46x117.bin` is what the deck read from the pane of a real Codex 0.178.0, from its first byte, in a lane-2 run of `orchestration_remit_015_real_codex_compaction_reassert_lands_after_the_summary` on Linux on 2026-12-21 (issue #2940). The bytes are as read, except the run's temporary folder names, which are replaced by placeholders of the same length (`fixture-home`, `rec-tests-0000000-abcdef`, `project-01`), so every offset below still holds.
 
-The pane started at 46 rows and 117 columns. The `.json` beside it holds the size of each PTY read (`read_lens`) and the edges, each at the offset in the stream where the deck applied it:
+The pane was spawned at another size; the deck resized it to 46 rows and 117 columns before Codex wrote anything. The `.json` beside it holds the size of each PTY read (`read_lens`) and the edges, each at the offset in the stream where the deck applied it:
 
 | Offset | Size | What |
 |---|---|---|
-| 0 | 46 × 117 | the deck's resize to the size the pane already had, before Codex wrote anything |
+| 0 | 46 × 117 | the deck's first resize from the spawn size, before Codex wrote anything (the recording keeps only each edge's target size) |
 | 7725 | 46 × 116 | the doorbell's evidence-refresh nudge narrows the pane by one column |
 | 7729 | 46 × 117 | 300 ms later the nudge restores it |
 
