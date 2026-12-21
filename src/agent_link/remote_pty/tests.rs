@@ -26,11 +26,13 @@ impl RemoteLaunch {
     }
 
     /// The link holds something that keeps the agent awake.
+    #[cfg(target_os = "linux")]
     fn link_busy(&self) -> bool {
         self.live_session().is_some_and(|s| !s.core.link_quiet())
     }
 
     /// The pids [`Self::deck_waiters`] name.
+    #[cfg(target_os = "linux")]
     fn deck_waiter_pids(&self) -> Vec<u32> {
         self.deck_waiters()
             .iter()
