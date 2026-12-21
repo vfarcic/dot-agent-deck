@@ -886,6 +886,14 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
 /// placeholder: [`claude_composer`] also asks for the placeholder's words
 /// and the cursor at their start, where Claude Code keeps it while the box is
 /// empty. So a tinted text with the cursor after it reads as typed.
+///
+/// Its real assumption is the colour itself: Claude Code draws what the user
+/// types in the default colour (2.1.353's three light palettes, measured
+/// 2026-12-21). Text the user typed in the placeholder's shape, `Try "…"`,
+/// with the cursor moved back to its start, differs from the placeholder in
+/// nothing else, so a release that drew typed text in a colour would read as
+/// the empty box. `doorbell_036_claude_353_light_typed_text_keeps_the_default_colour`
+/// pins that on the committed captures.
 fn claude_tinted(cells: &[&GridCell]) -> bool {
     let Some(first) = cells.first() else {
         return false;

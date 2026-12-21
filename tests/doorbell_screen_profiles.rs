@@ -1281,6 +1281,53 @@ fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
     }
 }
 
+/// Scenario: Replay Claude Code 2.1.353's three light-palette menu captures at the surfaces where the user has typed into the box (`/` and `@`), and read the foreground of every character of the typed text. Each must be the terminal's default colour: only that colour tells text the user typed in the placeholder's shape, with the cursor at its start, from the tinted placeholder, so a release that colours typed text fails here before the deck types into a full box.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_353_light_typed_text_keeps_the_default_colour() {
+    let p = &CLAUDE_PROFILE;
+    let mut wrong = Vec::new();
+    for set in [
+        "light-50x200",
+        "truecolor-light-50x200",
+        "light-ansi-50x200",
+    ] {
+        let trace = fixture(&format!("claude-inbox/r5wake/claude-2.1.353-menus-{set}"));
+        for point in ["slash", "at"] {
+            let composer = (p.composer)(&trace.grid(point))
+                .unwrap_or_else(|| panic!("2.1.353 menus-{set} {point}: no composer"));
+            assert!(
+                !composer.text.is_empty(),
+                "2.1.353 menus-{set} {point}: the typed text is read"
+            );
+            let parser = trace.parser_upto(trace.points[point]);
+            let screen = parser.screen();
+            let row = composer.prompt_row;
+            let start = (0..trace.cols)
+                .find(|&col| {
+                    screen.cell(row, col).is_some_and(|c| {
+                        c.contents() == composer.text.chars().next().unwrap().to_string()
+                    }) && col >= 2
+                })
+                .unwrap_or_else(|| panic!("2.1.353 menus-{set} {point}: the text on its row"));
+            for (offset, ch) in composer.text.chars().enumerate() {
+                let cell = screen.cell(row, start + offset as u16).unwrap();
+                if cell.fgcolor() != vt100::Color::Default {
+                    wrong.push(format!(
+                        "2.1.353 menus-{set} {point}: typed {ch:?} drawn in {:?}",
+                        cell.fgcolor()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code 2.1.353 draws typed text in the default colour in every light palette, the one thing that tells it from the tinted placeholder:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: Replay every committed menu capture of Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 at its recorded size and palette, and read the foreground of the main composer's upper rule, the shell-mode glyph and the overview's prompt where each was drawn. Each must be the colour the live acquisition measured for that palette; the live test prints these for the installed release rather than asserting them, because the screen profile reads only which of rule and prompt is in the default colour.
 #[spec("inbox/doorbell/036")]
 #[test]
