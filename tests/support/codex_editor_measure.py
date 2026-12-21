@@ -38,6 +38,9 @@ Modes:
   cwd      issue #2130: Codex's status line and Ctrl+G after `/cd` into a
            project that binds the editor to F6, and back
   worktree issue #2130: the same after `/worktree` (git `work`)
+  title-deck, title-path, title-before, title-after
+           PRD #2828: Codex's status line once its first prompt is the
+           session's title and wraps, and after `/cd`
   sandbox-home  issue #2127: which directory Codex hands its editor a file
            in, for a CODEX_HOME inside or outside each kind of folder its
            sandbox may write (`--add-dir`, `writable_roots` in config.toml
@@ -61,7 +64,8 @@ import threading
 import time
 import uuid
 
-PINS = {'0.164.0': 'b93f6811d3f653f0fb83be4050d857fb9abbb111dfa2ce160563327daff7f306'}
+PINS = {'0.164.0': 'b93f6811d3f653f0fb83be4050d857fb9abbb111dfa2ce160563327daff7f306',
+        '0.178.0': 'fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4'}
 DEFAULT_CODEX = '/var/tmp/dad-cxhe-codex-0.164.0/x64/package/vendor/x86_64-unknown-linux-musl/bin/codex'
 ROWS, COLS = 50, 200
 DUMMY = 'sk-nollm-dummy-' + '0' * 32
@@ -913,6 +917,54 @@ class Recorder:
                 pass
         self.rows.append(row)
 
+    # ---- title (PRD #2828) --------------------------------------------------
+    # The status line once the session is titled with its first prompt (the
+    # canned server answers it), then after `/cd` into another folder. One
+    # launch per mode, at a size of its own; `cut` and `cd_cut` are how much
+    # of its `.bin` draws the ready screen before and after the move. `before`
+    # and `after` are as wide as makes the line break right before and right
+    # after the separator that follows the folder.
+
+    def run_title(self, key):
+        global ROWS, COLS
+        prompt = '(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch'
+        cwd, other = self.root / 'work/project', self.root / 'other/project'
+        shown = len(f'  nollm-model default · {cwd}')
+        ROWS, COLS = {'deck': (50, 110), 'path': (30, 54), 'before': (24, shown + 1),
+                      'after': (24, shown + 3)}[key]
+        extra = ''
+        for d in (cwd, other):
+            d.mkdir(parents=True, exist_ok=True)
+            extra += f'[projects."{d}"]\ntrust_level = "trusted"\n\n'
+        self.seed(extra)
+        s = Session(self, f'title-{key}-{ROWS}x{COLS}', {}, (), cwd=cwd)
+        row = {'launch': s.name, 'spawn_cwd': str(cwd), 'prompt': prompt, 'size': [ROWS, COLS]}
+        try:
+            row['ready'] = s.wait(s.ready, 30)
+            s.pump(SETTLE)
+            row['start_footer'] = self.footer(s, 6)
+            s.send(prompt, 'prompt')
+            s.pump(.6)
+            s.send('\r', 'submit')
+            row['titled'] = s.wait(lambda: s.ready() and '…' in '\n'.join(self.footer(s, 5)), 15)
+            s.pump(2)
+            row['footer'], row['cut'] = self.footer(s, 6), len(s.raw)
+            self.slash(s, f'/cd {other}', 'cd')
+            s.reset()
+            s.pump(.5)
+            row['cd'], row['cd_footer'], row['cd_cut'] = str(other), self.footer(s, 6), len(s.raw)
+        except Exception as exc:
+            import traceback
+            row['error'] = repr(exc) + traceback.format_exc()
+            row['screen'] = s.text()
+        finally:
+            try:
+                s.close()
+            except OSError:
+                pass
+        self.rows.append(row)
+        ROWS, COLS = 50, 200
+
     # ---- forms (M44e) -----------------------------------------------------
 
     def sandbox_home_cases(self):
@@ -1053,6 +1105,7 @@ def inner(mode, root, binary, release, digest, pyte_path):
         {'editor': rec.run_editor, 'startup': rec.run_startup, 'config-writes': rec.run_config_writes,
          'e1f': rec.run_e1f, 'keymap': rec.run_keymap,
          'forms': rec.run_forms, 'cwd': rec.run_cwd, 'worktree': rec.run_worktree,
+         **{f'title-{k}': (lambda k=k: rec.run_title(k)) for k in ('deck', 'path', 'before', 'after')},
          'sandbox-home': rec.run_sandbox_home}[mode]()
     except Exception as exc:
         import traceback

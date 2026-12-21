@@ -591,30 +591,61 @@ fn codex_ready(grid: &Grid) -> bool {
         && (footer_text.starts_with("? for shortcuts") || footer_text.contains("· ? for shortcuts"))
 }
 
-/// Codex's status line on its ready screen (issue #2130): the row just above
-/// the `? for shortcuts` row, below the composer, read from Codex's indent
-/// with its trailing blanks removed (`<model> <reasoning> · <directory>` by
-/// default, measured on 0.164.0 at 50 × 200 and 24 × 80, with and without a
-/// `/cd` or `/worktree`). `None` when the screen isn't [`codex_ready`], the
-/// row is blank or isn't below the composer, something is drawn in the
-/// indent, or a cell holds anything but one printable character one column
-/// wide: a wide character's second cell reads as nothing, which would
-/// misspell the line, so a line holding one isn't read at all.
+/// The most rows [`codex_status_line`] reads: Codex 0.178.0 wrapped its
+/// status line over at most three, and cut a longer one with `…` on the
+/// third (measured in panes 40 to 60 columns wide, PRD #2828).
+const CODEX_STATUS_ROWS: usize = 3;
+
+/// Codex's status line on its ready screen (issue #2130): the rows just above
+/// the `? for shortcuts` row, up to the blank row or the rule below the
+/// composer, each read from Codex's indent with its trailing blanks removed
+/// and joined with a `\n` (`<model> <reasoning> · <directory>` by default).
+/// 0.164.0 drew it on one row (measured at 50 × 200 and 24 × 80, with and
+/// without a `/cd` or `/worktree`); 0.178.0 wraps it once the thread's name
+/// makes it wider than the pane (PRD #2828). No row holds a `\n` of its own,
+/// so each one is where Codex broke the line, and what stood there (a blank,
+/// several, or nothing after a hyphen or a slash) isn't known.
+///
+/// `None` when the screen isn't [`codex_ready`], there is no such row or more
+/// than [`CODEX_STATUS_ROWS`], something is drawn in a row's indent, or a
+/// cell holds anything but one printable character one column wide: a wide
+/// character's second cell reads as nothing, which would misspell the line,
+/// so a line holding one isn't read at all.
 pub fn codex_status_line(grid: &Grid) -> Option<String> {
-    use unicode_width::UnicodeWidthChar;
     if !codex_ready(grid) {
         return None;
     }
     let composer = codex_composer(grid)?;
-    let row = grid.last_drawn_row()?.checked_sub(1)?;
-    if row <= composer.last_row
-        || (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !cell.blank()))
-    {
+    let footer = grid.last_drawn_row()?;
+    let mut lines = Vec::new();
+    for row in (composer.last_row + 1..footer).rev() {
+        let text = grid.row_text(row);
+        let text = text.trim();
+        if text.is_empty() || text.chars().all(|c| c == '─') {
+            break;
+        }
+        if lines.len() == CODEX_STATUS_ROWS {
+            return None;
+        }
+        lines.push(codex_status_row(grid, row)?);
+    }
+    lines.reverse();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// One row of [`codex_status_line`], `None` when it can't be read.
+fn codex_status_row(grid: &Grid, row: u16) -> Option<String> {
+    use unicode_width::UnicodeWidthChar;
+    if (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !cell.blank())) {
         return None;
     }
-    let cells = grid.cells.get(row as usize)?;
     let mut line = String::new();
-    for cell in cells.iter().skip(CODEX_INDENT as usize) {
+    for cell in grid
+        .cells
+        .get(row as usize)?
+        .iter()
+        .skip(CODEX_INDENT as usize)
+    {
         let mut chars = cell.text.chars();
         match (chars.next(), chars.next()) {
             (None, _) => line.push(' '),
@@ -622,8 +653,7 @@ pub fn codex_status_line(grid: &Grid) -> Option<String> {
             _ => return None,
         }
     }
-    let line = line.trim_end();
-    (!line.is_empty()).then(|| line.to_string())
+    Some(line.trim_end().to_string())
 }
 
 /// Issue #2385: how far above the composer's prompt row [`turn_running`]

@@ -1,0 +1,143 @@
+{
+ "release": "0.178.0",
+ "executable_sha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
+ "recorder_sha256": "6a707c3f23de206369b683c2efa2317d86ba8009dd5a8c0bc7a8f891071acbb7",
+ "launches": {
+  "deck": {
+   "size": [
+    50,
+    110
+   ],
+   "spawn_cwd": "/var/tmp/dad-2828-status-deck/work/project",
+   "cd": "/var/tmp/dad-2828-status-deck/other/project",
+   "prompt": "(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch",
+   "footer": [
+    "──────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-deck/work/project · (cwrvxm) dot-agent-deck: message m-",
+    "  dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts                                                    ⚠ 3 warnings · f2 to view"
+   ],
+   "cd_footer": [
+    "──────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-deck/other/project · (cwrvxm) dot-agent-deck: message m-",
+    "  dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts"
+   ],
+   "home": "/var/tmp/dad-2828-status-deck/home"
+  },
+  "before": {
+   "size": [
+    24,
+    69
+   ],
+   "spawn_cwd": "/var/tmp/dad-2828-status-before/work/project",
+   "cd": "/var/tmp/dad-2828-status-before/other/project",
+   "prompt": "(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch",
+   "footer": [
+    "─────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "─────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-before/work/project",
+    "  · (cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts           ⚠ 3 warnings · f2 to view"
+   ],
+   "cd_footer": [
+    "─────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "─────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-before/other/project",
+    "  · (cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts"
+   ],
+   "home": "/var/tmp/dad-2828-status-before/home"
+  },
+  "after": {
+   "size": [
+    24,
+    70
+   ],
+   "spawn_cwd": "/var/tmp/dad-2828-status-after/work/project",
+   "cd": "/var/tmp/dad-2828-status-after/other/project",
+   "prompt": "(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch",
+   "footer": [
+    "──────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-after/work/project ·",
+    "  (cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts            ⚠ 3 warnings · f2 to view"
+   ],
+   "cd_footer": [
+    "──────────────────────────────────────────────────────────────────────",
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-after/other/project ·",
+    "  (cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts"
+   ],
+   "home": "/var/tmp/dad-2828-status-after/home"
+  },
+  "path": {
+   "size": [
+    30,
+    54
+   ],
+   "spawn_cwd": "/var/tmp/dad-2828-status-path/work/project",
+   "cd": "/var/tmp/dad-2828-status-path/other/project",
+   "prompt": "(cwrvxm) dot-agent-deck: message m-dhm2jbtn-b86476ae9045753e waiting, run: /x/dot-agent-deck inbox fetch",
+   "footer": [
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-path/",
+    "  work/project · (cwrvxm) dot-agent-deck: message m-",
+    "  dhm2jbtn-b86476ae9045753…",
+    "  ← for agents              ⚠ 3 warnings · f2 to view"
+   ],
+   "cd_footer": [
+    "› Ask Codex to do anything",
+    "──────────────────────────────────────────────────────",
+    "  nollm-model default · /var/tmp/dad-2828-status-path/",
+    "  other/project · (cwrvxm) dot-agent-deck: message m-",
+    "  dhm2jbtn-b86476ae9045753…",
+    "  ← for agents · ? for shortcuts"
+   ],
+   "home": "/var/tmp/dad-2828-status-path/home"
+  }
+ },
+ "files": {
+  "deck-50x110-titled.bin": {
+   "launch": "deck",
+   "cut": "cut",
+   "bytes": 10263,
+   "sha256": "0fd6e4c8ab8f260952bcd246e655cd5eebcd3b94a2dbb88c4d9fc78faeb034be"
+  },
+  "deck-50x110-cd.bin": {
+   "launch": "deck",
+   "cut": "cd_cut",
+   "bytes": 14713,
+   "sha256": "c69022c229dbcc5b6576ebdc25f0fa0760da9d36618b5b87138cb6bd022ecbf8"
+  },
+  "before-24x69-titled.bin": {
+   "launch": "before",
+   "cut": "cut",
+   "bytes": 6779,
+   "sha256": "e98427224c597220f6a099fa8187bc45330d39c7112dd75a4eced4b5f2d4555d"
+  },
+  "after-24x70-titled.bin": {
+   "launch": "after",
+   "cut": "cut",
+   "bytes": 6848,
+   "sha256": "a76893484fc024f5e2edec50d2c08409bfe045898da6b6409f8ba8d4038b1b88"
+  },
+  "path-30x54-cd.bin": {
+   "launch": "path",
+   "cut": "cd_cut",
+   "bytes": 11365,
+   "sha256": "d939eda7b0201049b8e48082882adb919c40942b33a74c285a2c8aea8f427cad"
+  }
+ }
+}

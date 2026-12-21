@@ -157,9 +157,9 @@ pub enum Hold {
     /// Codex's status line, on the frame the check would be admitted on,
     /// doesn't show the directory its session works in in a shape the deck
     /// reads ([`codex_session_cwd`], issue #2130): no status line, one
-    /// without the current directory or with it truncated, a `~` with no
-    /// `HOME` to resolve it, or a spawn directory the deck can't spell as
-    /// Codex does. Decided again by each check.
+    /// without the current directory or with it truncated or broken across
+    /// rows, a `~` with no `HOME` to resolve it, or a spawn directory the
+    /// deck can't spell as Codex does. Decided again by each check.
     Footer,
 }
 
@@ -1430,8 +1430,11 @@ pub const SIBLING_SCAN_ENTRIES: usize = 65_536;
 /// own name followed by [`CODEX_STATUS_SEPARATOR`] and is a directory, or a
 /// symlink to one (the Greptile review's P1 on issue #2130): a directory
 /// Codex could be moved into whose status line reads as `cwd` and a thread
-/// name. An entry whose type can't be read counts. For `/` itself, an entry of `/`
-/// whose name starts with the separator. A directory that can't be read,
+/// name. A name that goes on with any run of blanks and then `·` or nothing
+/// counts too, since Codex drops the blanks where it wraps the line
+/// ([`codex_session_cwd`]): `proj ` and `proj  · copy` wrap to the rows of
+/// `proj`. An entry whose type can't be read counts. For `/` itself, an entry
+/// of `/` whose name starts like that. A directory that can't be read,
 /// or holds more than [`SIBLING_SCAN_ENTRIES`] entries, counts as holding
 /// one, which can only hold more checks. File I/O, unbounded in time like
 /// [`read_source`]: call it with no lock held.
@@ -1440,7 +1443,12 @@ pub fn codex_separator_siblings(cwd: &Path) -> bool {
         (Some(parent), Some(name)) => (parent, name.to_string_lossy()),
         _ => (cwd, "".into()),
     };
-    let prefix = format!("{name}{CODEX_STATUS_SEPARATOR}");
+    let alike = |entry: &str| {
+        entry.strip_prefix(&*name).is_some_and(|rest| {
+            let after = rest.trim_start_matches(' ');
+            after.len() < rest.len() && (after.is_empty() || after.starts_with('·'))
+        })
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return true;
     };
@@ -1454,7 +1462,7 @@ pub fn codex_separator_siblings(cwd: &Path) -> bool {
             // Only a directory, a symlink to one included, is somewhere
             // Codex could be moved into; one whose type can't be read
             // counts (Qodo's review on #2407).
-            Ok(entry) if entry.file_name().to_string_lossy().starts_with(&prefix) => {
+            Ok(entry) if alike(&entry.file_name().to_string_lossy()) => {
                 match std::fs::metadata(entry.path()) {
                     Ok(meta) if !meta.is_dir() => {}
                     _ => return true,
@@ -1486,6 +1494,15 @@ pub fn codex_separator_siblings(cwd: &Path) -> bool {
 ///   line at the pane's width), a `~` with no `home` to resolve it (Codex
 ///   then uses the passwd entry's), or a `cwd` it can't spell.
 ///
+/// `status_line` holds a `\n` where Codex wrapped the line onto its next row
+/// (`crate::doorbell_screen::codex_status_line`; 0.178.0 does once a long
+/// thread name fills the row, PRD #2828). A break beside a separator's `·`
+/// is part of that separator, and one inside another item changes nothing.
+/// A break inside the item that reads as a directory is [`Hold::Footer`]:
+/// Codex drops the blanks where it breaks, so the rows don't say which
+/// directory it is, and it may be `cwd` with more after it (`/srv/proj`,
+/// then `copy`).
+///
 /// The status line is Codex's own drawing, and a configured one can show a
 /// thread name that reads as a directory; this reads what Codex shows, it
 /// doesn't authenticate it.
@@ -1497,6 +1514,10 @@ pub fn codex_session_cwd(
 ) -> Result<(), Hold> {
     let line = status_line.ok_or(Hold::Footer)?;
     let expected = codex_cwd_display(cwd, home).ok_or(Hold::Footer)?;
+    // A break beside the separator took its blank with it.
+    let line = line
+        .replace(" ·\n", CODEX_STATUS_SEPARATOR)
+        .replace("\n· ", CODEX_STATUS_SEPARATOR);
     let items: Vec<&str> = line.split(CODEX_STATUS_SEPARATOR).collect();
     let mut directories = items
         .iter()
@@ -1505,6 +1526,9 @@ pub fn codex_session_cwd(
     let (Some((at, &shown)), None) = (directories.next(), directories.next()) else {
         return Err(Hold::Footer);
     };
+    if shown.contains('\n') {
+        return Err(Hold::Footer);
+    }
     if shown == expected {
         if at + 1 < items.len() && separator_siblings {
             return Err(Hold::Footer);
