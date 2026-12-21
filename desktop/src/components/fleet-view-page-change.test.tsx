@@ -395,7 +395,7 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(fleet.sent()).toEqual(["Merge"]);
   });
 
-  /// Scenario: the user opened a `<details>`, typed in a field and has the keyboard focus on the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay, and a press sends at once, since nothing moved.
+  /// Scenario: the user opened a `<details>`, typed in a field and has the keyboard focus on the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay. The page's own rules for the theme may have moved any button, so a press sends nothing for half a second, and then sends.
   it("desktop/fleet-view/048: a theme change keeps the page's document, with the user's focus in it", async () => {
     const root = document.documentElement;
     root.style.setProperty("--paper", "rgb(1, 1, 1)"); // theme-invariant: a stand-in token value, never drawn.
@@ -418,6 +418,11 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(live.element("style[data-deck=theme]").textContent, "the new theme's colours").toContain("--deck-bg: rgb(2, 2, 2);"); // theme-invariant: the stand-in read back.
     expect(live.doc.activeElement, "the user's place").toBe(button);
     expect([live.element<HTMLDetailsElement>("#d").open, live.element<HTMLInputElement>("#field").value]).toEqual([true, "half a sen"]);
+    live.paint(); live.wait(499);
+    await press(live, "#b");
+    expect(fleet.sent()).toEqual([]);
+    expect(refusals()).toEqual([early("Hold")]);
+    live.wait(1);
     await press(live, "#b");
     expect(fleet.sent()).toEqual(["Hold"]);
   });

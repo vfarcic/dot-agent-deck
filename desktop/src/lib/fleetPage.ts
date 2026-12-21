@@ -640,6 +640,8 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     }
     var cursor = live.firstChild;
     for (var at = 0; at < wanted.length; at++) {
+      /* The deck's own nodes stay where they are, such as the icon drawn beside a pressed <input>: what follows them is not moved, which would take the focus with it. */
+      while (cursor && deck(cursor) && !keep.has(cursor)) cursor = cursor.nextSibling;
       if (wanted[at] === cursor) cursor = cursor.nextSibling;
       else live.insertBefore(wanted[at], cursor);
     }
@@ -676,7 +678,10 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       return true;
     });
     sent = page.body.innerHTML;
+    var dark = root.classList.contains("deck-dark");
     rootAttributes(page.documentElement);
+    /* A new theme: the page's own rules for it moved or showed what they liked before this merge could see where anything was, so every button waits, as in a document loaded anew. The focus, what the user opened and what they typed stay. */
+    if (root.classList.contains("deck-dark") !== dark) prompts().forEach(function (els, key) { fresh.set(key, { at: null, cut: false }); });
     if (document.body) attributes(document.body, page.body, function () { return false; });
     /* The page's own styles follow it, and the deck's colours, which a new theme changes; the deck's policy and base stay. */
     var head = document.head;
@@ -736,7 +741,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-rMhqp3x1FOheXPlIrT9xo6rVfAKZbmoN+RAdpIomsmk='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-VIVh1Yhfvrz24xPISc1obZkYxHGvQzcRrptx8xa7KeI='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -913,6 +918,8 @@ function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme
   /* The deck's own words to its bridge (`fleetPageSrcdoc`), never the page's. */
   root.removeAttribute("data-fleet-brought");
   root.removeAttribute("data-deck-fresh");
+  /* What the bridge keeps as the deck's own on a merge; one of the page's would be added again with each page. */
+  for (const own of Array.from(page.querySelectorAll("[data-deck]"))) own.removeAttribute("data-deck");
   root.classList.remove("deck-light", "deck-dark");
   root.classList.add(theme.dark ? "deck-dark" : "deck-light");
   root.setAttribute("data-fleet-component", componentId);

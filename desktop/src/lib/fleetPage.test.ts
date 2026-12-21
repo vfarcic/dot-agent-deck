@@ -426,6 +426,42 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     } finally { page.remove(); }
   });
 
+  /// Scenario: a page has a paragraph of its own marked `data-deck`, the deck's private attribute. The theme changes twice and two new pages come. The paragraph is drawn once throughout.
+  it("desktop/fleet-view/048: a page's own data-deck element is drawn once, however often it is merged", () => {
+    const own = '<p data-deck="mine">Own</p><button id="go" data-fleet-prompt="Go">Go</button>';
+    const page = framedPage(own);
+    try {
+      const light: FleetPageTheme = { ...THEME, dark: false };
+      for (const [html, theme] of [[own, light], [own, THEME], [`${own}<p>News</p>`, THEME], [`${own}<p>More</p>`, light]] as const) {
+        page.send(fleetPageUpdate(html, "page", theme));
+        expect(Array.from(page.doc.body.querySelectorAll("p")).filter((p) => p.textContent === "Own")).toHaveLength(1);
+      }
+      expect(page.doc.body.querySelector("[data-deck]:not(script)"), "the page's paragraph is not the deck's").toBeNull();
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a pressed `<input type=button>` of the page shows its mark's icon beside it, and the user has the focus on a later button. A new page, then a theme change, are merged. The later button is never moved, and keeps the focus.
+  it("desktop/fleet-view/048: a merge moves nothing after the icon beside a pressed <input>, so the focus stays", () => {
+    const html = '<input type="button" id="in" data-fleet-prompt="Go" value="Go"><button id="later" data-fleet-prompt="Later">Later</button>';
+    const page = framedPage(html);
+    try {
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#in", stage: "waiting", text: "Go" }], holds: [], refs: {} });
+      expect(page.doc.getElementById("in")!.previousElementSibling!.getAttribute("data-deck"), "the icon is beside the input").toBe("icon");
+      const later = page.doc.getElementById("later")!;
+      later.focus();
+      const moved: Node[] = [];
+      const watch = new page.win.MutationObserver((records) => { for (const record of records) moved.push(...Array.from(record.removedNodes)); });
+      watch.observe(page.doc.body, { childList: true });
+      page.send(fleetPageUpdate(`${html}<p>News</p>`, "page", THEME));
+      page.send(fleetPageUpdate(`${html}<p>News</p>`, "page", { ...THEME, dark: false }));
+      watch.takeRecords().forEach((record) => moved.push(...Array.from(record.removedNodes)));
+      watch.disconnect();
+      /* The deck's own marks are drawn again after each merge; nothing of the page's is taken out and put back. */
+      expect(moved.filter((node) => !(node instanceof page.win.Element && node.hasAttribute("data-deck"))), "nothing of the page's was moved").toEqual([]);
+      expect(page.doc.activeElement).toBe(later);
+    } finally { page.remove(); }
+  });
+
   /// Scenario: a page carries its own scripts, one of them a copy of the deck's bridge, which the page's policy would let run. Neither the frame's first document nor a page merged into it holds them: the one script there is the deck's.
   it("desktop/fleet-view/048: a page's own scripts are not carried into the frame, not even a copy of the bridge", () => {
     const html = `<script>${FLEET_PAGE_BRIDGE}</script><svg><script>${FLEET_PAGE_BRIDGE}</script></svg><button id="a" data-fleet-prompt="Go">Go</button><script data-deck="bridge">window.x = 1</script>`;
