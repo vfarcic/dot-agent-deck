@@ -8,11 +8,11 @@
 //! lines mean by "may use". `kubectl` prints a Secret's key names here and no
 //! value, and nothing it says about a Secret is repeated.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Kubectl, KubectlError, Line, Target, workload_name};
 use crate::substrate::check::{
-    GrantFinding, NAMESPACE_POLICY, NAMESPACE_POLICY_KEY, PieceState, granted_namespaces,
+    GrantFinding, NAMESPACE_POLICY, NAMESPACE_POLICY_KEY, PieceState, admitted, grant_finding,
 };
 use crate::substrate::cluster_deck::INSTALL_FILE;
 use crate::substrate::control::SYSTEM_NAMESPACE;
@@ -100,9 +100,12 @@ fn line(
     let (namespace, name, keys) = row.keys();
     let secret = format!("{namespace}/{name}");
     let mut remedy = None;
+    // The Secret's labels, once it was read, for a grant with a selector.
+    let mut labels = None;
     let (mut state, held) = match key_names(kubectl, namespace, name) {
         Ok(None) => (absent, format!("the Secret {secret} does not exist")),
-        Ok(Some(there)) => {
+        Ok(Some((there, its_labels))) => {
+            labels = Some(its_labels);
             let missing: Vec<&str> = keys
                 .iter()
                 .copied()
@@ -134,23 +137,72 @@ fn line(
                 .to_string(),
         );
     }
+    let not_granted = |state: &mut PieceState, remedy: &mut Option<String>, owner: &str| {
+        if *state != PieceState::Fail {
+            *state = PieceState::Warn;
+        }
+        let step = format!("A Substrate owner runs the commands {owner} prints");
+        *remedy = Some(match remedy.take() {
+            Some(first) => format!("{first}. {step}"),
+            None => step,
+        });
+        format!(
+            "the deck may not use Secrets in {namespace} until the Substrate owner's step is done"
+        )
+    };
     let may = match grant {
         None => None,
         Some((GrantFinding::Allowed(allowed), _)) if allowed.iter().any(|n| n == namespace) => {
             Some("the deck may use it".to_string())
         }
-        Some((GrantFinding::Allowed(_), owner)) => {
-            if state != PieceState::Fail {
-                state = PieceState::Warn;
+        Some((GrantFinding::Selective(grants), owner)) => {
+            if !grants.iter().any(|g| g.namespace == namespace) {
+                Some(not_granted(&mut state, &mut remedy, owner))
+            } else if grants
+                .iter()
+                .any(|g| g.namespace == namespace && g.selector.is_none())
+            {
+                Some("the deck may use it".to_string())
+            } else {
+                // Only grants with a selector name the namespace: the
+                // provider gives the Secret only when one of them picks it.
+                match labels.as_ref().map(|l| admitted(grants, namespace, l)) {
+                    Some(Some(true)) => Some(
+                        "the deck may use it, since it carries the labels the Substrate owner's secretSelector asks for"
+                            .to_string(),
+                    ),
+                    Some(Some(false)) => {
+                        if state != PieceState::Fail {
+                            state = PieceState::Warn;
+                        }
+                        remedy = Some(format!(
+                            "Give the Secret {secret} the labels that the Substrate owner's secretSelector for {namespace} asks for, in ConfigMap {SYSTEM_NAMESPACE}/{NAMESPACE_POLICY}, or ask the owner to change it"
+                        ));
+                        Some(format!(
+                            "the deck may not use it: the Substrate owner's grant for {namespace} takes only Secrets whose labels its secretSelector picks, and this one's do not match"
+                        ))
+                    }
+                    Some(None) => {
+                        if state == PieceState::Pass {
+                            state = PieceState::Info;
+                        }
+                        Some(format!(
+                            "whether the deck may use it is not checked: the grant for {namespace} has a secretSelector this check does not evaluate"
+                        ))
+                    }
+                    None => {
+                        if state == PieceState::Pass {
+                            state = PieceState::Info;
+                        }
+                        Some(format!(
+                            "whether the deck may use it is not checked: the grant for {namespace} takes only Secrets with certain labels, and the Secret's labels were not read"
+                        ))
+                    }
+                }
             }
-            let step = format!("A Substrate owner runs the commands {owner} prints");
-            remedy = Some(match remedy {
-                Some(first) => format!("{first}. {step}"),
-                None => step,
-            });
-            Some(format!(
-                "the deck may not use Secrets in {namespace} until the Substrate owner's step is done"
-            ))
+        }
+        Some((GrantFinding::Allowed(_), owner)) => {
+            Some(not_granted(&mut state, &mut remedy, owner))
         }
         Some((GrantFinding::Unreadable(_) | GrantFinding::NotChecked(_), _)) => {
             if state == PieceState::Pass {
@@ -173,13 +225,18 @@ fn line(
     }
 }
 
-/// The names of the keys of a Secret, or `None` when it does not exist.
+/// A Secret's key names and its labels.
+type SecretFacts = (BTreeSet<String>, BTreeMap<String, String>);
+
+/// The names of the keys of a Secret and its labels, or `None` when it does
+/// not exist. No value of a key is read. A key's name cannot hold `:`, so a
+/// line starting `label:` is a label.
 fn key_names(
     kubectl: &Kubectl,
     namespace: &str,
     name: &str,
-) -> Result<Option<BTreeSet<String>>, KubectlError> {
-    const TEMPLATE: &str = "--output=go-template=there{{\"\\n\"}}{{range $key, $value := .data}}{{$key}}{{\"\\n\"}}{{end}}";
+) -> Result<Option<SecretFacts>, KubectlError> {
+    const TEMPLATE: &str = "--output=go-template=there{{\"\\n\"}}{{range $label, $text := .metadata.labels}}label:{{$label}}={{$text}}{{\"\\n\"}}{{end}}{{range $key, $value := .data}}{{$key}}{{\"\\n\"}}{{end}}";
     let said = kubectl.run(
         &[
             "get".into(),
@@ -192,7 +249,21 @@ fn key_names(
         None,
     )?;
     let mut lines = said.lines();
-    Ok(lines.next().map(|_| lines.map(str::to_string).collect()))
+    Ok(lines.next().map(|_| {
+        let mut keys = BTreeSet::new();
+        let mut labels = BTreeMap::new();
+        for line in lines {
+            match line.strip_prefix("label:").and_then(|l| l.split_once('=')) {
+                Some((k, v)) => {
+                    labels.insert(k.to_string(), v.to_string());
+                }
+                None => {
+                    keys.insert(line.to_string());
+                }
+            }
+        }
+        (keys, labels)
+    }))
 }
 
 /// The namespaces `atespace` may use Secrets from.
@@ -204,8 +275,8 @@ fn grant(kubectl: &Kubectl, atespace: &str) -> GrantFinding {
         NAMESPACE_POLICY_KEY,
     )
     .map_err(|e| e.to_string())
-    .and_then(|policy| granted_namespaces(&policy, atespace))
-    .map_or_else(GrantFinding::Unreadable, GrantFinding::Allowed)
+    .and_then(|policy| grant_finding(&policy, atespace))
+    .unwrap_or_else(GrantFinding::Unreadable)
 }
 
 /// The value of `key` in the ConfigMap `name`; empty when there is none.

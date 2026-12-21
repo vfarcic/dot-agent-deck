@@ -962,6 +962,78 @@ fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
     }
 }
 
+/// Scenario: Run `cluster-deck verify` on a deck whose Substrate owner granted its credentials' namespace only for Secrets carrying certain labels. With labels that do not match, the row warns that the deck may not use it and says how to fix it; with matching labels, with a selector the check does not evaluate, and with a grant that has no selector, it passes, is noted as not checked, and passes.
+#[spec("substrate/install/029")]
+#[test]
+fn install_029_verify_honours_the_owners_secret_selector() {
+    let policy = |selector: &str| {
+        format!(
+            "policies:\n- atespace: dot-agent-deck-{ID}\n  allowedNamespaces: [keys]\n{selector}"
+        )
+    };
+    let excluding = policy("  secretSelector:\n    matchLabels:\n      app: another-app\n");
+    let matching = policy("  secretSelector:\n    matchLabels:\n      app: deck\n");
+    let expressions = policy(
+        "  secretSelector:\n    matchExpressions:\n    - {key: app, operator: In, values: [deck]}\n",
+    );
+    let labelled = "there\nlabel:app=deck\napi-key\n";
+    let cases: [(&str, String, &str, i32, &str); 4] = [
+        (
+            "an excluding selector",
+            excluding,
+            "there\napi-key\n",
+            3,
+            "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may not use it: the Substrate owner's grant for keys takes only Secrets whose labels its secretSelector picks, and this one's do not match",
+        ),
+        (
+            "a matching selector",
+            matching,
+            labelled,
+            0,
+            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it, since it carries the labels",
+        ),
+        (
+            "a selector not evaluated",
+            expressions,
+            labelled,
+            0,
+            "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; whether the deck may use it is not checked: the grant for keys has a secretSelector this check does not evaluate",
+        ),
+        (
+            "no selector",
+            policy(""),
+            "there\napi-key\n",
+            0,
+            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it",
+        ),
+    ];
+    for (what, planted, secret, exit, says) in cases {
+        let cluster = Reads::with_deck();
+        cluster.set("policy", &planted);
+        cluster.set("secret-keys-anthropic", secret);
+        // The GitHub Secret carries the same labels as the Anthropic one.
+        cluster.set(
+            "secret-keys-github",
+            &secret.replace("api-key", "basic\ntoken"),
+        );
+        let out = cluster.cluster_deck("verify", &[]);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(exit), "{what}: {said}");
+        let row = said
+            .lines()
+            .find(|line| line.contains("] Credentials: anthropic"))
+            .unwrap_or_else(|| panic!("{what}: {said}"));
+        assert!(row.starts_with(says) || row.contains(says), "{what}: {row}");
+        if what == "an excluding selector" {
+            assert!(
+                said.contains("→ Give the Secret keys/anthropic the labels that the Substrate owner's secretSelector for keys asks for"),
+                "{said}"
+            );
+        }
+        only_read(&cluster);
+    }
+}
+
 /// Scenario: Run `cluster-deck check` with the `--credential` options `prepare` would be given: one whose Secret is there, one whose Secret is not created yet, and then a malformed one. The first is fine, the second is a warning that says how to create it, and the malformed one is refused before any kubectl runs, in the words `prepare` uses.
 #[spec("substrate/install/028")]
 #[test]
