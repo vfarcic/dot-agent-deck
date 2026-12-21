@@ -280,7 +280,8 @@ describe("What's new in the app", () => {
     await waitFor(() => expect(within(form).getByTestId("new-agent-start")).toBeEnabled());
     expect(current.listDirectories).not.toHaveBeenCalled();
     expect(within(form).getByTestId("new-agent-command")).toHaveValue("opencode");
-    expect(within(form).getByTestId("new-agent-command")).toHaveFocus();
+    // The form moves focus in an effect after the commit that enables Create agent, so the wait above can end before it has.
+    await waitFor(() => expect(within(form).getByTestId("new-agent-command")).toHaveFocus());
     expect(within(form).getAllByRole("textbox")).toEqual([within(form).getByTestId("new-agent-command")]);
     for (const hidden of ["new-agent-deck-field", "new-agent-directory-panel", "new-agent-dir", "new-agent-name", "new-agent-modes"]) expect(within(form).queryByTestId(hidden)).toBeNull();
     expect(within(form).queryByRole("button", { name: /dispatcher|Orch:|schedule|No mode/i })).toBeNull();
