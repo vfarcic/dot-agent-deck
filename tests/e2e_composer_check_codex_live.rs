@@ -574,7 +574,25 @@ fn probe_043_live_a_touched_box_in_a_short_pane_is_checked_before_any_prompt() {
 // inbox/probe/105
 // ---------------------------------------------------------------------------
 
-/// Scenario: In real interactive Codex in an installed pane nobody has typed into, with a test-owned client attached that answers Codex's cursor position queries as the desktop app's terminal does (a stand-in, not the desktop), resize the pane so Codex asks for the cursor position and the client answers, then queue a sentinel task. The doorbell rings the untouched box with no check of it, and the task is acted on and acknowledged after exactly one hand-over (issue #2467: the client's reply counted as the person touching the box, so every delivery needed a check, and with the deck's editor helper unavailable none ever came).
+/// Wait for Codex to finish starting. It draws its box while it still starts,
+/// and an Enter pressed then waits for the start and may be dropped, leaving
+/// the line in the box, and a resize then may bring no cursor position query
+/// (Codex 0.178.0). Once it has started, its status line names the folder it
+/// runs in and the row below reads `← for agents`.
+fn wait_started(codex: &Installed) {
+    let folder = format!("· {}", codex_installed::project_dir(&codex.deck).display());
+    assert!(
+        common::wait_until(BUDGET, || {
+            let screen = codex.screen();
+            screen.contains("← for agents")
+                && screen.lines().any(|row| row.trim_end().ends_with(&folder))
+        }),
+        "Codex must finish starting in its folder; {}",
+        codex.evidence()
+    );
+}
+
+/// Scenario: In real interactive Codex in an installed pane nobody has typed into, once it has finished starting and with a test-owned client attached that answers Codex's cursor position queries as the desktop app's terminal does (a stand-in, not the desktop), resize the pane so Codex asks for the cursor position and the client answers, then queue a sentinel task. The doorbell rings the untouched box with no check of it, and the task is acted on and acknowledged after exactly one hand-over (issue #2467: the client's reply counted as the person touching the box, so every delivery needed a check, and with the deck's editor helper unavailable none ever came).
 #[spec("inbox/probe/105")]
 #[test]
 fn probe_105_live_a_clients_cursor_reply_leaves_a_fresh_codex_untouched() {
@@ -582,6 +600,7 @@ fn probe_105_live_a_clients_cursor_reply_leaves_a_fresh_codex_untouched() {
     let codex = Installed::new(&[]);
     codex.assert_installed();
     codex.wait_armable();
+    wait_started(&codex);
     let record = codex.record();
     let (rows, cols) = (
         record["rows"].as_u64().unwrap() as u16,
@@ -800,23 +819,6 @@ fn resize_burst_trial(trial: usize) -> bool {
 // ---------------------------------------------------------------------------
 // inbox/probe/103
 // ---------------------------------------------------------------------------
-
-/// Wait for Codex to finish starting. It draws its box while it still starts,
-/// and an Enter pressed then waits for the start and may be dropped, leaving
-/// the line in the box (Codex 0.178.0). Once it has started, its status line
-/// names the folder it runs in and the row below reads `← for agents`.
-fn wait_started(codex: &Installed) {
-    let folder = format!("· {}", codex_installed::project_dir(&codex.deck).display());
-    assert!(
-        common::wait_until(BUDGET, || {
-            let screen = codex.screen();
-            screen.contains("← for agents")
-                && screen.lines().any(|row| row.trim_end().ends_with(&folder))
-        }),
-        "Codex must finish starting in its folder; {}",
-        codex.evidence()
-    );
-}
 
 /// Type `line` and press Enter, pressing it again while Codex still shows the
 /// line in its box, up to five times. Codex 0.178.0, started and idle, left the
