@@ -23522,7 +23522,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### cluster/setup/090 — Prepare and show the command says what it writes, and where, before it writes.
 - **Layer:** L1 + insta (`src/ui_add_deck.rs`), and the shared `src/cluster_setup/install.rs` units.
 - **Agent:** none.
-- **Asserts:** without helm, `i` opens a screen listing the namespace (and its label) in the named context, the deck's link Secrets in that namespace and the values file on this computer, with no install started; it offers Write them and show the command on Enter, and Escape goes back to the settings; with the Substrate version unread the button reads Prepare and show the command anyway and its choice accepts the version, so missing helm and an unread version is not a dead end (the shared units check that `install` then goes ahead); a shown command's text is drawn with control and bidirectional characters escaped.
+- **Asserts:** without helm, `i` opens a screen listing the namespace (and its label) in the named context, the deck's link Secrets in that namespace and the values file on this computer, with no install started; it offers Write them and show the command on Enter, and Escape goes back to the settings; a value that changes while the list is up (as a late contexts answer can change the context) closes it and Enter installs nothing; with the Substrate version unread the button reads Prepare and show the command anyway and its choice accepts the version, so missing helm and an unread version is not a dead end (the shared units check that `install` then goes ahead); a shown command's text is drawn with control and bidirectional characters escaped.
 - **Does not assert:** that Enter then prepares the cluster, a real cluster or helm (`cluster/setup/071`).
 - **Platform coverage:** mac+linux.
 
@@ -23572,7 +23572,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### desktop/cluster-setup/005 — The desktop's Prepare and show the command says what it writes before it writes.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`); the list itself is the backend's, from the shared library (`cluster_setup_show_command_writes`, the desktop crate's units).
 - **Agent:** none; the cluster setup fixture.
-- **Asserts:** without helm, Install's place reads Prepare and show the command; pressing it lists the namespace in the named context, the link Secrets and the values file, and installs nothing; Back and Escape return to the settings, and Write them and show the command runs it; with the Substrate version unread the button reads Prepare and show the command anyway and runs with the version accepted.
+- **Asserts:** without helm, Install's place reads Prepare and show the command; pressing it lists the namespace in the named context, the link Secrets and the values file, and installs nothing; Back and Escape return to the settings, and Write them and show the command runs it; with the Substrate version unread the button reads Prepare and show the command anyway and runs with the version accepted; a list that arrives after a field changed opens nothing, and Write them installs exactly the values its list was made from.
 - **Does not assert:** a real cluster or helm.
 - **Platform coverage:** jsdom on Node.
 
@@ -23593,6 +23593,12 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`), with an install the test holds.
 - **Agent:** none.
 - **Asserts:** during Set it up by hand's install a click on the backdrop leaves the dialog and its progress open; once the install has finished, the same click closes it.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/009 — A list of what the command route writes that arrives during an install leaves the install alone.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with lists and an install the test holds.
+- **Agent:** none.
+- **Asserts:** after Prepare and show the command is pressed twice and the second list's confirmation is confirmed, the first list arriving during the install opens no confirmation, the progress stays on screen and the dialog stays busy.
 - **Platform coverage:** jsdom on Node.
 
 ##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.

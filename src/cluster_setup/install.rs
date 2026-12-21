@@ -249,12 +249,48 @@ impl InstallRequest {
 /// Where the values for the deck `form` describes are kept: a file of its
 /// own beside the remotes file. Its name is the namespace and the deck's name,
 /// which the form allows only as DNS labels, then a hash of the whole target:
-/// the kubeconfig (as an absolute path, or as kubectl's default resolves it),
+/// the kubeconfig files kubectl reads for it, made absolute (see
+/// `kubeconfig_identity`),
 /// the context, the namespace and the name. So two targets get different
 /// files (short of a collision of 64 bits of SHA-256), however their contexts
 /// are spelled, and the same deck asked again keeps its own. It holds no secret; the keys are in the
 /// cluster's Secrets.
 pub fn values_file_for(remotes: &Path, form: &SetupForm) -> PathBuf {
+    values_file_named(remotes, form)
+}
+
+/// The kubeconfig part of a values file's identity: the files kubectl reads
+/// for this target, each made absolute against `cwd` as kubectl reads a
+/// relative one. The field names one file; an empty field means kubectl's
+/// default, the `KUBECONFIG` list (split as kubectl splits it, empty entries
+/// left out) or else `~/.kube/config`. A path is not canonicalised, so two
+/// spellings of one file (a symlink, `..`) still name two values files.
+fn kubeconfig_identity(
+    explicit: Option<&Path>,
+    env: Option<std::ffi::OsString>,
+    cwd: &Path,
+    home: &Path,
+) -> String {
+    let resolve = |path: &Path| cwd.join(path).display().to_string();
+    if let Some(path) = explicit {
+        return resolve(path);
+    }
+    let listed: Vec<String> = env
+        .as_deref()
+        .map(|value| {
+            std::env::split_paths(value)
+                .filter(|entry| !entry.as_os_str().is_empty())
+                .map(|entry| resolve(&entry))
+                .collect()
+        })
+        .unwrap_or_default();
+    if listed.is_empty() {
+        return resolve(&home.join(".kube").join("config"));
+    }
+    listed.join("\n")
+}
+
+fn values_file_named(remotes: &Path, form: &SetupForm) -> PathBuf {
     use sha2::{Digest as _, Sha256};
     let label = |text: &str| -> String {
         text.chars()
@@ -263,22 +299,12 @@ pub fn values_file_for(remotes: &Path, form: &SetupForm) -> PathBuf {
             .collect()
     };
     let target = form.target();
-    let kubeconfig = match &target.kubeconfig {
-        Some(path) => std::path::absolute(path)
-            .unwrap_or_else(|_| path.clone())
-            .display()
-            .to_string(),
-        None => std::env::var("KUBECONFIG")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| {
-                crate::platform::paths::home_dir()
-                    .join(".kube")
-                    .join("config")
-                    .display()
-                    .to_string()
-            }),
-    };
+    let kubeconfig = kubeconfig_identity(
+        target.kubeconfig.as_deref(),
+        std::env::var_os("KUBECONFIG"),
+        &std::env::current_dir().unwrap_or_default(),
+        &crate::platform::paths::home_dir(),
+    );
     let digest = Sha256::digest(
         format!(
             "dot-agent-deck values file\0{kubeconfig}\0{}\0{}\0{}",
@@ -696,6 +722,40 @@ mod tests {
                 &form("/home/u/.kube/a", "arn:aws:eks:eu-west-1:1:cluster/team")
             )
         );
+    }
+
+    /// The kubeconfig in a values file's identity is the one kubectl reads:
+    /// a relative `KUBECONFIG` (a list, split as kubectl splits it) or field
+    /// names a different file from each working directory.
+    #[test]
+    fn a_relative_kubeconfig_is_resolved_before_it_names_a_values_file() {
+        let home = Path::new("/home/dev");
+        let (a, b) = (Path::new("/work/one"), Path::new("/work/two"));
+        let env = |v: &str| Some(std::ffi::OsString::from(v));
+        assert_ne!(
+            kubeconfig_identity(None, env("kube/config"), a, home),
+            kubeconfig_identity(None, env("kube/config"), b, home),
+        );
+        let list = std::env::join_paths(["kube/config", "/etc/k8s/admin.conf"]).unwrap();
+        let listed = kubeconfig_identity(None, Some(list.clone()), a, home);
+        assert!(listed.contains("/work/one/kube/config"), "{listed}");
+        assert!(listed.contains("/etc/k8s/admin.conf"), "{listed}");
+        assert_ne!(listed, kubeconfig_identity(None, Some(list), b, home));
+        assert_ne!(
+            kubeconfig_identity(Some(Path::new("kube/config")), None, a, home),
+            kubeconfig_identity(Some(Path::new("kube/config")), None, b, home),
+        );
+        // The same file, however it is reached, is one identity.
+        assert_eq!(
+            kubeconfig_identity(None, env("kube/config"), a, home),
+            kubeconfig_identity(None, env("/work/one/kube/config"), b, home),
+        );
+        // An empty or missing KUBECONFIG is kubectl's own default.
+        assert_eq!(
+            kubeconfig_identity(None, env(""), a, home),
+            kubeconfig_identity(None, None, b, home),
+        );
+        assert!(kubeconfig_identity(None, None, a, home).ends_with(".kube/config"));
     }
 
     /// Decks in different targets get different values files: not two

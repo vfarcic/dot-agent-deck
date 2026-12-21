@@ -208,6 +208,64 @@ describe("Set it up by hand, the review's and the audit's fixes (PRD #2662 M9d)"
     expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "team-deck" }), "show_command", expect.any(Function));
   });
 
+  /// Scenario: Without helm, press Prepare and show the command, then change the deck's name before the list of what it writes arrives. The late list for the old name opens no confirmation; pressing again lists the new name, and Write them and show the command installs exactly the values that list was made from.
+  it("desktop/cluster-setup/005: a confirmation is for the values it lists, and a late list for older values is dropped", async () => {
+    const base = fixtureClusterSetupApi({ helm: "missing" });
+    let hold = true;
+    let release: (() => void) | undefined;
+    const api: ClusterSetupApi = {
+      ...base,
+      showCommandWrites: (form) => (hold ? new Promise((resolve, reject) => { release = () => void base.showCommandWrites(form).then(resolve, reject); }) : base.showCommandWrites(form)),
+    };
+    const install = vi.spyOn(api, "install");
+    open(api);
+    await ready();
+    fill({ "Deck name": "old-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    fill({ "Deck name": "new-deck" });
+    await act(async () => { release?.(); await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByTestId("cluster-setup-confirm-writes")).toBeNull();
+    expect(screen.getByTestId("cluster-setup-fields")).toBeVisible();
+    hold = false;
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    const confirm = await screen.findByTestId("cluster-setup-confirm-writes");
+    expect(confirm).toHaveTextContent("dot-agent-deck.new-deck.");
+    expect(confirm).not.toHaveTextContent("old-deck");
+    fireEvent.click(screen.getByTestId("cluster-setup-confirm"));
+    await screen.findByTestId("cluster-setup-shown");
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({ name: "new-deck" }), "show_command", expect.any(Function));
+  });
+
+  /// Scenario: Without helm, press Prepare and show the command twice, let the second list open the confirmation and confirm it, then let the first list arrive while the install runs. The install's progress stays on screen and the dialog stays busy.
+  it("desktop/cluster-setup/009: a list that arrives during an install leaves the install's screen and busy state alone", async () => {
+    const base = fixtureClusterSetupApi({ helm: "missing" });
+    const releases: Array<() => void> = [];
+    const api: ClusterSetupApi = {
+      ...base,
+      showCommandWrites: (form) => new Promise((resolve, reject) => { releases.push(() => void base.showCommandWrites(form).then(resolve, reject)); }),
+      install: () => new Promise(() => {}),
+    };
+    const onBusyChange = vi.fn();
+    open(api, { onBusyChange });
+    await ready();
+    fill({ "Deck name": "team-deck", "Agent CPU": "2", "Agent memory": "8Gi" });
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    fireEvent.click(screen.getByTestId("cluster-setup-install"));
+    expect(releases).toHaveLength(2);
+    await act(async () => { releases[1](); await Promise.resolve(); await Promise.resolve(); });
+    fireEvent.click(await screen.findByTestId("cluster-setup-confirm"));
+    expect(screen.getByTestId("cluster-setup-progress")).toBeVisible();
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    await act(async () => { releases[0](); await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByTestId("cluster-setup-confirm-writes")).toBeNull();
+    expect(screen.getByTestId("cluster-setup-progress")).toBeVisible();
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+  });
+
   /// Scenario: Without helm, on a cluster whose Substrate version cannot be read, press c. The button reads Prepare and show the command anyway, and what it runs accepts the version.
   it("desktop/cluster-setup/005: without helm, an unread Substrate version is accepted through the command route", async () => {
     const api = fixtureClusterSetupApi({ helm: "missing", substrate: "unread" });

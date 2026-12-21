@@ -87,9 +87,12 @@ enum Screen {
     Where,
     Settings,
     /// What **Prepare and show the command** writes, before it writes it.
+    /// `form` is the snapshot the list was made from, and what Enter
+    /// installs.
     Confirm {
         button: InstallButton,
         writes: Vec<String>,
+        form: Box<SetupForm>,
     },
     Installing,
     Shown(ShownCommand),
@@ -463,6 +466,14 @@ pub(super) fn drain(ui: &mut UiState) {
             }
         }
     }
+    // A value that changed while the list is up makes it about another deck.
+    if let Screen::Confirm { form, .. } = &deck.screen
+        && **form != deck.form
+    {
+        deck.screen = Screen::Settings;
+        deck.message =
+            Some("The values changed, so press it again to see what it writes for them.".into());
+    }
     if let Screen::Added(entry) = &deck.screen
         && !deck.polling
         && deck.next_poll.is_some_and(|due| Instant::now() >= due)
@@ -603,9 +614,9 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
         (Screen::Where, Press::Back) => close(ui),
         (Screen::Where, _) => {}
         (Screen::Settings, _) => settings_press(ui, press),
-        (Screen::Confirm { button, .. }, Press::Enter) => {
-            let button = *button;
-            begin_install(deck, button);
+        (Screen::Confirm { button, form, .. }, Press::Enter) => {
+            let (button, form) = (*button, (**form).clone());
+            begin_install(deck, button, form);
         }
         (Screen::Confirm { .. }, Press::Back) => deck.screen = Screen::Settings,
         (Screen::Confirm { .. }, _) => {}
@@ -887,20 +898,22 @@ fn install(deck: &mut AddDeck) {
         deck.screen = Screen::Confirm {
             button,
             writes: setup::install::show_command_writes(&deck.form, &values_file),
+            form: Box::new(deck.form.clone()),
         };
         return;
     }
-    begin_install(deck, button);
+    let form = deck.form.clone();
+    begin_install(deck, button, form);
 }
 
 /// Run the install `button` asks for, on a thread of its own.
-fn begin_install(deck: &mut AddDeck, button: InstallButton) {
+fn begin_install(deck: &mut AddDeck, button: InstallButton, form: SetupForm) {
     deck.progress.clear();
     deck.install_failed = None;
     deck.installing = true;
     deck.screen = Screen::Installing;
     deck.scroll = 0;
-    let request = InstallRequest::new(deck.form.clone(), button);
+    let request = InstallRequest::new(form, button);
     let tx = deck.tx.clone();
     let generation = deck.generation;
     deck.spawn(move || {
@@ -2113,7 +2126,12 @@ mod tests {
         let (text, _) = drawn(&ui, 100, 30);
         assert!(text.contains("Prepare and show the command"), "{text}");
         key(&mut ui, KeyCode::Char('i'));
-        let Screen::Confirm { button, writes } = ui.add_deck.screen.clone() else {
+        let Screen::Confirm {
+            button,
+            writes,
+            form,
+        } = ui.add_deck.screen.clone()
+        else {
             panic!("i asks first: {:?}", ui.add_deck.screen);
         };
         assert_eq!(button, InstallButton::ShowCommand);
@@ -2124,6 +2142,7 @@ mod tests {
         // The values file's path is this computer's; draw a fixed one.
         ui.add_deck.screen = Screen::Confirm {
             button,
+            form,
             writes: setup::install::show_command_writes(
                 &ui.add_deck.form,
                 std::path::Path::new(
@@ -2145,6 +2164,22 @@ mod tests {
         key(&mut ui, KeyCode::Esc);
         assert_eq!(ui.add_deck.screen, Screen::Settings);
         assert!(!ui.add_deck.installing);
+
+        // A value that changes while the list is up (an answer that fills in
+        // the context, say) makes it about another deck: back to the
+        // settings, and Enter installs nothing.
+        key(&mut ui, KeyCode::Char('i'));
+        assert!(matches!(ui.add_deck.screen, Screen::Confirm { .. }));
+        ui.add_deck.form.context = "prod-eu".into();
+        drain(&mut ui);
+        assert_eq!(ui.add_deck.screen, Screen::Settings);
+        key(&mut ui, KeyCode::Enter);
+        assert!(
+            !ui.add_deck.installing,
+            "nothing installs for a list of other values"
+        );
+        ui.add_deck.form.context = "kind-dot".into();
+        ui.add_deck.editing = None;
 
         // An unread Substrate version, still without helm: the button says
         // anyway, and what it asks for accepts the version.

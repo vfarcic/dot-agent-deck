@@ -63,7 +63,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /** What the screen shows. */
 type Screen =
   | { kind: "settings" }
-  | { kind: "confirm"; writes: string[]; button: InstallButtonView["button"] }
+  /** `form` is the snapshot the list was made from, and what Write them installs. */
+  | { kind: "confirm"; writes: string[]; button: InstallButtonView["button"]; form: SetupForm }
   | { kind: "installing"; running: boolean; failed?: string }
   | { kind: "shown"; shown: ShownCommand }
   | { kind: "added"; deck: AddedDeck };
@@ -269,8 +270,12 @@ export function ClusterSetup({
      way, about another deck: the check's round fences an answer that arrives
      after the change, as the TUI's does. */
   const checkRound = useRef(0);
+  /* The same for the list of what the command route writes: an answer for
+     values that have since changed opens no confirmation. */
+  const writesRound = useRef(0);
   const forgetCheck = useCallback(() => {
     checkRound.current += 1;
+    writesRound.current += 1;
     setChecking(false);
     setCheckLines(undefined);
     setCheckButton(undefined);
@@ -345,19 +350,33 @@ export function ClusterSetup({
     if (showsCommand(button.button)) {
       /* The command route writes in the cluster and on this computer: say what, and where, first. */
       const chosen = button.button;
-      api.showCommandWrites(form).then(
-        (writes) => { if (mounted.current) setScreen({ kind: "confirm", writes, button: chosen }); },
-        (error: unknown) => { if (mounted.current) setMessage(messageOf(error)); },
+      const snapshot = form;
+      const round = ++writesRound.current;
+      const current = () => mounted.current && round === writesRound.current;
+      api.showCommandWrites(snapshot).then(
+        /* Only from the settings: never over an install that is running. */
+        (writes) => { if (current()) setScreen((now) => (now.kind === "settings" ? { kind: "confirm", writes, button: chosen, form: snapshot } : now)); },
+        (error: unknown) => { if (current()) setMessage(messageOf(error)); },
       );
       return;
     }
-    runInstall(button.button);
+    runInstall(button.button, form);
   };
 
-  const runInstall = (chosen: InstallButtonView["button"]) => {
+  /* A value that changes while the confirmation is up makes it about another
+     deck: back to the settings, to ask again. */
+  useEffect(() => {
+    if (screen.kind === "confirm" && !sameForm(screen.form, form)) {
+      setScreen({ kind: "settings" });
+      setMessage("The values changed, so press it again to see what it writes for them.");
+    }
+  }, [form, screen]);
+
+  const runInstall = (chosen: InstallButtonView["button"], target: SetupForm) => {
+    writesRound.current += 1;
     setProgress([]);
     setScreen({ kind: "installing", running: true });
-    api.install(form, chosen, (line) => { if (mounted.current) setProgress((lines) => [...lines, line]); }).then(
+    api.install(target, chosen, (line) => { if (mounted.current) setProgress((lines) => [...lines, line]); }).then(
       (outcome) => {
         if (!mounted.current) return;
         if (outcome.outcome === "added") { setReadiness(undefined); setScreen({ kind: "added", deck: outcome.deck }); }
@@ -664,7 +683,7 @@ export function ClusterSetup({
         {screen.kind === "confirm" && (
           <>
             <button type="button" className="button secondary" data-testid="cluster-setup-back" onClick={() => setScreen({ kind: "settings" })}><ArrowLeft size={14} /> Back</button>
-            <button type="button" className="button primary" data-testid="cluster-setup-confirm" onClick={() => runInstall(screen.button)}><Download size={14} /> {WORDS.confirmWrite}</button>
+            <button type="button" className="button primary" data-testid="cluster-setup-confirm" onClick={() => runInstall(screen.button, screen.form)}><Download size={14} /> {WORDS.confirmWrite}</button>
           </>
         )}
         {screen.kind === "installing" && (
