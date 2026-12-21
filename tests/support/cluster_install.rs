@@ -79,6 +79,8 @@ pub struct Install {
     script: PathBuf,
     runtime: PathBuf,
     lock: PathBuf,
+    deck_image: String,
+    agent_image: String,
 }
 
 impl Install {
@@ -100,6 +102,81 @@ impl Install {
         list: impl FnOnce(&Self) -> Vec<String>,
     ) -> Option<Self> {
         common::dummy_credentials_only();
+        let mut install = Self::begin(tag)?;
+
+        // 1. prepare.
+        let credentials = list(&install);
+        let namespaces = CredentialList::from_flags(&credentials)
+            .unwrap()
+            .namespaces();
+        let helm = install.prepare(&install.name, &credentials);
+        install.id = install.prepared_id(&install.name);
+        assert!(dot_agent_deck::cluster_link::is_deck_id(&install.id));
+        install.write_cleanup();
+
+        // 2. The helm command prepare printed, with the images this
+        // checkout built (a release's chart carries its own).
+        install.images_values();
+        install.helm(&helm);
+
+        // 3. The owner's commands, run as printed.
+        install.owner_step(&namespaces);
+
+        // 4. The e2e stand-in's one variable, and the test's own patch.
+        let mut spec = patch.unwrap_or_else(|| serde_json::json!({}));
+        let containers = spec
+            .as_object_mut()
+            .unwrap()
+            .entry("containers")
+            .or_insert_with(|| serde_json::json!([]));
+        containers.as_array_mut().unwrap().push(serde_json::json!({
+            "name": "deck",
+            "env": [{"name": dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV, "value": install.stub}],
+        }));
+        let body = serde_json::json!({"spec": {"template": {"spec": spec}}}).to_string();
+        install.kubectl_ok(&[
+            "-n",
+            &install.namespace.clone(),
+            "patch",
+            "statefulset",
+            &install.workload(),
+            "--type",
+            "strategic",
+            "--patch",
+            &body,
+        ]);
+        install.wait_rollout();
+        Some(install)
+    }
+
+    /// An empty namespace of this run's own and its cleanup, for a deck named
+    /// `name` that someone else (a real agent) prepares and installs. Its id
+    /// is not known until [`Self::adopt`]; until then the cleanup removes the
+    /// release by `name` and the namespace. `None` when the KinD cluster or
+    /// its fixtures are missing. Unlike [`Self::first`] it leaves this
+    /// process's Claude token alone: the agent that installs the deck is a
+    /// real one, while the deck itself gets only the dummy git Secret.
+    #[allow(dead_code)]
+    pub fn empty(tag: &str, name: &str) -> Option<Self> {
+        let mut install = Self::begin(tag)?;
+        install.name = name.to_string();
+        install.write_cleanup();
+        Some(install)
+    }
+
+    /// Take the deck `name` with the id `id` as this install's, once someone
+    /// else prepared it, so the cleanup removes what its owner step adds.
+    #[allow(dead_code)]
+    pub fn adopt(&mut self, id: &str) {
+        assert!(dot_agent_deck::cluster_link::is_deck_id(id), "{id:?}");
+        self.id = id.to_string();
+        self.write_cleanup();
+    }
+
+    /// The preflight, the run's namespace (not created yet), the client's
+    /// HOME and runtime directory, and the cleanup script, written before
+    /// anything changes in the cluster.
+    fn begin(tag: &str) -> Option<Self> {
         let Some(cluster) = kind_cluster() else {
             skip(
                 "no KinD Substrate cluster is configured (set DAD_SUBSTRATE_KIND_KUBECONFIG to the kubeconfig scripts/substrate-kind.sh up wrote)",
@@ -170,7 +247,7 @@ impl Install {
         std::fs::create_dir_all(&cleanups).unwrap();
         let script = cleanups.join(format!("cluster-install-{namespace}.sh"));
         let lock = grant_lock_path(&cluster.context);
-        let mut install = Self {
+        let install = Self {
             cluster,
             namespace,
             name: tag.to_string(),
@@ -182,6 +259,8 @@ impl Install {
             script,
             runtime,
             lock,
+            deck_image,
+            agent_image,
         };
         let absent = install.kubectl(&["get", "namespace", &install.namespace.clone()]);
         assert!(
@@ -189,29 +268,31 @@ impl Install {
             "the test's namespace must not exist yet"
         );
         install.write_cleanup();
+        Some(install)
+    }
 
-        // 1. prepare.
-        let credentials = list(&install);
-        let namespaces = CredentialList::from_flags(&credentials)
-            .unwrap()
-            .namespaces();
-        let helm = install.prepare(&install.name, &credentials);
-        install.id = install.prepared_id(&install.name);
-        assert!(dot_agent_deck::cluster_link::is_deck_id(&install.id));
-        install.write_cleanup();
-
-        // 2. The helm command prepare printed, with the images this
-        // checkout built (a release's chart carries its own).
-        let images = install.home.path().join("images.yaml");
+    /// The values file that names this checkout's deck and agent images,
+    /// which a `helm` command of [`Self::prepare`]'s takes after its own.
+    pub fn images_values(&self) -> PathBuf {
+        let images = self.home.path().join("images.yaml");
         std::fs::write(
             &images,
-            format!("images:\n  deck: {deck_image}\n  agent: {agent_image}\n"),
+            format!(
+                "images:\n  deck: {}\n  agent: {}\n",
+                self.deck_image, self.agent_image
+            ),
         )
         .unwrap();
-        install.helm(&helm);
+        images
+    }
 
-        // 3. The owner's commands, run as printed; step 4's `kubectl edit`
-        // gets an editor that adds the deck's grant as the comment asks.
+    /// The Substrate owner's step for this deck: every command
+    /// `cluster-deck owner-commands` prints, run as printed, under the
+    /// cluster's grant lock; step 4's `kubectl edit` gets an editor that adds
+    /// the deck's grant for the credentials' `namespaces` as its comment asks.
+    /// Waits for the router and the credential provider to roll out.
+    pub fn owner_step(&self, namespaces: &[String]) {
+        let install = self;
         let args = install.target_args();
         let owner = install.cli(&prepend("cluster-deck", "owner-commands", &args));
         assert!(owner.status.success(), "owner-commands: {}", text(&owner));
@@ -265,32 +346,6 @@ impl Install {
             ]);
         }
         drop(held);
-
-        // 4. The e2e stand-in's one variable, and the test's own patch.
-        let mut spec = patch.unwrap_or_else(|| serde_json::json!({}));
-        let containers = spec
-            .as_object_mut()
-            .unwrap()
-            .entry("containers")
-            .or_insert_with(|| serde_json::json!([]));
-        containers.as_array_mut().unwrap().push(serde_json::json!({
-            "name": "deck",
-            "env": [{"name": dot_agent_deck::substrate::egress::E2E_CREDENTIAL_STUB_ENV, "value": install.stub}],
-        }));
-        let body = serde_json::json!({"spec": {"template": {"spec": spec}}}).to_string();
-        install.kubectl_ok(&[
-            "-n",
-            &install.namespace.clone(),
-            "patch",
-            "statefulset",
-            &install.workload(),
-            "--type",
-            "strategic",
-            "--patch",
-            &body,
-        ]);
-        install.wait_rollout();
-        Some(install)
     }
 
     /// Install one more deck, `name`, in this install's namespace, whose
@@ -380,8 +435,7 @@ impl Install {
     }
 
     fn with_images(&self, command: &str) -> String {
-        let images = self.home.path().join("images.yaml");
-        format!("{command} --values {}", images.display())
+        format!("{command} --values {}", self.images_values().display())
     }
 
     /// Change the installed deck's credentials to `credentials` as a person

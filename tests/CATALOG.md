@@ -23278,6 +23278,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
 - **Platform coverage:** linux with an authenticated Claude Code.
 
+##### substrate/live/010 — A real Haiku, started from the TUI's Add a deck, sets up a deck in the KinD cluster and the deck becomes ready.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_cluster_setup_live.rs`), against the developer KinD cluster (`scripts/substrate-kind.sh up`, `image --e2e`, `secret --dummy`), with the install helper's namespace and cleanup (`tests/support/cluster_install.rs`); self-skips without the cluster, its fixtures or a Claude credential, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 on this computer, started through Add a deck's Other with `Bash` allowed for the deck's CLI, `kubectl` and `helm`; the deck in the cluster gets only the dummy git Secret.
+- **Asserts:** `A`, the cluster chosen, Left to Other and a typed command start the `add-cluster-deck` agent, whose Claude UI renders in the pane; it takes its brief and asks which cluster; answered with everything but the size, it asks for the size and has written nothing (the namespace does not exist yet); after `1 CPU and 2Gi` it prepares, installs with helm and registers the deck with a sentinel name on this computer, in the namespace and context given, with that size as the deck's own; a TUI connected to the deck shows Waiting for the Substrate owner's step until the test runs the owner's commands, then stops showing it, and `substrate test --deck` passes.
+- **Does not assert:** the desktop app's Add a deck (`desktop/cluster-setup/001` with a stand-in), Set it up by hand (`cluster/setup/071`), an agent other than Claude Code, or that the agent asked before each command (it is given the OK up front).
+- **Platform coverage:** linux with an authenticated Claude Code and the KinD cluster. Not run when it was written (PRD #2662 M9d): lane 2 runs on a developer's machine only.
+
 ## Test Case Catalog — Decks in clusters (PRD #2662)
 
 ### Reaching a deck in a cluster through kubectl
