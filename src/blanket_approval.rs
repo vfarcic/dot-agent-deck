@@ -338,7 +338,7 @@ mod tests {
             let found = blanket_approval(command);
             assert!(found.is_some(), "{command}: not found");
             assert_eq!(
-                found.as_deref().map(|f| f.replace('"', "")),
+                found.map(|f| f.replace('"', "")),
                 Some(option.replace('"', "")),
                 "{command}"
             );
@@ -367,18 +367,18 @@ mod tests {
     fn devin_s_mode_given_with_the_start_is_found() {
         let env = |value: &str| vec![(DEVIN_MODE.to_string(), value.to_string())];
         assert_eq!(
-            in_start("devin", &env("dangerous")).as_deref(),
+            in_start("devin", &env("dangerous")),
             Some("DEVIN_PERMISSION_MODE=dangerous")
         );
         assert_eq!(in_start("devin", &env("auto")), None);
         assert_eq!(in_start("claude", &env("dangerous")), None);
-        assert_eq!(in_start("opencode --auto", &[]).as_deref(), Some("--auto"));
+        assert_eq!(in_start("opencode --auto", &[]), Some("--auto"));
         assert_eq!(
             in_start("env DEVIN_PERMISSION_MODE=smart claude", &[]),
             None
         );
         assert_eq!(
-            in_start("DEVIN_PERMISSION_MODE=smart devin", &[]).as_deref(),
+            in_start("DEVIN_PERMISSION_MODE=smart devin", &[]),
             Some("DEVIN_PERMISSION_MODE=smart")
         );
     }
@@ -410,11 +410,7 @@ mod tests {
             ("devin --permission-mode=smart", "--permission-mode smart"),
             ("agy --mode=auto", "--mode auto"),
         ] {
-            assert_eq!(
-                blanket_approval(command).as_deref(),
-                Some(named),
-                "{command}"
-            );
+            assert_eq!(blanket_approval(command), Some(named), "{command}");
         }
     }
 
@@ -432,7 +428,7 @@ mod tests {
             "claude --allowedTools bash",
         ] {
             assert_eq!(
-                blanket_approval(command).as_deref(),
+                blanket_approval(command),
                 Some("--allowedTools Bash"),
                 "{command}"
             );
@@ -465,11 +461,7 @@ mod tests {
             ("npx -y opencode --auto", "--auto"),
             ("sudo -u dev env A=1 agy --mode auto", "--mode auto"),
         ] {
-            assert_eq!(
-                blanket_approval(command).as_deref(),
-                Some(named),
-                "{command}"
-            );
+            assert_eq!(blanket_approval(command), Some(named), "{command}");
         }
     }
 
@@ -515,10 +507,7 @@ mod tests {
     /// agent's options, since which CLI it runs cannot be told.
     #[test]
     fn a_command_of_no_known_agent_is_read_with_every_agent_s_options() {
-        assert_eq!(
-            blanket_approval("my-agent --yolo").as_deref(),
-            Some("--yolo")
-        );
+        assert_eq!(blanket_approval("my-agent --yolo"), Some("--yolo"));
         assert_eq!(blanket_approval("my-agent --model haiku"), None);
     }
 
@@ -539,12 +528,12 @@ mod tests {
                 assert!(command.starts_with("codex"), "{command}");
                 continue;
             };
-            let words = refusal(&option);
+            let words = refusal(option);
             assert!(!words.contains(token), "{words}");
             assert!(!words.contains(['\u{202e}', '\u{1b}']), "{words:?}");
         }
         assert_eq!(
-            blanket_approval(&format!("claude --dangerously-{token}")).as_deref(),
+            blanket_approval(&format!("claude --dangerously-{token}")),
             Some("an option starting with --dangerously-")
         );
     }

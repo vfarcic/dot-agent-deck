@@ -597,7 +597,7 @@ pub fn cluster_setup_blanket_approval(
 
 pub(crate) fn blanket_refusal(command: &str) -> Option<String> {
     dot_agent_deck::blanket_approval::in_start(command, &[])
-        .map(|option| dot_agent_deck::blanket_approval::refusal(&option))
+        .map(dot_agent_deck::blanket_approval::refusal)
 }
 
 /// The readiness of the connected cluster deck `client` reaches, from its

@@ -9819,7 +9819,7 @@ async fn handle_connection(
                     &mut stream,
                     &AttachResponse::start_refused(format!(
                         "start-agent: {}. Nothing was started.",
-                        crate::blanket_approval::refusal(&option)
+                        crate::blanket_approval::refusal(option)
                     )),
                 )
                 .await?;
