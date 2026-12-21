@@ -282,8 +282,8 @@ describe("an in-deck approval request", () => {
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
   });
 
-  /** Scenario: a review the deck asked for opens while the user presses a key, or clicks Approve, every 300 ms. Nothing is answered, the `Esc` that comes well after its first moment on screen included; after a pause `Esc` denies. */
-  it.each(["typing", "clicking"])("answers nothing until the %s pauses", (how) => {
+  /** Scenario: a review the deck asked for opens while the user presses a key, or clicks Approve or Deny, every 300 ms. Nothing is answered, the `Esc` that comes well after its first moment on screen included; after a pause `Esc` denies. */
+  it.each(["typing", "clicking on Approve", "clicking on Deny"])("answers nothing until the %s pauses", (how) => {
     vi.useFakeTimers();
     try {
       const onApprove = vi.fn();
@@ -291,12 +291,12 @@ describe("an in-deck approval request", () => {
       const target: ProjectTrustTarget = { deckId: LOCAL, path: "/srv/demo", orchestration: "team" };
       render(<ProjectTrustDialog review={{ id: 1, target, start: vi.fn(), view: review(target) as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={onCancel} />);
       const dialog = screen.getByRole("alertdialog", { name: TRUST_TITLE });
-      const approve = within(dialog).getByRole("button", { name: APPROVE });
+      const button = within(dialog).getByRole("button", { name: how === "clicking on Deny" ? DENY : APPROVE });
       const step = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
       for (const key of ["b", "u", "Enter", "x"]) {
         step();
         if (how === "typing") fireEvent.keyDown(dialog, { key });
-        else fireEvent.click(approve, { detail: 1 });
+        else fireEvent.click(button, { detail: 1 });
       }
       step();
       fireEvent.keyDown(dialog, { key: "Escape" });

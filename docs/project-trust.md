@@ -34,7 +34,7 @@ Read them as commands that will run as you and instructions your agents will fol
 | `Esc` | Cancel. Nothing starts and nothing is remembered. |
 | `↑` / `↓`, `PgUp` / `PgDn` | Scroll a long review. |
 
-You can also click the footer's `a approve and start` or `Esc cancel`. In both clients, `Enter` does not approve, and a key pressed before the review appeared does not answer it. If the file changes while the review is open, the review shows the new text and you answer again. That second review, and one you opened with a click (`[Submit]` in the TUI, **Activate orchestration** in the desktop app), ignores keys and clicks for a moment, so a held key or a double click cannot answer it. One you opened with `Enter` answers at once.
+You can also click the footer's `a approve and start` or `Esc cancel`. In both clients, `Enter` does not approve, and a key pressed before the review appeared does not answer it. If the file changes while the review is open, the review shows the new text and you answer again. That second review, and one you opened with a click (`[Submit]` in the TUI, **Activate orchestration** in the desktop app), takes no key or click until you pause for a moment, so a held key or a double click cannot answer it. One you opened with `Enter` answers at once.
 
 ## What is remembered
 
@@ -98,7 +98,7 @@ Run these from a terminal **outside** the deck, on the machine the daemon runs o
 
 ## Restoring a saved workspace
 
-When the TUI recreates orchestration tabs from your saved workspace ([Resuming Sessions](session-management.md#resuming-sessions)), it shows the review, with `a approve and restore`, for each saved orchestration not approved as its file now reads. Each review ignores keys and clicks for a moment after it opens, so a double click or a held key cannot answer the next one. Approving restores that tab; cancelling leaves it out, and it is offered again next time. To drop it for good, run `dot-agent-deck snapshot clear`. A saved orchestration its file does not define as saved is not restored, and the TUI prints `… was not restored` when you quit: open it again from the New Agent form.
+When the TUI recreates orchestration tabs from your saved workspace ([Resuming Sessions](session-management.md#resuming-sessions)), it shows the review, with `a approve and restore`, for each saved orchestration not approved as its file now reads. Each review takes no key or click until you pause for a moment, so a double click or a held key cannot answer the next one. Approving restores that tab; cancelling leaves it out, and it is offered again next time. To drop it for good, run `dot-agent-deck snapshot clear`. A saved orchestration its file does not define as saved is not restored, and the TUI prints `… was not restored` when you quit: open it again from the New Agent form.
 
 ## After upgrading
 

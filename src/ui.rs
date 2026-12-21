@@ -2006,9 +2006,10 @@ struct TrustPromptState {
     /// user's own key or click opened in the place of another
     /// ([`wait_before_answering`]).
     waits: bool,
-    /// When it was first drawn ([`start_wait_on_first_frame`]; until then, when
-    /// it opened), or last ignored a key or a click: a review the deck opened
-    /// on its own ignores both until
+    /// When it was first drawn, or last showed its approve or cancel label
+    /// after a frame that did not ([`record_flushed_confirmation`]; until it is
+    /// drawn, when it opened), or last ignored a key or a click: a review the
+    /// deck opened on its own ignores both until
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither
     /// (issue #2330, [`trust_prompt_ignores_input`]).
     opened_at: std::time::Instant,
@@ -2309,6 +2310,10 @@ struct UiState {
     /// a record for another mode, means this opening of the open confirmation
     /// has not been drawn yet ([`confirmation_awaits_frame`]).
     confirm_choices_drawn: Option<(UiMode, ChoicesShown)>,
+    /// Which of the open confirmation's buttons its last flushed frame showed,
+    /// by index in the order its renderer lists them. Read only beside a
+    /// [`UiState::confirm_choices_drawn`] record for the same mode.
+    confirm_buttons_drawn: ChoicesShown,
     /// PRD #1666 part 2 (G-fix7i): what the draw in progress put in the open
     /// confirmation — its choices and its buttons — with the mode it drew. It
     /// counts for nothing until [`record_flushed_confirmation`] reads it back
@@ -2610,9 +2615,9 @@ struct UiState {
     /// that closes (one dialog at a time).
     antigravity_notice_pending: bool,
     /// When the star reminder or the Antigravity notice was first drawn since it
-    /// opened, or came back from a cancelled quit
-    /// ([`start_wait_on_first_frame`]; until then, when it opened), or last
-    /// ignored a key or a click: until
+    /// opened, or came back from a cancelled quit, or last showed a choice or a
+    /// button the frame before did not ([`record_flushed_confirmation`]; until
+    /// it is drawn, when it opened), or last ignored a key or a click: until
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither, it
     /// answers nothing ([`reminder_ignores_input`]). Each opens without being
     /// asked for, the notice the moment the star reminder closes or a click
@@ -3234,6 +3239,7 @@ impl UiState {
             trust_requests_held: 0,
             restart_notice_area: None,
             confirm_choices_drawn: None,
+            confirm_buttons_drawn: ChoicesShown::default(),
             confirm_drawing: None,
             last_pane_input_target: None,
             // PRD #113 revision: defaults to card 0 so first-launch Enter (before
@@ -25562,12 +25568,12 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
 }
 
 /// Start the wait of a trust review, the star reminder or the Antigravity
-/// notice from the first frame that shows it: how long it answers nothing is
-/// counted from when the user can see it, not from when it opened. The startup
-/// prompts open before the agents are listed and the session is restored,
-/// which can outlast the whole wait, and a cancelled quit brings the notice
-/// back with the key that cancelled it perhaps still held.
-fn start_wait_on_first_frame(ui: &mut UiState, mode: UiMode) {
+/// notice from a frame that shows it: how long it answers nothing is counted
+/// from when the user can see it, not from when it opened. The startup prompts
+/// open before the agents are listed and the session is restored, which can
+/// outlast the whole wait, and a cancelled quit brings the notice back with
+/// the key that cancelled it perhaps still held.
+fn start_wait_when_drawn(ui: &mut UiState, mode: UiMode) {
     let now = std::time::Instant::now();
     match mode {
         UiMode::StarPrompt | UiMode::AntigravityNotice => ui.reminder_opened_at = Some(now),
@@ -25593,18 +25599,28 @@ fn start_wait_on_first_frame(ui: &mut UiState, mode: UiMode) {
 /// record.
 ///
 /// The first such frame of an opening also starts the wait of the prompts that
-/// have one ([`start_wait_on_first_frame`]).
+/// have one ([`start_wait_when_drawn`]), and so does a later one showing a
+/// choice or a button the frame before it did not: a terminal too small for
+/// the prompt was enlarged, say, and what it now offers has only just appeared.
 fn record_flushed_confirmation(ui: &mut UiState, flushed: &Buffer) {
-    let drawn_before = ui.confirm_choices_drawn.map(|(mode, _)| mode);
+    let before = ui
+        .confirm_choices_drawn
+        .map(|(mode, shown)| (mode, shown, ui.confirm_buttons_drawn));
     ui.confirm_choices_drawn = match ui.confirm_drawing.take() {
         Some((mode, drawing)) => {
-            if drawn_before != Some(mode) {
-                start_wait_on_first_frame(ui, mode);
-            }
             if mode == UiMode::InterruptedWork {
                 interrupted_work_view::record_question(ui, &drawing.choices, flushed);
             }
-            let (shown, buttons) = drawing.read_back(flushed);
+            let (shown, buttons_shown, buttons) = drawing.read_back(flushed);
+            let appeared = before
+                .filter(|(drawn_for, ..)| *drawn_for == mode)
+                .is_none_or(|(_, choices, buttons)| {
+                    shown.adds_to(choices) || buttons_shown.adds_to(buttons)
+                });
+            if appeared {
+                start_wait_when_drawn(ui, mode);
+            }
+            ui.confirm_buttons_drawn = buttons_shown;
             ui.modal_button_rects = buttons;
             Some((mode, shown))
         }
@@ -27926,6 +27942,11 @@ impl ChoicesShown {
     fn contains(self, choice: usize) -> bool {
         choice < 8 && self.0 & (1 << choice) != 0
     }
+
+    /// Whether it has a choice `before` does not.
+    fn adds_to(self, before: Self) -> bool {
+        self.0 & !before.0 != 0
+    }
 }
 
 /// PRD #1666 part 2 (G-fix7h): what a confirmation's renderer drew: its
@@ -27938,20 +27959,21 @@ struct ConfirmDrawing {
 }
 
 impl ConfirmDrawing {
-    /// The choices `flushed` shows, and the click targets of the buttons it
-    /// shows whole inside the popup where they were drawn.
-    fn read_back(self, flushed: &Buffer) -> (ChoicesShown, Vec<(Action, Rect)>) {
-        let buttons = self
-            .buttons
-            .into_iter()
-            .filter(|(_, rect, label)| {
-                rect.height == 1
-                    && usize::from(rect.width) == label.chars().count()
-                    && self.choices.intact(rect.x, rect.y, label, flushed)
-            })
-            .map(|(action, rect, _)| (action, rect))
-            .collect();
-        (self.choices.shown(flushed), buttons)
+    /// The choices `flushed` shows, and which buttons it shows whole inside the
+    /// popup where they were drawn, with their click targets.
+    fn read_back(self, flushed: &Buffer) -> (ChoicesShown, ChoicesShown, Vec<(Action, Rect)>) {
+        let mut shown = ChoicesShown::default();
+        let mut buttons = Vec::new();
+        for (i, (action, rect, label)) in self.buttons.into_iter().enumerate() {
+            if rect.height == 1
+                && usize::from(rect.width) == label.chars().count()
+                && self.choices.intact(rect.x, rect.y, &label, flushed)
+            {
+                shown.insert(i);
+                buttons.push((action, rect));
+            }
+        }
+        (self.choices.shown(flushed), shown, buttons)
     }
 }
 
@@ -54727,6 +54749,69 @@ mod tests {
         assert_ne!(ui.mode, UiMode::AntigravityNotice, "after a pause");
     }
 
+    /// Scenario: The star reminder, and the Antigravity notice, are on screen
+    /// longer than the wait in a terminal too small to show `d`: one so small
+    /// it shows no choice, and one only too narrow for the last. The user
+    /// enlarges the terminal, and a `d` or a click the moment `d` appears
+    /// answers nothing; the same one after a pause does.
+    #[test]
+    fn reminders_007_enlarging_a_too_small_terminal_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            // The widest terminal that shows the first choice and not the last.
+            let narrow = (20..120)
+                .rev()
+                .find(|width| {
+                    let dir = tempdir().expect("tempdir");
+                    let mut ui = open_reminder(dir.path(), mode);
+                    draw_sized(&mut ui, *width, 40);
+                    let (_, shown) = ui.confirm_choices_drawn.expect("it was drawn");
+                    shown.contains(0) && !shown.contains(2)
+                })
+                .expect("a width that cuts the last choice off");
+            for ((width, height), clicks) in [
+                ((30, 8), false),
+                ((30, 8), true),
+                ((narrow, 40), false),
+                ((narrow, 40), true),
+            ] {
+                let case = format!("{mode:?} from {width}x{height}, clicks={clicks}");
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                draw_sized(&mut ui, width, height);
+                let key = KeyEvent::from(KeyCode::Char('d'));
+                assert!(
+                    refuse_undrawn_choice(&key, &ui).is_some(),
+                    "{case}: precondition: `d` is not shown"
+                );
+                arm_reminder(&mut ui);
+
+                draw_sized(&mut ui, 120, 40);
+                let at = reminder_button(&ui, &dismiss);
+                let mut answer = |ui: &mut UiState| {
+                    if clicks {
+                        let click = modal_click(ui, at).expect("a drawn button");
+                        dispatch_against(click, ui, pc.as_ref(), &mut tm);
+                    } else {
+                        press_reminder(ui, KeyCode::Char('d'));
+                    }
+                };
+                answer(&mut ui);
+                assert_eq!(ui.mode, mode, "{case}: answered as it appeared");
+                arm_reminder(&mut ui);
+                draw_sized(&mut ui, 120, 40);
+                answer(&mut ui);
+                assert_ne!(ui.mode, mode, "{case}: after a pause");
+            }
+        }
+    }
+
     /// Scenario: A review the deck asks for, and one held back at startup, are
     /// each drawn later than the wait after they opened, as on a slow start.
     /// `Esc` the moment the review is drawn does not close it, and `a` approves
@@ -54766,6 +54851,94 @@ mod tests {
                 "held_back={held_back}: `a` after a pause"
             );
         }
+    }
+
+    /// Scenario: A review the deck asked for is on screen longer than the wait
+    /// in a terminal too small to show its `a approve`. The user enlarges the
+    /// terminal, and an `a` the moment the label appears approves nothing;
+    /// after a pause `a` approves.
+    #[test]
+    fn reviews_002_enlarging_a_too_small_terminal_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        for (width, height) in [(12, 30), (100, 4)] {
+            let mut ui = default_ui();
+            ui.mode = UiMode::PaneInput;
+            poll_trust_requests(&mut ui, &requesting(&pc.view, 7, 1), pc.as_ref());
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            let age = |ui: &mut UiState| {
+                ui.trust_prompt
+                    .as_mut()
+                    .expect("a review is open")
+                    .opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            };
+            draw_sized(&mut ui, width, height);
+            let (_, shown) = ui.confirm_choices_drawn.expect("it was drawn");
+            assert!(
+                !shown.contains(0),
+                "precondition: {width}x{height} hides it"
+            );
+            age(&mut ui);
+
+            draw_sized(&mut ui, 100, 30);
+            let press =
+                |ui: &mut UiState| handle_trust_prompt_key(KeyEvent::from(KeyCode::Char('a')), ui);
+            assert!(
+                matches!(press(&mut ui), Action::Continue),
+                "{width}x{height}: `a` approved as its label appeared"
+            );
+            age(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert!(
+                matches!(press(&mut ui), Action::ApproveProjectTrust),
+                "{width}x{height}: `a` after a pause"
+            );
+        }
+    }
+
+    /// Scenario: The same review is in a terminal wide enough for its
+    /// `a approve` and too narrow for `Esc deny`. The user widens it, and a
+    /// click on `Esc deny` the moment it appears denies nothing; the same
+    /// click after a pause does.
+    #[test]
+    fn reviews_003_a_deny_label_that_appears_later_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        poll_trust_requests(&mut ui, &requesting(&pc.view, 5, 1), pc.as_ref());
+        let denies = |ui: &UiState| {
+            ui.modal_button_rects
+                .iter()
+                .any(|(action, _)| matches!(action, Action::CancelTrustPrompt))
+        };
+        let narrowed = (20..120).rev().any(|width| {
+            draw_sized(&mut ui, width, 40);
+            let approves = ui
+                .confirm_choices_drawn
+                .is_some_and(|(_, shown)| shown.contains(0));
+            approves && !denies(&ui)
+        });
+        assert!(narrowed, "a width that cuts only `Esc deny` off");
+        let age = |ui: &mut UiState| {
+            let prompt = ui.trust_prompt.as_mut().expect("a review is open");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+        };
+        age(&mut ui);
+
+        let rows = draw_sized(&mut ui, 120, 40);
+        let (col, row) = find_in_rows(&rows, "Esc deny").expect("the deny label");
+        let click = modal_click(&ui, (col + 4, row)).expect("a drawn label");
+        dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+        assert!(
+            ui.trust_prompt.is_some() && ui.trust_request_denials.is_empty(),
+            "denied as the label appeared"
+        );
+        age(&mut ui);
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(ui.trust_request_denials.len(), 1, "a click after a pause");
     }
 
     /// Scenario: A request's review opens under the pointer while the user is
