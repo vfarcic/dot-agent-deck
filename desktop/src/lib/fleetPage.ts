@@ -858,14 +858,16 @@ function fleetPageDocument(html: string, componentId: string, theme: FleetPageTh
    * The frame parses the page again from what is written here, and markup can be written that a second parse reads
    * otherwise than the first (a <style> inside MathML after a closed form or a table): what this one reads as style text,
    * the next reads as elements, so a <script>, a refresh or a control named like a method that {@link fleetPageOwn} never saw
-   * would be in the frame. So the page is read again until it is written the same way twice: the frame, whose parser is
-   * this one with scripting on, which only a <noscript> would show, then builds the tree that was checked. Every layer of such markup takes one read more, and a page still changing after the last read
-   * is not shown.
+   * would be in the frame. So the page is read again until it is written the same way twice, both as it parses and after
+   * the strips: the frame then builds the tree that was checked, since its parse differs from this one only for elements
+   * the strips remove, a <noscript> (it runs script) and a <template> that declares a shadow root (it attaches one).
+   * Every layer of such markup takes one read more, and a page still changing after the last read is not shown.
    */
   for (let reads = 1; ; reads += 1) {
     const written = fleetPageWritten(page);
     const again = fleetPageOwn(parsePage(written), componentId, theme);
-    if (fleetPageWritten(again) === written) break;
+    /* The second test is the first's premise checked directly: what the frame parses, before any strip, is written the same way. */
+    if (fleetPageWritten(again) === written && fleetPageWritten(parsePage(written)) === written) break;
     if (reads === FLEET_PAGE_READS) {
       page = fleetPageOwn(parsePage(FLEET_PAGE_UNSETTLED), componentId, theme);
       break;

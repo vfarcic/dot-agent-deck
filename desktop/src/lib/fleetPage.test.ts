@@ -467,6 +467,26 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     }
   });
 
+  /// Scenario: a parser that brings, on every parse of a page, an element the deck removes, so the page is written the same way after the deck's strips while what the frame parses is not. The deck does not take it for settled: the frame shows the note that Fleet does not show the page.
+  it("desktop/fleet-view/048: a page is settled only when what the frame parses is written the same way too", () => {
+    const Real = DOMParser;
+    class Bringing {
+      parseFromString(text: string, type: DOMParserSupportedType): Document {
+        const page = new Real().parseFromString(text, type);
+        if (text.includes("data-brings")) page.body.appendChild(page.createElement("script"));
+        return page;
+      }
+    }
+    vi.stubGlobal("DOMParser", Bringing);
+    try {
+      const srcdoc = fleetPageSrcdoc('<button id="a" data-fleet-prompt="Go" data-brings>Go</button>', "page", THEME);
+      expect(srcdoc).toContain("Fleet does not show this page");
+      expect(srcdoc).not.toContain("data-brings");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload), bare or inside a `<template>`. Neither the frame's first document nor a page merged into it holds the `<noscript>`, the `<template>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
   it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
     const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";
