@@ -16,7 +16,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, WAIT_TIMEOUT,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
 };
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::System::JobObjects::{
@@ -26,11 +26,12 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemServices::{JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE};
 use windows_sys::Win32::System::Threading::{
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    WaitForSingleObject,
+    GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 
-use super::{OwnedHandle, TEARDOWN_EXIT_CODE, children_of, creation_time, open_process};
+use super::{
+    OwnedHandle, STILL_ACTIVE, TEARDOWN_EXIT_CODE, children_of, creation_time, open_process,
+};
 use crate::platform::{fsperm, paths};
 
 const PREFIX: &str = r"Global\dot-agent-deck-agent-";
@@ -173,16 +174,31 @@ fn running_in(job: &OwnedHandle) -> io::Result<u32> {
     Ok(info.ActiveProcesses)
 }
 
-/// Whether the process `pid`, started at `started`, runs. An error when Windows
-/// does not let the deck look, as at one that runs as administrator.
+/// Whether the process `pid`, started at `started`, runs. An error only when
+/// Windows does not let the deck read when the process with that number
+/// started: Windows reuses numbers, and another start time says the agent's
+/// process is gone even where the deck may not wait on the one that has the
+/// number now, such as a service's (review A, PRD #2828).
 fn runs(pid: u32, started: u64) -> io::Result<bool> {
-    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-    let Some(process) = open_process(pid, access)? else {
+    let Some(process) = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)? else {
         return Ok(false);
     };
-    // SAFETY: `process` is open with the right to wait on it.
-    Ok(creation_time(pid) == Some(started)
-        && unsafe { WaitForSingleObject(process.0, 0) } == WAIT_TIMEOUT)
+    // The open handle keeps the number on this process, so the start time read
+    // through the number is this process's.
+    let Some(now) = creation_time(pid) else {
+        return Err(io::Error::other("cannot read when the process started"));
+    };
+    if now != started {
+        return Ok(false);
+    }
+    let mut code = 0;
+    // SAFETY: `process` is open with query rights, and `code` outlives the call.
+    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // A process that ended with the code `STILL_ACTIVE` reads as running, which
+    // keeps the agent out rather than letting it in twice.
+    Ok(code == STILL_ACTIVE)
 }
 
 /// What is left of the agent whose job is `name` and whose first process is
@@ -397,9 +413,10 @@ mod tests {
         child.wait().unwrap();
     }
 
-    /// A process the deck may not look at is not called gone.
-    #[test]
-    fn a_first_process_that_cannot_be_opened_is_unknown() {
+    /// Give `child`'s process the access list `sddl`, and drop this test
+    /// process's privileges, with which an administrator can open any process.
+    /// Each test has a process of its own, so no other one misses them.
+    fn restrict(child: &Child, sddl: &str) {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::Security::{
             AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
@@ -407,19 +424,15 @@ mod tests {
         };
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-        let mut child = waits();
-        let first = identity(&child);
-        let nobody = fsperm::security_descriptor_from_sddl("D:P").unwrap();
+        let list = fsperm::security_descriptor_from_sddl(sddl).unwrap();
         let mut token = std::ptr::null_mut();
-        // SAFETY: `child` holds its process open with every right, `nobody`
-        // outlives the calls, and `token` is written by the second one. Each
-        // test has a process of its own, so no other one misses the privileges,
-        // with which an administrator can open any process.
+        // SAFETY: `child` holds its process open with every right, `list`
+        // outlives the calls, and `token` is written by the second one.
         unsafe {
             let set = SetKernelObjectSecurity(
                 child.as_raw_handle(),
                 DACL_SECURITY_INFORMATION,
-                nobody.security_attributes().lpSecurityDescriptor,
+                list.security_attributes().lpSecurityDescriptor,
             );
             assert_ne!(set, 0, "{}", io::Error::last_os_error());
             let opened = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token);
@@ -430,10 +443,43 @@ mod tests {
                 AdjustTokenPrivileges(token.0, 1, std::ptr::null(), 0, none, std::ptr::null_mut());
             assert_ne!(dropped, 0, "{}", io::Error::last_os_error());
         }
+    }
+
+    /// A process the deck may not look at is not called gone.
+    #[test]
+    fn a_first_process_that_cannot_be_opened_is_unknown() {
+        let mut child = waits();
+        let first = identity(&child);
+        restrict(&child, "D:P");
         let name = format!("{PREFIX}{}", "2".repeat(32));
         assert_eq!(job_state(&name, Some(first), NOW), JobState::Unknown);
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// Windows reuses process numbers, and the one that has the agent's first
+    /// process's number now may be a service's, which the deck may read but not
+    /// wait on. Another start time says that the agent's process is gone; the
+    /// same one, with the process running, that it runs (review A, PRD #2828).
+    #[test]
+    fn a_first_process_the_deck_may_only_read_is_told_by_its_start() {
+        let mut child = waits();
+        let (pid, started) = identity(&child);
+        let me = paths::current_user_sid().unwrap();
+        restrict(&child, &format!("D:P(A;;0x1000;;;{me})"));
+        let name = format!("{PREFIX}{}", "3".repeat(32));
+        assert_eq!(
+            job_state(&name, Some((pid, started + 1)), NOW),
+            JobState::Gone,
+            "another process got its number"
+        );
+        assert_eq!(
+            job_state(&name, Some((pid, started)), NOW),
+            JobState::Running
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(job_state(&name, Some((pid, started)), NOW), JobState::Gone);
     }
 
     /// As its pipes: an elevated deck's job is out of reach of the same user's

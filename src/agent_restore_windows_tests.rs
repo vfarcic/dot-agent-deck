@@ -100,6 +100,46 @@ fn tidying_the_journal_does_not_wait_for_a_running_agent() {
     assert!(is_gone(&attempt));
 }
 
+/// No job outlives a start of the computer, so a job of the recorded name after
+/// one is somebody else's, made since: another account can make it with an
+/// access list that keeps the deck out (audit N2, PRD #2828). A changed boot
+/// says the agent is gone before its job is asked about.
+#[test]
+fn a_job_of_the_same_name_after_a_restart_keeps_no_agent_out() {
+    let state = crate::test_temp::tempdir().unwrap();
+    let attempt = AttemptId::parse("r-again/1").unwrap();
+    let (mut child, group) = running_agent(state.path(), &attempt);
+    let mut record = crate::launch_records::read_to_restore(state.path())
+        .unwrap()
+        .records
+        .remove(0);
+    let not_now = |_: u32| -> crate::platform::proc::ProcessProbe {
+        unreachable!("the job answers on Windows")
+    };
+    record.boot = crate::launch_records::this_boot();
+    assert_eq!(
+        crate::launch_records::process_gone_with(&record, not_now),
+        Err(ProcessNotGone::StillRunning),
+        "the same start of the computer"
+    );
+    record.boot = Some("an earlier start".into());
+    assert_eq!(
+        crate::launch_records::process_gone_with(&record, not_now),
+        Ok(())
+    );
+
+    let mut fence = marker();
+    fence.job.clone_from(&record.job);
+    (fence.pid, fence.pid_start) = (record.pid, record.pid_start);
+    assert!(!gone(&fence), "the same start of the computer");
+    fence.boot = Some("an earlier start".into());
+    assert!(gone(&fence));
+
+    drop(group);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// The deck starts nothing by itself where another account of the computer can
 /// put something to run. The same folder is fine for a person's restore.
 #[test]

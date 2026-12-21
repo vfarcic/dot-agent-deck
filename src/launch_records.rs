@@ -668,8 +668,12 @@ fn process_gone_by(
     use crate::platform::proc::ProcessProbe;
     #[cfg(not(windows))]
     let _ = wait;
-    // The job says more: it counts what runs now.
-    if record.job.is_none() && started_again_since(record.boot.as_deref()) {
+    // No process outlives a start of the computer, nor does a job, so a
+    // changed boot proves the agent gone, with a job or without one. Asked
+    // first, it does not depend on a process number or a job name that
+    // another process or account may have taken since (review A and audit N2,
+    // PRD #2828).
+    if started_again_since(record.boot.as_deref()) {
         return Ok(());
     }
     let (Some(pid), Some(started)) = (record.pid, record.pid_start) else {
@@ -1245,6 +1249,13 @@ mod tests {
         let unknown = Err(ProcessNotGone::OldProcessUnknown);
         assert_eq!(process_gone(&earlier), unknown);
         earlier.boot = Some("an earlier start".into());
+        assert_eq!(process_gone(&earlier), Ok(()));
+
+        // Review A: the agent's first process's number now belongs to a
+        // process of the system's, which an ordinary deck may not open as it
+        // opens its own, and its job's name is free. The boot alone answers.
+        earlier.job = Some(format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32)));
+        (earlier.pid, earlier.pid_start) = (Some(4), Some(1));
         assert_eq!(process_gone(&earlier), Ok(()));
     }
 

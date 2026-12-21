@@ -78,7 +78,7 @@ The warning can also name the launcher itself, the small program the deck starts
 
 > Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.
 
-The agent works, but the deck cannot bring it back with its conversation. Run `dot-agent-deck daemon restart`, then start the agent again. If the warning returns, read the [deck log](troubleshooting.md#enabling-debug-logs): it says why the launcher could not be set up, for example because the disk is full.
+The agent works, but the deck cannot bring it back with its conversation, so while it runs `dot-agent-deck daemon restart` refuses and names it: `daemon has 1 managed agent(s) running:`, then the agent's number and name. Exit or close that agent first, then run `dot-agent-deck daemon restart`, and start the agent again. `dot-agent-deck daemon restart --force` restarts anyway and ends every agent that would not come back, so use it only once their work is saved. If the warning returns, read the [deck log](troubleshooting.md#enabling-debug-logs): it says why the launcher could not be set up, for example because the disk is full.
 
 ### Things to know
 

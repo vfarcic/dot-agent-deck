@@ -1457,14 +1457,16 @@ fn marker_gone_within(marker: &claim::Marker, launches: &[LaunchRecord], wait: D
     if let (Some(pid), Some(start)) = (marker.pid, marker.pid_start) {
         return leader_gone(pid, start).is_ok();
     }
+    // A changed boot proves the agent gone, with a job or without one, as in
+    // `launch_records::process_gone`.
+    #[cfg(windows)]
+    if crate::launch_records::started_again_since(marker.boot.as_deref()) {
+        return true;
+    }
     #[cfg(windows)]
     if let Some(job) = &marker.job {
         let first = marker.pid.zip(marker.pid_start);
         return crate::launch_records::job_gone(job, first, wait).is_ok();
-    }
-    #[cfg(windows)]
-    if crate::launch_records::started_again_since(marker.boot.as_deref()) {
-        return true;
     }
     let mut records = launches
         .iter()

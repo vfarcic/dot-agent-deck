@@ -151,46 +151,12 @@ impl Machine {
         assert!(left.is_empty(), "something ran in the project: {left:?}");
     }
 
-    /// Every character `cmd.exe` gives a meaning to, alone, inside quotes and
-    /// after one, and text that writes a file when it runs.
+    /// Every argument of [`hostile_arguments`] arrives as it was sent.
     fn assert_hostile_arguments_arrive(&self, before: &[&str]) {
-        let mut all: Vec<String> = [
-            "a&calc",
-            r#"x " & calc & " y"#,
-            r#"explain "a & b""#,
-            "a&echo.>ran&b",
-            r#"" & echo hit > ran & ""#,
-            r#"say "hi" | sort > ran"#,
-            "https://host/?a=1&b=2",
-            "%OS%",
-            "!OS!",
-            "100%",
-            "%%OS%%",
-            r"C:\a b\",
-            r#"C:\a\"b\\" c\\"#,
-            "",
-            " ",
-            "*",
-            "Größe 日本",
-        ]
-        .map(String::from)
-        .to_vec();
-        for special in [
-            "\"", "&", "|", "<", ">", "^", "(", ")", "%", "!", " ", "\\", "\t",
-        ] {
-            for shape in [
-                "_",
-                "a_b",
-                "a _ b",
-                "\"_",
-                "_\"",
-                "a \"x _ y\" b",
-                "\\_\\",
-                "__",
-            ] {
-                all.push(shape.replace('_', special));
-            }
-        }
+        self.assert_all_arrive(before, &hostile_arguments());
+    }
+
+    fn assert_all_arrive(&self, before: &[&str], all: &[String]) {
         for some in all.chunks(12) {
             let some: Vec<&str> = some.iter().map(String::as_str).collect();
             self.assert_arrive(before, &some);
@@ -198,12 +164,74 @@ impl Machine {
     }
 }
 
+/// Whether `arg` has a quote with a blank anywhere after it, which a batch file
+/// that is not npm's launcher is not given (audit N1, PRD #2828).
+fn quote_then_blank(arg: &str) -> bool {
+    arg.find('"')
+        .is_some_and(|at| arg[at..].contains([' ', '\t']))
+}
+
+/// Every character `cmd.exe` gives a meaning to, alone, inside quotes and after
+/// one, and text that writes a file when it runs.
+fn hostile_arguments() -> Vec<String> {
+    let mut all: Vec<String> = [
+        "a&calc",
+        r#"x " & calc & " y"#,
+        // As those two, without a blank: what a batch file that is not
+        // npm's launcher is still given.
+        r#"x"&calc&"y"#,
+        r#""&echo.hit>ran&""#,
+        r#"explain "a & b""#,
+        "a&echo.>ran&b",
+        r#"" & echo hit > ran & ""#,
+        r#"say "hi" | sort > ran"#,
+        "https://host/?a=1&b=2",
+        "%OS%",
+        "!OS!",
+        "100%",
+        "%%OS%%",
+        r"C:\a b\",
+        r#"C:\a\"b\\" c\\"#,
+        "",
+        " ",
+        "*",
+        "Größe 日本",
+    ]
+    .map(String::from)
+    .to_vec();
+    for special in [
+        "\"", "&", "|", "<", ">", "^", "(", ")", "%", "!", " ", "\\", "\t",
+    ] {
+        for shape in [
+            "_",
+            "a_b",
+            "a _ b",
+            "\"_",
+            "_\"",
+            "a \"x _ y\" b",
+            "\\_\\",
+            "__",
+        ] {
+            all.push(shape.replace('_', special));
+        }
+    }
+    all
+}
+
 /// A batch file that is not npm's, such as another tool's or one the user wrote.
 const OTHER: &str = "@echo off\r\n\"%~dp0node_modules\\the agent\\agent.exe\" %*\r\n";
 
 #[test]
 fn nothing_in_an_argument_for_a_batch_file_runs() {
-    Machine::new(OTHER).assert_hostile_arguments_arrive(&[]);
+    let machine = Machine::new(OTHER);
+    let (refused, handed): (Vec<String>, Vec<String>) = hostile_arguments()
+        .into_iter()
+        .partition(|arg| quote_then_blank(arg));
+    machine.assert_all_arrive(&[], &handed);
+    assert!(!refused.is_empty());
+    for arg in &refused {
+        machine.assert_refused(&[arg], "a quote with a blank after it");
+    }
 }
 
 #[test]
@@ -225,8 +253,11 @@ fn nothing_in_an_argument_for_npms_launcher_runs() {
 #[test]
 fn a_batch_file_is_never_given_half_of_the_arguments() {
     let machine = Machine::new(OTHER);
-    machine.assert_refused(&["one\ntwo"], "line break");
+    machine.assert_refused(&["one\ntwo"], "Install the agent with npm");
     machine.assert_refused(&["one\rtwo"], "line break");
+    // Audit N1: a program that splits its line as `CommandLineToArgvW` does
+    // would read a flag of its own after the quote.
+    machine.assert_refused(&["fix it", r#"x" --flag "y"#], "Install the agent with npm");
     machine.assert_refused(&[&"a".repeat(7_600)], "longer");
     machine.assert_refused(&[&"a".repeat(20_000)], "longer");
     for length in [7_000, 7_200, 7_400] {
