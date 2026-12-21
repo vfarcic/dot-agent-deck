@@ -9,8 +9,9 @@
 //!    over SSH, or a Kubernetes cluster with Agent Substrate. Both continue to
 //!    the agent picker; the cluster choice adds [`BY_HAND`].
 //! 2. **The setup agent** ([`crate::authoring_seeds::AuthoringKind::AddClusterDeck`])
-//!    works in a pane on this computer, started without the options that let
-//!    it run commands without asking ([`crate::blanket_approval`]).
+//!    works in a pane on this computer; the daemon refuses a start whose
+//!    command carries an option it knows lets the agent run commands without
+//!    asking ([`crate::blanket_approval`]).
 //! 3. **The settings screen**, by hand: [`form`] holds its fields and checks,
 //!    [`tools`] says whether `kubectl` and `helm` are here, [`found_decks`]
 //!    lists the decks already in the cluster, and [`install`] runs the check,

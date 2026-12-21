@@ -50,13 +50,13 @@ pub const WRITES_VALUES: &str = "On this computer: the values file {path}, which
 pub const SHOW_COMMAND_TAIL: &str = "Nothing is installed: you run the command it shows, or commit the values file where your GitOps tool reads it.";
 /// The button that writes them and shows the command.
 pub const CONFIRM_WRITE: &str = "Write them and show the command";
-/// The lead of **Show the command**'s screen.
+/// The lead of the screen **Prepare and show the command** ends on.
 pub const SHOWN_LEAD: &str = "The namespace, the deck's keys and its values file are ready. Install the deck with this command, or commit the values file where your GitOps tool reads it:";
-/// The values file's line on **Show the command**'s screen.
+/// The values file's line on the screen **Prepare and show the command** ends on.
 pub const SHOWN_VALUES_FILE: &str = "Values file: {path}";
-/// Before the `remote add` command on **Show the command**'s screen.
+/// Before the `remote add` command on the screen **Prepare and show the command** ends on.
 pub const SHOWN_ADD: &str = "Once it runs, add it on this computer:";
-/// Before the owner's command on **Show the command**'s screen.
+/// Before the owner's command on the screen **Prepare and show the command** ends on.
 pub const SHOWN_OWNER: &str = "and give a Substrate owner the commands this prints:";
 /// The first line once a deck is added.
 pub const ADDED: &str = "{name} is on this computer: dot-agent-deck connect {name} opens it.";

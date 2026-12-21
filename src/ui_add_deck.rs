@@ -1984,7 +1984,7 @@ mod tests {
         }
     }
 
-    /// Scenario: Press i on Set it up by hand with a size typed. The installing screen lists each step as it reports, then a failure stops it and Esc goes back; a made-up key in a step's words is not drawn. Show the command lists the helm command, the values file and what to run after it.
+    /// Scenario: Press i on Set it up by hand with a size typed. The installing screen lists each step as it reports, then a failure stops it and Esc goes back; a made-up key in a step's words is not drawn. Prepare and show the command's last screen lists the helm command, the values file and what to run after it.
     #[spec("cluster/setup/077")]
     #[test]
     fn setup_077_install_shows_each_step_and_show_the_command_lists_what_to_run() {

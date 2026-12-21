@@ -250,9 +250,9 @@ impl InstallRequest {
 /// own beside the remotes file. Its name is the namespace and the deck's name,
 /// which the form allows only as DNS labels, then a hash of the whole target:
 /// the kubeconfig (as an absolute path, or as kubectl's default resolves it),
-/// the context, the namespace and the name. So decks in different clusters
-/// get different files, however their contexts are spelled, and the same deck
-/// asked again keeps its own. It holds no secret; the keys are in the
+/// the context, the namespace and the name. So two targets get different
+/// files (short of a collision of 64 bits of SHA-256), however their contexts
+/// are spelled, and the same deck asked again keeps its own. It holds no secret; the keys are in the
 /// cluster's Secrets.
 pub fn values_file_for(remotes: &Path, form: &SetupForm) -> PathBuf {
     use sha2::{Digest as _, Sha256};
@@ -698,11 +698,11 @@ mod tests {
         );
     }
 
-    /// Decks in different clusters never share a values file: not two
+    /// Decks in different targets get different values files: not two
     /// kubeconfigs that name their contexts alike, nor contexts that differ
     /// only in punctuation or past their sixtieth character.
     #[test]
-    fn decks_in_different_clusters_never_share_a_values_file() {
+    fn decks_in_different_clusters_get_different_values_files() {
         let long = "x".repeat(70);
         for (a, b) in [
             (

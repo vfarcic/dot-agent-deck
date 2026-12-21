@@ -224,8 +224,10 @@ If ssh cannot reach the machine at all (it is not on the same network or tailnet
 /// work out the rest with the user: the install route, the Secrets, who runs
 /// the Substrate owner's step. It names no single agent's tools (CLAUDE.md
 /// rule 20). It enforces nothing: the agent holds the user's kubeconfig. The
-/// start leaves out every option that would let it run commands without
-/// asking ([`crate::blanket_approval`]), so its own prompt shows each one.
+/// daemon refuses a start whose command carries an option it knows lets the
+/// agent run commands without asking ([`crate::blanket_approval`]); a
+/// launcher's or the agent's own configuration can still allow some, which is
+/// why the brief asks for the user's OK itself.
 pub fn add_cluster_deck_seed_prompt() -> String {
     with_deck_command_word(ADD_CLUSTER_DECK_SEED_PROMPT)
 }
@@ -262,7 +264,7 @@ Create a Secret with `kubectl create secret`, piping the value from the user's f
 or, from a file, `--from-file=<key>=<path>`. `{bin} docs substrate-credentials` gives the git form. NEVER put a credential or a key in a repository, a values file, a command argument or this conversation, and never ask the user to tell you one. While storing one, never trace the shell (`set -x`), never log request bodies (`kubectl -v=8` or higher) and never print or commit the Secret's manifest (`-o yaml`, `--dry-run`): its Base64 is the value. If a variable or file the user names is not there, ask them to set it in their own terminal, outside this session.
 
 ## Ask before every write
-Never run a command that writes, in the cluster, in a repository or on this machine, without the user's OK for that command. Reading commands (check, verify, `kubectl get`, `kubectl auth can-i`) need none. You were started without the options that let you run commands without asking, so your own prompt shows each command to the user too.
+Never run a command that writes, in the cluster, in a repository or on this machine, without the user's OK for that command. Reading commands (check, verify, `kubectl get`, `kubectl auth can-i`) need none. Your start command carried none of the options DOT Deck knows let you run commands without asking, but your own settings may still allow some, so ask for that OK in the conversation whatever your prompt shows.
 
 ## Stop for the user
 Some steps only the user can do. Stop, say exactly what they need to do and where, and wait for them to say it is done: a sign-in that kubectl or its cloud plugin opens in a browser or asks for in a terminal, which they run in their own terminal; a password; a change only the cluster's administrator or Substrate owner may make.
