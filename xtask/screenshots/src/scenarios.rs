@@ -618,7 +618,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "restart-forecast-launcher",
-        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was started outside the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
+        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was not started through the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -633,7 +633,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "stop-refusal-launcher",
-        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was started outside the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was not started through the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

@@ -3425,8 +3425,8 @@ fn docs_screenshot_restart_forecast() {
 /// Scenario: Start one stand-in Claude Code by its name and one by its full
 /// path, attach the TUI and wait for the second card's launcher warning, then
 /// press `Ctrl+C`: the quit dialog's forecast says the first comes back with
-/// its conversation and the second will not come back because it was started
-/// outside the deck's launcher; that frame is written as
+/// its conversation and the second will not come back because it was not
+/// started through the deck's launcher; that frame is written as
 /// `restart-forecast-launcher-tui.html`.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
