@@ -80,6 +80,27 @@ impl Launch {
                 env: line.env,
             });
         }
+        // npm's own launcher hands `%*` to Node or to the package's program,
+        // which read every argument back whole, so its target is started
+        // directly, as the launch shim does: no `cmd.exe` reading, and none of
+        // the refusals a batch file needs (PRD #2828).
+        if is_batch_file(&found)
+            && let Some((target, script)) = crate::telemetry::shim::npm_starts(&found)
+            && let Some(script) = match &script {
+                None => Some(None),
+                Some(script) => script.to_str().map(Some),
+            }
+        {
+            return Ok(Self {
+                program: target,
+                args: script
+                    .map(str::to_string)
+                    .into_iter()
+                    .chain(args.iter().cloned())
+                    .collect(),
+                env: Vec::new(),
+            });
+        }
         if is_batch_file(&found) {
             let batch = found
                 .to_str()
@@ -550,6 +571,54 @@ fn forward_input(mut writer: Box<dyn Write + Send>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// npm's own launcher, here for a package whose program is an `.exe`, is
+    /// started through its target with each argument as it was given, a quote
+    /// with a blank after it included, which Node and a Rust program read back
+    /// whole. Another batch file is still refused such an argument (PRD #2828).
+    #[test]
+    fn npms_launcher_is_given_a_quote_with_a_blank_after_it() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let package = temp.path().join(r"node_modules\the agent");
+        std::fs::create_dir_all(&package).unwrap();
+        let agent = package.join("agent.exe");
+        std::fs::copy(
+            crate::platform::exe_lookup::system_program("ping.exe").unwrap(),
+            &agent,
+        )
+        .unwrap();
+        let npms = temp.path().join("codex.cmd");
+        std::fs::write(
+            &npms,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\the agent\\agent.exe\"   %*\r\n",
+        )
+        .unwrap();
+        let args: Vec<String> = ["-c", r#"notify=["a", "b"]"#, r#"fix "the login" tests"#]
+            .map(String::from)
+            .to_vec();
+        let launch = Launch::resolve(npms.to_str().unwrap(), &args).expect("npm's launcher");
+        assert!(same_file(&launch.program, &agent), "{:?}", launch.program);
+        assert_eq!(launch.args, args);
+        assert!(launch.env.is_empty());
+
+        let other = temp.path().join("other.cmd");
+        std::fs::write(
+            &other,
+            "@echo off\r\n\"%~dp0node_modules\\the agent\\agent.exe\" %*\r\n",
+        )
+        .unwrap();
+        let refused = Launch::resolve(other.to_str().unwrap(), &args)
+            .err()
+            .expect("another batch file");
+        assert!(
+            refused.contains("a quote with a blank after it"),
+            "{refused}"
+        );
+    }
+
+    fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+        std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok()
+    }
 
     /// A project folder holding a decoy `node.cmd`, and a tools folder, first on
     /// `PATH`, holding npm's `codex.cmd` (which runs a bare `node`) and the

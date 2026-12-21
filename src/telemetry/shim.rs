@@ -102,6 +102,8 @@ mod windows;
 #[cfg(windows)]
 pub use windows::install;
 #[cfg(windows)]
+pub(crate) use windows::npm_starts;
+#[cfg(windows)]
 use windows::{is_shim, launcher_is_certain, resolve, run};
 
 /// The deck's hidden subcommand the shim scripts run. Never in the help: it

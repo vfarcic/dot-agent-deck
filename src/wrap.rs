@@ -57,8 +57,9 @@ mod windows;
 /// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):
 /// an argument [`crate::platform::shell::batch_arg_risk`] finds, or one
 /// [`crate::platform::shell::cmd_exe_batch_arg`] refuses. On Windows the
-/// wrapper starts a batch file this way, npm's own launcher included, so the
-/// refusal does not point at npm. Plain text, so it is tested on every host.
+/// wrapper starts every batch file but npm's own launcher this way (npm's is
+/// started through its target, as the launch shim does). Plain text, so it is
+/// tested on every host.
 pub fn cmd_exe_batch_file_line(
     program: &str,
     args: &[String],

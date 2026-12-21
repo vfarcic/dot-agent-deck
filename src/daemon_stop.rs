@@ -1232,7 +1232,7 @@ pub const STOP_UNCHECKED: &str =
 /// stopped by `--force` either ([`StopError::ForceUnchecked`]), which prints the
 /// command that ends its process, which only works on the computer that process
 /// runs on: a remote daemon's, from the desktop (review E, PRD #2828).
-pub const STOP_UNCHECKED_HINT: &str = "Try again. If the deck still does not answer, dot-agent-deck daemon stop --force prints the command that ends it; run that command on the deck's computer.";
+pub const STOP_UNCHECKED_HINT: &str = "Try again. If the deck still does not answer, dot-agent-deck daemon stop --force prints the command that ends it; run that command on the daemon's computer.";
 
 /// PRD #1886 audit A2: what `daemon stop --force` says when the daemon did not
 /// answer whether this caller may stop it. Followed by the process's own

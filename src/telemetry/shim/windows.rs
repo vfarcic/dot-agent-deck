@@ -302,8 +302,9 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
 
 /// What the launcher npm wrote at `batch` starts: a program, or Node with the
 /// script. `None` when it is no such launcher or its target is not there, for
-/// `cmd.exe` to say so.
-fn npm_starts(batch: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+/// `cmd.exe` to say so. `wrap` asks the same, so npm's launcher is started
+/// the same way by both (PRD #2828).
+pub(crate) fn npm_starts(batch: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     const MOST: u64 = 4 * 1024;
     let text = super::read_up_to(batch, MOST)?;
     let target = npms_target(std::str::from_utf8(&text).ok()?)?;
