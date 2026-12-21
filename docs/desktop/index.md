@@ -85,7 +85,7 @@ About once every 10 launches, the app asks at start, **Enjoying DOT Deck?**, whe
 | **Later** | `l` or `Esc` | Asks again after another 10 launches. |
 | **Don't ask again** | `d` | Stops the reminder. |
 
-The reminder is shared with the TUI on the same machine: launches of either count, and **Star** or **Don't ask again** in either stops it in both. It waits for any other startup dialog, such as an upgrade offer, to close. In both clients it ignores keys and clicks for a moment after it opens, so typing or a double click already under way cannot answer it.
+The reminder is shared with the TUI on the same machine: launches of either count, and **Star** or **Don't ask again** in either stops it in both. It waits for any other startup dialog, such as an upgrade offer, to close. In both clients it takes no key or click until you pause for a moment, so typing or a double click already under way when it opens cannot answer it.
 
 ## Features behind the `experimental` flag
 

@@ -7,8 +7,10 @@ import { overlayAbove } from "./useInertBackground";
  * Antigravity notice and the star reminder (PRD #2174). While the dialog is
  * open it owns the keyboard: keys reach neither the page behind it nor the
  * app's window shortcuts (with the exceptions below), and a key makes one of
- * its `keys` choices only once the dialog has been on screen for `armMs`, so
- * a key the user was already typing elsewhere answers nothing.
+ * its `keys` choices only once the dialog has been on screen for `armMs` with
+ * no key and no click: each one it holds back starts the wait again, so
+ * someone still typing or clicking when it opens, however long they go on,
+ * answers nothing until they pause (PRD #1886 audit A3, the TUI's rule).
  *
  * **One capture-phase listener on `window`, registered when the dialog
  * mounts.** The app's window shortcuts (`?`, the digits, `Ctrl+K`, `Escape`'s
@@ -35,17 +37,11 @@ import { overlayAbove } from "./useInertBackground";
  *
  * Left alone: every key while another overlay is drawn over the dialog,
  * which owns them then.
- *
- * With `quiet` (PRD #1886 audit A3, the TUI prompt's rule), `armMs` is a
- * quiet period rather than a delay from mounting: each key the dialog holds
- * back before it arms starts the wait again, so someone still typing when it
- * opens, however long they go on, answers nothing until they pause for
- * `armMs`. That covers the keyboard's button presses (`Enter`, `Space`) too.
  */
 export type ReminderKeys = {
   /** Whether the dialog takes an answer yet. */
   ready: boolean;
-  /** Whether a button's `click` may choose: {@link freshPress}, once armed. */
+  /** Whether a button's `click` may choose: {@link freshPress}, once armed. One made before that starts the wait again. */
   pressed: (event: { detail: number }) => boolean;
   /** Props for each of the dialog's buttons: {@link unavailableUntil} it is armed. */
   button: { "aria-disabled"?: true };
@@ -78,13 +74,12 @@ export function unavailableUntil(armed: boolean): { "aria-disabled"?: true } {
   return armed ? {} : { "aria-disabled": true };
 }
 
-export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void, options: { quiet?: boolean } = {}): ReminderKeys {
+export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Readonly<Record<string, C>>, armMs: number, onChoose: (choice: C) => void): ReminderKeys {
   const [ready, setReady] = useState(false);
   const armed = useRef(false);
   const choose = useRef(onChoose);
   choose.current = onChoose;
-  const quiet = options.quiet === true;
-  /* Starts (or, with `quiet`, restarts) the wait before the keys arm. */
+  /* Starts, or restarts, the wait before the keys arm. */
   const startWait = useRef<() => void>(() => undefined);
 
   useEffect(() => {
@@ -116,7 +111,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
       event.stopImmediatePropagation();
       if (!armed.current || event.repeat) {
         if (activates(event) || Object.hasOwn(keys, event.key)) event.preventDefault();
-        if (quiet) startWait.current();
+        startWait.current();
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
@@ -135,7 +130,7 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [keys, quiet, ref]);
+  }, [keys, ref]);
 
   const rearm = useCallback(() => {
     armed.current = false;
@@ -143,5 +138,10 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     startWait.current();
   }, []);
 
-  return { ready, pressed: (event) => freshPress(armed.current, event), button: unavailableUntil(ready), rearm };
+  const pressed = (event: { detail: number }) => {
+    startWait.current();
+    return freshPress(armed.current, event);
+  };
+
+  return { ready, pressed, button: unavailableUntil(ready), rearm };
 }

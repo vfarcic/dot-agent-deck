@@ -16,7 +16,7 @@ Each item names its documentation page, as `dot-agent-deck docs <page>`, which p
 
 ## In the desktop app
 
-The **What's new in DOT Deck** dialog opens over the Dashboard when the app starts after an upgrade. When the app has other notices to show at startup, it shows them one at a time.
+The **What's new in DOT Deck** dialog opens over the Dashboard when the app starts after an upgrade. When the app has other notices to show at startup, it shows them one at a time. The dialog takes no key or click until you pause for a moment, so typing already under way when it opens cannot dismiss it.
 
 - **Dismiss** (or `Esc`) closes the list and dismisses it until the next upgrade.
 - **Ask your agent**, beside **Dismiss**, asks an agent about the whole list: it closes and dismisses the list and opens the **New agent** form, showing only the agent command (see [Ask your agent](#ask-your-agent)).

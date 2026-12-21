@@ -46,8 +46,8 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* The keys choose only once it has been on screen for `STAR_KEYS_ARM_MS`:
-     it opens on its own, so a key already being typed elsewhere must not
-     answer it (Qodo, PR #2321). A held key's repeats never choose. Focus is
+     with no key and no click: it opens on its own, so typing under way
+     elsewhere must not answer it (Qodo, PR #2321). A held key's repeats never choose. Focus is
      moved inside by the overlay stack, which first notes where it was so that
      closing gives it back (PRD #211). */
   const keys = useReminderKeys(ref, KEYS, STAR_KEYS_ARM_MS, onChoose);

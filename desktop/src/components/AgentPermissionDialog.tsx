@@ -248,7 +248,7 @@ export function AgentPermissionDialog({ request, deck, onAnswer, onDismiss }: { 
      key held back before then starting the wait again (audit A3): it opens on
      its own, so typing that was going on elsewhere answers nothing, however
      long it goes on. */
-  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose, { quiet: true });
+  const keys = useReminderKeys(ref, KEYS, AGENT_PERMISSION_KEYS_ARM_MS, onChoose);
   rearm.current = keys.rearm;
 
   /* Measured after every render, before it is painted, and again whenever

@@ -50,9 +50,9 @@ import {
  * the TUI's sentence saying why it is open and what asked, and its buttons are
  * **Deny** and **Approve**: approving starts nothing here, and Deny — like
  * `Esc` — declines the request. It opens on its own, so
- * `Esc`, Approve and Deny do nothing for {@link REQUEST_KEYS_ARM_MS} after it
- * is drawn, and again after its text changes, and a held key's repeats never
- * answer it: a key or a click meant for whatever was open before cannot
+ * `Esc`, Approve and Deny do nothing until {@link REQUEST_KEYS_ARM_MS} has
+ * passed with no key and no click since it was drawn, and again after its text
+ * changes, and a held key's repeats never answer it: a key or a click meant for whatever was open before cannot
  * approve or decline it unread (the star reminder's guard).
  *
  * **A review a click opened waits too** (`review.waits`): one the New Agent
@@ -80,27 +80,33 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
 
   /* A review the deck opened on its own, or that a click opened or a text
      change re-drew (`review.waits`), takes no answer until its text has been
-     on screen a moment (`data-keys-ready`), so a key or a click already under
-     way elsewhere cannot answer it. One the keyboard opened answers at once. */
+     on screen a moment with no key and no click (`data-keys-ready`), so typing
+     or clicking already under way elsewhere cannot answer it. One the keyboard opened answers at once. */
   const waits = asked !== undefined || review.waits === true;
   const [armedFor, setArmedFor] = useState<string>();
   const keysReady = !waits || armedFor === token;
+  /* The keys and clicks ignored so far: each starts the wait again, as in the TUI. */
+  const [ignored, setIgnored] = useState(0);
+  const ignore = () => setIgnored((count) => count + 1);
   useEffect(() => {
     if (!waits) return;
     const timer = window.setTimeout(() => setArmedFor(token), REQUEST_KEYS_ARM_MS);
     return () => window.clearTimeout(timer);
-  }, [token, waits]);
+  }, [ignored, token, waits]);
 
   /* The button is disabled while an approval is under way. */
   const approveHere = (event: { detail: number }) => {
+    if (!keysReady) ignore();
     if (freshPress(keysReady, event)) onApprove(token);
   };
   /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing, but waits with it, as in the TUI. */
   const cancelHere = (event: { detail: number }) => {
+    if (!keysReady) ignore();
     if (!waits || freshPress(keysReady, event)) onCancel();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!keysReady) ignore();
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();

@@ -2006,8 +2006,9 @@ struct TrustPromptState {
     /// user's own key or click opened in the place of another
     /// ([`wait_before_answering`]).
     waits: bool,
-    /// When it opened, or last ignored a key or a click: a review the deck
-    /// opened on its own ignores both until
+    /// When it was first drawn ([`start_wait_on_first_frame`]; until then, when
+    /// it opened), or last ignored a key or a click: a review the deck opened
+    /// on its own ignores both until
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither
     /// (issue #2330, [`trust_prompt_ignores_input`]).
     opened_at: std::time::Instant,
@@ -2608,8 +2609,10 @@ struct UiState {
     /// PRD #211: a notice due while the star reminder is open, shown once
     /// that closes (one dialog at a time).
     antigravity_notice_pending: bool,
-    /// When the star reminder or the Antigravity notice opened on its own, or
-    /// last ignored a key or a click: until
+    /// When the star reminder or the Antigravity notice was first drawn since it
+    /// opened, or came back from a cancelled quit
+    /// ([`start_wait_on_first_frame`]; until then, when it opened), or last
+    /// ignored a key or a click: until
     /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither, it
     /// answers nothing ([`reminder_ignores_input`]). Each opens without being
     /// asked for, the notice the moment the star reminder closes or a click
@@ -25558,6 +25561,25 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     ui.confirm_drawing = confirmation.map(|drawing| (ui.mode, drawing));
 }
 
+/// Start the wait of a trust review, the star reminder or the Antigravity
+/// notice from the first frame that shows it: how long it answers nothing is
+/// counted from when the user can see it, not from when it opened. The startup
+/// prompts open before the agents are listed and the session is restored,
+/// which can outlast the whole wait, and a cancelled quit brings the notice
+/// back with the key that cancelled it perhaps still held.
+fn start_wait_on_first_frame(ui: &mut UiState, mode: UiMode) {
+    let now = std::time::Instant::now();
+    match mode {
+        UiMode::StarPrompt | UiMode::AntigravityNotice => ui.reminder_opened_at = Some(now),
+        UiMode::TrustPrompt => {
+            if let Some(prompt) = ui.trust_prompt.as_mut() {
+                prompt.opened_at = now;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// PRD #1666 part 2 (G-fix7i): record what the open confirmation showed in
 /// `flushed`, the buffer the draw just sent to the terminal, once every write
 /// of that draw is in it — the experimental footer, the hook notice and the
@@ -25569,9 +25591,16 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
 /// rest are refused for keys and the mouse alike. Takes the draw's
 /// [`UiState::confirm_drawing`]: a draw that drew no confirmation leaves no
 /// record.
+///
+/// The first such frame of an opening also starts the wait of the prompts that
+/// have one ([`start_wait_on_first_frame`]).
 fn record_flushed_confirmation(ui: &mut UiState, flushed: &Buffer) {
+    let drawn_before = ui.confirm_choices_drawn.map(|(mode, _)| mode);
     ui.confirm_choices_drawn = match ui.confirm_drawing.take() {
         Some((mode, drawing)) => {
+            if drawn_before != Some(mode) {
+                start_wait_on_first_frame(ui, mode);
+            }
             if mode == UiMode::InterruptedWork {
                 interrupted_work_view::record_question(ui, &drawing.choices, flushed);
             }
@@ -54421,7 +54450,7 @@ mod tests {
         let mut ui = default_ui();
         ui.antigravity_notice = config::AntigravityNoticeSession::new(dir.join("notice.json"));
         ui.star_prompt_state = config::StarPromptState::load_from(dir.join("star.json"));
-        ui.mode = UiMode::StarPrompt;
+        open_star_prompt(&mut ui);
         record_antigravity_start(&mut ui);
         assert_eq!(
             ui.mode,
@@ -54429,6 +54458,7 @@ mod tests {
             "precondition: the notice waits"
         );
         draw_sized(&mut ui, 120, 40);
+        arm_reminder(&mut ui);
         ui
     }
 
@@ -54556,6 +54586,185 @@ mod tests {
             ui.mode = UiMode::PaneInput;
             record_antigravity_start(&mut ui);
             click_the_notice_as_it_opens(ui, &choice, &pc, &mut tm, "after a start");
+        }
+    }
+
+    /// Press `code` on the open star reminder or Antigravity notice.
+    fn press_reminder(ui: &mut UiState, code: KeyCode) {
+        let key = KeyEvent::from(code);
+        match ui.mode {
+            UiMode::StarPrompt => handle_star_prompt_key(key, ui),
+            UiMode::AntigravityNotice => handle_antigravity_notice_key(key, ui),
+            mode => panic!("{mode:?} is no reminder"),
+        };
+    }
+
+    /// Open the star reminder, or the Antigravity notice, through the path that
+    /// opens it, not drawn yet.
+    fn open_reminder(dir: &std::path::Path, mode: UiMode) -> UiState {
+        let mut ui = default_ui();
+        ui.antigravity_notice = config::AntigravityNoticeSession::new(dir.join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(dir.join("star.json"));
+        match mode {
+            UiMode::StarPrompt => open_star_prompt(&mut ui),
+            _ => record_antigravity_start(&mut ui),
+        }
+        assert_eq!(ui.mode, mode, "precondition: it opened");
+        ui
+    }
+
+    /// Scenario: The TUI starts slowly: the star reminder is opened, and the
+    /// agents and the saved session are restored for longer than the wait
+    /// before its first frame. A key or a click the moment it is drawn answers
+    /// nothing; the same one after a pause does. The Antigravity notice, drawn
+    /// late, holds the same.
+    #[test]
+    fn reminders_004_the_wait_starts_when_the_reminder_is_drawn() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            for code in [KeyCode::Char('d'), KeyCode::Char('l'), KeyCode::Esc] {
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                arm_reminder(&mut ui);
+                draw_sized(&mut ui, 120, 40);
+                press_reminder(&mut ui, code);
+                assert_eq!(ui.mode, mode, "{code:?} answered it as it was drawn");
+                arm_reminder(&mut ui);
+                press_reminder(&mut ui, code);
+                assert_ne!(ui.mode, mode, "{code:?} after a pause");
+            }
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            arm_reminder(&mut ui);
+            draw_sized(&mut ui, 120, 40);
+            let at = reminder_button(&ui, &dismiss);
+            let click = modal_click(&ui, at).expect("a drawn button");
+            dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, mode, "a click answered it as it was drawn");
+            // A later frame of the same opening does not start the wait again.
+            arm_reminder(&mut ui);
+            draw_sized(&mut ui, 120, 40);
+            dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+            assert_ne!(ui.mode, mode, "a click after a pause");
+        }
+    }
+
+    /// Scenario: The star reminder, and the Antigravity notice, open while the
+    /// user types without a pause. Each key it ignores starts its wait again,
+    /// and so does each click, so the `d` that comes once it has been on screen
+    /// longer than the wait answers nothing; after a pause `d` does.
+    #[test]
+    fn reminders_005_each_ignored_key_or_click_restarts_the_wait() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let pause = |ui: &mut UiState| {
+            *ui.reminder_opened_at.as_mut().expect("a reminder is open") -=
+                crate::trust_prompt::REQUEST_KEYS_ARM / 2;
+        };
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            for clicks in [false, true] {
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                draw_sized(&mut ui, 120, 40);
+                for _ in 0..4 {
+                    pause(&mut ui);
+                    if clicks {
+                        dispatch_against(dismiss.clone(), &mut ui, pc.as_ref(), &mut tm);
+                    } else {
+                        press_reminder(&mut ui, KeyCode::Char('x'));
+                    }
+                    assert_eq!(ui.mode, mode, "clicks={clicks}: answered without a pause");
+                }
+                pause(&mut ui);
+                press_reminder(&mut ui, KeyCode::Char('d'));
+                assert_eq!(
+                    ui.mode, mode,
+                    "clicks={clicks}: `d` answered without a pause"
+                );
+                arm_reminder(&mut ui);
+                press_reminder(&mut ui, KeyCode::Char('d'));
+                assert_ne!(ui.mode, mode, "clicks={clicks}: `d` after a pause");
+            }
+        }
+    }
+
+    /// Scenario: `Ctrl+C` on the Antigravity notice opens the quit dialog, and
+    /// a held `Esc` cancels it: the notice comes back and the repeats do not
+    /// choose Later. After a pause `Esc` does.
+    #[test]
+    fn reminders_006_a_held_esc_that_cancels_quit_does_not_answer_the_notice() {
+        let tmp = tempdir().expect("tempdir");
+        let mut ui = open_reminder(tmp.path(), UiMode::AntigravityNotice);
+        draw_sized(&mut ui, 120, 40);
+        arm_reminder(&mut ui);
+        open_quit_confirm(&mut ui, true);
+        draw_sized(&mut ui, 120, 40);
+
+        cancel_quit_confirm(&mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice, "the notice comes back");
+        draw_sized(&mut ui, 120, 40);
+        for _ in 0..3 {
+            press_reminder(&mut ui, KeyCode::Esc);
+        }
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "the held `Esc` chose Later"
+        );
+        arm_reminder(&mut ui);
+        press_reminder(&mut ui, KeyCode::Esc);
+        assert_ne!(ui.mode, UiMode::AntigravityNotice, "after a pause");
+    }
+
+    /// Scenario: A review the deck asks for, and one held back at startup, are
+    /// each drawn later than the wait after they opened, as on a slow start.
+    /// `Esc` the moment the review is drawn does not close it, and `a` approves
+    /// nothing; after a pause `a` approves.
+    #[test]
+    fn reviews_001_the_wait_starts_when_the_review_is_drawn() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        for held_back in [false, true] {
+            let mut ui = if held_back {
+                let mut ui = two_held_reviews(&pc);
+                cancel_trust_prompt(&mut ui);
+                open_next_trust_restore(&mut ui);
+                ui
+            } else {
+                let mut ui = default_ui();
+                ui.mode = UiMode::PaneInput;
+                poll_trust_requests(&mut ui, &requesting(&pc.view, 7, 1), pc.as_ref());
+                ui
+            };
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            let prompt = ui.trust_prompt.as_mut().expect("a review is open");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            draw_sized(&mut ui, 100, 30);
+            for code in [KeyCode::Char('a'), KeyCode::Esc] {
+                let action = handle_trust_prompt_key(KeyEvent::from(code), &mut ui);
+                assert!(
+                    matches!(action, Action::Continue) && ui.trust_prompt.is_some(),
+                    "held_back={held_back}: {code:?} answered it as it was drawn"
+                );
+            }
+            arm(&mut ui);
+            let action = handle_trust_prompt_key(KeyEvent::from(KeyCode::Char('a')), &mut ui);
+            assert!(
+                matches!(action, Action::ApproveProjectTrust),
+                "held_back={held_back}: `a` after a pause"
+            );
         }
     }
 
@@ -62206,6 +62415,7 @@ mod tests {
             "precondition:\n{}",
             rows.join("\n")
         );
+        arm_reminder(&mut ui);
         let before = opened();
         for modifiers in [
             KeyModifiers::CONTROL,
@@ -62238,6 +62448,7 @@ mod tests {
 
         ui.mode = UiMode::AntigravityNotice;
         draw_sized(&mut ui, 80, 24);
+        arm_reminder(&mut ui);
         press(
             &mut ui,
             &mut tab_manager,

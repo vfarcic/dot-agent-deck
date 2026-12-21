@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AntigravityNoticeDialog } from "../components/AntigravityNoticeDialog";
 import { StarPromptDialog } from "../components/StarPromptDialog";
+import { WHATS_NEW_KEYS_ARM_MS, WhatsNewDialog } from "../components/WhatsNewDialog";
 import { NOTICE_KEYS_ARM_MS } from "../lib/antigravityNotice";
 import { STAR_KEYS_ARM_MS } from "../lib/starPrompt";
 import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
@@ -46,6 +47,48 @@ describe("a reminder's keyboard", () => {
     for (const key of ["d", "l", "Escape"]) fireEvent.keyDown(field, { key });
     expect(onKey.mock.calls.map(([key]) => key)).toEqual(["d", "l", "Escape"]);
     expect(onChoose).not.toHaveBeenCalled();
+  });
+
+  describe("while the user goes on typing or clicking", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    /** Each dialog that opens by itself with these keys, a key that answers it, and its wait. */
+    const dialogs: [string, (onChoose: () => void) => ReactElement, string, number][] = [
+      ["the star reminder", (onChoose) => <StarPromptDialog onChoose={onChoose} />, "d", STAR_KEYS_ARM_MS],
+      ["the Antigravity notice", (onChoose) => <AntigravityNoticeDialog onChoose={onChoose} />, "d", NOTICE_KEYS_ARM_MS],
+      ["What's new", (onChoose) => <WhatsNewDialog notes={{ running: "0.52.0", since: "0.51.0", releases: [] }} onDismiss={onChoose} />, "Escape", WHATS_NEW_KEYS_ARM_MS],
+    ];
+
+    /** Scenario: the dialog opens while the user types a key every 100 ms, the last one a key that answers it, well after its first moment on screen. Nothing is chosen; after a pause that key chooses. */
+    it.each(dialogs)("%s takes no key until the typing pauses", (_, dialogOf, answer, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      for (const key of ["b", "u", "i", "x", answer]) {
+        act(() => { vi.advanceTimersByTime(100); });
+        fireEvent.keyDown(window, { key });
+      }
+      expect(onChoose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(window, { key: answer });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
+    /** Scenario: the dialog opens under the pointer while the user clicks every 300 ms, each a click of its own. None of the clicks on its button chooses; after a pause a click does. */
+    it.each(dialogs)("%s takes no click until the clicking pauses", (_, dialogOf, _answer, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button")[0];
+      for (let click = 0; click < 4; click += 1) {
+        act(() => { vi.advanceTimersByTime(armMs - 100); });
+        fireEvent.click(button, { detail: 1 });
+      }
+      expect(onChoose).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.click(button, { detail: 1 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
   });
 
   describe("its window listeners", () => {

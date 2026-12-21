@@ -48,8 +48,8 @@ export function AntigravityNoticeDialog({ onChoose }: { onChoose: (choice: Notic
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
   /* The keys choose only once it has been on screen for `NOTICE_KEYS_ARM_MS`:
-     it opens on its own right after a start, so a key on its way to the new
-     agent must not answer it. A held key's repeats never choose. Focus is
+     with no key and no click: it opens on its own right after a start, so
+     typing on its way to the new agent must not answer it. A held key's repeats never choose. Focus is
      moved inside by the overlay stack, which first notes where it was so that
      closing gives it back. */
   const keys = useReminderKeys(ref, KEYS, NOTICE_KEYS_ARM_MS, onChoose);

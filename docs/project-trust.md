@@ -56,7 +56,7 @@ If the orchestration is not approved as its file now reads, the attempt is refus
 
 ### Answering the deck's request
 
-The deck shows the same review, led by a sentence that it refused to start the orchestration and an **Asked by:** line, such as `dispatch`, `delegate` or `scheduled task 'nightly'`. For a moment it ignores keys and clicks, so typing or clicking you were in the middle of cannot answer it.
+The deck shows the same review, led by a sentence that it refused to start the orchestration and an **Asked by:** line, such as `dispatch`, `delegate` or `scheduled task 'nightly'`. It takes no key or click until you pause for a moment, so typing or clicking you were in the middle of cannot answer it.
 
 - **Desktop app:** the dialog names the daemon and offers **Deny** and **Approve**. While you are in an agent's pane, a dialog or Settings, a **1 approval waiting · Review** button appears at the top instead; click it. With **All daemons** selected you see every watched daemon's requests.
 - **TUI:** the review opens over what you are doing, with `a approve · Esc deny · ↑↓ scroll`. While another dialog is open, the footer says `1 approval waiting` and the review opens when you close it. After `a`, the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`

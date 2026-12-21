@@ -16,9 +16,11 @@ import {
   requestDeniedNotice,
   TRUST_TITLE,
   type ProjectTrust,
+  type ProjectTrustView,
   type ProjectTrustTarget,
 } from "./lib/projectTrust";
 import { pendingTrustRequests, TRUST_REQUEST_RETRY_MS, type TrustRequestRuntime } from "./lib/trustRequests";
+import { ProjectTrustDialog } from "./components/ProjectTrustDialog";
 import { TrustRequestGate } from "./components/TrustRequestGate";
 import { clickArmed } from "./test/clickArmed";
 import type { DeckFleet, DeckRuntimeState, DeckSnapshot, TrustRequest } from "./types";
@@ -278,6 +280,34 @@ describe("an in-deck approval request", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(LOCAL, 2, "ab12"));
     expect(screen.queryByTestId("project-trust-dialog")).toBeNull();
+  });
+
+  /** Scenario: a review the deck asked for opens while the user presses a key, or clicks Approve, every 300 ms. Nothing is answered, the `Esc` that comes well after its first moment on screen included; after a pause `Esc` denies. */
+  it.each(["typing", "clicking"])("answers nothing until the %s pauses", (how) => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      const onCancel = vi.fn();
+      const target: ProjectTrustTarget = { deckId: LOCAL, path: "/srv/demo", orchestration: "team" };
+      render(<ProjectTrustDialog review={{ id: 1, target, start: vi.fn(), view: review(target) as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={onCancel} />);
+      const dialog = screen.getByRole("alertdialog", { name: TRUST_TITLE });
+      const approve = within(dialog).getByRole("button", { name: APPROVE });
+      const step = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+      for (const key of ["b", "u", "Enter", "x"]) {
+        step();
+        if (how === "typing") fireEvent.keyDown(dialog, { key });
+        else fireEvent.click(approve, { detail: 1 });
+      }
+      step();
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(onApprove).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(onCancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** Scenario: while the review is open the request leaves its deck's list (answered in the TUI). The review closes and the app says it was answered elsewhere; nothing is sent to the deck. */
