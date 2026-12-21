@@ -2,7 +2,9 @@
 
 Replays the OSC 7501 bytes measured on Claude Code 2.1.353 and Codex 0.178.0:
 Claude Code asks its terminal whether it reads them and reports nothing without
-an answer; Codex reports without asking. Keys stand for the question's options:
+an answer; Codex reports without asking. Both take the question back when it is
+answered and report the session after that; neither was seen to report it while
+the question was up. Keys stand for the question's options:
 `y` trusts the folder, `n` does not. Prints no text the deck's card shows, and
 never calls a model.
 """

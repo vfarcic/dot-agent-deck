@@ -11,6 +11,9 @@ use spec::spec;
 use std::time::Duration;
 
 const QUESTION: &str = "Trust this folder?";
+/// Codex's two answers to it.
+const TRUST: &str = "Trust and continue";
+const BACK: &str = "Back to Agent Command Center";
 /// A real agent's start on a loaded machine.
 const START: Duration = Duration::from_secs(90);
 
@@ -21,6 +24,10 @@ fn shows(deck: &TuiDeck, moment: &str, want: impl Fn(&str) -> bool) {
         deck.snapshot_grid()
     );
 }
+
+/// How long the card is watched at an unanswered question. Longer than the
+/// 5 seconds or so Codex took from an answer to its session's `idle`.
+const HOLD: Duration = Duration::from_secs(8);
 
 /// The dashboard card says the agent waits at the trust question.
 fn card_asks(grid: &str) -> bool {
@@ -58,7 +65,7 @@ fn startup_trust_live_001_a_real_claude_waits_at_trust_until_the_user_answers() 
     });
 }
 
-/// Scenario: The user opens a real Codex in a git repository nothing has trusted. Its card shows Needs Input and "Trust this folder?" while Codex asks in the pane. The user accepts with Enter, and the card leaves Needs Input.
+/// Scenario: The user opens a real Codex in a git repository nothing has trusted. Its card shows Needs Input and "Trust this folder?" while Codex asks in the pane, and goes on showing it while the user leaves the question alone and then moves its selection down and up. The user accepts with Enter, and the card leaves Needs Input.
 #[spec("startup-trust/live/002")]
 #[test]
 fn startup_trust_live_002_a_real_codex_waits_at_trust_until_the_user_answers() {
@@ -83,7 +90,30 @@ fn startup_trust_live_002_a_real_codex_waits_at_trust_until_the_user_answers() {
             ),
         )
         .launch_with_fixture("startup-trust");
+    let selected = |option: &'static str| {
+        move |grid: &str| {
+            grid.lines()
+                .any(|line| line.contains('›') && line.contains(option))
+        }
+    };
+    shows(&deck, "Codex should ask in the pane", selected(TRUST));
     shows(&deck, "the card should say it waits at trust", card_asks);
+    assert!(
+        !deck.wait_for_grid_predicate_within(HOLD, |grid| !card_asks(grid)),
+        "the card left a question nobody answered:\n{}",
+        deck.snapshot_grid()
+    );
+    // Codex takes a key and draws what it did, so it ran through that time and
+    // all it wrote before this has reached the pane.
+    for (key, option) in [(b"\x1b[B", BACK), (b"\x1b[A", TRUST)] {
+        deck.send_bytes(key);
+        shows(&deck, "Codex should move its selection", selected(option));
+        assert!(
+            card_asks(&deck.snapshot_grid()),
+            "the question is unanswered:\n{}",
+            deck.snapshot_grid()
+        );
+    }
     deck.send_bytes(b"\r");
     shows(&deck, "the answer should clear the question", |grid| {
         !grid.contains("Needs Input") && !grid.contains(QUESTION)

@@ -2997,8 +2997,9 @@ pub static CODEX: AgentSpec = AgentSpec {
     // PRD #1666 part 3, Q28: its SessionStart comes with its first prompt.
     first_hook: FirstHook::WithFirstPrompt,
     questions: Some(&CODEX_QUESTIONS),
-    // PRD #2905: its folder-trust question, reported here with no query and
-    // no variable (measured on 0.178.0), before any hook of its runs.
+    // PRD #2905: its startup questions (update, folder trust, new hooks),
+    // reported here with no query and no variable (measured on 0.178.0),
+    // before any hook of its runs.
     status_osc7501: Some(StatusOsc7501 {
         app: "codex",
         enable_env: None,

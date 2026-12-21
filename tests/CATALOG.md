@@ -11770,7 +11770,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 ##### startup-trust/live/002 — A real Codex waiting at its folder-trust question shows Needs Input until the user trusts the folder.
 - **Layer:** L2 lane 2 (`tests/e2e_startup_trust_live.rs`), attached PTY, `codex -C <folder>` with a git repository nothing has trusted (Codex 0.178.0 asks in a git repository only).
 - **Agent:** real interactive Codex; no prompt is sent.
-- **Asserts:** the card shows Needs Input with `Trust this folder?` at Codex's own question, and trusting the folder clears it.
+- **Asserts:** the card shows Needs Input with `Trust this folder?` at Codex's own question, keeps showing it for 8 seconds unanswered and while Codex moves its selection for the user's arrow keys, and trusting the folder clears it.
 - **Does not assert:** that the model answers anything.
 - **Platform coverage:** mac+linux (unix-only file).
 

@@ -321,7 +321,8 @@ impl Osc7501Scanner {
 /// PRD #2905: of the sequences of an agent that reports its session through
 /// hooks, the questions it waits on before that session starts, when no hook
 /// runs: Claude Code and Codex ask whether to trust a folder they have not
-/// started in before.
+/// started in before, and Codex also whether to update itself and whether to
+/// trust new hooks.
 ///
 /// `blocked` raises a question, and a `clear` of its record, or another state
 /// for the same record, ends it; with an earlier question still up, the card
@@ -329,9 +330,14 @@ impl Osc7501Scanner {
 /// session has started, and ends every question still up; so does any other
 /// state once no question is left, and the agent's first hook
 /// ([`Osc7501Scanner::session_started`]) says so too: from there on the
-/// agent's hooks are its status, and no question is raised. Measured on Claude Code 2.1.353 and
-/// Codex 0.178.0, which both write `blocked`, then `clear` when the question is
-/// answered either way, then `idle` when the session starts.
+/// agent's hooks are its status, and no question is raised.
+///
+/// Measured on Claude Code 2.1.353 at its trust question and on Codex 0.178.0
+/// at all three of its own (`startup/update`, `startup/trust` and
+/// `startup/hooks`, asked in that order): `blocked` when the question is
+/// drawn, `clear` when it is answered either way, and the root `idle` once the
+/// last one is answered. Codex wrote nothing at its root while a question of
+/// its was up, each held once for over 50 seconds.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct StartupQuestion {
     /// The questions on screen and the records they are under (`None` for the
@@ -380,6 +386,9 @@ impl StartupQuestion {
         if let Some((_, earlier)) = self.waiting.last() {
             return Some(earlier.clone());
         }
+        // A root `error` too: neither agent was seen to write one here, and an
+        // Error shown for it could stay for the session of a Codex whose hooks
+        // are untrusted, since its wrapper's output frames do not end one.
         signal.state = OscState::Clear;
         signal.kind = None;
         signal.msg = None;
@@ -391,11 +400,11 @@ impl StartupQuestion {
 /// question under record `asked`.
 fn ends_question(state: OscState, id: Option<&str>, asked: Option<&str>) -> bool {
     match (state, id) {
-        // A clear of the root takes every question, and the agent's own state
-        // there says its session runs, which no question of its outlives: both
-        // agents were measured to end their question before their session's
-        // `idle`. So a question something else printed ends with it, also
-        // where the agent's hooks never report (Codex with them untrusted).
+        // A clear of the root takes every question, and so does the agent's
+        // own state there: each question measured ([`StartupQuestion`]) was
+        // taken back before it. So a question something else printed ends with
+        // it, also where the agent's hooks never report (Codex with them
+        // untrusted).
         (_, None) => true,
         // A clear takes its record and every record under it.
         (OscState::Clear, Some(cleared)) => asked.is_some_and(|asked| {
@@ -856,6 +865,32 @@ mod tests {
         );
     }
 
+    /// Scenario: Codex asks its three startup questions one after the other, in
+    /// the bytes 0.178.0 was measured to write: whether to update, to trust the
+    /// folder and to trust new hooks. Each is shown until its own answer, the
+    /// next one straight after it, and the session's `idle` changes nothing.
+    #[test]
+    fn codexs_three_startup_questions_are_each_read_to_their_answer() {
+        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+        for (kind, id, shown) in [
+            ("question", "update", StatusUpdate::NeedsInput(None)),
+            ("permission", "trust", asks_trust()),
+            ("permission", "hooks", StatusUpdate::Permission(None)),
+        ] {
+            let asks =
+                format!("\x1b]7501;state=blocked:app=codex:kind={kind}:id=startup/{id}\x1b\\");
+            assert_eq!(updates(&mut scanner, asks.as_bytes()), vec![shown], "{id}");
+            let answered = format!("\x1b]7501;state=clear:id=startup/{id}\x1b\\");
+            assert_eq!(
+                updates(&mut scanner, answered.as_bytes()),
+                vec![StatusUpdate::Idle],
+                "{id}"
+            );
+        }
+        assert!(updates(&mut scanner, b"\x1b]7501;state=idle:app=codex\x1b\\").is_empty());
+        assert!(updates(&mut scanner, CODEX_TRUST).is_empty());
+    }
+
     /// Scenario: an agent starts in a folder it trusts: it reports `idle` and
     /// no question, so a later `blocked` is the session's and is not read.
     /// Antigravity's reader still reads everything but a `clear`, and its
@@ -941,14 +976,19 @@ mod tests {
             .is_empty()
         );
 
-        // Its `working` alone, with the question up, ends it too.
-        let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
-        updates(&mut scanner, FORGED);
-        assert_eq!(
-            updates(&mut scanner, b"\x1b]7501;state=working:app=codex\x1b\\"),
-            vec![StatusUpdate::Idle]
-        );
-        assert!(updates(&mut scanner, FORGED).is_empty());
+        // Its `working` or `error` alone, with the question up, ends it too,
+        // and neither leaves a status only a hook could end.
+        for state in ["working", "error"] {
+            let mut scanner = startup_scanner(&crate::event::AgentType::Codex);
+            updates(&mut scanner, FORGED);
+            let own = format!("\x1b]7501;state={state}:app=codex\x1b\\");
+            assert_eq!(
+                updates(&mut scanner, own.as_bytes()),
+                vec![StatusUpdate::Idle],
+                "{state}"
+            );
+            assert!(updates(&mut scanner, FORGED).is_empty(), "{state}");
+        }
     }
 
     /// Scenario: two startup questions are up at once. Ending the newer shows
