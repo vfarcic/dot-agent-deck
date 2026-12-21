@@ -8243,6 +8243,15 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
+/// What the bar says when a paste was dropped for its size
+/// ([`crossterm::event::Event::PasteDropped`]).
+fn paste_dropped_notice() -> String {
+    format!(
+        "Paste dropped: it is longer than {} MiB",
+        crossterm::event::MAX_PASTE_BYTES / (1024 * 1024)
+    )
+}
+
 /// Handle a paste from the terminal: in pane input it goes to the focused
 /// pane, wrapped in bracketed-paste markers when the pane's program turned
 /// them on; in any other mode (command mode, copy mode, a dialog) it goes
@@ -23079,6 +23088,15 @@ pub fn run_tui(
                             &mut clipboard,
                         );
                     }
+                    if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
+                // PRD #2662: the terminal layer dropped a paste over its limit.
+                if matches!(ev, Event::PasteDropped) {
+                    ui.status_message = Some((paste_dropped_notice(), std::time::Instant::now()));
                     if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                         break;
                     }
