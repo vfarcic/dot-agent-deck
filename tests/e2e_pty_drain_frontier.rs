@@ -199,7 +199,7 @@ impl Fixture {
                 Instant::now() < deadline,
                 "{cause} kept the frontier missing past {FOREIGN_PATIENCE:?}"
             );
-            std::thread::sleep(Duration::from_millis(50));
+            // No pause: the new request waits for its own settling.
             request = self.enqueue();
             again += 1;
         }
@@ -253,8 +253,11 @@ impl Fixture {
             self.daemon.pid(),
             self.agent.ready["pid"].as_u64().unwrap_or(0) as u32,
         ];
+        // Up the parent chain to init; `seen` ends it should a parent ever
+        // repeat.
+        let mut seen = std::collections::HashSet::new();
         let mut at = pid;
-        for _ in 0..64 {
+        while seen.insert(at) {
             if mine.contains(&at) {
                 return true;
             }
