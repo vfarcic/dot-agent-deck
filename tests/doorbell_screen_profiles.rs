@@ -1973,6 +1973,7 @@ fn replay_transaction(
         job_mark: 0,
         frame: empty.clone(),
         nudge_in_flight: false,
+        redraw_waiting: false,
         settling: false,
         submit_route: true,
         still_admitted: true,

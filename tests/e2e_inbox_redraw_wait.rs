@@ -209,6 +209,30 @@ fn probe_055_a_start_up_without_a_witness_is_nudged_once() {
     assert_eq!(deck.nudges(&pane).len(), 1, "one nudge, as today");
 }
 
+/// Scenario: Start a CPR stand-in that answers each size change on its own, asking for the cursor position, waiting 2 s for a reply that never comes and then redrawing at the size it has, as Codex 0.178.0 answered the doorbell's nudge (issue #2940). Resize its terminal four times from 140 columns, each once the stand-in has counted the one before, ending at 120 columns, and queue a task. Its first redraw, 2 s in, shows its width witness at 120 columns while three more waits still hold its input back. The doorbell types nothing until the estimate of those waits has passed, so the line it types is read at once and submitted, where before it typed into the waiting stand-in and gave up on the echo.
+#[spec("inbox/probe/055")]
+#[test]
+fn probe_055_a_redraw_between_two_query_waits_does_not_let_the_ring_in() {
+    let deck = Deck::new();
+    let pane = deck.stand_in("each-change", &[("CPR_STANDIN_EACH_CHANGE", "1")]);
+    let counted = || {
+        std::fs::read_to_string(deck.daemon.home().join("each-change.changes"))
+            .map_or(0, |text| text.lines().count())
+    };
+    // One change at a time, each counted before the next, as a nudge's two
+    // are 300 ms apart: two signals that arrive together count once.
+    for (before, cols) in [130, 120, 130, 120].into_iter().enumerate() {
+        deck.resize(&pane, 40, cols);
+        assert!(
+            common::wait_until(RING_WAIT, || counted() > before),
+            "the stand-in counts size change {}",
+            before + 1
+        );
+    }
+    let id = enqueue(&deck.daemon, &pane, BODY);
+    deck.rings(&pane, &id);
+}
+
 /// Scenario: Start the CPR stand-in Idle in two panes, one reported as Claude Code and one as Codex, each with a test-owned client attached that answers cursor position queries as the desktop app's terminal does. Resize each pane, so the stand-in asks for the cursor position and the client's reply reaches it as input, then queue a task: the doorbell rings into each pane, where before issue #2467 the reply counted as the person touching the box and, with no check possible on this pane, held the task queued for the pane's life.
 #[spec("inbox/probe/105")]
 #[test]

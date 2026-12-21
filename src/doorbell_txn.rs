@@ -716,6 +716,14 @@ pub struct Admission {
     /// The current frame; Clean is required.
     pub frame: Frame,
     pub nudge_in_flight: bool,
+    /// The generation's query-wait estimate is still ahead
+    /// ([`crate::composer_probe::epoch::GenerationInput::query_wait_estimate`]):
+    /// after a size change the agent may still be blocked on a query its
+    /// profile says it waits on, and would read what is typed only once that
+    /// wait runs out, which can be after the echo wait. Codex 0.178.0 did so
+    /// after the doorbell's own nudge (issue #2940). Advice, refused like a
+    /// nudge in flight, and asked again at the next ring.
+    pub redraw_waiting: bool,
     pub settling: bool,
     pub submit_route: bool,
     pub still_admitted: bool,
@@ -1160,7 +1168,7 @@ pub fn admit<'c>(
     if !admission.ledger_idle {
         return Err(NotTyped::HumanInput);
     }
-    if !admission.frame.clean || admission.nudge_in_flight {
+    if !admission.frame.clean || admission.nudge_in_flight || admission.redraw_waiting {
         return Err(NotTyped::Layout);
     }
     if admission.settling {
@@ -2530,6 +2538,7 @@ mod gap_withdrawal_tests {
             job_mark: 0,
             frame: composer("", true),
             nudge_in_flight: false,
+            redraw_waiting: false,
             settling: false,
             submit_route: true,
             still_admitted: true,

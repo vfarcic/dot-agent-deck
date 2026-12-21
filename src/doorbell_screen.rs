@@ -717,10 +717,18 @@ fn codex_transcript_user_line(grid: &Grid, line: &str) -> bool {
 /// width the generation's terminal has had). Either a padded edge row
 /// ([`padded_edge_row`]) of a shape Codex pads to the edge: a dialog's
 /// highlighted choice (`›` bold and inverse, then `N.`), or the dim
-/// `Worked for …` row under a finished turn, every cell dim. Or Codex's
-/// start-up logo ([`codex_logo`]) while the terminal has never had the other
-/// width of the pair that draws it in the same place; once it has, the logo
-/// is the profile's pair witness instead.
+/// `Worked for …` row under a finished turn, every cell dim. Or a rule of `─`
+/// from edge to edge that ended there ([`ended_rule_row`]), as 0.178.0 draws
+/// above and below its input box. Or the notice at the right edge of the last
+/// row ([`codex_notice_at_edge`]). Or Codex's start-up logo ([`codex_logo`])
+/// while the terminal has never had the other width of the pair that draws it
+/// in the same place; once it has, the logo is the profile's pair witness
+/// instead.
+///
+/// The rule and the notice are what a just-started 0.178.0 shows after a
+/// size change (issue #2940): it has no choice row and no finished turn, and
+/// once the terminal has had two widths its rule reads differently at each,
+/// so nothing else made such a frame Clean.
 fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
     let (rows, cols) = crate::vt_grid::size(screen);
     let edge_row = (0..rows).any(|r| {
@@ -733,7 +741,7 @@ fn codex_width_witness(screen: &vt100::Screen, seen: &WidthsSeen) -> bool {
             choice || turn
         }
     });
-    if edge_row {
+    if edge_row || (0..rows).any(|r| ended_rule_row(screen, r)) || codex_notice_at_edge(screen) {
         return true;
     }
     codex_logo(screen) && !seen.had(cols ^ 1)
@@ -1161,8 +1169,15 @@ fn claude_transcript_user_line(grid: &Grid, line: &str) -> bool {
 /// rule drawn in two pieces does).
 fn claude_width_witness(screen: &vt100::Screen, _seen: &WidthsSeen) -> bool {
     let (rows, _) = crate::vt_grid::size(screen);
-    (0..rows).any(|r| claude_rule_row(screen, r) && !screen.row_wrapped(r) && row_ended(screen, r))
-        || claude_conpty_box(screen)
+    (0..rows).any(|r| ended_rule_row(screen, r)) || claude_conpty_box(screen)
+}
+
+/// Whether row `r` is a rule drawn for this width: `─` from edge to edge
+/// ([`claude_rule_row`]), not running on to the next row, and ended there
+/// ([`row_ended`]). A rule drawn for a narrower terminal stops short of the
+/// edge, and one drawn for a wider terminal runs on.
+fn ended_rule_row(screen: &vt100::Screen, r: u16) -> bool {
+    claude_rule_row(screen, r) && !screen.row_wrapped(r) && row_ended(screen, r)
 }
 
 /// Whether row `r` is `─` from edge to edge and not the run-on of the row

@@ -217,6 +217,7 @@ impl World {
             job_mark: self.job_mark,
             frame: self.frame(),
             nudge_in_flight: false,
+            redraw_waiting: false,
             settling: false,
             submit_route: true,
             still_admitted: true,

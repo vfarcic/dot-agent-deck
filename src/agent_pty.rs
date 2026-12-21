@@ -31411,6 +31411,50 @@ mod spawn_tests {
         Some(text[at..end].to_string())
     }
 
+    /// Scenario: A Claude Code 2.1.310 model editor shows its empty composer, Clean, and its prompt hook is live, but a size change applied to its pane leaves its redraw wait two seconds ahead, as the doorbell's own nudge leaves Codex's (PRD #2828, `orchestration/remit/015`). A ring then types nothing and ends refused for the layout; once the wait has run out, a ring types its line and one Enter and ends Submitted.
+    #[spec("inbox/doorbell/050")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn doorbell_050_a_ring_waits_for_the_agents_redraw_wait_to_run_out() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-redraw-wait", OnEnter::Submit);
+        // The size change is applied at a time two seconds ahead, so the
+        // estimate stands that far ahead with nothing else moving: what a
+        // Codex profile's two-second wait per size change leaves after a
+        // nudge, on this editor's 50 ms profile.
+        let wait_until = Instant::now() + Duration::from_secs(2);
+        editor.bus.input().size_change(wait_until);
+        let ahead = editor
+            .bus
+            .input()
+            .query_wait_estimate()
+            .expect("an estimate");
+        assert!(ahead > Instant::now(), "the redraw wait stands ahead");
+        let report = editor.ring().await;
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::Layout)),
+            "a ring while the agent may still be blocked: {report:?}"
+        );
+        assert!(editor.typed().is_empty(), "nothing typed");
+        while Instant::now() <= ahead {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let report = editor.ring().await;
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::Submitted),
+            "{report:?}"
+        );
+        let typed = editor.typed();
+        let line = typed_line(&typed).expect("the line was typed");
+        assert_eq!(
+            typed,
+            format!("{line}\r").into_bytes(),
+            "the line and one Enter"
+        );
+    }
+
     /// Scenario: A Claude Code 2.1.310 model editor shows its empty composer and its prompt hook is live; the deck rings, then rings again with the hook reporting nothing, the transcript alone showing the submit. The first ring types exactly its token-led line and one Enter and ends Submitted on the hook's token, the cell resolved as submitted; the second ends Submitted on the transcript; nothing else reaches the pane.
     #[spec("inbox/doorbell/050")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -33903,7 +33947,7 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: A resize moves the model editor's PTY and the agent redraws its prompt for the new size between the resize's ioctl and the clearing of the old-size output. The doorbell's first ring after it is admitted on that redraw and submitted.
+    /// Scenario: A resize moves the model editor's PTY and the agent redraws its prompt for the new size between the resize's ioctl and the clearing of the old-size output. The doorbell's first ring once the redraw wait the resize started has run out is admitted on that redraw and submitted.
     #[spec("inbox/doorbell/034")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn doorbell_034_a_repaint_racing_the_resize_clear_survives_for_the_first_ring() {
@@ -33938,6 +33982,13 @@ mod spawn_tests {
             .join()
             .expect("the repaint's push");
         editor.wait_clean();
+        // A ring types nothing while the redraw wait the resize started
+        // stands ahead (issue #2940), 50 ms for Claude Code.
+        if let Some(ahead) = editor.bus.input().query_wait_estimate() {
+            while Instant::now() <= ahead {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let report = editor.ring().await;
         assert_eq!(
             report.outcome,
@@ -41422,6 +41473,7 @@ mod paced_withdrawal_tests {
                 ..Frame::default()
             },
             nudge_in_flight: false,
+            redraw_waiting: false,
             settling: false,
             submit_route: true,
             still_admitted: true,
@@ -41679,6 +41731,7 @@ mod paced_withdrawal_tests {
                 ..Frame::default()
             },
             nudge_in_flight: false,
+            redraw_waiting: false,
             settling: false,
             submit_route: true,
             still_admitted: true,

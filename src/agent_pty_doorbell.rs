@@ -351,6 +351,9 @@ struct AdmissionReads {
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
+    /// The generation's query-wait estimate stands ahead of now
+    /// ([`txn::Admission::redraw_waiting`]).
+    redraw_waiting: bool,
     /// PRD #1666 part 3 (Q35-21, R3 §3.5): `E_admit`, the box's input epoch
     /// in the same hold as the frame: what the ring's `Submitted` reconcile
     /// compares with.
@@ -641,6 +644,11 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
+        let redraw_waiting = generation
+            .bus
+            .input()
+            .query_wait_estimate()
+            .is_some_and(|at| Instant::now() < at);
         let (frame, ready, shown) = match &typing {
             Ok(typing) => {
                 let (frame, ready, shown) =
@@ -664,6 +672,7 @@ impl AgentPtyRegistry {
             mode: generation.mode_now(&store),
             anchor: generation.anchor(&store),
             nudge_in_flight: false,
+            redraw_waiting,
             typing,
             epoch,
         };
@@ -998,6 +1007,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             nudge_in_flight,
+            redraw_waiting,
             epoch: admitted_epoch,
             ready: _,
             shown: _,
@@ -1036,6 +1046,7 @@ impl AgentPtyRegistry {
             job_mark: marks.job_mark,
             frame,
             nudge_in_flight,
+            redraw_waiting,
             settling,
             submit_route: caps.hook_route || caps.transcript_route,
             still_admitted: still,
@@ -1073,6 +1084,12 @@ impl AgentPtyRegistry {
                     layout_epoch = admission.frame.epoch,
                     settling,
                     nudge_in_flight,
+                    redraw_waiting,
+                    redraw_wait_ms = generation
+                        .bus
+                        .input()
+                        .query_wait_estimate()
+                        .map(|at| at.saturating_duration_since(Instant::now()).as_millis()),
                     still_admitted = still,
                     ?why,
                     "doorbell attempt: not admitted"

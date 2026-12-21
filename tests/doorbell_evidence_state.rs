@@ -221,6 +221,31 @@ fn codex_turn_parts(cols: u16) -> Frame {
     )
 }
 
+/// A Codex 0.178.0 redraw for a terminal `cols` wide: the rule above its
+/// input box, `─` across the width in one run as the recorded frames draw it
+/// (`tests/fixtures/codex-inbox/nudged`), then the box's row.
+fn codex_rule_parts(cols: u16) -> Frame {
+    (
+        format!("{CODEX_REDRAW}\x1b[42;1H\x1b[38;2;128;128;128;49m"),
+        "─".repeat(cols as usize),
+        "\x1b[39m\x1b[43;1H› \x1b[2mAsk Codex to do anything\x1b[0m".to_string(),
+    )
+}
+
+/// A Codex redraw for a terminal `cols` wide in a pane 50 rows tall: its last
+/// row, `⚠ 1 warning · f2 to view` aligned right and one written blank short
+/// of the edge, then the cursor back in the input box.
+fn codex_notice_parts(cols: u16) -> Frame {
+    let notice = "⚠ 1 warning · f2 to view ";
+    let left = "  ← for agents";
+    let gap = cols as usize - left.chars().count() - notice.chars().count();
+    (
+        format!("{CODEX_REDRAW}\x1b[50;1H"),
+        format!("{left}{}{notice}", " ".repeat(gap)),
+        "\x1b[43;3H".to_string(),
+    )
+}
+
 fn whole((head, row, tail): Frame) -> Vec<u8> {
     format!("{head}{row}{tail}").into_bytes()
 }
@@ -547,6 +572,22 @@ fn stale_frames() -> Vec<(&'static str, &'static ScreenProfile, u16, u16, Frame,
             codex_turn_parts(old),
             codex_turn_parts(new),
         ));
+        out.push((
+            "codex rule",
+            codex_witness_only(),
+            old,
+            new,
+            codex_rule_parts(old),
+            codex_rule_parts(new),
+        ));
+        out.push((
+            "codex notice",
+            codex_witness_only(),
+            old,
+            new,
+            codex_notice_parts(old),
+            codex_notice_parts(new),
+        ));
     }
     out
 }
@@ -584,7 +625,7 @@ fn never_clean<'a>(
     }
 }
 
-/// Scenario: Shrink a Claude Code terminal and a Codex terminal (read on Codex's witnesses alone), then push each agent's redraw drawn for the old, wider width with the PTY read cut right after the last cell that fits the new width: Claude Code's rule, and Codex's padded choice and turn rows, one column and twenty columns too wide. At the cut the row looks exactly like the one drawn for the new width, but the state stays pending there, after the rest of the stale redraw arrives, and when the redraw is pushed one byte at a time or cut at any other single place. The redraw drawn for the width in force, pushed whole, one byte at a time or cut anywhere, turns it Clean.
+/// Scenario: Shrink a Claude Code terminal and a Codex terminal (read on Codex's witnesses alone), then push each agent's redraw drawn for the old, wider width with the PTY read cut right after the last cell that fits the new width: Claude Code's rule, and Codex's padded choice and turn rows, its rule above the input box and its notice at the end of the last row, one column and twenty columns too wide. At the cut the row looks exactly like the one drawn for the new width, but the state stays pending there, after the rest of the stale redraw arrives, and when the redraw is pushed one byte at a time or cut at any other single place. The redraw drawn for the width in force, pushed whole, one byte at a time or cut anywhere, turns it Clean.
 #[spec("inbox/doorbell/044")]
 #[test]
 fn doorbell_044_a_wider_row_cut_at_the_new_edge_is_never_clean() {
@@ -652,13 +693,15 @@ fn doorbell_044_a_wider_row_cut_at_the_new_edge_is_never_clean() {
     }
 }
 
-/// Scenario: Push a Codex choice row (read on Codex's witnesses alone) and a Claude Code rule drawn for the width in force, ending the push right after the row's last cell. The state stays pending until the next byte moves the cursor off the row, and turns Clean then.
+/// Scenario: Push a Codex choice row, turn row, rule and notice (read on Codex's witnesses alone) and a Claude Code rule drawn for the width in force, ending the push right after the row's last cell. The state stays pending until the next byte moves the cursor off the row, and turns Clean then.
 #[spec("inbox/doorbell/044")]
 #[test]
 fn doorbell_044_a_witness_row_counts_once_the_row_has_ended() {
     for (profile, (head, row, tail), cols) in [
         (codex_witness_only(), codex_choice_parts(180), 180),
         (codex_witness_only(), codex_turn_parts(180), 180),
+        (codex_witness_only(), codex_rule_parts(180), 180),
+        (codex_witness_only(), codex_notice_parts(180), 180),
         (&CLAUDE_PROFILE, claude_frame_parts(80), 80),
     ] {
         let mut state = EvidenceState::new(Some(profile), 50, cols);
@@ -1540,4 +1583,173 @@ fn doorbell_044_agreement_needs_one_row_count_and_few_enough_widths() {
     state.push(&codex_logo(200), |_| Vec::new());
     assert_eq!(state.clean_basis(), Some(CleanBasis::Agreement));
     assert!(!state.pair_held());
+}
+
+/// The recorded Codex 0.178.0 that answered the doorbell's nudge one size
+/// change at a time (`tests/fixtures/codex-inbox/nudged`), and the offset
+/// `point` names in it.
+fn nudged_codex() -> (Run, impl Fn(&str) -> usize) {
+    let run = run_at("codex-inbox/nudged", "codex-0.178.0-nudged-46x117");
+    let points = run.index["points"].clone();
+    (run, move |point: &str| {
+        points[point].as_u64().unwrap() as usize
+    })
+}
+
+/// Scenario: Replay real Codex 0.178.0 started in a 46 × 117 pane, as the PTY read it in a lane-2 run of `orchestration/remit/015` (issue #2940): the deck's resize to the size it already had, then the doorbell's nudge to 116 columns and back, which Codex answers one size change at a time, two seconds apart, with a redraw for 116 columns and then one for 117. The deck takes the first on what reads the same at both widths, agreement or Codex's logo; that ends when the second reads differently at 116, and the deck then takes the second on its width witness, the rules across the whole width and the notice at the right edge, however the stream is cut. The frame it takes last is Codex's empty input box.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_answering_a_nudge_is_taken_on_its_rule_and_notice() {
+    let (run, at) = nudged_codex();
+    let reasons = [
+        EdgeReason::Resize,
+        EdgeReason::NudgeShrink,
+        EdgeReason::NudgeRestore,
+    ];
+    let reads = run.read_ends.clone();
+    let every = |size: usize| {
+        (size..run.bytes.len())
+            .step_by(size)
+            .chain([run.bytes.len()])
+            .collect::<Vec<_>>()
+    };
+    for (cut, ends) in [
+        ("a read", reads),
+        ("a byte", every(1)),
+        ("seven bytes", every(7)),
+    ] {
+        let mut state = EvidenceState::new(Some(&CODEX_PROFILE), run.rows, run.cols);
+        let mut edges = run.edges.iter().zip(reasons).peekable();
+        let mut from = 0;
+        let mut basis_at_second_query = None;
+        for end in ends {
+            // Every edge at or before this read's end goes in at its offset.
+            let mut pos = from;
+            while let Some(&(&(off, rows, cols), reason)) = edges.peek() {
+                if off > end {
+                    break;
+                }
+                state.push(&run.bytes[pos..off], |_| Vec::new());
+                state.edge(reason, rows, cols);
+                pos = off;
+                edges.next();
+            }
+            state.push(&run.bytes[pos..end], |_| Vec::new());
+            from = end;
+            if (at("second_query")..at("wide_redraw")).contains(&end) || end == at("wide_redraw") {
+                basis_at_second_query = state.clean_basis();
+            }
+        }
+        // The logo, which reads the same at both widths, or agreement.
+        assert!(
+            matches!(
+                basis_at_second_query,
+                Some(CleanBasis::Agreement | CleanBasis::Pair)
+            ),
+            "{cut}: the redraw for 116 columns, read at 117: {basis_at_second_query:?}"
+        );
+        assert_eq!(
+            state.clean_basis(),
+            Some(CleanBasis::Witness),
+            "{cut}: {:?}",
+            state.status()
+        );
+        assert_eq!(state.widths(), (117, vec![116, 117]));
+        let frame = state.clean_frame().unwrap();
+        assert!(
+            CODEX_PROFILE.empty_and_ready(&frame),
+            "{cut}: Codex's empty input box"
+        );
+    }
+}
+
+/// Scenario: Feed the redraw real Codex 0.178.0 drew for 117 columns, and the one it drew for 116 (`tests/fixtures/codex-inbox/nudged`), into terminals of other widths a byte at a time. Codex's width witness, its rules and its notice among it, shows after no byte at any width but the one each was drawn for; the 117-column redraw shows it at 117 once it is all in.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_codex_s_rule_and_notice_drawn_for_another_width_are_no_witness() {
+    use dot_agent_deck::doorbell_screen::WidthsSeen;
+    let (run, at) = nudged_codex();
+    let wide = &run.bytes[at("wide_redraw")..];
+    let narrow = &run.bytes[at("narrow_redraw")..at("second_query")];
+    for (what, bytes, drawn) in [("117 columns", wide, 117u16), ("116 columns", narrow, 116)] {
+        for cols in [100, 115, 116, 117, 118, 130] {
+            // With both widths of the pair seen, the logo is no width witness.
+            let seen = WidthsSeen::of([cols, cols ^ 1]);
+            let size = |n: u16| std::num::NonZeroU16::new(n).unwrap();
+            let mut parser = vt100::Parser::new(size(run.rows), size(cols), 0);
+            for (i, &byte) in bytes.iter().enumerate() {
+                parser.process(&[byte]);
+                let shown = (CODEX_PROFILE.width_witness)(parser.screen(), &seen);
+                assert!(
+                    !shown || cols == drawn,
+                    "drawn for {what}, read at {cols}: a witness after byte {i}"
+                );
+            }
+            if cols == drawn && drawn == 117 {
+                assert!(
+                    (CODEX_PROFILE.width_witness)(parser.screen(), &seen),
+                    "drawn for {what}, read at {cols}"
+                );
+            }
+        }
+    }
+}
+
+/// Scenario: Replay Claude Code in a Windows pane through its first size change, from 110 to 120 columns, with its redraw reaching Windows in two writes, the clear and then the screen, as tester-1's stand-in wrote it in `windows_restore_007` (PRD #2828). Windows draws the empty screen between them and then the screen from its top row by row, the shape of its own redraw of an old screen. After that change, which made the pane wider, the deck takes the screen, the same screen as when the redraw comes in one write. After a change to 109 columns, which made it narrower, the same two writes are not taken, since Windows' redraw of an old screen there can look drawn for the new width.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_windows_redraw_in_two_writes_is_taken_after_a_wider_change() {
+    let pane = Resized::read("claude-empty");
+    let mut wider_seen = false;
+    let mut narrower_seen = false;
+    for (i, stretch) in pane.stretches.iter().enumerate().skip(1) {
+        let before = &pane.stretches[i - 1];
+        if stretch.rows != before.rows || stretch.cols == before.cols {
+            continue;
+        }
+        let wider = stretch.cols > before.cols;
+        if (wider && wider_seen) || (!wider && narrower_seen) {
+            continue;
+        }
+        let clear = find(&pane.bytes, b"\x1b[2J\x1b[H", stretch.from) + 7;
+        assert!(clear < stretch.to, "{}", stretch.name());
+        // Windows draws the empty screen, then the second write from its top.
+        let blank = format!(
+            "\x1b[H{}\x1b[K",
+            "\x1b[K\r\n".repeat(usize::from(stretch.rows) - 1)
+        );
+        let mut split = pane.bytes[stretch.from..clear].to_vec();
+        split.extend_from_slice(blank.as_bytes());
+        split.extend_from_slice(b"\x1b[H");
+        split.extend_from_slice(&pane.bytes[clear..stretch.to]);
+        for read in [1, 7, split.len()] {
+            let mut state = pane.state_after(Some(i - 1));
+            stretch.enter(&mut state);
+            for part in split.chunks(read) {
+                state.push(part, |_| Vec::new());
+            }
+            assert_eq!(
+                taken(&state),
+                wider,
+                "{}, reads of {read}: {:?}",
+                stretch.name(),
+                state.status()
+            );
+            if wider {
+                // The screen the redraw in one write leaves.
+                let mut whole = pane.state_after(Some(i - 1));
+                stretch.enter(&mut whole);
+                whole.push(&pane.bytes[stretch.from..stretch.to], |_| Vec::new());
+                let (frame, one) = (state.clean_frame().unwrap(), whole.clean_frame().unwrap());
+                assert!(
+                    frame.cells == one.cells && frame.cursor == one.cursor,
+                    "{}: not the screen the redraw in one write leaves",
+                    stretch.name()
+                );
+            }
+        }
+        wider_seen |= wider;
+        narrower_seen |= !wider;
+    }
+    assert!(wider_seen && narrower_seen);
 }
