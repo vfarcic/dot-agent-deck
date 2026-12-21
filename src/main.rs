@@ -3079,7 +3079,7 @@ fn main() -> ExitCode {
     }
 
     match cli.command {
-        None => run_dashboard(),
+        None => then_open(run_dashboard()),
         Some(Commands::Hook { agent }) => {
             let agent_str = match agent {
                 CliAgent::ClaudeCode => "claude-code",
@@ -5128,7 +5128,7 @@ fn run_connect(name: Option<String>) -> ExitCode {
     // PRD #2662 M9b: a deck in a cluster is opened here, through this
     // computer's `kubectl port-forward`, and this computer's TUI runs on it.
     if let Some(deck) = name.as_deref().and_then(registered_cluster_deck) {
-        return run_connect_cluster(deck);
+        return then_open(run_connect_cluster(deck));
     }
 
     let entry = match name {
@@ -5243,6 +5243,16 @@ async fn run_remote_add_cluster(
             eprintln!("remote add: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// PRD #2662 M9d: once a TUI on this computer has left for **Open it now**
+/// in Add a deck, open the deck it chose in its place, as `connect <name>`
+/// does; otherwise exit with the TUI's `code`.
+fn then_open(code: ExitCode) -> ExitCode {
+    match dot_agent_deck::ui::take_open_after_exit() {
+        Some(name) => run_connect(Some(name)),
+        None => code,
     }
 }
 

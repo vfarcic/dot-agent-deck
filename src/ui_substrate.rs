@@ -32,7 +32,7 @@ use super::*;
 use crate::daemon_client::{ClientError, GatedQuery};
 use crate::substrate::check::SubstrateTestReport;
 use crate::substrate::cluster_deck::SET_AT_INSTALL;
-use crate::substrate::settings::{SettingSource, SubstrateSettingsView};
+use crate::substrate::settings::{SettingEntry, SettingSource, SubstrateSettingsView};
 
 use crate::substrate::{SETTINGS_TIMEOUT, TEST_TIMEOUT};
 use crate::untrusted_text::escape_control_and_bidi;
@@ -48,6 +48,9 @@ const KEY_WIDTH: usize = 12;
 const KEY_WIDTH_MAX: usize = 44;
 /// The source column's width.
 const SOURCE_WIDTH: usize = SET_AT_INSTALL.len();
+/// The settings **Change install settings** edits: the agents' default
+/// size, which the install seeds and the deck keeps.
+const INSTALL_SIZES: [&str; 2] = ["size.cpu", "size.memory"];
 
 /// What a key or a click asks of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +67,9 @@ pub enum Press {
     Cancel,
     /// Run the connection check.
     Test,
+    /// PRD #2662 M9d: on **Change install settings**, show how to ask an
+    /// agent to change the installed deck.
+    AskAgent,
     Close,
 }
 
@@ -144,6 +150,13 @@ pub(super) struct SubstrateForm {
     /// Written by [`render`].
     body_height: std::cell::Cell<usize>,
     rows_at: std::cell::Cell<usize>,
+    /// PRD #2662 M9d: **Change install settings** is open: the settings the
+    /// installation fixed, and the sizes, which are saved to the deck.
+    install_view: bool,
+    /// Whether **Ask an agent** was pressed there.
+    asked_agent: bool,
+    /// The row chosen before it opened, chosen again when it closes.
+    before_install: usize,
 }
 
 impl Default for SubstrateForm {
@@ -171,6 +184,9 @@ impl Default for SubstrateForm {
             overflow: std::cell::Cell::new(0),
             body_height: std::cell::Cell::new(0),
             rows_at: std::cell::Cell::new(0),
+            install_view: false,
+            asked_agent: false,
+            before_install: 0,
         }
     }
 }
@@ -206,6 +222,19 @@ impl SubstrateForm {
 
     fn ready(&self) -> bool {
         self.status == Status::Ready && self.settings.is_some()
+    }
+
+    /// The rows **Change install settings** lets a person choose: the
+    /// sizes, which are the deck's own settings once it runs.
+    fn size_rows(&self) -> Vec<usize> {
+        self.settings.as_ref().map_or_else(Vec::new, |view| {
+            view.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| INSTALL_SIZES.contains(&entry.key.as_str()))
+                .map(|(i, _)| i)
+                .collect()
+        })
     }
 
     /// Scroll so the selected row is in view, as the last frame laid the
@@ -290,6 +319,8 @@ pub(super) fn open(ui: &mut UiState) {
     form.saving = false;
     form.testing = false;
     form.scroll = 0;
+    form.install_view = false;
+    form.asked_agent = false;
     form.view_round = form.save_round;
     ui.mode = UiMode::SubstrateConnection;
     if ui.substrate.link.is_none() {
@@ -481,7 +512,8 @@ pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState) -> Action {
         KeyCode::PageDown => Press::PageDown,
         KeyCode::PageUp => Press::PageUp,
         KeyCode::Enter | KeyCode::Char('e') => Press::Edit,
-        KeyCode::Char('t') => Press::Test,
+        KeyCode::Char('a') if ui.substrate.install_view => Press::AskAgent,
+        KeyCode::Char('t') if !ui.substrate.install_view => Press::Test,
         _ => return Action::Continue,
     };
     Action::Substrate(press)
@@ -518,6 +550,18 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
         .as_ref()
         .map_or(0, |view| view.entries.len().saturating_sub(1));
     match press {
+        // On Change install settings only the sizes can be chosen.
+        Press::Up | Press::Down if form.install_view && form.editing.is_none() => {
+            let rows = form.size_rows();
+            if let Some(at) = rows.iter().position(|row| *row == form.selected) {
+                let next = if press == Press::Up {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(rows.len() - 1)
+                };
+                form.selected = rows[next];
+            }
+        }
         // Choosing a row brings it into view.
         Press::Up if form.editing.is_none() => {
             form.selected = form.selected.saturating_sub(1);
@@ -541,15 +585,20 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                     .settings
                     .as_ref()
                     .and_then(|view| view.entries.get(form.selected));
+                // PRD #2662 M9d: a setting the installation fixed opens
+                // Change install settings, on its first size.
                 if let Some(entry) = selected
                     && entry.source == SettingSource::Installed
                 {
-                    form.refusal = Some(format!(
-                        "{} {}.",
-                        entry.key,
-                        crate::substrate::cluster_deck::FIXED_AT_INSTALL
-                    ));
+                    form.before_install = form.selected;
+                    if let Some(first) = form.size_rows().first() {
+                        form.selected = *first;
+                    }
+                    form.install_view = true;
+                    form.asked_agent = false;
+                    form.refusal = None;
                     form.saved = None;
+                    form.scroll = 0;
                     return;
                 }
                 // Start from the stored value; a default is not stored, so
@@ -603,6 +652,15 @@ pub(super) fn press(ui: &mut UiState, press: Press) {
                 });
             }
         }
+        Press::AskAgent => form.asked_agent = form.install_view,
+        // Back from Change install settings to the whole form.
+        Press::Close if form.install_view => {
+            form.install_view = false;
+            form.selected = form.before_install;
+            form.asked_agent = false;
+            form.refusal = None;
+            form.scroll = 0;
+        }
         Press::Close => {
             form.editing = None;
             form.refusal = None;
@@ -649,7 +707,7 @@ pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<
 }
 
 /// `text` cut to `width` columns, with an ellipsis when it was longer.
-fn cut(text: &str, width: usize) -> String {
+pub(super) fn cut(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         return text.to_string();
     }
@@ -712,6 +770,9 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
         }
         (Status::Ready, Some(view)) => view,
     };
+    if form.install_view {
+        return (install_lines(form, view, width), 0);
+    }
 
     // The path on the label's line when both fit, otherwise on a line of
     // its own, so a long home directory is shown whole rather than cut off.
@@ -922,6 +983,120 @@ fn body_lines_with_rows(form: &SubstrateForm, width: usize) -> (Vec<Line<'static
     (lines, rows_at)
 }
 
+/// PRD #2662 M9d: **Change install settings**: what the installation fixed,
+/// each with its value, then the sizes, which Save writes to the deck at once.
+fn install_lines(
+    form: &SubstrateForm,
+    view: &SubstrateSettingsView,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for line in wrapped(
+        "  ",
+        "  ",
+        "The agents' default size is saved to the deck at once, for agents started afterwards. \
+         The other settings were set when the deck was installed and change only with the \
+         deck's install.",
+        width,
+    ) {
+        lines.push(Line::styled(line, text_dim()));
+    }
+    lines.push(Line::from(""));
+    let key_width = view
+        .entries
+        .iter()
+        .map(|entry| entry.key.chars().count())
+        .chain([KEY_WIDTH])
+        .max()
+        .unwrap_or(KEY_WIDTH)
+        .min(KEY_WIDTH_MAX);
+    let value_width = width.saturating_sub(3 + key_width + 2 + 2 + SOURCE_WIDTH);
+    let row = |marker: &str, entry: &SettingEntry, value: String, style: Style| {
+        Line::from(vec![
+            Span::styled(
+                format!(
+                    "{marker}{:key_width$}  ",
+                    cut(&escape_control_and_bidi(&entry.key), key_width)
+                ),
+                style,
+            ),
+            Span::styled(format!("{:value_width$}", cut(&value, value_width)), style),
+            Span::raw("  "),
+            Span::styled(source_words(entry.source).to_string(), text_dim()),
+        ])
+    };
+    for entry in view
+        .entries
+        .iter()
+        .filter(|entry| entry.source == SettingSource::Installed)
+    {
+        let value = entry
+            .value
+            .as_deref()
+            .map_or_else(|| "—".to_string(), escape_control_and_bidi);
+        lines.push(row("   ", entry, value, text_dim()));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "  Agent size",
+        text_primary().add_modifier(Modifier::BOLD),
+    ));
+    for i in form.size_rows() {
+        let entry = &view.entries[i];
+        let selected = i == form.selected;
+        let style = if selected {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            text_primary()
+        };
+        let value = match (
+            selected.then_some(form.editing.as_ref()).flatten(),
+            &entry.value,
+        ) {
+            (Some(buffer), _) => format!("{}▏", escape_control_and_bidi(buffer)),
+            (None, Some(value)) => escape_control_and_bidi(value),
+            (None, None) => "—".to_string(),
+        };
+        lines.push(row(
+            if selected { " › " } else { "   " },
+            entry,
+            value,
+            style,
+        ));
+    }
+    lines.push(Line::from(""));
+    if let Some(refusal) = &form.refusal {
+        for line in wrapped("  ", "  ", &escape_control_and_bidi(refusal), width) {
+            lines.push(Line::styled(line, Style::default().fg(Color::Red)));
+        }
+    } else if form.saving {
+        lines.push(Line::from("  Saving…"));
+    } else if let Some(saved) = &form.saved {
+        lines.push(Line::styled(
+            format!("  {saved}"),
+            Style::default().fg(Color::Green),
+        ));
+    }
+    if form.asked_agent {
+        for line in wrapped(
+            "  ",
+            "  ",
+            "Run this in a terminal on your own computer, then tell the agent the deck and the \
+             size, such as \"give team-deck's agents 16Gi\":",
+            width,
+        ) {
+            lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
+        }
+        lines.push(Line::styled(
+            format!("    {}", crate::cluster_setup::SETUP_COMMAND),
+            text_primary().add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines
+}
+
 /// Draw the form over `area`; returns its buttons' click targets.
 pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(2));
@@ -938,7 +1113,11 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Substrate connection ")
+        .title(if form.install_view {
+            format!(" {} ", crate::cluster_setup::CHANGE_INSTALL_SETTINGS)
+        } else {
+            " Substrate connection ".to_string()
+        })
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
@@ -961,6 +1140,8 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
         "  Enter save · Ctrl+u clear · Esc cancel"
     } else if !ready {
         "  Esc close"
+    } else if form.install_view {
+        "  ↑/↓ select a size · Enter edit · a ask an agent · Esc back"
     } else if overflow > 0 {
         "  ↑/↓ select · Enter edit · t test the connection · PgUp/PgDn scroll · Esc close"
     } else {
@@ -988,6 +1169,17 @@ pub(super) fn render(frame: &mut Frame, area: Rect, form: &SubstrateForm) -> Vec
                 Action::Substrate(Press::Cancel),
                 !form.saving,
             ),
+        ]
+    } else if ready && form.install_view {
+        vec![
+            Button::new("Edit", "Enter", Action::Substrate(Press::Edit), true),
+            Button::new(
+                crate::cluster_setup::ASK_AN_AGENT,
+                "a",
+                Action::Substrate(Press::AskAgent),
+                true,
+            ),
+            Button::new("Back", "Esc", Action::Substrate(Press::Close), true),
         ]
     } else if !ready {
         // Nothing to edit or test until the daemon has answered with its
@@ -1043,6 +1235,7 @@ mod tests {
     use super::*;
     use crate::substrate::cluster_deck::fixture::install;
     use crate::substrate::settings::{self, SubstrateSettings};
+    use spec::spec;
 
     /// The row a setting is on: the installation's come first.
     fn row(key: &str) -> usize {
@@ -1059,9 +1252,10 @@ mod tests {
         SubstrateForm::seeded(Some(&view), None, None, true)
     }
 
-    /// Scenario: Press Enter on a row the installation fixed. No edit opens, and the form says the setting is set at install.
+    /// Scenario: Press Enter on a row the installation fixed. Change install settings opens on the agents' CPU, listing what the install fixed; Down chooses memory, Enter edits it, and Esc goes back to the whole form.
+    #[spec("cluster/setup/080")]
     #[test]
-    fn a_row_the_installation_fixed_opens_no_edit() {
+    fn setup_080_a_row_the_installation_fixed_opens_change_install_settings() {
         let mut ui = UiState {
             substrate: ready_form(),
             ..UiState::default()
@@ -1069,14 +1263,66 @@ mod tests {
         ui.mode = UiMode::SubstrateConnection;
         press(&mut ui, Press::Edit);
         assert!(ui.substrate.editing.is_none());
-        assert_eq!(
-            ui.substrate.refusal.as_deref(),
-            Some("control_api is set at install and cannot be changed here.")
+        assert!(ui.substrate.install_view);
+        assert_eq!(ui.substrate.selected, row("size.cpu"));
+        assert!(ui.substrate.refusal.is_none());
+        let (text, targets) = drawn_form(&ui.substrate, 100, 30);
+        insta::assert_snapshot!("change_install_settings", text);
+        assert!(
+            targets
+                .iter()
+                .any(|(a, _)| matches!(a, Action::Substrate(Press::AskAgent)))
         );
-        ui.substrate.selected = row("image");
+        // Only the sizes can be chosen.
+        press(&mut ui, Press::Up);
+        assert_eq!(ui.substrate.selected, row("size.cpu"));
+        press(&mut ui, Press::Down);
+        assert_eq!(ui.substrate.selected, row("size.memory"));
+        press(&mut ui, Press::Down);
+        assert_eq!(ui.substrate.selected, row("size.memory"));
         press(&mut ui, Press::Edit);
         assert_eq!(ui.substrate.editing.as_deref(), Some(""));
-        assert!(ui.substrate.refusal.is_none());
+        press(&mut ui, Press::Cancel);
+        // Ask an agent shows the command to run on this computer.
+        assert!(matches!(
+            handle_key(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                &mut ui
+            ),
+            Action::Substrate(Press::AskAgent)
+        ));
+        press(&mut ui, Press::AskAgent);
+        let (text, _) = drawn_form(&ui.substrate, 80, 24);
+        insta::assert_snapshot!("change_install_settings_asked_80x24", text);
+        assert!(
+            text.contains(crate::cluster_setup::SETUP_COMMAND),
+            "the whole command shows: {text}"
+        );
+        press(&mut ui, Press::Close);
+        assert!(!ui.substrate.install_view);
+        assert_eq!(ui.substrate.selected, 0, "the row chosen before");
+        assert_eq!(ui.mode, UiMode::SubstrateConnection);
+        press(&mut ui, Press::Close);
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    fn drawn_form(form: &SubstrateForm, width: u16, height: u16) -> (String, Vec<(Action, Rect)>) {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut targets = Vec::new();
+        terminal
+            .draw(|frame| targets = render(frame, frame.area(), form))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let text = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        (text, targets)
     }
 
     #[test]

@@ -422,6 +422,10 @@ pub enum UiMode {
     /// `substrate_connection` key (default `,`). Its state lives in
     /// `UiState::substrate` ([`substrate_view`]).
     SubstrateConnection,
+    /// PRD #2662 M9d: the **Add a deck** overlay, opened by the `add_deck`
+    /// key (default `A`). Its state lives in `UiState::add_deck`
+    /// ([`add_deck_view`]).
+    AddDeck,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -2152,6 +2156,11 @@ struct UiState {
     interrupted: interrupted_work_view::InterruptedWork,
     /// PRD #2662: the Substrate connection form ([`substrate_view`]).
     substrate: substrate_view::SubstrateForm,
+    /// PRD #2662 M9d: the Add a deck overlay ([`add_deck_view`]).
+    add_deck: add_deck_view::AddDeck,
+    /// PRD #2662 M9d: whether the attached deck in a cluster is ready, for
+    /// the footer.
+    attached_readiness: add_deck_view::AttachedReadiness,
     /// PRD #2662 M5a: the blocked hosts list, while it is open.
     blocked: Option<blocked_view::BlockedDialog>,
     /// PRD #2662 M9a: New agent on a deck in a cluster, from its opening until
@@ -3165,6 +3174,8 @@ impl UiState {
             restart_notice: None,
             interrupted: Default::default(),
             substrate: Default::default(),
+            add_deck: Default::default(),
+            attached_readiness: Default::default(),
             blocked: None,
             repository_form: None,
             trust_prompt: None,
@@ -7293,6 +7304,10 @@ pub enum Action {
     OpenSubstrateConnection,
     /// PRD #2662: a key or click in the Substrate connection form.
     Substrate(substrate_view::Press),
+    /// PRD #2662 M9d: open the Add a deck overlay (default `A`).
+    OpenAddDeck,
+    /// PRD #2662 M9d: a key or click in the Add a deck overlay.
+    AddDeck(add_deck_view::Press),
     /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
     OpenBlockedHosts,
     /// PRD #2662 M5a: a key or click in the blocked hosts list.
@@ -8251,6 +8266,11 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     // PRD #2662: a paste into the Substrate connection form's edit.
     if ui.mode == UiMode::SubstrateConnection {
         substrate_view::paste(ui, text);
+        return;
+    }
+    // PRD #2662 M9d: and into the Add a deck overlay's.
+    if ui.mode == UiMode::AddDeck {
+        add_deck_view::paste(ui, text);
         return;
     }
     if ui.mode == UiMode::RepositoryForm {
@@ -11375,6 +11395,10 @@ fn handle_normal_key(
     if kb.matches(KbAction::SubstrateConnection, &key) {
         return Action::OpenSubstrateConnection;
     }
+    // PRD #2662 M9d: Add a deck. Needs no card either.
+    if kb.matches(KbAction::AddDeck, &key) {
+        return Action::OpenAddDeck;
+    }
     // PRD #2662 M5a: the selected card's blocked hosts (default `b`). The
     // dispatcher resolves the card.
     if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
@@ -12984,6 +13008,8 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::AntigravityNotice
         // PRD #2662: and so does the Substrate form.
         || mode == UiMode::SubstrateConnection
+        // PRD #2662 M9d: and Add a deck.
+        || mode == UiMode::AddDeck
         // PRD #2662 M9a: and New agent on a deck in a cluster.
         || mode == UiMode::RepositoryForm
     {
@@ -13304,6 +13330,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::HostMetrics
             // PRD #2662: and the Substrate connection form's.
             | UiMode::SubstrateConnection
+            // PRD #2662 M9d: and Add a deck's.
+            | UiMode::AddDeck
             // PRD #2662 M5a: and the blocked hosts list's.
             | UiMode::BlockedHosts
             // PRD #2662 M9a: and New agent's on a deck in a cluster.
@@ -13362,6 +13390,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::HostMetrics
         // PRD #2662: so does the Substrate connection form.
         | UiMode::SubstrateConnection
+        // PRD #2662 M9d: and Add a deck.
+        | UiMode::AddDeck
         // PRD #2662 M5a: and the blocked hosts list.
         | UiMode::BlockedHosts
         // PRD #2662 M9a: and New agent on a deck in a cluster.
@@ -15348,6 +15378,22 @@ fn dispatch_action(
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
         Action::OpenSubstrateConnection => substrate_view::open(ui),
         Action::Substrate(press) => substrate_view::press(ui, press),
+        Action::OpenAddDeck => add_deck_view::open(ui),
+        Action::AddDeck(press) => {
+            if let Some(action) = add_deck_view::press(ui, press) {
+                return dispatch_action(
+                    action,
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
         Action::OpenBlockedHosts => {
             let pane = selected_id
                 .and_then(|sid| snapshot.sessions.get(sid))
@@ -20431,6 +20477,7 @@ fn handle_key_event(
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
             UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
+            UiMode::AddDeck => add_deck_view::handle_key(key, ui),
             UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
             UiMode::RepositoryForm => repository_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
@@ -22107,6 +22154,8 @@ pub fn run_tui(
             poll_host_metrics(&mut ui, std::time::Instant::now());
             // PRD #2662: and the Substrate connection form's answers.
             substrate_view::drain(&mut ui);
+            add_deck_view::drain(&mut ui);
+            add_deck_view::poll_attached(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
@@ -24863,8 +24912,10 @@ fn draw_frame<B: ratatui::backend::Backend>(
     sources: &FrameSources,
 ) -> Result<(), B::Error> {
     let protocol_refusal = sources.snapshot.protocol_refusal;
-    // PRD #2662 M9b: why the link to a deck in a cluster is down, if it is.
-    let link_problem = crate::cluster_link::connection::current_problem();
+    // PRD #2662 M9b: why the link to a deck in a cluster is down, if it is;
+    // M9d: otherwise, while it is not ready yet, why not.
+    let link_problem = crate::cluster_link::connection::current_problem()
+        .or_else(|| add_deck_view::readiness_footer(ui.attached_readiness.readiness.as_ref()));
     let embedded_panes = sources
         .pane
         .as_any()
@@ -25478,6 +25529,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     }
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
+    }
+    if ui.mode == UiMode::AddDeck {
+        ui.modal_button_rects = add_deck_view::render(frame, area, &ui.add_deck);
     }
     if ui.mode == UiMode::SubstrateConnection {
         ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
@@ -29448,6 +29502,8 @@ fn render_help_overlay(
         )),
         // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
         Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
+        // PRD #2662 M9d: Add a deck.
+        Line::from(format!("  {:<16}Add a deck", n(KbAction::AddDeck))),
     ];
 
     let column_width: u16 = 50;
@@ -52177,15 +52233,18 @@ mod tests {
                 "{kind:?}: the TUI and the daemon must compose byte-identical seeds"
             );
         }
-        // Issue #2663 (the maintainer's decision of 2026-12-06): `add-deck` is
-        // the one kind the TUI does not offer.
+        // Issue #2663 (the maintainer's decision of 2026-12-06): the New
+        // Agent form does not offer the two add-a-deck kinds; the TUI's Add a
+        // deck overlay starts them, and the daemon composes their seeds.
         assert_eq!(
             cases.map(|(_, kind)| kind).to_vec(),
             AuthoringKind::ALL
                 .into_iter()
-                .filter(|kind| *kind != AuthoringKind::AddDeck)
+                .filter(|kind| {
+                    !matches!(kind, AuthoringKind::AddDeck | AuthoringKind::AddClusterDeck)
+                })
                 .collect::<Vec<_>>(),
-            "every kind the daemon can compose, but add-deck, has a TUI option checked here"
+            "every kind the daemon can compose, but the add-a-deck ones, has a TUI option checked here"
         );
     }
 
@@ -64334,6 +64393,11 @@ mod interrupted_work_view;
 // PRD #2662: the Substrate connection form.
 #[path = "ui_substrate.rs"]
 mod substrate_view;
+
+/// PRD #2662 M9d: the Add a deck overlay.
+#[path = "ui_add_deck.rs"]
+mod add_deck_view;
+pub use add_deck_view::take_open_after_exit;
 
 // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
 #[path = "ui_blocked.rs"]

@@ -1,0 +1,23 @@
+---
+source: src/ui_add_deck.rs
+expression: text
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ┌ Add a deck in a Kubernetes cluster ────────────────────────────────────────────────────────────┐ 
+ │  ✓ Check the cluster: no check failed                                                          │ 
+ │  · created namespace dot-agent-deck                                                            │ 
+ │  … Install the chart with helm                                                                 │ 
+ │  Installing…                                                                                   │ 
+ │                                                                                                │ 
+ │  [Back Esc]                                                                                    │ 
+ │  Installing; each step is shown as it runs                                                     │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -1200,6 +1200,93 @@ fn missing_cleanup_tool() -> Option<&'static str> {
 }
 
 /// Scenario: Run the KinD install's cleanup script against stand-ins for kubectl, kubectl-ate and helm, by hand and as the test runs it, checking each policy change with a YAML decoder before the script makes it. A failed read fails it with everything kept, other writers' changes are kept, every copy of the recorded router argument goes and the recorded policy entry goes byte for byte, while anything but those bytes as a whole entry (a comma list, a reformatted, flow-style, anchored or extended entry) and a change the check refuses (a second entry for the deck) leave the object unchanged and fail the run. A stalled read after the script fails within its budget with the script kept, a run whose restart and rollout failed is finished by the next, and a second run finds nothing to do.
+/// Scenario: On the KinD cluster, a scripted stand-in follows the brief of the agent that adds a deck in a cluster where it stores a key: it takes the brief's own command, fills in the context, a namespace of the test's own, a Secret and a key, and runs it with a made-up key in a variable, twice. The first run creates the Secret, which holds the key; the second fails because it exists. Neither run's output holds the key or its Base64.
+#[spec("substrate/kind/052")]
+#[test]
+fn kind_052_the_briefs_key_command_never_shows_the_key() {
+    use base64::Engine as _;
+    let Some(cluster) = substrate_kind::kind_cluster() else {
+        cluster_install::skip("DAD_SUBSTRATE_KIND_KUBECONFIG names no KinD cluster of the script");
+        return;
+    };
+    const KEY: &str = "sk-ant-api03-kind052Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4w";
+    let namespace = format!("dad-kind052-{}", std::process::id());
+    let bin = cluster.kubeconfig.parent().unwrap().join("bin");
+    let kubectl = |args: &[&str]| {
+        cluster_install::kubectl_in(
+            &bin,
+            &cluster.kubeconfig,
+            &cluster.context,
+            args,
+            Duration::from_secs(60),
+        )
+    };
+    struct Namespace<'a>(&'a dyn Fn(&[&str]) -> std::process::Output, String);
+    impl Drop for Namespace<'_> {
+        fn drop(&mut self) {
+            let _ = (self.0)(&["delete", "namespace", &self.1, "--wait=false"]);
+        }
+    }
+    let created = kubectl(&["create", "namespace", &namespace]);
+    assert!(created.status.success(), "{}", text(&created));
+    let _cleanup = Namespace(&kubectl, namespace.clone());
+
+    // The brief's command, as the stand-in reads it.
+    let seed = dot_agent_deck::authoring_seeds::add_cluster_deck_seed_prompt();
+    let command = seed
+        .split('`')
+        .find(|part| part.contains("create secret generic"))
+        .expect("the brief says how to store a key")
+        .replace("$<VARIABLE>", "$KIND052_KEY")
+        .replace("<context>", &cluster.context)
+        .replace("<secret namespace>", &namespace)
+        .replace("<secret>", "kind052-key")
+        .replace("<key>", "api-key");
+    let run = || {
+        std::process::Command::new("bash")
+            .args(["-c", &command])
+            .env("KIND052_KEY", KEY)
+            .env("KUBECONFIG", &cluster.kubeconfig)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(KEY);
+    let first = run();
+    let second = run();
+    assert!(first.status.success(), "{}", text(&first));
+    assert!(!second.status.success(), "it exists: {}", text(&second));
+    assert!(
+        text(&second).contains("already exists"),
+        "{}",
+        text(&second)
+    );
+    for out in [&first, &second] {
+        let said = text(out);
+        assert!(!said.contains(KEY), "the key is not shown: {said}");
+        assert!(!said.contains(&encoded), "nor its Base64: {said}");
+        assert!(!said.contains(&encoded[..24]), "nor a piece of it: {said}");
+    }
+    let stored = kubectl(&[
+        "--namespace",
+        &namespace,
+        "get",
+        "secret",
+        "kind052-key",
+        "--output=jsonpath={.data.api-key}",
+    ]);
+    assert!(stored.status.success(), "{}", text(&stored));
+    assert_eq!(
+        String::from_utf8_lossy(&stored.stdout).trim(),
+        encoded,
+        "the Secret holds the key"
+    );
+}
+
 #[spec("substrate/kind/034")]
 #[test]
 fn kind_034_the_install_cleanup_fails_on_a_failed_read_and_keeps_others_changes() {

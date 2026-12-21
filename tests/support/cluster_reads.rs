@@ -1,7 +1,8 @@
 //! A pretend cluster for the `cluster-deck` commands that only read: a
 //! stand-in `kubectl` that answers each question from a file, and the objects
 //! of a deck as the chart renders them. It refuses every command that would
-//! change something.
+//! change something, unless the test allows the ones `prepare` runs with
+//! [`Reads::allow_prepare`].
 
 #![allow(dead_code)]
 
@@ -44,6 +45,15 @@ case "$args" in
   *" get configmap k8s-credential-provider-namespace-policy "*) f=policy ;;
   *" get configmap "*) f=install ;;
   *" get workerpools.ate.dev "*) f=pools ;;
+  *" config get-contexts "*) f=contexts ;;
+  *" config current-context "*) f=current ;;
+  *" create namespace "*|*" label namespace "*)
+    if [ ! -e "$dir/writable" ]; then echo "the stand-in kubectl refuses: $*" >&2; exit 3; fi
+    exit 0 ;;
+  *" create --filename=- "*)
+    if [ ! -e "$dir/writable" ]; then echo "the stand-in kubectl refuses: $*" >&2; exit 3; fi
+    # What prepare sends holds the link's keys: read and dropped, never kept.
+    cat > /dev/null; exit 0 ;;
   *) echo "the stand-in kubectl refuses: $*" >&2; exit 3 ;;
 esac
 if [ -e "$dir/$f.err" ]; then cat "$dir/$f.err" >&2; exit 1; fi
@@ -124,6 +134,13 @@ impl Reads {
             &format!("policies:\n- atespace: dot-agent-deck-{ID}\n  allowedNamespaces: [keys]\n"),
         );
         reads
+    }
+
+    /// Let the stand-in accept the writes `cluster-deck prepare` runs: the
+    /// namespace's create and label, and the link's Secrets, whose content it
+    /// drops.
+    pub fn allow_prepare(&self) {
+        self.set("writable", "");
     }
 
     pub fn set(&self, name: &str, content: &str) {

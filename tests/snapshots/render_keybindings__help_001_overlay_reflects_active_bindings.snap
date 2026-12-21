@@ -37,7 +37,7 @@ expression: text
         │  o                  Open pull request                                                               │         
         │  u / Ctrl+u         Upgrade (update badge)          ,               Substrate connection            │         
         │  U                  Upgrade all daemons             b               Blocked hosts                   │         
-        │  a / c              Restart notice: list / dismiss                                                  │         
+        │  a / c              Restart notice: list / dismiss  A               Add a deck                      │         
         │  I / X              Interrupted work: list / hide                                                   │         
         │  PageUp / PageDown  Scroll focused pane                                                             │         
         │  v                  Copy mode (select & copy)                                                       │         

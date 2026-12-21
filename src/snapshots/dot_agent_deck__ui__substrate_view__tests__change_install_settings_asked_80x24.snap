@@ -1,0 +1,27 @@
+---
+source: src/ui_substrate.rs
+expression: text
+---
+                                                                                
+ ┌ Change install settings ───────────────────────────────────────────────────┐ 
+ │  The agents' default size is saved to the deck at once, for agents started │ 
+ │  afterwards. The other settings were set when the deck was installed and   │ 
+ │  change only with the deck's install.                                      │ 
+ │                                                                            │ 
+ │   control_api       api.ate-system.svc:443                  set at install │ 
+ │   router            atenet-router.ate-system.svc:8444       set at install │ 
+ │   atespace          deck-1                                  set at install │ 
+ │   agent_image       ghcr.io/vfarcic/dot-agent-deck/agent@…  set at install │ 
+ │   credentials       none                                    set at install │ 
+ │                                                                            │ 
+ │  Agent size                                                                │ 
+ │   size.cpu          2                                       default        │ 
+ │ › size.memory       4Gi                                     default        │ 
+ │                                                                            │ 
+ │  Run this in a terminal on your own computer, then tell the agent the deck │ 
+ │  and the size, such as "give team-deck's agents 16Gi":                     │ 
+ │    dot-agent-deck remote setup --cluster                                   │ 
+ │                                                                            │ 
+ │  [Edit Enter] [Ask an agent a] [Back Esc]                                  │ 
+ │  ↑/↓ select a size · Enter edit · a ask an agent · Esc back                │ 
+ └────────────────────────────────────────────────────────────────────────────┘

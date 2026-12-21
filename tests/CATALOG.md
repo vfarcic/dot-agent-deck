@@ -21240,7 +21240,7 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 ##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
 - **Agent:** none.
-- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens no edit and says it is fixed at install; Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens Change install settings, which names **Ask an agent**, and Escape returns to the whole form (PRD #2662 M9d); Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
 - **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
 - **Platform coverage:** mac+linux.
 
@@ -22393,6 +22393,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a ClusterRole grant, a CertificateSigningRequests grant, or a grant removed again.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/052 — The setup agent's brief stores a key with a command that never shows it.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), in a namespace of its own that it deletes; self-skips without the cluster.
+- **Agent:** a scripted stand-in that runs the brief's own command; no agent and no credential.
+- **Asserts:** the command the `add-cluster-deck` brief gives for storing a key, filled in and run with a made-up key in a variable, creates the Secret holding it, then fails because it exists; neither run's output holds the key, its Base64 or a piece of that.
+- **Does not assert:** what an agent may run instead of the brief's command.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/053 — A plain render passes `verify` as a Helm install does.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
 - **Agent:** none.
@@ -23426,6 +23433,83 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** on a deck in a cluster Ctrl+C's dialog offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its keys stop at two choices and Enter on Cancel returns to the dashboard; a deck on this machine still has Stop.
 - **Does not assert:** the desktop, which withholds Stop daemon for the same deck (`desktop/src/lib/clusterDecks.test.ts`).
+- **Platform coverage:** mac+linux.
+
+### Adding a deck in a cluster (PRD #2662 M9d)
+
+#### cluster/setup
+
+##### cluster/setup/071 — The TUI's Set it up by hand checks a cluster and installs through it, step by step.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_cluster_setup.rs`), against the stand-in `kubectl` of `tests/support/cluster_reads.rs` with `prepare`'s writes allowed, and a stand-in `helm` that records its arguments and leaves the chart's objects behind.
+- **Agent:** none.
+- **Asserts:** `A` then `m` opens the settings screen, which finds `helm` and the kubeconfig's current context; a made-up key typed as the deck's name is refused on `c`, is never drawn and reaches no `kubectl` call; the check's lines appear; `i` without a size is refused for Agent CPU; with a size, the check, prepare, helm and the wait for the deck are each shown done, helm is run with the deck's name, context, namespace and values file, and the link the stand-in cannot open stops it at Add, which says so; Escape keeps what was typed.
+- **Does not assert:** the deck added and opened (`cluster/setup/078`, `substrate/kind/052`), a real cluster or a real `helm`.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/072 — Add a deck asks where the deck runs and offers the agent and Set it up by hand.
+- **Layer:** L1/TestBackend + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** `A` is the `add_deck` key; the first step lists Another machine (SSH) and Kubernetes cluster (Substrate), the agent that installs it and **Set it up by hand** for the cluster only.
+- **Does not assert:** the desktop's screen.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/073 — Enter starts the chosen agent with the kind the deck briefs.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** Enter makes a new card in the home directory named "add a deck", running the agent chosen with ◀/▶, with the `add-cluster-deck` or `add-deck` kind and no seed of the TUI's own; with no agent installed nothing starts and the overlay says so.
+- **Does not assert:** the daemon composing the brief (`authoring_seeds` unit tests) or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/074 — A TUI attached to a deck elsewhere shows the command to run on this computer.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with the TUI attached elsewhere, Enter and `m` start nothing and show `dot-agent-deck remote setup --cluster`; a TUI on a cluster deck that runs on this computer can still set it up by hand.
+- **Does not assert:** detecting a TUI run over ssh, which reads the environment `connect` sets.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/075 — The settings screen shows its fields, the tools, the check and the decks found.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30, 100×40 and 80×24.
+- **Agent:** none.
+- **Asserts:** each field and its placeholder, both tools found, the check's lines with **Install anyway** when the only objection is an unread Substrate version, and the decks found with Add or the name they have here; the selected row stays in view at 80×24.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/076 — A key typed into any field is refused and never drawn.
+- **Layer:** L1 (`src/ui_add_deck.rs`), two key shapes.
+- **Agent:** none.
+- **Asserts:** pasting a made-up key into every field and credential row, then `i`, refuses each field and installs nothing; neither the fields, the edit in progress nor any refusal shows the key.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/077 — Install shows each step, and Show the command lists what to run.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** the installing screen lists each step's progress with Back disabled while it runs; after a failure it says nothing after the step ran and Escape goes back; Show the command lists the helm command, the values file, the add command and the owner's command.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/078 — An added deck shows its readiness and Open it now.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the deck added, its readiness headline and failing lines, the Substrate owner's step, and `o` leaving the TUI with the deck's name for `connect`, taken once.
+- **Does not assert:** `connect` opening it, which needs a deck in a cluster (`cluster/link/*`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/079 — Tab moves to the decks found and a adds the selected one.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a deck already here says its name, another starts being added; an answer for an earlier opening is dropped.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/080 — Enter on a setting the install fixed opens Change install settings.
+- **Layer:** L1 + insta (`src/ui_substrate.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the view lists what the install fixed and lets only the sizes be chosen and edited; **Ask an agent** shows the command to run on this computer; Escape returns to the whole form on the row chosen before.
+- **Does not assert:** Apply on the credentials, which a later slice adds.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/081 — The setup agent never starts with an option that skips its questions.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_setup.rs`), raw `start-agent` requests to a spawned daemon.
+- **Agent:** none; the commands are refused before anything runs, and the one started is `cat`.
+- **Asserts:** for Claude Code, Codex, OpenCode, Devin (its option and its environment variable) and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option; a command that keeps asking starts; Pi has no such option.
+- **Does not assert:** a launcher that adds an option the command does not show.
 - **Platform coverage:** mac+linux.
 
 ## Desktop decks in clusters (PRD #2662)

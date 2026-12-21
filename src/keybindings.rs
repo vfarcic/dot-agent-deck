@@ -124,6 +124,10 @@ pub enum Action {
     /// PRD #2662: open the Substrate connection form — the attached deck's
     /// Substrate settings and the connection check.
     SubstrateConnection,
+    /// PRD #2662 M9d: open **Add a deck**, which starts the agent that adds
+    /// a deck on another machine or in a Kubernetes cluster, or sets one up
+    /// in a cluster by hand.
+    AddDeck,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -489,6 +493,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "blocked_hosts",
         default: "b",
         description: "Blocked hosts",
+    },
+    // PRD #2662 M9d: Add a deck. `A` is free in command mode. Last in
+    // canonical order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::AddDeck,
+        section: Section::Dashboard,
+        name: "add_deck",
+        default: "A",
+        description: "Add a deck",
     },
 ];
 

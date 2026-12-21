@@ -2341,7 +2341,24 @@ impl EmbeddedPaneController {
                 // start's bound.
                 let start = async {
                     let client_for_calls = client.bound_to_current().await?;
-                    let id = if remember_command {
+                    // PRD #2662 M9d: a kind not every daemon knows (the
+                    // add-a-deck agents of the Add a deck overlay) is one
+                    // the daemon composes, so it goes through the start that
+                    // first checks the deck advertises it.
+                    let daemon_seeded =
+                        authoring_kind.filter(|kind| !kind.known_to_every_daemon());
+                    let id = if let (true, Some(kind)) = (remember_command, daemon_seeded) {
+                        match client_for_calls.start_form_authoring_agent(opts, kind).await? {
+                            GatedQuery::Answered(form) => form.agent_id,
+                            GatedQuery::Unsupported => {
+                                return Err(ClientError::Server(
+                                    "this deck is too old to start the agent that adds a deck; \
+                                     nothing was started"
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                    } else if remember_command {
                         client_for_calls
                             .start_client_seeded_form_agent(opts, authoring_kind)
                             .await
