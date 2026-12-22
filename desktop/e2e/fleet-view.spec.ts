@@ -813,6 +813,40 @@ for (const [when, fixed] of [["the moment the frame's colour scheme changes", fa
   });
 }
 
+for (const [setting, query, media] of [
+  ["reduced motion", "(prefers-reduced-motion: reduce)", { reducedMotion: "reduce" }],
+  ["forced colours", "(forced-colors: active)", { forcedColors: "active" }],
+  ["more contrast", "(prefers-contrast: more)", { contrast: "more" }],
+] as const) {
+  /// Scenario: a page's own rule for a system setting (reduced motion, forced colours or more contrast) moves its button B by 200 px. The user has read the page and turns the setting on; B is clicked in the frame 200 ms after the frame sees the change. In Chromium and WebKit nothing is sent and the dock says the page changed just before; once the page could be read, B sends.
+  test(`desktop/fleet-view/056 — a button the page's own rule for ${setting} moves waits when the setting changes`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference", forcedColors: "none", contrast: "no-preference" });
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `<style>@media ${query} { #gap { height: 200px } }</style><button id="a" data-fleet-prompt="A">A</button><div id="gap"></div><button id="b" data-fleet-prompt="B">B</button>`);
+    await pageRead(page);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+    const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+    const top = () => child.evaluate(() => document.getElementById("b")!.getBoundingClientRect().top);
+    const before = await top();
+    // Clicked from inside the frame 200 ms after it sees the setting change.
+    await child.evaluate((changed) => {
+      (window as Pressing).__pressed = new Promise((done) => {
+        matchMedia(changed).addEventListener("change", () => setTimeout(() => { document.getElementById("b")!.click(); done(); }, 200), { once: true });
+      });
+    }, query);
+    await page.emulateMedia(media);
+    await child.evaluate(() => (window as Pressing).__pressed);
+    expect(await top(), "the page's rule moved B").toBeGreaterThan(before + 150);
+    await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText("Nothing was sent: the page changed just before your press of “B”. Read the page, then choose again.");
+    expect(await sent()).toEqual([]);
+    await pageRead(page);
+    await frame.locator("#b").click();
+    await expect.poll(sent).toEqual(["B"]);
+  });
+}
+
 /// Scenario: the pointer is on Hold 42, below section 41, when the dispatcher adds a "Working on it" line to section 41. Merge 42, which did not change, slides under the pointer. In Chromium and WebKit a click there at once sends nothing and the dock says that the page just changed, while a button above the line sends at once; once the user had time to read the page, Merge 42 sends. So with a button that was in a hidden section, a closed <details> or under `display: none` until the new page shows it.
 test("desktop/fleet-view/056 — a button that moved, or was not drawn before, sends only once it could be read", async ({ page }) => {
   await dashboard(page, true);
@@ -909,14 +943,17 @@ test("desktop/fleet-view/048 — a page's controls cannot stand in for the metho
   const hostile = (news: string) => `<form data-fleet-prompt="One" data-fleet-decision="d">${names.map((name) => `<input name="${name}"><input id="${name}"><img name="${name}" alt="">`).join("")}<img id="closest" alt="">one ${news}</form>
     ${ofDocument.map((name) => `<form name="${name}"></form><img name="${name}" id="${name}" alt=""><object id="${name}"></object>`).join("")}
     <section id="news"><p>${news}</p><button id="two" data-fleet-prompt="Two ${news}">Two</button></section>`;
+  const sent: string[] = [];
   for (const news of ["first", "second"]) {
     await publishPage(page, hostile(news));
     await expect(page.getByRole("radio", { name: "Fleet", exact: true }), "the window is not blank").toBeVisible();
     await expect(page.frameLocator("iframe.fleet-page-frame").locator("#news p")).toHaveText(news);
     await pageRead(page);
     await page.frameLocator("iframe.fleet-page-frame").locator("#two").click();
+    sent.push(`Two ${news}`);
+    /* Sent before the next page comes: a press that arrives after it is of a choice that page no longer has, and the deck rightly refuses it. */
+    await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(sent);
   }
-  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second"]);
   await page.frameLocator("iframe.fleet-page-frame").locator("form[data-fleet-prompt]").evaluate((form) => { HTMLElement.prototype.click.call(form); });
   await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second", "One"]);
 });

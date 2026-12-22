@@ -734,14 +734,21 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   if (root.hasAttribute("data-fleet-brought")) holdAll();
   root.removeAttribute("data-fleet-brought");
   /*
-   * The page's own prefers-color-scheme rules follow the frame's colour scheme, which changes with the system's: in WebKit
-   * before the merge that brings the deck's new theme, and with the app's theme set to Light or Dark with no merge at all.
-   * Either way they may have moved or shown any button, so every button waits from the change.
+   * The page's own rules for the system's settings follow the frame as those change: its colour scheme (in WebKit before
+   * the merge that brings the deck's new theme, and with the app's theme set to Light or Dark with no merge at all), and
+   * its motion, contrast, forced colours, inverted colours and transparency, which no merge brings. Any of them may have
+   * moved or shown any button, so every button waits from the change.
    */
-  var scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
-  var schemeChanged = function () { holdAll(); look(); };
-  if (scheme && scheme.addEventListener) scheme.addEventListener("change", schemeChanged);
-  else if (scheme && scheme.addListener) scheme.addListener(schemeChanged);
+  var SETTINGS = [
+    "(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)", "(prefers-contrast: more)", "(prefers-contrast: less)",
+    "(forced-colors: active)", "(inverted-colors: inverted)", "(prefers-reduced-transparency: reduce)"
+  ];
+  var settingChanged = function () { holdAll(); look(); };
+  if (typeof matchMedia === "function") SETTINGS.forEach(function (query) {
+    var setting = matchMedia(query);
+    if (setting.addEventListener) setting.addEventListener("change", settingChanged);
+    else if (setting.addListener) setting.addListener(settingChanged);
+  });
   look();
   /* The frame hears that the page is ready for its marks and for a newer page. */
   post({ type: "dot-agent-deck:fleet-ready", componentId: component });
@@ -752,7 +759,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-2/gJHzw0enzTsl+P+PM7Fo47eZrSBCbBJUkBjSmLF6Q='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-ba2TIlG0wEZqxRRWj3Lcd+ZZMLi8u350PPPOWxSyiPM='";
 
 /**
  * The page's own content security policy, the first element of its head:
