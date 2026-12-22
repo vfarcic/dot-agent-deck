@@ -266,7 +266,8 @@ fn doorbell_004_native_announce_gets_arm_grace() {
         "the stand-in must draw its composer: {}",
         inbox::screen(&daemon, &turn_end)
     );
-    std::thread::sleep(
+    unchanged(
+        &turn_end,
         dot_agent_deck::doorbell_generation::DIALOG_QUIET + Duration::from_millis(100),
     );
     status(&daemon, &turn_end, "idle", "codex");
