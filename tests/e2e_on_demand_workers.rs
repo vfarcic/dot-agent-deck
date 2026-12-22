@@ -1188,6 +1188,9 @@ fn on_demand_011_restart_restores_open_idle_instances_and_their_names() {
     wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     delegate(deck, 2);
     let second = wait_for_instance(deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    // Shown, reviewer-2 has the focus, so closing reviewer-1 leaves the deck
+    // typing and `restart`'s Ctrl+D cannot meet a change of mode.
+    deck.wait_for_string("reviewer-2");
     cli(
         deck,
         &orchestrator(deck),
@@ -1278,12 +1281,18 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
     let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     delegate(deck, 2);
     wait_for_instance(deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    // The tab focuses an instance as it shows it, so closing reviewer-2
+    // closes the focused pane and the deck leaves typing by itself. Wait for
+    // both: `restart` presses Ctrl+D when it sees the deck typing, and one
+    // pressed after the deck left typing takes it back in.
+    deck.wait_for_string("reviewer-2");
     cli(
         deck,
         &orchestrator(deck),
         &["instance", "close", "reviewer-2"],
     )
     .succeeds("close the highest-numbered instance before restarting");
+    deck.wait_for_absence("[Command Mode Ctrl+D]");
     report(
         deck,
         &first,
