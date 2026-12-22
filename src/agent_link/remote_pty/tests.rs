@@ -124,11 +124,15 @@ impl Pumped {
         Self(rx)
     }
 
-    /// Read into `seen` until it holds `needle`, for at most [`STEP`].
+    /// Read into `seen` until it holds `needle`, for at most [`STEP`] in
+    /// all, however steadily output keeps arriving.
     fn until(&self, seen: &mut String, needle: &str) {
         let deadline = Instant::now() + STEP;
         while !seen.contains(needle) {
             let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("no {needle:?} within {STEP:?}: {seen:?}");
+            }
             match self.0.recv_timeout(left) {
                 Ok(chunk) => seen.push_str(&String::from_utf8_lossy(&chunk)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -141,11 +145,14 @@ impl Pumped {
         }
     }
 
-    /// Wait for EOF, for at most [`STEP`].
+    /// Wait for EOF, for at most [`STEP`] in all.
     fn until_eof(&self, what: &str) {
         let deadline = Instant::now() + STEP;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("{what}: no EOF within {STEP:?}");
+            }
             match self.0.recv_timeout(left) {
                 Ok(_) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -249,7 +256,7 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     // A status hook connection inside the host is relayed into the
     // daemon's socket, and its answer comes back.
     let mut hook = crate::agent_host::test_support::connect_blocking(&relay);
-    hook.set_read_timeout(Some(STEP)).unwrap();
+    let hook_deadline = Instant::now() + STEP;
     let status = status_line("remote-1");
     let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
     other_type["agent_type"] = "codex".into();
@@ -257,9 +264,24 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     hook.write_all(format!("{status}\n{other_type}\n").as_bytes())
         .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
-    let mut answer = String::new();
-    hook.read_to_string(&mut answer)
-        .expect("the hook's answer, or its end, within the step");
+    // The answer, read to its end within one step in all: each read waits
+    // only for what is left of it.
+    let mut answer = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        let left = hook_deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "the hook's answer did not end within {STEP:?}: {answer:?}"
+        );
+        hook.set_read_timeout(Some(left)).unwrap();
+        match hook.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => answer.extend_from_slice(&buf[..n]),
+            Err(e) => panic!("the hook's answer did not end within {STEP:?} ({e}): {answer:?}"),
+        }
+    }
+    let answer = String::from_utf8_lossy(&answer).into_owned();
     let got: Vec<serde_json::Value> = relayed
         .recv_timeout(STEP)
         .unwrap_or_else(|e| {
