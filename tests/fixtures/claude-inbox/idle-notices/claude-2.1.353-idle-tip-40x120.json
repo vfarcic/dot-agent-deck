@@ -264,12 +264,13 @@
   "sanitization": {
     "description": "The disposable working directory replaced by a label of the same byte length.",
     "original_trace_sha256": "0ab836f5aab378015129e1b4a0d527d56f7044e274ff65501efa0cba63d2f5be",
-    "replaced": 1
+    "replaced": 1,
+    "plan_replaced": 1
   },
   "source_capture": "run3-120",
   "release": "2.1.353",
   "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
-  "trace_sha256": "c7fda2240addececa33ab354ad2e039e715e6084d92ec2daf91bb5dd80e818ff",
+  "trace_sha256": "c15144bbf917ca203401566a5cdb2c490b6f4a7941cc43dda4544d4be0262a4f",
   "theme": "dark",
   "colorterm": "truecolor",
   "term": "xterm-256color",

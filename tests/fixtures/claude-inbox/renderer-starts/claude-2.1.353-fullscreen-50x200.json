@@ -45,12 +45,13 @@
   "sanitization": {
     "description": "The disposable working directory replaced by a label of the same byte length.",
     "original_trace_sha256": "bf32c21a9ba8e1c443c9494cda3a06e767c1bf1faa0dac7b3b3d9fac7b59cfa3",
-    "replaced": 3
+    "replaced": 3,
+    "plan_replaced": 3
   },
   "source_capture": "dad-claude-release-measure-HtktS7",
   "release": "2.1.353",
   "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
-  "trace_sha256": "25bc9d14a4fcfd15d17e34c53e481e39db6748947eb2de5b7277c30701cd7213",
+  "trace_sha256": "4be0492b1d0d66a73f7a2f4fe9d4402f30ac4d9f66808d137acb61fb711e27e9",
   "theme": "dark",
   "colorterm": null,
   "term": "xterm-256color",
