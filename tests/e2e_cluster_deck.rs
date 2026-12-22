@@ -651,16 +651,28 @@ fn setup_091_d_confirm_and_the_result_in_a_terminal() {
     env.push(("TERM".into(), "xterm-256color".into()));
     let mut tui = cluster_terminal::Terminal::new(&["connect", "team-deck"], &env, &root);
     let limit = std::time::Duration::from_secs(60);
-    tui.wait("team-deck", limit);
+    // The overlay wraps its sentences inside a box: read them with the
+    // borders and the line breaks taken out.
+    let in_box = |needle: &str| {
+        let flat = |text: String| {
+            text.replace('│', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(
+            common::wait_until(limit, || flat(tui.screen()).contains(needle)),
+            "the TUI must show {needle:?}; screen:\n{}",
+            tui.screen()
+        );
+    };
+    tui.wait("No active agents", limit);
     tui.send("D");
     tui.wait("Remove deck team-deck", limit);
-    tui.wait_unwrapped(
-        "Every agent's sandbox and everything in it will be deleted",
-        limit,
-    );
+    in_box("Every agent's sandbox and everything in it will be deleted");
     tui.send("\r");
-    tui.wait_unwrapped("Enter leaves this TUI", limit);
-    tui.wait_unwrapped("✓ Delete its keys and this entry", limit);
+    in_box("Enter leaves this TUI");
+    in_box("✓ Delete its keys and this entry");
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
     assert!(
         calls
@@ -671,15 +683,9 @@ fn setup_091_d_confirm_and_the_result_in_a_terminal() {
     let listed = std::fs::read_to_string(root.join("cluster-decks.toml")).unwrap_or_default();
     assert!(!listed.contains("team-deck"), "forgotten: {listed}");
     tui.send("\r");
-    let deadline = std::time::Instant::now() + limit;
-    let ended = loop {
-        if let Ok(Some(_)) = tui.child.try_wait() {
-            break true;
-        }
-        if std::time::Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    };
+    let child = std::sync::Mutex::new(&mut tui.child);
+    let ended = common::wait_until(limit, || {
+        matches!(child.lock().unwrap().try_wait(), Ok(Some(_)))
+    });
     assert!(ended, "Enter leaves the TUI; screen:\n{}", tui.screen());
 }
