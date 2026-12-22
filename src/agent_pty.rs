@@ -2938,6 +2938,11 @@ struct AgentBusState {
     shell_mark: u64,
     /// The terminal's size, for the scan of a new session's header.
     size: (u16, u16),
+    /// PRD #2905: when the last output was pushed, on the monotonic clock
+    /// ([`crate::input_mode::monotonic_ns`]), 0 before any: the frame read
+    /// under this lock has stood since then. Read by the doorbell's hold
+    /// after a Codex dialog ([`crate::doorbell_generation::DialogQuiet`]).
+    last_output_ns: u64,
 }
 
 /// PRD #211 (second review, findings 3 and 4): an OSC 7501 agent's session
@@ -3044,6 +3049,7 @@ impl AgentBus {
                 output_total: 0,
                 shell_mark: 0,
                 size: (rows, cols),
+                last_output_ns: 0,
             }),
             label: String::new(),
             #[cfg(test)]
@@ -3316,6 +3322,7 @@ impl AgentBus {
         let arc = Arc::new(data);
         let mut state = self.state.lock().unwrap();
         let held = Instant::now();
+        state.last_output_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
         // PRD #1666 part 3, round 5-wake: a parser that starts at a redraw
         // marker inside this push starts in the modes in force at the marker.
         let modes_before = state.live_modes.clone();

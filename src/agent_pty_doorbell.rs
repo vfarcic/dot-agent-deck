@@ -22,6 +22,7 @@
 //! deck will type into the generation at all (Q16, Q18).
 
 use super::*;
+use crate::doorbell_generation::Shown;
 use crate::doorbell_txn as txn;
 
 /// A transaction job the writer started and has not answered after this
@@ -650,6 +651,38 @@ impl AgentPtyRegistry {
         }
         let anchor = generation.mode.lock().unwrap().anchor();
         generation.doorbell.settling(anchor, typing.settle, now)
+    }
+
+    /// PRD #2905: whether a Codex generation's doorbell waits out the hold
+    /// after a dialog ([`crate::doorbell_generation::DialogQuiet`]): reads the
+    /// generation's frame now, notes it, and says whether a box check or a
+    /// ring must wait. A frame that shows a dialog is left to admission,
+    /// which refuses it. Every other agent, and a generation the deck won't
+    /// type into, waits for nothing here.
+    pub fn doorbell_after_dialog(&self, pane_id: &str, agent_id: &str, hook_route: bool) -> bool {
+        let Some(generation) = self.doorbell_generation(pane_id, agent_id) else {
+            return false;
+        };
+        if generation.agent != Some(AgentType::Codex) {
+            return false;
+        }
+        let Ok(typing) = self.doorbell_typing(&generation, hook_route) else {
+            return false;
+        };
+        let Some(now) = crate::input_mode::monotonic_ns() else {
+            return false;
+        };
+        // What the screen shows, not the box's input epoch: the person's
+        // answer to the question is a key that touches the box, and the
+        // composer drawn after it is the one the hold is for.
+        let (frame, drawn) = {
+            let state = generation.bus.state.lock().unwrap();
+            (frame_of(&state, typing.profile, None), state.last_output_ns)
+        };
+        let shown = Shown::of(&frame);
+        // A dialog frame restarts the wait but is not held here: admission
+        // refuses it and logs the dialog as why, as it always has.
+        generation.doorbell.after_dialog(shown, drawn, now) && shown != Shown::Dialog
     }
 
     /// Whether `agent_id`'s doorbell is suspended on an attempt.

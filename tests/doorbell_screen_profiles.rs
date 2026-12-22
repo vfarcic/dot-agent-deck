@@ -1485,6 +1485,55 @@ fn doorbell_036_codex_hooks_browser_is_a_dialog() {
     }
 }
 
+/// Scenario: Replay real Codex 0.178.0 answering its hooks question with Review hooks and read every frame between the question and the hooks list, at the moment it is drawn and just before the next one, with those frames spread over the longest the review saw Codex's composer last before the browser (440 ms). Codex draws its empty ready composer among them, yet none of them admits a box check or a ring under the hold after a dialog, whether or not the doorbell read the question first; the composer after the browser closes is admitted once it has stood for a second.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_composer_before_its_hooks_browser_admits_nothing() {
+    use dot_agent_deck::doorbell_generation::{DIALOG_QUIET, DialogQuiet, Shown};
+    use dot_agent_deck::doorbell_screen::frame;
+    const MS: u64 = 1_000_000;
+    let quiet_ns = DIALOG_QUIET.as_nanos() as u64;
+    let p = &CODEX_PROFILE;
+    let trace = fixture("codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200");
+    let read = |grid: &Grid| frame(p, grid, 1, true, None);
+    let question = read(&trace.grid("question"));
+    assert_eq!(Shown::of(&question), Shown::Dialog);
+    let reads = trace.reads_between(trace.points["question"], trace.points["list"]);
+    let answered = 5_000 * MS;
+    let step = 440 * MS / reads.len() as u64;
+    // `Some(t)`: the doorbell read the question while it waited, at `t`.
+    for looked in [Some(1_000 * MS), None] {
+        let mut quiet = DialogQuiet::default();
+        if let Some(at) = looked {
+            assert!(quiet.observe(Shown::Dialog, 0, at));
+        }
+        let mut ready = 0;
+        for (i, grid) in reads.iter().enumerate() {
+            let drawn = answered + i as u64 * step;
+            let frame = read(grid);
+            let shown = Shown::of(&frame);
+            ready += usize::from(shown == Shown::Ready);
+            for now in [drawn, drawn + step - 1] {
+                let held = quiet.observe(shown, drawn, now);
+                assert!(
+                    !frame.empty_and_ready() || held,
+                    "read {i} admitted at {} ms after the answer ({looked:?})",
+                    (now - answered) / MS
+                );
+            }
+        }
+        assert!(ready > 0, "Codex drew its ready composer before the list");
+    }
+    // The browser closed: its composer waits a second, then is admitted.
+    let closed = read(&trace.grid("closed"));
+    assert_eq!(Shown::of(&closed), Shown::Ready);
+    let mut quiet = DialogQuiet::default();
+    let at = 20_000 * MS;
+    assert!(quiet.observe(Shown::of(&read(&trace.grid("list-again"))), at, at));
+    assert!(quiet.observe(Shown::Ready, at + MS, at + quiet_ns));
+    assert!(!quiet.observe(Shown::Ready, at + MS, at + MS + quiet_ns));
+}
+
 /// Scenario: Parse Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 frames and a Codex dialog frame at the width they were drawn at, at one column more and at one column fewer. The width witness holds at the drawn width only; and every recorded Claude release's resizes each start with the same full-redraw marker.
 #[spec("inbox/doorbell/036")]
 #[test]

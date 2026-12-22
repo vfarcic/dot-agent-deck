@@ -1215,10 +1215,13 @@ async fn run_tick(
                 && !receiver
                 && refused.is_none()
                 && registry.doorbell_ready_before_hooks(&pane, &agent));
-        let settling = queued
-            && !receiver
-            && refused.is_none()
-            && registry.doorbell_settling(&pane, &agent, hooked);
+        let looks = queued && !receiver && refused.is_none();
+        // PRD #2905: after a Codex dialog the doorbell waits as it does in
+        // the settle window, so neither a box check nor a ring is admitted
+        // on the composer Codex draws for a moment before its hooks browser.
+        // Read on every tick that looks, so each frame it reads is noted.
+        let after_dialog = looks && registry.doorbell_after_dialog(&pane, &agent, hooked);
+        let settling = looks && (registry.doorbell_settling(&pane, &agent, hooked) || after_dialog);
         let suspended = registry.doorbell_suspended(&agent);
         let dirty = queued && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
         // PRD #1666 part 3 (Q35-18b, O1): the nudge waits until the agent's
