@@ -7797,20 +7797,20 @@ without depending on the config struct API.
 - **Does not assert:** the L1 seam accepts already selected names and does not assemble the live instance set; L2 covers that assembly. Desktop vitest supplies daemon snapshots; the bridge test seeds instance membership on real PTY children and checks snapshot conversion, without exercising delegate-based spawning or natural-language recognition. No real agents or restart restoration.
 - **Platform coverage:** mac+linux (L2 uses a Unix shell stand-in).
 
-##### orchestration/on-demand/011 — A restart brings back every open instance, including an idle one.
+##### orchestration/on-demand/011 — A restart brings back the instances that were not idle, and leaves idle ones stopped.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
-- **Asserts:** create reviewer-1 and reviewer-2, explicitly close reviewer-1 and finish reviewer-2's task; restart restores idle reviewer-2 under its original name and lists it as reviewer/idle. A named follow-up reaches it, closed reviewer-1 and never-started coder stay absent, and the next delegate creates reviewer-3. Names, addressability, closed-instance exclusion and monotonic numbering are the test author's judgement about preserving instance identity; restoring all open instances is the recorded PRD decision.
-- **Test:** `on_demand_011_restart_restores_open_idle_instances_and_their_names`.
-- **Does not assert:** real-agent conversation resumption, a crash during save, desktop rendering or restoration while a task is outstanding.
+- **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed, a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
+- **Test:** `on_demand_011_restart_restores_working_instances_and_leaves_idle_ones`.
+- **Does not assert:** real-agent conversation resumption, a crash rather than a stop, or desktop rendering; which statuses count as idle (orchestration/on-demand/022) and the plan and forecast (024) are unit-tested.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
 ##### orchestration/on-demand/012 — A real interactive worker completes an on-demand task and remains idle until closed.
 
 - **Layer:** L2 real-agent, lane 2, PTY-attached (`tests/e2e_on_demand_workers_live.rs`).
 - **Agent:** interactive Claude Code on Haiku (`claude-haiku-4-5-20251001`); a shell orchestrator invokes the real delegate, inbox and instance CLIs with its own pane identity.
-- **Asserts:** opening the on-demand orchestration starts only its orchestrator; one delegate starts worker-1, whose visible card works and whose focused pane shows interactive Claude. The worker creates a unique sentinel, reports with work-done to the orchestrator naming worker-1, appears idle in instance list and on its card, then instance close removes its agent and card and leaves an empty list and the live orchestrator.
+- **Asserts:** opening the on-demand orchestration starts only its orchestrator; one delegate starts worker-1, whose visible card works and whose focused pane shows interactive Claude. The worker creates a unique sentinel, reports with work-done to the orchestrator naming worker-1, appears idle in instance list and on its card, and causes one idle reminder in the orchestrator's inbox with the e2e-shortened schedule and none while it works (issue #2951), then instance close removes its agent and card and leaves an empty list and the live orchestrator.
 - **Test:** `on_demand_012_a_real_interactive_worker_reports_and_closes`.
 - **Does not assert:** real orchestrator reasoning, multiple concurrent workers, conversation restoration or another agent family.
 - **Platform coverage:** mac+linux (Claude Code and a working developer credential required).
@@ -7828,7 +7828,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
-- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and finish reviewer-1's task; after automatic restore reports that it has settled, with no `instance list` run, a follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
+- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
 - **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
 - **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7854,7 +7854,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause between a restored agent being published and its role being registered.
 - **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
-- **Asserts:** with idle reviewer-1 open across a restart and the restore held at reviewer-1's registration, a follow-up to reviewer-1 sent as soon as it appears, without waiting for Settled, fails with "still bringing back reviewer-1 … send it again" and not "reached no worker", and is not delivered; after the restore goes on, the same follow-up reaches reviewer-1 once, in the reviewer role's prompt template.
+- **Asserts:** with reviewer-1 owing its report across a restart and the restore held at reviewer-1's registration, a `--supersede` follow-up to reviewer-1 sent as soon as it appears, without waiting for Settled, fails with "still bringing back reviewer-1 … send it again" and not "reached no worker", and is not delivered; after the restore goes on, the same follow-up reaches reviewer-1 once, in the reviewer role's prompt template.
 - **Test:** `on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_lost`.
 - **Does not assert:** the hold's success path within its one-second bound (unit `the_hold_ends_when_the_role_is_back_or_at_its_bound`), a declared role restored in an orchestration without `on_demand`, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7863,7 +7863,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
 - **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
-- **Asserts:** with idle reviewer-1 open across a restart and the restore held at its registration, `delegate --to reviewer --to reviewer-1` is refused with "send it again" and no reviewer other than reviewer-1 is live; after the restore goes on, the same delegate succeeds, starts reviewer-2 (the next number, so no refused attempt took one) and reaches both reviewer-2 and reviewer-1, leaving exactly two reviewers.
+- **Asserts:** with reviewer-1 owing its report across a restart and the restore held at its registration, `delegate --supersede --to reviewer --to reviewer-1` is refused with "send it again" and no reviewer other than reviewer-1 is live; after the restore goes on, the same delegate succeeds, starts reviewer-2 (the next number, so no refused attempt took one) and reaches both reviewer-2 and reviewer-1, leaving exactly two reviewers.
 - **Test:** `on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing`.
 - **Does not assert:** a delegate whose fresh start fails (unit `a_failed_start_does_not_block_a_follow_up_in_the_same_delegate`), or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7872,7 +7872,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
 - **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
-- **Asserts:** with idle reviewer-1 open across a restart and the restore held after its agent is published and before its role is registered, `close --pane <reviewer-1> --force` closes it; after the restore goes on and settles, `instance list --json` does not name reviewer-1 and no reviewer-1 card is visible.
+- **Asserts:** with reviewer-1 owing its report across a restart and the restore held after its agent is published and before its role is registered, `close --pane <reviewer-1> --force` closes it; after the restore goes on and settles, `instance list --json` does not name reviewer-1 and no reviewer-1 card is visible.
 - **Test:** `on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed`.
 - **Does not assert:** a crash, rather than a close, in that window, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -7894,6 +7894,31 @@ without depending on the config struct API.
 - **Test:** `on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only`.
 - **Does not assert:** an oversized or unopenable file (unit `an_unreadable_numbers_file_is_an_error_and_is_not_replaced`), numbering across a restart after the deletion, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/022 — The idle reminder's schedule: four steps, started over by new work, one per orchestration.
+
+- **Layer:** fast pure (`src/idle_instances.rs`), with explicit clock values.
+- **Agent:** none.
+- **Asserts:** an instance idle for a week owes reminders at 30 minutes, then 1, 6 and 24 hours after each, and none later; work in between starts the schedule over; several due instances of one orchestration owe one reminder, and reminding it leaves another orchestration's owed; a refused reminder stays owed and is retried a minute later; an instance counts only when it owes no report, has no card saying it waits, and its status is Idle or unknown to the deck, never while thinking, working, compacting, waiting, errored or blocked; the text carries the list, ask and close commands.
+- **Tests:** `on_demand_022_an_idle_instance_is_reminded_about_four_times`, `on_demand_022_new_work_starts_the_schedule_over`, `on_demand_022_one_reminder_covers_every_due_instance`, `on_demand_022_a_refused_reminder_stays_owed`, `on_demand_022_only_an_idle_instance_counts`, `on_demand_022_the_reminder_gives_the_three_commands`.
+- **Does not assert:** delivery (orchestration/on-demand/023).
+
+##### orchestration/on-demand/023 — An orchestrator is reminded in its inbox that it has idle instances.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `DOT_AGENT_DECK_TEST_IDLE_REMINDER_SCHEDULE_MS` steps of one and two seconds.
+- **Agent:** shell orchestrator and reviewers, no agent credential.
+- **Asserts:** no reminder while both reviewers owe their reports; one for the two of them once they have reported, with the list, ask and close commands, and no second while it is unread; the second step's after the orchestrator fetches its inbox, then no more; one again after reviewer-1 gets a follow-up and reports; both reviewers stay live.
+- **Test:** `on_demand_023_an_orchestrator_is_reminded_of_idle_instances`.
+- **Does not assert:** the production step lengths and status exclusions (orchestration/on-demand/022), what a real orchestrator does with the reminder, or desktop rendering.
+- **Platform coverage:** mac+linux (Unix shell stand-in).
+
+##### orchestration/on-demand/024 — The restart plan and the stop forecast agree on idle instances.
+
+- **Layer:** fast unit (`src/auto_restore.rs`), a real journal, launch records and run file in a temporary state directory.
+- **Agent:** none.
+- **Asserts:** of three stopped agents, the one its run file calls idle is forecast not to come back with reason `idle-instance`, which holds no stop up, and the next start's plan leaves it with that outcome; one called idle that still owes a delegated task, and one not idle, are forecast and planned to come back.
+- **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
+- **Does not assert:** the spawns (orchestration/on-demand/011).
 
 ### Orchestration delegation
 

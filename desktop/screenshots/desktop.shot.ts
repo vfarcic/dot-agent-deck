@@ -728,6 +728,17 @@ desktopScenario("team-restore", async (page) => {
   await expect(page.getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
 });
 
+// Issue #2951 — an on-demand team after a restart (`interrupted=auto-idle`):
+// the orchestrator and reviewer-2 back, and reviewer-1, idle at the restart,
+// named in the corner notice as not brought back, with the reason.
+desktopScenario("on-demand-idle-left", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-idle");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: orchestrator, reviewer-2.");
+  await expect(toast).toContainText("Not brought back: reviewer-1");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+});
+
 // PRD #1790 PR C — an agent started by its full path, on the dashboard: its
 // row says a restart will not bring it back (`launcher=bypassed`).
 desktopScenario("launcher-warning", async (page) => {

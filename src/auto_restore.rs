@@ -111,6 +111,9 @@ pub const STABLE_AFTER: Duration = Duration::from_secs(5 * 60);
 pub const MAX_AUTO_RESTORE: usize = 64;
 /// At most this many runs are named in one file's `decided_runs`.
 const MAX_DECIDED_RUNS: usize = 256;
+/// At most this many idle instances are named in one file; one past it comes
+/// back like any other agent.
+const MAX_IDLE: usize = 1024;
 /// How long a client's start waits for the plan.
 const PLAN_WAIT: Duration = Duration::from_secs(10);
 /// How long the restore of an agent waits for a client's start of the same
@@ -182,6 +185,12 @@ pub struct RunFile {
     /// build ignores the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carried_from: Vec<String>,
+    /// Issue #2951: the attempts of the on-demand instances idle in this run,
+    /// kept current while it runs ([`AutoRestore::record_idle`]). The start
+    /// that decides the run leaves them stopped ([`idle_attempts`]). An older
+    /// build ignores the field and brings them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle: Vec<String>,
 }
 
 /// A graceful stop of a run.
@@ -506,6 +515,40 @@ impl AutoRestore {
             }
         }
         recorded
+    }
+
+    /// Issue #2951: whether `attempts`, the instances idle now, are not what
+    /// the run file says and could be written into it: there is no file before
+    /// the plan is on disk, and once the stop is recorded the file keeps what
+    /// was idle then, since the stop itself ends the agents.
+    pub(crate) fn idle_changed(&self, attempts: &[String]) -> bool {
+        let inner = self.lock();
+        !inner.stopped
+            && inner
+                .file
+                .as_ref()
+                .is_some_and(|file| file.idle != idle_list(attempts.to_vec()))
+    }
+
+    /// Issue #2951: write `attempts` as the instances idle now. Answers
+    /// `false` when they could not be written; the file in memory then keeps
+    /// what it had, so the next call writes them again. Blocking.
+    pub(crate) fn record_idle(&self, attempts: Vec<String>) -> bool {
+        let before = {
+            let mut inner = self.lock();
+            if inner.stopped {
+                return true;
+            }
+            let Some(file) = inner.file.as_mut() else {
+                return true;
+            };
+            std::mem::replace(&mut file.idle, idle_list(attempts))
+        };
+        let written = self.persist();
+        if !written && let Some(file) = self.lock().file.as_mut() {
+            file.idle = before;
+        }
+        written
     }
 
     /// Update the run file and write it. Blocking: the write happens off the
@@ -1482,6 +1525,7 @@ fn read_run_file(dir: &TrustedDir, name: &str, bytes: &mut u64) -> std::io::Resu
         || run.claimed.len() > MAX_AUTO_RESTORE
         || run.unstarted.len() > MAX_AUTO_RESTORE
         || run.carried_from.len() > MAX_DECIDED_RUNS
+        || run.idle.len() > MAX_IDLE
         || !run
             .decided_runs
             .iter()
@@ -1882,6 +1926,61 @@ fn hold_reason(
     })
 }
 
+/// `attempts` as [`RunFile::idle`] keeps them: in one order, whatever order
+/// they were found in, and at most [`MAX_IDLE`].
+fn idle_list(mut attempts: Vec<String>) -> Vec<String> {
+    attempts.sort();
+    attempts.truncate(MAX_IDLE);
+    attempts
+}
+
+/// Issue #2951: the attempts a start leaves stopped because each was an
+/// on-demand instance idle when its run ended, by the run files `store`. One
+/// the journal `lines` say still owes a task is not among them, whatever its
+/// run file says: a task can be delegated just before a crash. Shared by
+/// [`plan`] and the forecast ([`forecast_batch_planned`]).
+fn idle_attempts<'s>(
+    store: &'s [RunFile],
+    lines: &[crate::work_journal::Line],
+) -> HashSet<&'s str> {
+    let mut idle: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.idle.iter().map(String::as_str))
+        .collect();
+    if !idle.is_empty() {
+        idle.retain(|attempt| {
+            AttemptId::parse(attempt)
+                .is_some_and(|attempt| !crate::team_restore::owes_task(lines, &attempt))
+        });
+    }
+    idle
+}
+
+/// Issue #2951: how many on-demand instances of the orchestration `record`
+/// started the restart left stopped for being idle, for its restart note.
+/// Blocking.
+pub(crate) fn idle_teammates_left(
+    state_dir: &Path,
+    lines: &[crate::work_journal::Line],
+    record: &LaunchRecord,
+) -> usize {
+    let Some(orchestration) = record.orchestration_id.as_deref() else {
+        return 0;
+    };
+    let store = read_store(state_dir);
+    idle_attempts(&store.files, lines)
+        .into_iter()
+        .filter_map(AttemptId::parse)
+        .filter(|attempt| attempt.run() == record.attempt.run())
+        .filter(|attempt| {
+            crate::launch_records::read_attempt(state_dir, attempt)
+                .ok()
+                .flatten()
+                .is_some_and(|mate| mate.orchestration_id.as_deref() == Some(orchestration))
+        })
+        .count()
+}
+
 /// The dead runs a start decides about, and the ones it brings agents back
 /// from ([`choose_runs`]).
 struct RunChoice<'a> {
@@ -1974,6 +2073,7 @@ fn plan(
         adopted_through_ms: None,
         unstarted: Vec::new(),
         carried_from: Vec::new(),
+        idle: Vec::new(),
     };
     let mut status = AutoRestoreStatus {
         process: process.to_string(),
@@ -2121,6 +2221,7 @@ fn plan(
     let mut items: Vec<&crate::interrupted_work::InterruptedItem> =
         snap.list.items.iter().collect();
     items.sort_by_key(|item| item.last_entry.ts_ms);
+    let idle = idle_attempts(&store, &snap.read.lines);
     let mut planned_items = Vec::new();
     let mut count = 0usize;
     for item in items {
@@ -2138,6 +2239,18 @@ fn plan(
                 continue;
             }
             if !candidates.contains(run) && !carried.contains(agent.attempt.as_str()) {
+                continue;
+            }
+            // Issue #2951: before the verdict, so an idle instance reads as
+            // left for being idle whatever else would have kept it.
+            if idle.contains(agent.attempt.as_str()) {
+                if reported_left(agent.restore.reason())
+                    && at < crate::interrupted_work::MAX_ITEM_AGENTS
+                {
+                    status
+                        .outcomes
+                        .push(left_for(agent, RestoreReason::IdleInstance));
+                }
                 continue;
             }
             let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
@@ -2913,9 +3026,15 @@ pub fn forecast_batch_planned(
         .iter()
         .flat_map(|item| item.agents.iter().map(|agent| (&agent.attempt, agent)))
         .collect();
+    // Issue #2951: the idle instances that start leaves stopped, by the run
+    // files it will read.
+    let idle = next.map_or_else(HashSet::new, |next| idle_attempts(next.store, &read.lines));
     let mut forecasts: Vec<ComesBack> = attempts
         .iter()
         .map(|attempt| {
+            if idle.contains(attempt.as_str()) {
+                return ComesBack::none(RestoreReason::IdleInstance);
+            }
             let forecast = forecast(read, &launches.records, attempt, true);
             match verdicts.get(attempt) {
                 Some(agent)
@@ -2944,9 +3063,10 @@ pub fn forecast_batch_planned(
         .zip(attempts)
         .filter(|(forecast, attempt)| {
             back(forecast.kind)
-                || verdicts
-                    .get(attempt)
-                    .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
+                || (!idle.contains(attempt.as_str())
+                    && verdicts
+                        .get(attempt)
+                        .is_some_and(|agent| takes_plan_slot(agent, &launches.records)))
         })
         .count();
     // PR #2660 audit: and the agents a stopped run left unstarted, which the
@@ -2964,6 +3084,7 @@ pub fn forecast_batch_planned(
                 let run = agent.attempt.run();
                 !forecast_runs.contains(run)
                     && (choice.candidates.contains(run) || carried.contains(agent.attempt.as_str()))
+                    && !idle.contains(agent.attempt.as_str())
                     && takes_plan_slot(agent, &launches.records)
             })
             .count()
@@ -3464,6 +3585,7 @@ mod tests {
             adopted_through_ms: None,
             unstarted: Vec::new(),
             carried_from: Vec::new(),
+            idle: Vec::new(),
         }
     }
 
@@ -4916,6 +5038,164 @@ mod tests {
             planned.status.outcomes
         );
         assert!(planned.items[0].agents[0].resume);
+    }
+
+    /// Scenario: A daemon stops with three on-demand workers: one idle, one its run file calls idle but which still owes a delegated task, and one that was not idle. The stop gate says the idle one stays stopped and holds the stop up for none of them, and the next start's plan brings back the other two and reports the idle one as left for being idle.
+    #[cfg(unix)]
+    #[spec("orchestration/on-demand/024")]
+    #[test]
+    fn on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest() {
+        use crate::deck_identity::DeckId;
+        use crate::work_journal::{EndCause, EndHow, Launch, Refs, WorkJournal};
+        let state = crate::test_temp::tempdir().unwrap();
+        let folder = state.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let deck = DeckId::parse("abcdefgh").unwrap();
+        let old = WorkJournal::try_open(state.path(), "r-old", &deck).unwrap();
+        let attempts: Vec<AttemptId> = (1..=3)
+            .map(|agent| AttemptId::new("r-old", agent).unwrap())
+            .collect();
+        for (at, attempt) in attempts.iter().enumerate() {
+            let agent = at as u64 + 1;
+            let work = old.mint_work_id().unwrap();
+            let owes = agent == 2;
+            old.try_record(Event::Opened {
+                work: work.clone(),
+                launch: if owes {
+                    Launch::Delegation
+                } else {
+                    Launch::Pane
+                },
+                parent: None,
+                refs: Box::new(Refs {
+                    task_id: owes.then(|| "m-owed".to_string()),
+                    ..Refs::default()
+                }),
+                workspace: None,
+            })
+            .unwrap();
+            old.try_record(Event::AttemptStarted {
+                work: work.clone(),
+                attempt: attempt.clone(),
+                pane: agent.to_string(),
+                agent,
+                role: None,
+            })
+            .unwrap();
+            old.try_record(Event::AttemptSession {
+                work: work.clone(),
+                attempt: attempt.clone(),
+                session: SESSION.replace('0', &agent.to_string()),
+                agent: AgentType::ClaudeCode,
+                own: true,
+            })
+            .unwrap();
+            old.try_record(Event::AttemptEnded {
+                work: work.clone(),
+                attempt: attempt.clone(),
+                how: EndHow::Interrupted,
+                code: None,
+                cause: Some(EndCause::DaemonShutdown),
+            })
+            .unwrap();
+            let mut record = launches_of(1..=1).records.remove(0);
+            record.work = work;
+            record.attempt = attempt.clone();
+            record.cwd = Some(folder.to_string_lossy().into_owned());
+            crate::launch_records::write(state.path(), &record).unwrap();
+        }
+        old.flush();
+        drop(old);
+        let auto = running(state.path());
+        {
+            let mut inner = auto.lock();
+            let file = inner.file.as_mut().unwrap();
+            file.run = "r-old".into();
+            file.boot = Some("boot".into());
+            file.claimed.clear();
+            file.stable = true;
+        }
+        let idle = vec![attempts[0].to_string(), attempts[1].to_string()];
+        assert!(auto.idle_changed(&idle));
+        assert!(auto.record_idle(idle.clone()));
+        assert!(!auto.idle_changed(&idle), "written once");
+        assert!(auto.record_stopped());
+
+        let now = WorkJournal::try_open(state.path(), "r-now", &deck).unwrap();
+        let read = now.read().unwrap();
+        let launches = crate::launch_records::read_all_with_stats(state.path()).unwrap();
+        let store = read_store(state.path());
+        let basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: store.complete,
+            reports_complete: true,
+        };
+        let next = NextStart {
+            store: &store.files,
+            stays_live: &|_| false,
+        };
+        let forecasts = forecast_batch_planned(&basis, Some(&next), &attempts);
+        assert_eq!(
+            forecasts,
+            [
+                ComesBack::none(RestoreReason::IdleInstance),
+                ComesBack::conversation(),
+                ComesBack::conversation(),
+            ]
+        );
+        assert!(forecasts.iter().all(ComesBack::loses_nothing));
+
+        let retained = crate::retained_store::RetainedStore::open(
+            state.path(),
+            crate::retained_store::StoreConfig::from_env(),
+            crate::retained_store::Now::current(),
+        );
+        let planned = plan(
+            &now,
+            Some(&retained),
+            state.path(),
+            "p",
+            Switch::On,
+            Some("boot".into()),
+            Some(0),
+        );
+        let mut claimed = planned.status.claimed.clone();
+        claimed.sort();
+        assert_eq!(
+            claimed,
+            [attempts[1].to_string(), attempts[2].to_string()],
+            "{:?}",
+            planned.status.outcomes
+        );
+        let left: Vec<_> = planned
+            .status
+            .outcomes
+            .iter()
+            .map(|outcome| (outcome.attempt.as_str(), outcome.reason.as_deref()))
+            .collect();
+        assert_eq!(left, [(attempts[0].as_str(), Some("idle-instance"))]);
+    }
+
+    /// Issue #2951: once a stop is recorded, the agents it ends do not change
+    /// what the file says was idle; and a write that failed is tried again
+    /// rather than taken as written.
+    #[cfg(unix)]
+    #[test]
+    fn the_idle_set_is_frozen_by_a_stop_and_kept_owed_after_a_failed_write() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let auto = running(dir.path());
+        assert!(auto.record_idle(vec!["r/2".into(), "r/1".into()]));
+        assert_eq!(read_store(dir.path()).files[0].idle, ["r/1", "r/2"]);
+        let store = auto.lock().store.take();
+        assert!(!auto.record_idle(Vec::new()), "no store to write to");
+        assert!(auto.idle_changed(&[]), "still owed");
+        auto.lock().store = store;
+        assert!(auto.record_stopped());
+        assert!(!auto.idle_changed(&[]));
+        assert!(auto.record_idle(Vec::new()));
+        assert_eq!(read_store(dir.path()).files[0].idle, ["r/1", "r/2"]);
     }
 
     /// PR #2646 review Q3: a client's start that was let through before the

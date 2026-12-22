@@ -244,6 +244,15 @@ fn kept_reports_follow_at_most_max_lineage_works() {
 }
 
 #[test]
+fn an_orchestrator_is_told_how_many_idle_workers_stayed_stopped() {
+    assert_eq!(idle_left_sentence(0), "");
+    assert!(idle_left_sentence(1).contains("1 worker that was idle"));
+    let two = idle_left_sentence(2);
+    assert!(two.contains("2 workers that were idle"), "{two}");
+    assert!(two.contains("`dot-agent-deck instance list`"), "{two}");
+}
+
+#[test]
 fn the_kept_reports_sentence_counts_them() {
     assert_eq!(kept_reports_sentence(0), "");
     assert!(kept_reports_sentence(1).starts_with(" 1 report sent to you"));
@@ -255,6 +264,8 @@ fn the_kept_reports_sentence_counts_them() {
 fn an_idle_clear_worker_starting_over_loses_nothing() {
     assert!(ComesBack::start_over(RestoreReason::ClearWorker).loses_nothing());
     assert!(!ComesBack::start_over(RestoreReason::NoSessionId).loses_nothing());
+    assert!(ComesBack::none(RestoreReason::IdleInstance).loses_nothing());
+    assert!(!ComesBack::none(RestoreReason::NoSessionId).loses_nothing());
 }
 
 fn launch(work: &WorkId, attempt: &AttemptId, role: Option<&str>, start: bool) -> LaunchRecord {

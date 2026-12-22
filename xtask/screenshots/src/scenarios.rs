@@ -347,6 +347,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "on-demand-idle-left",
+        description: "After a deck restart, an on_demand orchestration without the worker that was idle: the notice in the TUI's footer row and the desktop's corner says the orchestrator and reviewer-2 came back with their conversations and reviewer-1 was not brought back because it was idle (issue #2951).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "on-demand-close-confirm",
         description: "Ctrl+W on the reviewer-1 instance's card (PRD #929): the confirmation asks Close this instance only?",
         clients: &[Client::Tui],
