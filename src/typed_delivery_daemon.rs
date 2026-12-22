@@ -900,8 +900,9 @@ async fn read_facts(
     }
 }
 
-/// The status class the driver reads for `agent_id` in `pane_id` now.
-#[cfg(test)]
+/// The status class the driver reads for `agent_id` in `pane_id` now. Its
+/// caller, the registry's `spawn_tests`, is Unix only.
+#[cfg(all(test, unix))]
 pub(crate) async fn status_class_for_test(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
