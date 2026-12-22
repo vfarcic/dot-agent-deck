@@ -604,6 +604,7 @@ pub fn restart_facts(
 /// Issue #2951: what a restored orchestrator is told of the `left` on-demand
 /// instances of its own the restart did not bring back because they were
 /// idle; empty for none.
+#[cfg(unix)]
 pub(crate) fn idle_left_sentence(left: usize) -> String {
     let workers = match left {
         0 => return String::new(),

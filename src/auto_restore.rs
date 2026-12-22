@@ -304,6 +304,8 @@ struct Inner {
     store: Option<Arc<TrustedDir>>,
     file: Option<RunFile>,
     stopped: bool,
+    /// Issue #2951: [`RunFile::idle`] changed and is not known to be on disk.
+    idle_unwritten: bool,
     guarded: Vec<Guarded>,
     /// Issue #2780: the directories each claimed attempt's folder is reached
     /// through ([`reached_through`]), for a reclaim that would remove one
@@ -435,7 +437,13 @@ pub struct AutoRestore {
     /// writes cannot land out of order: each writes the file as it is when
     /// its turn comes.
     writing: Mutex<()>,
+    /// Issue #2951: the on-demand instances idle at the moment it is called,
+    /// or `None` when it cannot tell ([`Self::set_idle_check`]).
+    idle_check: std::sync::OnceLock<IdleCheck>,
 }
+
+/// [`AutoRestore::set_idle_check`]'s function.
+type IdleCheck = Box<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 
 impl AutoRestore {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -481,9 +489,15 @@ impl AutoRestore {
             how: "stop".into(),
             ms: crate::launch_records::now_ms(),
         };
+        // Issue #2951: what is idle now, not at the last look: an instance
+        // given work since then comes back. Asked before `inner` is taken.
+        let idle = self.idle_check.get().and_then(|check| check());
         {
             let mut inner = self.lock();
             inner.stopped = true;
+            if let (Some(idle), Some(file)) = (idle, inner.file.as_mut()) {
+                file.idle = idle_list(idle);
+            }
             // PR #2660 review (Qodo): a stop before the plan's starts are
             // all handled leaves the ones not begun to the next start.
             let unstarted = unstarted_claims(&inner);
@@ -524,17 +538,17 @@ impl AutoRestore {
     pub(crate) fn idle_changed(&self, attempts: &[String]) -> bool {
         let inner = self.lock();
         !inner.stopped
-            && inner
-                .file
-                .as_ref()
-                .is_some_and(|file| file.idle != idle_list(attempts.to_vec()))
+            && inner.file.as_ref().is_some_and(|file| {
+                inner.idle_unwritten || file.idle != idle_list(attempts.to_vec())
+            })
     }
 
     /// Issue #2951: write `attempts` as the instances idle now. Answers
-    /// `false` when they could not be written; the file in memory then keeps
-    /// what it had, so the next call writes them again. Blocking.
+    /// `false` when they could not be written; they are then still owed
+    /// ([`Self::idle_changed`]), and any other write of the file carries
+    /// them. Blocking.
     pub(crate) fn record_idle(&self, attempts: Vec<String>) -> bool {
-        let before = {
+        {
             let mut inner = self.lock();
             if inner.stopped {
                 return true;
@@ -542,13 +556,20 @@ impl AutoRestore {
             let Some(file) = inner.file.as_mut() else {
                 return true;
             };
-            std::mem::replace(&mut file.idle, idle_list(attempts))
-        };
+            file.idle = idle_list(attempts);
+            inner.idle_unwritten = true;
+        }
         let written = self.persist();
-        if !written && let Some(file) = self.lock().file.as_mut() {
-            file.idle = before;
+        if written {
+            self.lock().idle_unwritten = false;
         }
         written
+    }
+
+    /// Issue #2951: how a stop learns which on-demand instances are idle at
+    /// that moment ([`Self::record_stopped`]). The first one set is kept.
+    pub(crate) fn set_idle_check(&self, check: IdleCheck) {
+        let _ = self.idle_check.set(check);
     }
 
     /// Update the run file and write it. Blocking: the write happens off the
@@ -1959,6 +1980,7 @@ fn idle_attempts<'s>(
 /// Issue #2951: how many on-demand instances of the orchestration `record`
 /// started the restart left stopped for being idle, for its restart note.
 /// Blocking.
+#[cfg(unix)]
 pub(crate) fn idle_teammates_left(
     state_dir: &Path,
     lines: &[crate::work_journal::Line],
@@ -5189,13 +5211,40 @@ mod tests {
         assert!(auto.record_idle(vec!["r/2".into(), "r/1".into()]));
         assert_eq!(read_store(dir.path()).files[0].idle, ["r/1", "r/2"]);
         let store = auto.lock().store.take();
-        assert!(!auto.record_idle(Vec::new()), "no store to write to");
-        assert!(auto.idle_changed(&[]), "still owed");
+        assert!(
+            !auto.record_idle(vec!["r/3".into()]),
+            "no store to write to"
+        );
+        assert!(auto.idle_changed(&["r/3".into()]), "still owed");
         auto.lock().store = store;
         assert!(auto.record_stopped());
         assert!(!auto.idle_changed(&[]));
         assert!(auto.record_idle(Vec::new()));
-        assert_eq!(read_store(dir.path()).files[0].idle, ["r/1", "r/2"]);
+        assert_eq!(
+            read_store(dir.path()).files[0].idle,
+            ["r/3"],
+            "the stop's own write carries what the failed one could not"
+        );
+    }
+
+    /// Issue #2951: a stop writes what is idle at that moment, not at the
+    /// last look, so an instance given work in between comes back; when it
+    /// cannot tell, the last look stands.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_records_what_is_idle_then() {
+        for (now, expected) in [
+            (Some(vec!["r/2".to_string()]), vec!["r/2"]),
+            (Some(Vec::new()), Vec::new()),
+            (None, vec!["r/1", "r/2"]),
+        ] {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let auto = running(dir.path());
+            auto.set_idle_check(Box::new(move || now.clone()));
+            assert!(auto.record_idle(vec!["r/1".into(), "r/2".into()]));
+            assert!(auto.record_stopped());
+            assert_eq!(read_store(dir.path()).files[0].idle, expected);
+        }
     }
 
     /// PR #2646 review Q3: a client's start that was let through before the

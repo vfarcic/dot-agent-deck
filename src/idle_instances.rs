@@ -10,7 +10,7 @@
 //!   counts from the notice before it, and after the last one that instance
 //!   causes no more. One notice covers every instance of the orchestration
 //!   that is due, and none is posted while the previous one still waits in the
-//!   orchestrator's inbox ([`Reminders`]). An instance seen not idle starts its
+//!   orchestrator's inbox ([`Reminders`]), unless its delivery ended uncertain. An instance seen not idle starts its
 //!   schedule over.
 //! * **What a restart leaves behind.** The idle instances are written into
 //!   this run's automatic-restore file whenever they change
@@ -26,7 +26,8 @@
 //! provider. An agent that reports no status is idle when it owes nothing.
 //!
 //! The state is sampled, so work that starts and ends between two looks is
-//! not seen. Clocks are monotonic and in memory: after a daemon restart an
+//! not seen. A stop looks once more ([`idle_now`]); after a crash the last look
+//! stands. Clocks are monotonic and in memory: after a daemon restart an
 //! instance that came back starts its schedule from the beginning.
 
 use std::collections::{HashMap, HashSet};
@@ -132,19 +133,34 @@ impl Reminders {
     }
 
     /// `orchestration` was reminded at `now`: every instance of it that was
-    /// due moves to its next step, counted from this reminder.
+    /// due moves to its next step, counted from this reminder. Answers their
+    /// agent ids.
     pub fn reminded(
         &mut self,
         idle: &[IdleInstance],
         orchestration: &OrchestrationIdentity,
         now: Instant,
-    ) {
+    ) -> Vec<String> {
+        let mut covered = Vec::new();
         for instance in idle.iter().filter(|i| &i.orchestration == orchestration) {
             if let Some(clock) = self.clocks.get_mut(&instance.agent_id)
                 && clock.next.is_some_and(|at| at <= now)
             {
                 clock.sent += 1;
                 clock.next = self.schedule.get(clock.sent).map(|step| now + *step);
+                covered.push(instance.agent_id.clone());
+            }
+        }
+        covered
+    }
+
+    /// The reminder that covered the instances of `agents` reached nobody:
+    /// each one still idle is owed it again, now.
+    pub fn lost(&mut self, agents: &[String], now: Instant) {
+        for agent in agents {
+            if let Some(clock) = self.clocks.get_mut(agent) {
+                clock.sent = clock.sent.saturating_sub(1);
+                clock.next = Some(now);
             }
         }
     }
@@ -181,39 +197,66 @@ fn schedule() -> Vec<Duration> {
     SCHEDULE.to_vec()
 }
 
-/// A reminder already posted: the pane it went to and its message id.
-type Posted = (String, String);
-
-/// Whether `posted` still waits in the orchestrator's inbox, so another
-/// reminder would only pile up behind it.
-fn still_unread(registry: &AgentPtyRegistry, posted: &Posted) -> bool {
-    registry
-        .inbox()
-        .message_state(&posted.0, &posted.1)
-        .is_some_and(|(state, _)| state == crate::inbox::StateName::Queued)
+/// A reminder posted to an orchestrator and not known to have ended.
+struct Posted {
+    pane: String,
+    agent: String,
+    message: String,
+    /// The instances whose schedules it advanced.
+    covered: Vec<String>,
 }
 
-/// The idle instances now, and each of their orchestrations' orchestrator
-/// pane.
-async fn look(
-    registry: &AgentPtyRegistry,
-    state: &SharedState,
-) -> (Vec<IdleInstance>, HashMap<OrchestrationIdentity, String>) {
-    let (open, orchestrators) = {
-        let guard = state.read().await;
-        let open = guard.open_instance_statuses();
-        let orchestrators = guard.orchestrators_of(open.iter().map(|(_, o, _)| o));
-        (open, orchestrators)
-    };
+/// What became of a posted reminder.
+#[derive(Debug, PartialEq, Eq)]
+enum Fate {
+    /// Still on its way: another one would only pile up behind it.
+    Pending,
+    /// The orchestrator's agent went away before it was confirmed, so nobody
+    /// was reminded.
+    Lost,
+    /// Confirmed, given up on, or past the point where the deck can tell.
+    Ended,
+}
+
+fn fate(registry: &AgentPtyRegistry, posted: &Posted) -> Fate {
+    use crate::inbox::{StateName, UndeliverableReason};
+    match registry
+        .inbox()
+        .message_state(&posted.pane, &posted.message)
+    {
+        // Handed out and never confirmed, with nothing more to hand out:
+        // waiting for it would end the reminders for good, so the next step
+        // goes ahead.
+        Some((StateName::Fetched, _))
+            if registry.inbox().delivery_uncertain(
+                &posted.pane,
+                &posted.agent,
+                &posted.message,
+            ) =>
+        {
+            Fate::Ended
+        }
+        Some((StateName::Queued | StateName::Fetched | StateName::Claimed, _)) => Fate::Pending,
+        Some((StateName::Undeliverable, Some(UndeliverableReason::AgentExited))) => Fate::Lost,
+        _ => Fate::Ended,
+    }
+}
+
+/// An open instance as the deck's state has it: its pane, its orchestration,
+/// and its agent's status when there is one.
+type Open = (String, OrchestrationIdentity, Option<SessionStatus>);
+
+/// Which of `open` are idle now ([`is_idle`]).
+fn idle_of(registry: &AgentPtyRegistry, open: Vec<Open>) -> Vec<IdleInstance> {
     if open.is_empty() {
-        return (Vec::new(), orchestrators);
+        return Vec::new();
     }
     let mut busy = registry.inbox().panes_with_open_tasks();
-    // A message the agent has not read yet is work on its way to it: a
-    // follow-up, or the restart note that tells a restored agent to carry on.
-    busy.extend(registry.inbox().panes_with_queued());
-    let idle = open
-        .into_iter()
+    // A message the agent is not known to have received is work on its way to
+    // it: a follow-up, or the restart note that tells a restored agent to
+    // carry on.
+    busy.extend(registry.inbox().panes_with_unsettled());
+    open.into_iter()
         .filter_map(|(pane, orchestration, status)| {
             // An instance whose agent exited holds no memory and has nothing
             // to come back.
@@ -227,24 +270,74 @@ async fn look(
                 orchestration,
             })
         })
-        .collect();
-    (idle, orchestrators)
+        .collect()
+}
+
+/// The attempts of `idle`, as the run file names them; `None` with no work
+/// journal, which a restart needs to bring anything back.
+fn attempts_of(registry: &AgentPtyRegistry, idle: &[IdleInstance]) -> Option<Vec<String>> {
+    let journal = registry.work().journal()?;
+    Some(
+        idle.iter()
+            .filter_map(|instance| journal.attempt_id(instance.agent_id.parse().ok()?))
+            .map(|attempt| attempt.to_string())
+            .collect(),
+    )
+}
+
+/// How long a stop waits for the deck's state before it goes by the last
+/// look.
+const STOP_WAIT: Duration = Duration::from_millis(500);
+
+/// The attempts idle at this moment, for a stop
+/// ([`crate::auto_restore::AutoRestore::set_idle_check`]). Blocking; `None`
+/// when the state stays locked for [`STOP_WAIT`].
+fn idle_now(registry: &AgentPtyRegistry, state: &SharedState) -> Option<Vec<String>> {
+    let deadline = Instant::now() + STOP_WAIT;
+    let open = loop {
+        if let Ok(guard) = state.try_read() {
+            break guard.open_instance_statuses();
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    attempts_of(registry, &idle_of(registry, open))
 }
 
 /// Remind orchestrators of their idle instances, and keep the idle set on
 /// disk for the next start, until the daemon stops.
 pub async fn run(registry: Arc<AgentPtyRegistry>, state: SharedState) {
+    // Weak: the registry owns the check.
+    let (weak_registry, weak_state) = (Arc::downgrade(&registry), Arc::downgrade(&state));
+    registry.auto_restore().set_idle_check(Box::new(move || {
+        idle_now(&*weak_registry.upgrade()?, &weak_state.upgrade()?)
+    }));
     let mut reminders = Reminders::new(schedule());
     let mut posted: HashMap<OrchestrationIdentity, Posted> = HashMap::new();
     let mut save_from = Instant::now();
     loop {
         tokio::time::sleep(TICK).await;
-        let (idle, orchestrators) = look(&registry, &state).await;
+        let (open, orchestrators) = {
+            let guard = state.read().await;
+            let open = guard.open_instance_statuses();
+            let orchestrators = guard.orchestrators_of(open.iter().map(|(_, o, _)| o));
+            (open, orchestrators)
+        };
+        let idle = idle_of(&registry, open);
         let now = Instant::now();
         if now >= save_from && !save(&registry, &idle).await {
             save_from = now + RETRY;
         }
-        posted.retain(|_, message| still_unread(&registry, message));
+        posted.retain(|_, message| match fate(&registry, message) {
+            Fate::Pending => true,
+            Fate::Lost => {
+                reminders.lost(&message.covered, now);
+                false
+            }
+            Fate::Ended => false,
+        });
         for orchestration in reminders.observe(&idle, now) {
             if posted.contains_key(&orchestration) {
                 continue;
@@ -266,8 +359,16 @@ pub async fn run(registry: Arc<AgentPtyRegistry>, state: SharedState) {
                         pane_id = %pane,
                         "idle instances: reminded an orchestrator that it has idle agents"
                     );
-                    reminders.reminded(&idle, &orchestration, now);
-                    posted.insert(orchestration, (pane.clone(), id.to_string()));
+                    let covered = reminders.reminded(&idle, &orchestration, now);
+                    posted.insert(
+                        orchestration,
+                        Posted {
+                            pane: pane.clone(),
+                            agent,
+                            message: id.to_string(),
+                            covered,
+                        },
+                    );
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -286,14 +387,9 @@ pub async fn run(registry: Arc<AgentPtyRegistry>, state: SharedState) {
 /// Write `idle` for the next start, when it changed. Answers `false` when it
 /// could not be written.
 async fn save(registry: &Arc<AgentPtyRegistry>, idle: &[IdleInstance]) -> bool {
-    let Some(journal) = registry.work().journal() else {
+    let Some(attempts) = attempts_of(registry, idle) else {
         return true;
     };
-    let attempts: Vec<String> = idle
-        .iter()
-        .filter_map(|instance| journal.attempt_id(instance.agent_id.parse().ok()?))
-        .map(|attempt| attempt.to_string())
-        .collect();
     if !registry.auto_restore().idle_changed(&attempts) {
         return true;
     }
@@ -416,6 +512,24 @@ mod tests {
             [team("a")],
             "instance 2 is due 30 minutes after it went idle itself"
         );
+    }
+
+    /// Scenario: The orchestrator's agent is replaced before the first reminder reaches it. The reminder is owed again at once, still as the first, so the next one follows an hour later.
+    #[test]
+    #[spec("orchestration/on-demand/022")]
+    fn on_demand_022_a_reminder_that_reached_nobody_is_owed_again() {
+        let start = Instant::now();
+        let mut reminders = Reminders::new(SCHEDULE.to_vec());
+        let all = [idle("1", "a")];
+        reminders.observe(&all, start);
+        let now = start + MIN * 30;
+        assert_eq!(reminders.reminded(&all, &team("a"), now), ["1"]);
+        assert!(reminders.observe(&all, now + MIN).is_empty());
+        reminders.lost(&["1".into(), "gone".into()], now + MIN);
+        assert_eq!(reminders.observe(&all, now + MIN), [team("a")]);
+        reminders.reminded(&all, &team("a"), now + MIN);
+        assert!(reminders.observe(&all, now + MIN * 60).is_empty());
+        assert_eq!(reminders.observe(&all, now + MIN * 61), [team("a")]);
     }
 
     /// Scenario: An instance counts as idle only when it owes no report, has not said on its card that it waits for the user, and its status is Idle or unknown to the deck. Working, waiting, errored and blocked instances never count.

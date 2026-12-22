@@ -1177,9 +1177,9 @@ fn wait_for_settled(restored: &TuiDeck) {
     );
 }
 
-/// Wait until `deck`'s daemon has written an idle instance for the next start
-/// to leave stopped: it looks at the instances once a second.
-fn wait_for_idle_on_disk(deck: &TuiDeck) {
+/// Wait until `deck`'s daemon has written `count` idle instances for the next
+/// start to leave stopped: it looks at the instances once a second.
+fn wait_for_idle_on_disk(deck: &TuiDeck, count: usize) {
     let store = deck.workdir().join("state/auto-restore");
     assert!(
         common::wait_until(TIMEOUT, || std::fs::read_dir(&store)
@@ -1188,8 +1188,8 @@ fn wait_for_idle_on_disk(deck: &TuiDeck) {
             .flatten()
             .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
             .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .any(|run| run["idle"].as_array().is_some_and(|idle| !idle.is_empty()))),
-        "the daemon must record its idle instance under {}",
+            .any(|run| run["idle"].as_array().map_or(0, Vec::len) == count)),
+        "the daemon must record {count} idle instance(s) under {}",
         store.display()
     );
 }
@@ -1219,7 +1219,7 @@ fn on_demand_011_restart_restores_working_instances_and_leaves_idle_ones() {
         "ON_DEMAND_TASK_1",
         "ON_DEMAND_IDLE_BEFORE_RESTART",
     );
-    wait_for_idle_on_disk(deck);
+    wait_for_idle_on_disk(deck, 1);
 
     let restored = restart(&mut run);
     wait_for_restored(&restored, "reviewer-2");
@@ -2025,8 +2025,8 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
     )
     .succeeds("give reviewer-1 new work");
     wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_FOLLOW_UP");
-    // Let the daemon see reviewer-1 at work before it reports.
-    std::thread::sleep(Duration::from_secs(2));
+    // The daemon has seen reviewer-1 at work: only reviewer-2 is idle.
+    wait_for_idle_on_disk(&deck, 1);
     report(&deck, &first, "ON_DEMAND_FOLLOW_UP", "ON_DEMAND_AGAIN_DONE");
     cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the report");
     assert!(

@@ -243,6 +243,7 @@ fn kept_reports_follow_at_most_max_lineage_works() {
     assert_eq!(kept_reports_for(&j.lines, &store, &reader), MAX_LINEAGE - 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn an_orchestrator_is_told_how_many_idle_workers_stayed_stopped() {
     assert_eq!(idle_left_sentence(0), "");
