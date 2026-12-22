@@ -8719,19 +8719,31 @@ impl PaneInbox {
     }
 }
 
+/// PRD #2662 follow-ups F1 (rule 22): whether a pane reads `No agent` on
+/// the TUI's card, the desktop's row and card, and in both clients' counts:
+/// nothing told the deck which agent runs in it, and its status is not
+/// Error. A live Error reads Error whatever runs in the pane — a message the
+/// deck could not deliver to a shell says so on that pane's card — because
+/// hiding an error is worse than showing a status for a pane with no agent.
+pub fn reads_no_agent(agent_type: &AgentType, status: &SessionStatus) -> bool {
+    *agent_type == AgentType::None && *status != SessionStatus::Error
+}
+
 impl AppState {
     /// The stats bar's counts over every session, by the type each reported.
     /// The TUI counts what its cards show instead ([`Self::stats_of`]).
     pub fn aggregate_stats(&self) -> DashboardStats {
-        self.stats_of(
-            self.sessions
-                .values()
-                .map(|session| (session, session.agent_type != AgentType::None)),
-        )
+        self.stats_of(self.sessions.values().map(|session| {
+            (
+                session,
+                !reads_no_agent(&session.agent_type, &session.status),
+            )
+        }))
     }
 
     /// The stats bar's counts over `cards`, each with whether it shows an
-    /// agent: a card that reads `No agent` is not counted.
+    /// agent's status: a card that reads `No agent` ([`reads_no_agent`]) is
+    /// not counted.
     pub fn stats_of<'a>(
         &self,
         cards: impl Iterator<Item = (&'a SessionState, bool)>,

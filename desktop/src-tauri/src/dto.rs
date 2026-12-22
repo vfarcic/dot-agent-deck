@@ -2400,7 +2400,8 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .to_string();
     // PRD #2662 (rule 22): the words the TUI's card shows. An agent whose start
     // failed for good never ran, so it reads `error`; a pane whose command is no
-    // agent the deck knows reads `no_agent`, whatever it reported; and an agent
+    // agent the deck knows reads `no_agent`, unless it is in Error
+    // (`state::reads_no_agent`, follow-ups F1); and an agent
     // with no hook state, because it has not reported yet or its hooks are not
     // installed, reads `idle`.
     let start_failed = record
@@ -2409,7 +2410,10 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         .is_some_and(dot_agent_deck::agent_pty::PlacementView::is_over);
     let status = if start_failed {
         "error"
-    } else if agent_type == agent_type_name(&AgentType::None) {
+    } else if dot_agent_deck::state::reads_no_agent(
+        record.reported_agent_type().unwrap_or(&AgentType::None),
+        live.map_or(&SessionStatus::Idle, |snapshot| &snapshot.status),
+    ) {
         "no_agent"
     } else {
         live.map_or("idle", |snapshot| session_status_name(&snapshot.status))
@@ -5710,6 +5714,38 @@ mod tests {
         assert_eq!(status(None, false), of("none", "no_agent"));
         assert_eq!(status(Some(AgentType::None), false), of("none", "no_agent"));
         assert_eq!(status(None, true), of("none", "no_agent"));
+    }
+
+    /// PRD #2662 (rule 22): the row carries the status
+    /// `tests/fixtures/agent-status-words.json` gives each record, an Error on
+    /// a pane that runs no known agent included, as the TUI's card, the agent
+    /// card and the counts do, which their own tests check against the file.
+    #[test]
+    fn a_row_carries_what_the_shared_status_words_say() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let words: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/agent-status-words.json"
+        ))
+        .unwrap();
+        for case in words["cases"].as_array().unwrap() {
+            let mut record = fixture_record();
+            record.agent_type = serde_json::from_value(case["agent_type"].clone()).unwrap();
+            match serde_json::from_value(case["status"].clone()).unwrap() {
+                Some(status) => {
+                    let live = record.live.as_mut().expect("the fixture is live");
+                    live.status = status;
+                    live.agent_type = None;
+                }
+                None => record.live = None,
+            }
+            if case["start_failed"].as_bool().unwrap() {
+                record.placement = Some(PlacementView {
+                    link: LinkView::StartFailed,
+                    ..PlacementView::default()
+                });
+            }
+            assert_eq!(map_agent(record).status, case["row"], "{}", case["name"]);
+        }
     }
 
     #[test]

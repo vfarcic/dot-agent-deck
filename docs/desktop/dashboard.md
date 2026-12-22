@@ -76,7 +76,7 @@ The app uses the TUI's words for statuses, on the table, the cards and the count
 | **IDLE** | Finished its turn and waiting for a prompt, or it has not reported yet, as an agent without hooks ([Troubleshooting → Hooks](../troubleshooting-agents.md#hooks)). |
 | **ERROR** | Something went wrong, including a message the deck could not deliver. Read the notice and open the pane. |
 | **BLOCKED** | The provider refused it: a usage limit or credit pool is exhausted. The pane says which limit. |
-| **NO AGENT** | The pane runs no agent the deck recognises, such as a plain shell. |
+| **NO AGENT** | The pane runs no agent the deck recognises, such as a plain shell. It reads **ERROR** instead when a deck message could not be delivered to it. |
 
 ## Message delivery and handoffs
 

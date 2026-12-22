@@ -18,7 +18,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
 | blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit ([Blocked](#blocked)). |
-| no agent | **No agent** | — | The pane runs no agent the deck recognises, such as a shell. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
+| no agent | **No agent** | — | The pane runs no agent the deck recognises, such as a shell. It reads **Error** instead when a deck message could not be delivered to it. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
 
 A status a client does not know (one from a newer daemon) shows as **Idle**.
 

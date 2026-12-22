@@ -38,9 +38,11 @@
 # Compiler WARNINGS matter as well as errors, in test targets too: CI sets
 # CARGO_BUILD_WARNINGS=deny for this script and for `build-windows`'s build and
 # test steps (issue #2850), so a Unix-only helper left unused on Windows fails
-# both. Run by hand, this prints warnings and still exits 0, because the default
-# `stable` toolchain can be newer than the one ci.yml pins and have lints CI does
-# not; set CARGO_BUILD_WARNINGS=deny to fail on them here too.
+# both. Run by hand, only the clippy step below denies warnings, in the root
+# package's library and binaries; one in a test, an example or another workspace
+# package is printed and does not fail this, because the default `stable`
+# toolchain can be newer than the one ci.yml pins and have lints CI does not.
+# Set CARGO_BUILD_WARNINGS=deny to fail on those here too.
 #
 # Clippy runs in CI's form, `-- -D warnings` on the root package's library and
 # binaries, so its lints fail this script by hand as well as in CI. Clippy lints

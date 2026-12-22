@@ -5011,7 +5011,10 @@ fn dashboard_stats(ui: &UiState, state: &AppState) -> crate::state::DashboardSta
         let started_with = pane_id.and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
         (!exited).then(|| {
             let shown = shown_agent_type(session, started_with);
-            (session, *shown != AgentType::None)
+            (
+                session,
+                !crate::state::reads_no_agent(shown, &session.status),
+            )
         })
     }))
 }
@@ -32116,7 +32119,8 @@ fn render_session_card(
     // first delegated task, because it posts nothing before its first turn.
     // Note this is a display decision and nothing more.
     let shown_agent_type = shown_agent_type(session, declared_agent_type).clone();
-    let is_placeholder = shown_agent_type == crate::event::AgentType::None;
+    // PRD #2662 follow-ups F1: a live Error is shown, whatever the type.
+    let is_placeholder = crate::state::reads_no_agent(&shown_agent_type, &session.status);
     // PRD #2662 M9a (rule 22): an agent whose start failed for good never
     // ran, so it reads Error, as the desktop's row, pane and card do, rather
     // than a placeholder or a status it never had.
@@ -48402,12 +48406,24 @@ mod tests {
     /// reported nothing yet, started with type `started` and, when `failed`,
     /// whose start failed for good; with the stats bar the deck draws for it.
     fn start_failed_grid(started: Option<AgentType>, failed: bool) -> (String, String) {
+        status_grid(started, SessionStatus::Idle, failed, None)
+    }
+
+    /// [`start_failed_grid`] for a card in `status`, after `event` about its
+    /// pane reached the deck.
+    fn status_grid(
+        started: Option<AgentType>,
+        status: SessionStatus,
+        failed: bool,
+        event: Option<AgentEvent>,
+    ) -> (String, String) {
         use crate::agent_pty::{LinkView, PlacementView};
         let mut state = AppState::default();
-        let mut session = make_session(SessionStatus::Idle);
+        let mut session = make_session(status);
         session.agent_type = AgentType::None;
         session.session_id = "s-7".into();
         session.pane_id = Some("7".into());
+        session.agent_id = Some("1".into());
         state.sessions.insert(session.session_id.clone(), session);
         state.set_pane_placement(
             "7",
@@ -48422,6 +48438,11 @@ mod tests {
                 ..PlacementView::default()
             },
         );
+        if let Some(event) = event {
+            // The deck's own pane, as a real deck has registered it.
+            state.register_pane("7".to_string());
+            state.apply_daemon_report_event(event);
+        }
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         if let Some(agent_type) = started {
             ui.pane_declared_agent.insert("7".into(), agent_type);
@@ -48514,6 +48535,72 @@ mod tests {
             .unwrap_or_default();
         assert!(
             title.contains("No agent") && title.contains("Error"),
+            "{grid}"
+        );
+        assert!(stats.contains("1 error"), "{stats}");
+    }
+
+    /// PRD #2662 (rule 22): the card reads, and the stats bar counts, each
+    /// record of `tests/fixtures/agent-status-words.json` as the desktop's
+    /// row, card and counts do, which their own tests check against the file.
+    #[test]
+    fn a_card_and_the_stats_bar_read_each_record_as_the_desktop_does() {
+        let words: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/agent-status-words.json"))
+                .unwrap();
+        for case in words["cases"].as_array().unwrap() {
+            let started = serde_json::from_value(case["agent_type"].clone()).unwrap();
+            let status: Option<SessionStatus> =
+                serde_json::from_value(case["status"].clone()).unwrap();
+            let (grid, stats) = status_grid(
+                started,
+                status.unwrap_or(SessionStatus::Idle),
+                case["start_failed"].as_bool().unwrap(),
+                None,
+            );
+            let title = grid.lines().find(|l| l.contains("widgets")).unwrap();
+            let badge = format!("● {}", case["word"].as_str().unwrap());
+            assert!(
+                title.to_lowercase().contains(&badge),
+                "{}: {grid}",
+                case["name"]
+            );
+            match case["counted"].as_str() {
+                Some(word) => assert!(
+                    stats.contains("1 active") && stats.contains(&format!("1 {word}")),
+                    "{}: {stats}",
+                    case["name"]
+                ),
+                None => assert!(stats.contains("0 active"), "{}: {stats}", case["name"]),
+            }
+        }
+    }
+
+    /// PRD #2662 follow-ups review, F1: a message the deck could not deliver
+    /// to a pane that runs no agent it knows turns that card to Error, with
+    /// the notice that says why, as the desktop's tile does.
+    #[test]
+    fn a_shell_a_message_could_not_reach_reads_error_and_says_why() {
+        // The event the daemon's delivery-notice sink sends (`src/daemon.rs`).
+        let event = serde_json::from_value(serde_json::json!({
+            "session_id": "s-7",
+            "agent_type": AgentType::None,
+            "event_type": EventType::Error,
+            "tool_detail": "not delivered: the pane takes no messages",
+            "timestamp": Utc::now(),
+            "pane_id": "7",
+            "agent_id": "1",
+            "metadata": {
+                crate::event::DELIVERY_NOTICE_METADATA_KEY:
+                    "not delivered: the pane takes no messages",
+            },
+        }))
+        .unwrap();
+        let (grid, stats) = status_grid(None, SessionStatus::Idle, false, Some(event));
+        let title = grid.lines().find(|l| l.contains("widgets")).unwrap();
+        assert!(title.contains("● Error"), "{grid}");
+        assert!(
+            grid.contains("not delivered: the pane takes no messages"),
             "{grid}"
         );
         assert!(stats.contains("1 error"), "{stats}");

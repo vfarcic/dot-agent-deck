@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
+import statusWords from "../../../tests/fixtures/agent-status-words.json";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
 import { cardEntryStatus, cardStatusLabel } from "../lib/agentCards";
@@ -3362,6 +3363,17 @@ describe("Waiting in the status counts (issue #1757)", () => {
     expect(word("claude_code", "working")).toBe("working");
     expect(word(null, "stopped")).toBe("stopped");
     expect(word(null, "error")).toBe("error");
+  });
+
+  /// Scenario: read each record of tests/fixtures/agent-status-words.json, whose row and card statuses the Rust tests hold the daemon and the app to. Its table row, its card and the status counts all say the word the TUI's card shows, so a shell a message could not be delivered to reads `error` on each and is counted there (CLAUDE.md rule 22).
+  it("reads one record alike in the table, the card and the counts", () => {
+    for (const { name, agent_type, row, card, word, counted } of statusWords.cases) {
+      const daemonStatus = row as DaemonAgentStatus;
+      const agent = { status: statusFromDaemon(daemonStatus), daemonStatus } as unknown as OverviewAgent;
+      expect(statusWordLabel(statusWord(agent)), name).toBe(word);
+      expect(cardStatusLabel(cardEntryStatus({ agent_type, status: card })), name).toBe(word);
+      expect(countByStatus([agent]), name).toEqual(counted === null ? [] : [{ status: counted, count: 1 }]);
+    }
   });
 });
 
