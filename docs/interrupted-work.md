@@ -6,11 +6,11 @@ The desktop app, the TUI and the `dot-agent-deck interrupted` command show the s
 
 ## What comes back on its own
 
-Every restart counts: a crash, `dot-agent-deck daemon stop` or the TUI's **Stop**, `daemon restart`, an upgrade, or **Replace daemon** in the desktop app. When the daemon starts again it brings back each agent that ran (your own agents, dispatched units and orchestration roles), oldest first, whether or not a client is open:
+Every restart counts: a crash, `dot-agent-deck daemon stop` or the TUI's **Stop**, `daemon restart`, an upgrade, or **Replace daemon** in the desktop app. When the daemon starts again it brings back each agent that ran (your own agents, dispatched units and orchestration roles, except [on-demand workers](orchestration-on-demand.md#after-compaction-and-after-a-restart) that were idle), oldest first, whether or not a client is open:
 
 - **Back with its conversation, waiting for you.** An agent that can be restored with its conversation ([Which agents can be restored](interrupted-work-restore.md#which-agents-can-be-restored)) comes back as **Restore only** brings it back: told that the deck restarted and asked to do nothing until you tell it to continue.
 - **Started over without its conversation.** An agent the deck cannot restore that way, such as Devin, is started again in its folder with its command, as a new agent, when that command is the agent's program by itself. The deck sends it nothing, not even a dispatched unit's saved task: read the branch, then use [Send saved task](#send-saved-task) or tell it what to do.
-- **Not brought back.** Everything else stays listed for you to restore, reclaim or dismiss: a plain shell pane (even one you ran an agent in), an agent that had not reported its conversation yet, an agent whose earlier restore failed, an agent whose command gives it a task, an agent [warned while it ran](interrupted-work-restore.md#warned-while-it-runs), and an agent a check refused, for example because its folder moved ([When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored)).
+- **Not brought back.** Everything else stays listed for you to restore, reclaim or dismiss: an on-demand worker that was idle, a plain shell pane (even one you ran an agent in), an agent that had not reported its conversation yet, an agent whose earlier restore failed, an agent whose command gives it a task, an agent [warned while it ran](interrupted-work-restore.md#warned-while-it-runs), and an agent a check refused, for example because its folder moved ([When an agent is not restored](interrupted-work-restore.md#when-an-agent-is-not-restored)).
 
 A brought-back agent appears under the same name, as a row on the desktop dashboard and a card in the TUI, and waits for you. The deck judges "gives it a task" from the agent's command and options, so it does not see a task that a script of yours adds, a pipe sends, or that reaches an agent started by its full path.
 
@@ -18,7 +18,7 @@ A brought-back agent appears under the same name, as a row on the desktop dashbo
 
 ### Teams after a restart
 
-An orchestration comes back as a team, each role in its seat (the orchestration's group on the desktop dashboard, its tab in the TUI), and a dispatched unit's agents come back the same way. Each member waits for you, and the deck re-sends no task or report.
+An orchestration comes back as a team (an [on-demand](orchestration-on-demand.md#after-compaction-and-after-a-restart) one without the workers that were idle), each role in its seat (the orchestration's group on the desktop dashboard, its tab in the TUI), and a dispatched unit's agents come back the same way. Each member waits for you, and the deck re-sends no task or report.
 
 - **Reports still reach the right agent.** A worker still reports to its orchestrator, and a unit to the agent that dispatched it, once that agent is back. A task keeps its id, and a unit keeps its id and name, whether or not it had reported, so its dispatcher can still follow it up with `inbox send --unit` and `dot-agent-deck close` still finds it, and no agent but its dispatcher can close it. A report sent while its recipient is not back yet is kept and listed in Interrupted work.
 - **Each member restored with its conversation is told who it is now**: its pane, role and orchestration, who it reports to, and which task or unit is still open. A restored orchestrator is told which tasks it is still waiting for.

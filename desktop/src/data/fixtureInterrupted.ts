@@ -124,7 +124,7 @@ const FIXTURE_SAVED_TASK_AGENT = "planner";
 const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
 
 /** The fixture's automatic-restore scenes. */
-export type FixtureAutomatic = "held" | "started-over" | "docs" | "team";
+export type FixtureAutomatic = "held" | "started-over" | "docs" | "team" | "idle";
 
 /** The agent a scene holds a saved task for. */
 function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undefined {
@@ -142,7 +142,8 @@ function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undef
  * unit started over, its saved task held; or `team`, the three roles of
  * `release-team` back in their seats: the orchestrator with its
  * conversation, and its two workers, which start fresh for each task and
- * were between tasks, started over.
+ * were between tasks, started over; or `idle`, an on-demand team whose idle
+ * reviewer-1 the restart left stopped (issue #2951).
  */
 function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: boolean): AutoRestoreStatus {
   if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
@@ -155,6 +156,18 @@ function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: 
         { attempt: "fixture-run/1", name: "orchestrator", outcome: "restored", successor_agent: "1" },
         { attempt: "fixture-run/2", name: "coder", outcome: "started_over", reason: "clear-worker", successor_agent: "2" },
         { attempt: "fixture-run/3", name: "reviewer", outcome: "started_over", reason: "clear-worker", successor_agent: "3" },
+      ],
+    };
+  }
+  if (automatic === "idle") {
+    return {
+      process,
+      phase: "settled",
+      claimed: ["fixture-run/1", "fixture-run/3"],
+      outcomes: [
+        { attempt: "fixture-run/1", name: "orchestrator", outcome: "restored", successor_agent: "1" },
+        { attempt: "fixture-run/2", name: "reviewer-1", outcome: "not_restored", reason: "idle-instance" },
+        { attempt: "fixture-run/3", name: "reviewer-2", outcome: "restored", successor_agent: "3" },
       ],
     };
   }

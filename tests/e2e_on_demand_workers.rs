@@ -1177,50 +1177,93 @@ fn wait_for_settled(restored: &TuiDeck) {
     );
 }
 
-/// Scenario: Delegate twice, close reviewer-1 and let reviewer-2 finish its task while remaining open, then detach and restart the private daemon. Reopening the saved session must bring back idle reviewer-2 under its original name, accept a named follow-up, keep closed and never-started workers absent, and allocate reviewer-3 next.
+/// Wait until `deck`'s daemon has written `count` idle instances for the next
+/// start to leave stopped: it looks at the instances once a second.
+fn wait_for_idle_on_disk(deck: &TuiDeck, count: usize) {
+    let store = deck.workdir().join("state/auto-restore");
+    assert!(
+        common::wait_until(TIMEOUT, || std::fs::read_dir(&store)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .filter_map(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .any(|run| run["idle"].as_array().map_or(0, Vec::len) == count)),
+        "the daemon must record {count} idle instance(s) under {}",
+        store.display()
+    );
+}
+
+/// Scenario: Delegate three times, let reviewer-1 report and stay open and idle, leave reviewer-2 on its task, and close reviewer-3, then detach and restart the private daemon. The orchestrator and reviewer-2, still owing its report, come back; idle reviewer-1 does not and the restart notice says why, closed reviewer-3 and never-started roles stay absent, and the next delegate starts reviewer-4.
 #[test]
 #[spec("orchestration/on-demand/011")]
-fn on_demand_011_restart_restores_open_idle_instances_and_their_names() {
+fn on_demand_011_restart_restores_working_instances_and_leaves_idle_ones() {
     let mut run = launch_restartable(|config| config);
     let deck = &run.deck;
     open_orchestration(deck);
     delegate(deck, 1);
-    wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     delegate(deck, 2);
-    let second = wait_for_instance(deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    wait_for_instance(deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    delegate(deck, 3);
+    wait_for_instance(deck, "reviewer-3", "ON_DEMAND_TASK_3");
     cli(
         deck,
         &orchestrator(deck),
-        &["instance", "close", "reviewer-1"],
+        &["instance", "close", "reviewer-3"],
     )
-    .succeeds("explicitly close reviewer-1 before restarting");
+    .succeeds("explicitly close reviewer-3 before restarting");
     report(
         deck,
-        &second,
-        "ON_DEMAND_TASK_2",
+        &first,
+        "ON_DEMAND_TASK_1",
         "ON_DEMAND_IDLE_BEFORE_RESTART",
     );
-    let listed = cli(deck, &orchestrator(deck), &["instance", "list", "--json"]);
-    listed.succeeds("list the open idle instance before restart");
-    let entries: serde_json::Value = serde_json::from_str(&listed.output).unwrap();
-    assert_eq!(entries.as_array().unwrap().len(), 1);
-    assert_eq!(entries[0]["name"], "reviewer-2");
-    assert_eq!(entries[0]["role"], "reviewer");
-    assert_eq!(entries[0]["state"], "idle");
+    wait_for_idle_on_disk(deck, 1);
 
     let restored = restart(&mut run);
-    // PRD decision: EVERY open instance returns, including this idle one.
-    // Judgement: preserve names/addressability and the monotonic counter, do
-    // not resurrect an explicitly closed instance or start unused roles.
     wait_for_restored(&restored, "reviewer-2");
     assert!(
-        common::wait_until(TIMEOUT, || {
-            let grid = restored.snapshot_grid();
+        restored.wait_for_grid_predicate_within(TIMEOUT, |grid| {
             grid.contains("The deck restarted.") && !grid.contains("Bringing agents back")
         }),
-        "wait for the visible restart result before listing instances; grid:\n{}",
+        "wait for the visible restart result; grid:\n{}",
         restored.snapshot_grid()
     );
+    let names: Vec<_> = roles(&restored).into_iter().map(|(name, _)| name).collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| ["reviewer-1", "reviewer-3", "reviewer", "coder"].contains(&name.as_str())),
+        "idle reviewer-1, closed reviewer-3 and never-started roles must not return: {names:?}"
+    );
+    assert!(
+        !has_role_card(&restored.snapshot_grid(), "reviewer-1"),
+        "idle reviewer-1 must have no card:\n{}",
+        restored.snapshot_grid()
+    );
+    let status = common::attach_request_on(
+        restored.attach_socket_path(),
+        &dot_agent_deck::daemon_protocol::AttachRequest::ListInterruptedWork { git: false },
+    )
+    .expect("list interrupted work")
+    .interrupted_work
+    .and_then(|list| list.auto_restore)
+    .expect("the restart's outcomes");
+    let left: Vec<_> = status
+        .outcomes
+        .iter()
+        .filter(|outcome| {
+            outcome.outcome == dot_agent_deck::interrupted_work::AutoRestoreOutcomeKind::NotRestored
+        })
+        .map(|outcome| (outcome.name.as_deref(), outcome.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        left,
+        [(Some("reviewer-1"), Some("idle-instance"))],
+        "only idle reviewer-1 is reported as not brought back"
+    );
+
     let listed = cli(
         &restored,
         &orchestrator(&restored),
@@ -1228,40 +1271,15 @@ fn on_demand_011_restart_restores_open_idle_instances_and_their_names() {
     );
     listed.succeeds("instance list must work after restart");
     let entries: serde_json::Value = serde_json::from_str(&listed.output).unwrap();
-    assert_eq!(
-        entries.as_array().unwrap().len(),
-        1,
-        "restored instance list must contain idle reviewer-2; output: {}",
-        listed.output
-    );
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{}", listed.output);
     assert_eq!(entries[0]["name"], "reviewer-2");
     assert_eq!(entries[0]["role"], "reviewer");
-    assert_eq!(entries[0]["state"], "idle");
-    let names: Vec<_> = roles(&restored).into_iter().map(|(name, _)| name).collect();
-    assert!(
-        !names
-            .iter()
-            .any(|name| ["reviewer-1", "reviewer", "coder"].contains(&name.as_str())),
-        "closed reviewer-1 and never-started roles must not return: {names:?}"
-    );
-    cli(
-        &restored,
-        &orchestrator(&restored),
-        &[
-            "delegate",
-            "--to",
-            "reviewer-2",
-            "--task",
-            "ON_DEMAND_RESTORED_FOLLOW_UP",
-        ],
-    )
-    .succeeds("named follow-up must reach the restored instance");
-    wait_for_instance(&restored, "reviewer-2", "ON_DEMAND_RESTORED_FOLLOW_UP");
-    delegate(&restored, 3);
-    wait_for_instance(&restored, "reviewer-3", "ON_DEMAND_TASK_3");
+    assert_eq!(entries[0]["state"], "busy");
+    delegate(&restored, 4);
+    wait_for_instance(&restored, "reviewer-4", "ON_DEMAND_TASK_4");
 }
 
-/// Scenario: Delegate twice, then close reviewer-2, the highest-numbered instance, and keep reviewer-1 open and idle. After automatic restore reports that it has settled, and before anything lists instances, a follow-up to reviewer-1 reaches it wrapped in the reviewer role's prompt template, reviewer-1's report tells the orchestrator it stays open until closed, and the next delegate starts reviewer-3 rather than a second reviewer-2.
+/// Scenario: Delegate twice, then close reviewer-2, the highest-numbered instance, and leave reviewer-1 on its task. After automatic restore reports that it has settled, and before anything lists instances, a follow-up that supersedes reviewer-1's task reaches it wrapped in the reviewer role's prompt template, reviewer-1's report tells the orchestrator it stays open until closed, and the next delegate starts reviewer-3 rather than a second reviewer-2.
 #[test]
 #[spec("orchestration/on-demand/014")]
 fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
@@ -1275,7 +1293,7 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
     let deck = &run.deck;
     open_orchestration(deck);
     delegate(deck, 1);
-    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     delegate(deck, 2);
     wait_for_instance(deck, "reviewer-2", "ON_DEMAND_TASK_2");
     cli(
@@ -1284,12 +1302,6 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
         &["instance", "close", "reviewer-2"],
     )
     .succeeds("close the highest-numbered instance before restarting");
-    report(
-        deck,
-        &first,
-        "ON_DEMAND_TASK_1",
-        "ON_DEMAND_IDLE_BEFORE_RESTART",
-    );
 
     let restored = restart(&mut run);
     wait_for_restored(&restored, "reviewer-1");
@@ -1299,6 +1311,7 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
         &orchestrator(&restored),
         &[
             "delegate",
+            "--supersede",
             "--to",
             "reviewer-1",
             "--task",
@@ -1350,7 +1363,7 @@ fn on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it() {
     );
 }
 
-/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore at the moment reviewer-1's agent is back but its role is not registered yet. A follow-up to reviewer-1 sent as soon as it appears, without waiting for the restore to settle, is refused with "send it again" rather than "reached no worker"; once the restore goes on, the same follow-up reaches reviewer-1 in the reviewer role's template.
+/// Scenario: Leave reviewer-1 on its task, restart the deck, and hold the automatic restore at the moment reviewer-1's agent is back but its role is not registered yet. A follow-up to reviewer-1 sent as soon as it appears, without waiting for the restore to settle, is refused with "send it again" rather than "reached no worker"; once the restore goes on, the same follow-up reaches reviewer-1 in the reviewer role's template.
 #[test]
 #[spec("orchestration/on-demand/017")]
 fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_lost() {
@@ -1366,13 +1379,7 @@ fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_los
     let deck = &run.deck;
     open_orchestration(deck);
     delegate(deck, 1);
-    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
-    report(
-        deck,
-        &first,
-        "ON_DEMAND_TASK_1",
-        "ON_DEMAND_IDLE_BEFORE_RESTART",
-    );
+    wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     // Armed before the new daemon starts: its restore stops at reviewer-1
     // only, once the agent is published and before its role is registered.
     let pauses = deck.home_dir().join(PAUSES);
@@ -1401,6 +1408,7 @@ fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_los
         &orchestrator(&restored),
         &[
             "delegate",
+            "--supersede",
             "--to",
             "reviewer-1",
             "--task",
@@ -1434,6 +1442,7 @@ fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_los
             &orchestrator(&restored),
             &[
                 "delegate",
+                "--supersede",
                 "--to",
                 "reviewer-1",
                 "--task",
@@ -1471,7 +1480,7 @@ fn on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_los
     );
 }
 
-/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore at reviewer-1's role registration. A delegate to both the reviewer role and reviewer-1 is refused with "send it again" and starts no new reviewer; once the restore goes on, the same delegate starts reviewer-2, the next number, and reaches both workers.
+/// Scenario: Leave reviewer-1 on its task, restart the deck, and hold the automatic restore at reviewer-1's role registration. A delegate to both the reviewer role and reviewer-1 is refused with "send it again" and starts no new reviewer; once the restore goes on, the same delegate starts reviewer-2, the next number, and reaches both workers.
 #[test]
 #[spec("orchestration/on-demand/018")]
 fn on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing() {
@@ -1481,13 +1490,7 @@ fn on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing() {
     let deck = &run.deck;
     open_orchestration(deck);
     delegate(deck, 1);
-    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
-    report(
-        deck,
-        &first,
-        "ON_DEMAND_TASK_1",
-        "ON_DEMAND_IDLE_BEFORE_RESTART",
-    );
+    wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     let pauses = deck.home_dir().join(PAUSES);
     std::fs::create_dir_all(&pauses).unwrap();
     std::fs::write(pauses.join(format!("{SEAM}.armed")), "reviewer-1").unwrap();
@@ -1511,6 +1514,7 @@ fn on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing() {
     );
     let mixed = [
         "delegate",
+        "--supersede",
         "--to",
         "reviewer",
         "--to",
@@ -1567,7 +1571,7 @@ fn on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing() {
     );
 }
 
-/// Scenario: Leave reviewer-1 open and idle, restart the deck, and hold the automatic restore once reviewer-1's agent is back but before its role is registered. Close reviewer-1's pane with the user close CLI in that moment, then let the restore go on. Once it settles, instance list does not show reviewer-1 and its card is gone, so the restore did not put back the worker the user closed.
+/// Scenario: Leave reviewer-1 on its task, restart the deck, and hold the automatic restore once reviewer-1's agent is back but before its role is registered. Close reviewer-1's pane with the user close CLI in that moment, then let the restore go on. Once it settles, instance list does not show reviewer-1 and its card is gone, so the restore did not put back the worker the user closed.
 #[test]
 #[spec("orchestration/on-demand/019")]
 fn on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed() {
@@ -1577,13 +1581,7 @@ fn on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed() {
     let deck = &run.deck;
     open_orchestration(deck);
     delegate(deck, 1);
-    let first = wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
-    report(
-        deck,
-        &first,
-        "ON_DEMAND_TASK_1",
-        "ON_DEMAND_IDLE_BEFORE_RESTART",
-    );
+    wait_for_instance(deck, "reviewer-1", "ON_DEMAND_TASK_1");
     let pauses = deck.home_dir().join(PAUSES);
     std::fs::create_dir_all(&pauses).unwrap();
     std::fs::write(pauses.join(format!("{SEAM}.armed")), "reviewer-1").unwrap();
@@ -1929,4 +1927,115 @@ fn on_demand_021_an_unreadable_numbers_file_refuses_new_instances_only() {
     delegate(&deck, 2);
     // The running daemon still remembers reviewer-1, so the next one is 2.
     wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+}
+
+/// The reminders in the orchestrator's inbox, by message id.
+fn reminders(deck: &TuiDeck, pane: &str) -> std::collections::BTreeSet<String> {
+    view::messages(deck.attach_socket_path(), pane)
+        .into_iter()
+        .filter(|message| {
+            message
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("have been idle for"))
+        })
+        .map(|message| message.id.to_string())
+        .collect()
+}
+
+/// Scenario: With the reminder steps shortened to one and two seconds, delegate twice. While both reviewers owe their reports the orchestrator gets no reminder; once both have reported it gets one, not one per reviewer, naming the list, ask and close commands, and no second one while that waits unread. After it fetches its inbox the second step's reminder comes and then no more, until reviewer-1 gets a follow-up and reports, when its schedule starts over; both reviewers stay open throughout.
+#[test]
+#[spec("orchestration/on-demand/023")]
+fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
+    let deck = launch_with(
+        TuiDeck::builder().with_env("DOT_AGENT_DECK_TEST_IDLE_REMINDER_SCHEDULE_MS", "1000,2000"),
+    );
+    // Longer than both steps and the daemon's once-a-second look together.
+    let quiet = Duration::from_secs(5);
+    open_orchestration(&deck);
+    let orchestrator = orchestrator(&deck);
+    let pane = orchestrator.pane_id_env.clone().expect("orchestrator pane");
+    delegate(&deck, 1);
+    let first = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    delegate(&deck, 2);
+    let second = wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
+    assert!(
+        !common::wait_until(quiet, || !reminders(&deck, &pane).is_empty()),
+        "instances that owe a report are not idle: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+
+    report(&deck, &first, "ON_DEMAND_TASK_1", "ON_DEMAND_FIRST_DONE");
+    report(&deck, &second, "ON_DEMAND_TASK_2", "ON_DEMAND_SECOND_DONE");
+    assert!(
+        common::wait_until(TIMEOUT, || !reminders(&deck, &pane).is_empty()),
+        "the orchestrator must be reminded of its idle instances: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+    let text = view::text(deck.attach_socket_path(), &pane);
+    for command in [
+        "dot-agent-deck instance list",
+        "dot-agent-deck delegate --to <name>",
+        "dot-agent-deck instance close <name>",
+    ] {
+        assert!(text.contains(command), "{command}: {text}");
+    }
+    assert!(
+        !common::wait_until(quiet, || reminders(&deck, &pane).len() > 1),
+        "one reminder at a time, for the whole orchestration: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+
+    let mut seen = reminders(&deck, &pane);
+    let mut next = |why: &str| {
+        cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("the orchestrator reads its inbox");
+        assert!(
+            common::wait_until(TIMEOUT, || reminders(&deck, &pane)
+                .iter()
+                .any(|id| !seen.contains(id))),
+            "{why}: {}",
+            view::text(deck.attach_socket_path(), &pane)
+        );
+        seen.extend(reminders(&deck, &pane));
+        seen.len()
+    };
+    assert_eq!(
+        next("the second step's reminder must follow once the first is read"),
+        2
+    );
+    cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the last reminder");
+    assert!(
+        !common::wait_until(quiet, || reminders(&deck, &pane)
+            .iter()
+            .any(|id| !seen.contains(id))),
+        "no reminder follows the last step: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+
+    cli(
+        &deck,
+        &orchestrator,
+        &[
+            "delegate",
+            "--to",
+            "reviewer-1",
+            "--task",
+            "ON_DEMAND_FOLLOW_UP",
+        ],
+    )
+    .succeeds("give reviewer-1 new work");
+    wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_FOLLOW_UP");
+    // The daemon has seen reviewer-1 at work: only reviewer-2 is idle.
+    wait_for_idle_on_disk(&deck, 1);
+    report(&deck, &first, "ON_DEMAND_FOLLOW_UP", "ON_DEMAND_AGAIN_DONE");
+    cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the report");
+    assert!(
+        common::wait_until(TIMEOUT, || reminders(&deck, &pane)
+            .iter()
+            .any(|id| !seen.contains(id))),
+        "new work starts reviewer-1's schedule over: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+    assert_live(&deck, "reviewer-1", &first);
+    assert_live(&deck, "reviewer-2", &second);
 }
