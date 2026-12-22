@@ -965,7 +965,10 @@ const CLAUDE_LIST_INDENT: usize = 4;
 /// ([`claude_command_notice`]). It ends at the notice's column with no list
 /// above it, as the long notice does, and starts in the right half, or right
 /// of [`CLAUDE_LIST_INDENT`] with `· ` right before its command: the idle tip
-/// at 80 columns, which starts one cell left of the midpoint.
+/// at 80 columns, which starts one cell left of the midpoint. Such a notice in
+/// the right half is also clear with the other start-up hint of Claude Code
+/// 2.1.355 on the row above it instead of a blank row or the transcript
+/// (`/snow to turn off` over `/buddy`, [`claude_hint_over_hint`]).
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -1014,18 +1017,26 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         })
 }
 
+/// The shapes of the flakes Claude Code 2.1.355's snow drops onto the row
+/// above its start-up hints, each one cell wide: the four recorded there at
+/// 80 columns on 2026-12-22. Another shape there leaves that screen unread
+/// until it moves on.
+const CLAUDE_SNOWFLAKES: [&str; 4] = ["*", "✻", "⠂", "⠈"];
+
 /// Whether `row`, right above a notice naming a command in the right half,
 /// is the other start-up hint Claude Code 2.1.355 draws there (`/snow to turn
 /// off` over `/buddy`, recorded 2026-12-22 at 80, 100 and 120 columns): one
 /// run of text in one colour and one style, starting in the right half with a
 /// command (`/` and a letter), and ending at the notice's column, with
-/// nothing above it but blank cells or the falling snow's `*` flakes.
+/// nothing above it but blank cells or the falling snow's flakes
+/// ([`CLAUDE_SNOWFLAKES`]).
 ///
 /// The slash list's last row at 80 columns is in one colour in the right
 /// half and ends at that column too, but it is the rest of a description,
 /// which doesn't start with a command in any recording, and the row above it
 /// holds the entry's name; a row at the list's indent doesn't start in the
-/// right half. Each of those is refused.
+/// right half. Each of those is refused, and so is a row above with anything
+/// but a flake in it: a list's rows hold letters.
 fn claude_hint_over_hint(grid: &Grid, row: u16) -> bool {
     let cells = &grid.cells[row as usize];
     let Some(first) = cells.iter().position(|c| !c.blank()) else {
@@ -1052,7 +1063,7 @@ fn claude_hint_over_hint(grid: &Grid, row: u16) -> bool {
     let snow_above = row.checked_sub(1).is_none_or(|above| {
         grid.cells[above as usize]
             .iter()
-            .all(|c| c.blank() || c.text == "*")
+            .all(|c| c.blank() || CLAUDE_SNOWFLAKES.contains(&c.text.as_str()))
     });
     one_style && command && at_notice && first >= usize::from(grid.cols / 2) && snow_above
 }

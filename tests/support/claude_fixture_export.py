@@ -57,11 +57,23 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def in_offset_order(index):
+    """Refuses an index whose points are not in the order of their offsets.
+
+    `without` and `until` keep or drop points by where they stand in the
+    index, so a point out of order would be kept or dropped wrongly.
+    """
+    offsets = list(index['points'].values())
+    if offsets != sorted(offsets):
+        raise SystemExit(f'the points are not in the order of their offsets: {list(index["points"])}')
+
+
 def without(index, events, trace, first, last):
     """`trace` with the bytes from point `first` to point `last` left out.
 
     Moves the index's points, size changes and reads, and the events, with it.
     """
+    in_offset_order(index)
     start, end = index['points'][first], index['points'][last]
     ends, at = [], 0
     for length in index['read_lens']:
@@ -85,6 +97,7 @@ def without(index, events, trace, first, last):
 
 def until(index, events, trace, last):
     """`trace` ended at point `last`, with the index and the events."""
+    in_offset_order(index)
     end, kept, at = index['points'][last], [], 0
     for length in index['read_lens']:
         if at < end:

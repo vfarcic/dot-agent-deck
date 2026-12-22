@@ -1011,7 +1011,7 @@ fn doorbell_069_a_list_above_the_box_is_no_start_hint() {
     );
 }
 
-/// Scenario: Replay the three 2.1.355 starts with their two hints, and draw a slash-list entry (`/deep-research` at the list's indent) on the row above `/snow to turn off`, as if that row were the rest of the entry's description. The box does not read empty; with only a snowflake there it does.
+/// Scenario: Replay the three 2.1.355 starts with their two hints, and draw a slash-list entry (`/deep-research` at the list's indent) on the row above `/snow to turn off`, as if that row were the rest of the entry's description. The box does not read empty; with only a snowflake there, of any shape the recordings show (`*`, `✻`, `⠂`, `⠈`), it does.
 #[spec("inbox/doorbell/069")]
 #[test]
 fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
@@ -1019,9 +1019,13 @@ fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
     for (stem, _) in START_HINTS {
         let both = IdleTip::read(stem).at("start-01");
         let over = upper_rule(&both) - 3;
+        let flake = usize::from(both.cols) / 2 + 3;
         for (text, column, expected) in [
             ("/deep-research", 4, false),
-            ("*", usize::from(both.cols) / 2 + 3, true),
+            ("*", flake, true),
+            ("✻", flake, true),
+            ("⠂", flake, true),
+            ("⠈ ✻", flake, true),
         ] {
             let mut grid = both.clone();
             draw(&mut grid, over, column, text, &blank());
@@ -1034,6 +1038,53 @@ fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: Replay the three 2.1.355 starts with their two hints and redraw `/snow to turn off` three ways a start-up hint is not drawn: one cell further right, with its last word in a second colour, and lengthened so that it starts left of the middle. The box does not read empty under any of them.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_a_near_miss_of_the_second_hint_is_no_start_hint() {
+    let mut wrong = Vec::new();
+    for (stem, _) in START_HINTS {
+        let both = IdleTip::read(stem).at("start-01");
+        let row = upper_rule(&both) - 2;
+        let cols = usize::from(both.cols);
+        let hint = "/snow to turn off";
+        let at = cols - 2 - hint.chars().count();
+        let mut shifted = both.clone();
+        draw(&mut shifted, row, at + 1, hint, &blank());
+        let mut coloured = both.clone();
+        draw(&mut coloured, row, at, hint, &blank());
+        for cell in &mut coloured.cells[usize::from(row)][at + 14..at + 17] {
+            cell.fg = vt100::Color::Rgb(255, 107, 128);
+        }
+        let mut long = hint.to_string();
+        while long.chars().count() < cols / 2 {
+            long.push_str(" now");
+        }
+        let mut left = both.clone();
+        draw(
+            &mut left,
+            row,
+            cols - 2 - long.chars().count(),
+            &long,
+            &blank(),
+        );
+        for (case, grid) in [
+            ("one cell further right", shifted),
+            ("its last word in a second colour", coloured),
+            ("starting left of the middle", left),
+        ] {
+            if CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem}, /snow {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a row that is not the start-up hint must not let the box read empty:\n{}",
+        wrong.join("\n")
+    );
 }
 
 /// Scenario: Take the long one-colour notices recorded at 80 and 120 columns, which start in the left half, and draw above them the transcript's last line from column 0, as a conversation that fills the screen does. The empty box reads empty. With an entry of the recorded slash list above, or text at the transcript's indent, it doesn't.
