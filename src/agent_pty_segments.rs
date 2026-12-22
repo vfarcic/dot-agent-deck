@@ -1207,12 +1207,18 @@ impl AgentPtyRegistry {
     /// A due attempt refused counts on the schedule ([`scheduling_refused`]). Answers
     /// once the job was refused, taken back or written, not after the
     /// helper's completion.
+    ///
+    /// `after_dialog_holds` (PRD #2905): refuse the screen while the hold
+    /// after a Codex dialog stands, for the tick's and the typed driver's
+    /// checks, which ask again while they wait. The `e2e` build's request
+    /// passes neither's decision and asks once, so it isn't held.
     #[cfg(target_os = "linux")]
     pub(crate) async fn composer_probe(
         &self,
         pane_id: &str,
         agent_id: &str,
         ask: ProbeAsk,
+        after_dialog_holds: bool,
     ) -> ProbeOutcome {
         use crate::composer_probe::admission::{Attempt, Outside};
         let Some(h) = self.probe_handles(pane_id, agent_id) else {
@@ -1226,7 +1232,9 @@ impl AgentPtyRegistry {
             return ProbeOutcome::NotDue;
         }
         // Looked up before the writer is held; read once it is.
-        let generation = self.doorbell_generation(pane_id, agent_id);
+        let generation = after_dialog_holds
+            .then(|| self.doorbell_generation(pane_id, agent_id))
+            .flatten();
         // Settle a pending permission now rather than at the observer's next
         // sweep, and before the keymap read, which an unsettled generation
         // answers `Unmeasured` (U3-03). A settlement already in flight (the
@@ -1428,6 +1436,7 @@ impl AgentPtyRegistry {
         _pane_id: &str,
         _agent_id: &str,
         _ask: ProbeAsk,
+        _after_dialog_holds: bool,
     ) -> ProbeOutcome {
         ProbeOutcome::Unavailable
     }
@@ -1726,7 +1735,7 @@ impl AgentPtyRegistry {
             let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
             runtime.spawn(async move {
                 let _request = request;
-                let outcome = registry.composer_probe(&pane, &agent, ask).await;
+                let outcome = registry.composer_probe(&pane, &agent, ask, true).await;
                 if ask == ProbeAsk::Lapse && matches!(outcome, ProbeOutcome::Refused(_)) {
                     input.probe_failed(Instant::now());
                 }

@@ -6705,7 +6705,8 @@ async fn e2e_composer_probe_control(
                 "probe-request:lapse" => ProbeAsk::Lapse,
                 _ => return AttachResponse::err("e2e-composer-control: unknown operation"),
             };
-            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask).await {
+            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask, false).await
+            {
                 ProbeOutcome::NotDue => ("not_due", None),
                 ProbeOutcome::Refused(why) => ("refused", Some(why)),
                 ProbeOutcome::Written => ("written", None),
