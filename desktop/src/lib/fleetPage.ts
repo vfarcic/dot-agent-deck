@@ -741,6 +741,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
    */
   var SETTINGS = [
     "(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)", "(prefers-contrast: more)", "(prefers-contrast: less)",
+    "(prefers-contrast: custom)",
     "(forced-colors: active)", "(inverted-colors: inverted)", "(prefers-reduced-transparency: reduce)"
   ];
   var settingChanged = function () { holdAll(); look(); };
@@ -759,7 +760,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-ba2TIlG0wEZqxRRWj3Lcd+ZZMLi8u350PPPOWxSyiPM='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-KuWbPH7FSQVsUupl9s0KxRyvB2Sy51kjic6ur6izlLQ='";
 
 /**
  * The page's own content security policy, the first element of its head:
