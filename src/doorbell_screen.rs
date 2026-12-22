@@ -1007,11 +1007,54 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
     }
     let notice = &cells[first..=last];
     inset
-        && no_list_above
         && claude_command_notice(notice).is_some_and(|command| {
             let set_off = command >= 2 && notice[command - 2].text == "·";
-            right_half || (right_of_list && set_off)
+            (no_list_above && (right_half || (right_of_list && set_off)))
+                || (right_half && row > 0 && claude_hint_over_hint(grid, row - 1))
         })
+}
+
+/// Whether `row`, right above a notice naming a command in the right half,
+/// is the other start-up hint Claude Code 2.1.355 draws there (`/snow to turn
+/// off` over `/buddy`, recorded 2026-12-22 at 80, 100 and 120 columns): one
+/// run of text in one colour and one style, starting in the right half with a
+/// command (`/` and a letter), and ending at the notice's column, with
+/// nothing above it but blank cells or the falling snow's `*` flakes.
+///
+/// The slash list's last row at 80 columns is in one colour in the right
+/// half and ends at that column too, but it is the rest of a description,
+/// which doesn't start with a command in any recording, and the row above it
+/// holds the entry's name; a row at the list's indent doesn't start in the
+/// right half. Each of those is refused.
+fn claude_hint_over_hint(grid: &Grid, row: u16) -> bool {
+    let cells = &grid.cells[row as usize];
+    let Some(first) = cells.iter().position(|c| !c.blank()) else {
+        return false;
+    };
+    let last = cells.iter().rposition(|c| !c.blank()).unwrap_or(first);
+    let text = &cells[first..=last];
+    let style = &cells[first];
+    let one_style = !text
+        .windows(2)
+        .any(|pair| pair[0].blank() && pair[1].blank())
+        && text.iter().filter(|c| !c.blank()).all(|c| {
+            c.fg == style.fg
+                && c.bg == vt100::Color::Default
+                && c.bold == style.bold
+                && c.dim == style.dim
+                && !c.inverse
+        });
+    let command = style.text == "/"
+        && text
+            .get(1)
+            .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()));
+    let at_notice = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
+    let snow_above = row.checked_sub(1).is_none_or(|above| {
+        grid.cells[above as usize]
+            .iter()
+            .all(|c| c.blank() || c.text == "*")
+    });
+    one_style && command && at_notice && first >= usize::from(grid.cols / 2) && snow_above
 }
 
 /// Whether `cells`, a row of the screen, starts where and as an entry of
