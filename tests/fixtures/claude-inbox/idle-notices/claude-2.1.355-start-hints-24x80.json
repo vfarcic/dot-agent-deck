@@ -1,0 +1,124 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 24,
+  "cols": 80,
+  "read_lens": [
+    13,
+    24,
+    16,
+    1295,
+    20,
+    21,
+    140,
+    89,
+    45,
+    32,
+    857,
+    44,
+    14,
+    16,
+    122,
+    89,
+    16,
+    276,
+    117,
+    16
+  ],
+  "points": {
+    "start-00": 1529,
+    "start-01": 1663,
+    "mark:80-6": 1663,
+    "draft-80": 2610,
+    "list-80": 2748,
+    "rows-80": 3129,
+    "after-80": 3262
+  },
+  "edges": [
+    {
+      "off": 1663,
+      "rows": 24,
+      "cols": 80
+    }
+  ],
+  "lines": [
+    "Write the numbers from 1 to 40, one on each line, and nothing else."
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes after a point left out, as ended_at says. The bytes from point FROM up to point TO left out, as left_out says.",
+    "original_trace_sha256": "9e48d8e3931190f6d3c0696a8ca5dcb3275d2db8998186c9f72325f0ebf73b2c",
+    "replaced": 1,
+    "plan_replaced": 1,
+    "ended_at": {
+      "point": "after-80",
+      "bytes": 10654
+    },
+    "left_out": {
+      "from": "start-01",
+      "to": "mark:80-6",
+      "bytes": 35139
+    }
+  },
+  "source_capture": "dad-claude-release-measure-9ENy5w",
+  "release": "2.1.355",
+  "executable_sha256": "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
+  "trace_sha256": "f325a3514116330992d7fca6d5bf7b1deb86bd4c7cf844ec496dbcd889f10c74",
+  "theme": "dark",
+  "colorterm": "truecolor",
+  "term": "xterm-256color",
+  "recorder_sha256": "fcfa2e55b9877ab5ef218c63d351dbe97cc0373841e1bb0ac0ecd214949e894c",
+  "captured_on": "2026-12-22",
+  "blocked_submissions": 0,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 3218213637605581,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 1663
+    },
+    {
+      "t": 3218214948940566,
+      "send": "x",
+      "off": 2552
+    },
+    {
+      "t": 3218216262177202,
+      "send": "",
+      "off": 2610
+    },
+    {
+      "t": 3218216585522048,
+      "send": "/voi",
+      "off": 2626
+    },
+    {
+      "t": 3218217897739747,
+      "send": "\u001b",
+      "off": 2748
+    },
+    {
+      "t": 3218218297836161,
+      "send": "",
+      "off": 2837
+    },
+    {
+      "t": 3218218623678969,
+      "send": "/",
+      "off": 2853
+    },
+    {
+      "t": 3218219936321770,
+      "send": "\u001b",
+      "off": 3129
+    },
+    {
+      "t": 3218220336418365,
+      "send": "",
+      "off": 3246
+    }
+  ]
+}

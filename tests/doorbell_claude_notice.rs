@@ -899,6 +899,118 @@ fn doorbell_069_the_end_of_an_open_list_is_not_a_notice() {
     );
 }
 
+/// The recorded starts of Claude Code 2.1.355 that drew two hints above the
+/// empty box, `/snow to turn off` over `/buddy`, each with the width it was
+/// launched at (`tests/fixtures/claude-inbox/idle-notices/`).
+const START_HINTS: [(&str, u16); 3] = [
+    ("claude-2.1.355-start-hints-24x80", 80),
+    ("claude-2.1.355-start-hints-30x100", 100),
+    ("claude-2.1.355-start-hints-40x120", 120),
+];
+
+/// Scenario: Replay three real starts of Claude Code 2.1.355, at 80, 100 and 120 columns. Its box is empty and reads empty under the `/buddy` hint, and still does once `/snow to turn off` appears on the row above that hint, also with a snowflake right above the two.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_two_start_hints_leave_an_empty_box_empty() {
+    let mut wrong = Vec::new();
+    for (stem, _) in START_HINTS {
+        let launch = IdleTip::read(stem);
+        let both = launch.at("start-01");
+        let hint = upper_rule(&both) - 1;
+        for (row, text) in [(hint - 1, "/snow to turn off"), (hint, "/buddy")] {
+            assert_eq!(
+                both.text_from(row, 0).lines().next().unwrap().trim(),
+                text,
+                "{stem} start-01: the recorded hints stand right above the box"
+            );
+        }
+        // The animation's flakes fall down to the row above the hints: a `*`
+        // was recorded there at 80 columns, a few cells right of the middle.
+        let mut flake = both.clone();
+        draw(
+            &mut flake,
+            hint - 2,
+            usize::from(both.cols) / 2 + 3,
+            "*",
+            &blank(),
+        );
+        for (case, grid) in [
+            ("start-00, /buddy alone", launch.at("start-00")),
+            ("start-01, /snow over /buddy", both),
+            ("start-01, a snowflake over the two", flake),
+        ] {
+            assert!(
+                (CLAUDE_PROFILE.composer)(&grid)
+                    .expect("the main composer")
+                    .text
+                    .starts_with("Try \""),
+                "{stem} {case}: the box holds only Claude's own suggestion"
+            );
+            if !CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem} {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code's start-up hints must leave its empty box empty; not read empty:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Replay the same three launches with a letter in the box and with the slash list open, filtered to one entry and whole. The box never reads empty, and neither does a start-up screen whose `/buddy` hint stands right under the end of that list, or under a row at the list's own indent.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_a_list_above_the_box_is_no_start_hint() {
+    let mut wrong = Vec::new();
+    for (stem, width) in START_HINTS {
+        let launch = IdleTip::read(stem);
+        let both = launch.at("start-01");
+        let hint = usize::from(upper_rule(&both)) - 1;
+        let mut cases = vec![(
+            format!("draft-{width}, a letter in the box"),
+            launch.at(&format!("draft-{width}")),
+        )];
+        for list in ["list", "rows"] {
+            let point = format!("{list}-{width}");
+            let grid = launch.at(&point);
+            // The list's last two rows: at 80 columns the whole list ends in
+            // the rest of a description, and the row above has its name.
+            let end = usize::from(upper_rule(&grid));
+            assert!(
+                (end - 2..end).any(|r| {
+                    let text = grid.text_from(r as u16, 0);
+                    text.starts_with("    /") || text.starts_with("  ❯ /")
+                }),
+                "{stem} {point}: the slash list stands right above the box"
+            );
+            let mut under = both.clone();
+            under.cells[hint - 2..hint].clone_from_slice(&grid.cells[end - 2..end]);
+            cases.push((format!("{point}, the slash list"), grid));
+            cases.push((format!("start-01, /buddy right under {point}"), under));
+        }
+        let mut indented = both.clone();
+        draw(
+            &mut indented,
+            hint as u16 - 1,
+            4,
+            "/snow to turn off",
+            &blank(),
+        );
+        cases.push(("start-01, /snow at the list's indent".into(), indented));
+        for (case, grid) in cases {
+            if CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem} {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "text in the box or a list above it must not read as an empty box; read empty:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: Take the long one-colour notices recorded at 80 and 120 columns, which start in the left half, and draw above them the transcript's last line from column 0, as a conversation that fills the screen does. The empty box reads empty. With an entry of the recorded slash list above, or text at the transcript's indent, it doesn't.
 #[spec("inbox/doorbell/036")]
 #[test]

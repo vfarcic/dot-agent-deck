@@ -1405,13 +1405,13 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
     }
 }
 
-/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the five recorded releases must be named somewhere.
+/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the six recorded releases must be named somewhere.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
     // The recorded releases' executables, the first four as the recorders
     // under `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 5] = [
+    const RECORDED: [(&str, &str); 6] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -1433,6 +1433,10 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.353",
             "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+        ),
+        (
+            "2.1.355",
+            "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
         ),
     ];
     fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
