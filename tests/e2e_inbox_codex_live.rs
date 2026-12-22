@@ -130,31 +130,23 @@ fn codex_011_live_busy_stop_hands_over_and_acks() {
         recordings.join("composer-draft.txt"),
         codex
             .screen()
-            .replace(codex.deck.workdir().to_str().unwrap(), "/scratch/project"),
+            .replace(codex.project().to_str().unwrap(), "/scratch/project"),
     )
     .unwrap();
     assert!(!common::wait_until(Duration::from_secs(2), || codex
-        .deck
-        .workdir()
+        .project()
         .join("codex-busy-started.txt")
         .exists()));
     input.write("\r");
     assert!(
         common::wait_until(BUDGET, || codex
-            .deck
-            .workdir()
+            .project()
             .join("codex-busy-started.txt")
             .exists()),
         "slow directive must start; {}",
         codex.evidence()
     );
-    assert!(
-        !codex
-            .deck
-            .workdir()
-            .join("codex-busy-finished.txt")
-            .exists()
-    );
+    assert!(!codex.project().join("codex-busy-finished.txt").exists());
     let name = "codex-busy-f085cd.txt";
     let id = codex.post(name);
     codex.done(&id, name);
@@ -219,7 +211,7 @@ fn codex_022_live_untrusted_hooks_a_model_run_fetch_delivers_on_receipts() {
         codex.evidence()
     );
     assert_eq!(
-        std::fs::read_to_string(codex.deck.workdir().join(name))
+        std::fs::read_to_string(codex.project().join(name))
             .unwrap()
             .matches("codex-inbox-action")
             .count(),
@@ -268,7 +260,7 @@ fn interrupted_hand_over_is_handed_again(
     let mut input = codex.input("\x1b");
     codex.wait_screen("Conversation interrupted");
     std::fs::remove_file(hold).unwrap();
-    let sentinel = codex.deck.workdir().join(name);
+    let sentinel = codex.project().join(name);
     assert!(
         !common::wait_until(Duration::from_secs(30), || {
             sentinel.exists()
@@ -340,8 +332,7 @@ fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
     codex.submit_once_shown(&mut input, "codex-hold-started.txt");
     assert!(
         common::wait_until(BUDGET, || codex
-            .deck
-            .workdir()
+            .project()
             .join("codex-hold-started.txt")
             .exists()),
         "slow directive must start; {}",

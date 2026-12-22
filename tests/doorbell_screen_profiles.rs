@@ -1431,6 +1431,60 @@ fn doorbell_036_dialog_markers_and_false_dialogs() {
     assert_eq!((CLAUDE_PROFILE.dialog)(&claude.grid("empty")), None);
 }
 
+/// Scenario: Replay real Codex 0.178.0 at its hooks question in a deck pane's terminal, choosing Review hooks, opening a hook event, going back and closing the browser. The question reads as the measured hooks dialog; every frame of the hooks browser, the list and the event's hooks, reads as an unrecognised dialog with no empty composer and nothing the deck may delete; the composer after the browser closes is ready; and the browser's footer words quoted in the transcript make no dialog.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_hooks_browser_is_a_dialog() {
+    let p = &CODEX_PROFILE;
+    let trace = fixture("codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200");
+    assert_eq!(
+        (p.dialog)(&trace.grid("question")),
+        Some(Dialog::Measured("hooks"))
+    );
+    for point in ["list", "detail", "list-again"] {
+        let grid = trace.grid(point);
+        assert_eq!((p.dialog)(&grid), Some(Dialog::Unrecognised), "{point}");
+        assert!(!p.empty_and_ready(&grid), "{point}");
+        assert_eq!(
+            strict_withdrawal(p, &grid, "(abcdfg) x"),
+            Err(WithdrawalRefusal::Dialog),
+            "{point}"
+        );
+    }
+    // Every frame a read left while the browser was drawn, not only the
+    // settled ones: what the doorbell may meet at any moment.
+    let mut browser = 0;
+    for grid in trace.reads_between(trace.points["question"], trace.points["list-again"]) {
+        let text = (0..grid.rows)
+            .map(|r| grid.text_from(r, 0))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.contains("Lifecycle hooks from config") || text.contains("SessionStart hooks") {
+            let footer = grid.last_drawn_row().map(|r| grid.text_from(r, 0));
+            if footer.is_some_and(|f| f.ends_with("esc close") || f.ends_with("esc back")) {
+                browser += 1;
+                assert_eq!((p.dialog)(&grid), Some(Dialog::Unrecognised), "{text}");
+            }
+            assert!(!p.empty_and_ready(&grid), "{text}");
+        }
+    }
+    assert!(browser >= 3, "the browser was drawn: {browser}");
+    let closed = trace.grid("closed");
+    assert_eq!((p.dialog)(&closed), None);
+    assert!(p.empty_and_ready(&closed));
+    // The footer's words in the transcript, above the ready composer.
+    let end = trace.points["closed"];
+    for text in [
+        "  t trust all · enter review · esc close",
+        "› SessionStart          1           0           1           esc back",
+    ] {
+        let mut bytes = trace.bytes[..end].to_vec();
+        bytes.extend_from_slice(format!("\x1b7\x1b[5;1H{text}\x1b8").as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert_eq!((p.dialog)(&grid), None, "{text}");
+    }
+}
+
 /// Scenario: Parse Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 frames and a Codex dialog frame at the width they were drawn at, at one column more and at one column fewer. The width witness holds at the drawn width only; and every recorded Claude release's resizes each start with the same full-redraw marker.
 #[spec("inbox/doorbell/036")]
 #[test]

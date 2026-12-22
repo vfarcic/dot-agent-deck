@@ -650,6 +650,8 @@ pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
 /// title at row 1, column 2, and a highlighted choice — `›` at column 0,
 /// bold and inverse, then `N.` — drawn to the right edge. Text that merely
 /// mentions a dialog's words in the transcript has neither.
+/// Without such a choice, Codex 0.178.0's hooks browser
+/// ([`codex_hooks_browser`]) is an unrecognised dialog.
 fn codex_dialog(grid: &Grid) -> Option<Dialog> {
     let choice = (0..grid.rows).any(|r| {
         codex_glyph(grid, r).is_some_and(|c| c.inverse && c.bold)
@@ -657,7 +659,7 @@ fn codex_dialog(grid: &Grid) -> Option<Dialog> {
             && grid.written_extent(r) == grid.cols
     });
     if !choice {
-        return None;
+        return codex_hooks_browser(grid).then_some(Dialog::Unrecognised);
     }
     let title_bold = grid.cell(1, 2).is_some_and(|c| c.bold);
     let title = grid.text_from(1, 2);
@@ -667,6 +669,26 @@ fn codex_dialog(grid: &Grid) -> Option<Dialog> {
         "Hooks need review" if title_bold => Dialog::Measured("hooks"),
         _ => Dialog::Unrecognised,
     })
+}
+
+/// Codex 0.178.0's hooks browser, which its hooks question's **Review hooks**
+/// opens: the list of hook events (footer `t trust all · enter review · esc
+/// close`) and one event's hooks (`t trust · esc back`), measured in a deck
+/// pane's terminal (`codex-0.178.0-hooks-list-50x200`). A highlighted row, `›`
+/// at column 0 bold and inverse with no `N.` after it, and a last drawn row
+/// that ends in `esc close` or `esc back`. Read as an unrecognised dialog:
+/// keys typed there go to the browser, where `t` trusts hooks, and Codex draws
+/// its ready composer for a moment before the browser opens, so no guard
+/// should rest on the box having been touched.
+fn codex_hooks_browser(grid: &Grid) -> bool {
+    let highlighted = (0..grid.rows).any(|r| {
+        codex_glyph(grid, r).is_some_and(|c| c.inverse && c.bold) && !codex_numbered(grid, r)
+    });
+    let footer = grid.last_drawn_row().is_some_and(|r| {
+        let text = grid.text_from(r, 0);
+        text.ends_with("esc close") || text.ends_with("esc back")
+    });
+    highlighted && footer
 }
 
 /// A submitted user message in Codex's transcript: `›` at column 0 drawn
