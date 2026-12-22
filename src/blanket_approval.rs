@@ -268,10 +268,8 @@ fn agent_named(word: &str) -> Option<AgentType> {
         Some((package, _)) if !package.is_empty() => package,
         _ => name,
     };
-    crate::agent_registry::detect_from_basename(name).or_else(|| match name {
-        "opencode-ai" => Some(AgentType::OpenCode),
-        _ => None,
-    })
+    crate::agent_registry::detect_from_basename(name)
+        .or((name == "opencode-ai").then_some(AgentType::OpenCode))
 }
 
 /// The script a shell's `args` run with `-c`: the first word that is not
