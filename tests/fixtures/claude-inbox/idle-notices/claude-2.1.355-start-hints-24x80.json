@@ -45,7 +45,7 @@
     "Write the numbers from 1 to 40, one on each line, and nothing else."
   ],
   "sanitization": {
-    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes after a point left out, as ended_at says. The bytes from point FROM up to point TO left out, as left_out says.",
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes after point after-80 left out, as ended_at says. The bytes from point start-01 up to point mark:80-6 left out, as left_out says.",
     "original_trace_sha256": "9e48d8e3931190f6d3c0696a8ca5dcb3275d2db8998186c9f72325f0ebf73b2c",
     "replaced": 1,
     "plan_replaced": 1,

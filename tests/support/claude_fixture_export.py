@@ -139,12 +139,12 @@ def build(kind, capture, captured_on, hide_plan=False, drop=None, last=None):
             size = len(trace)
             result['events'], trace = until(index, result['events'], trace, last)
             index['sanitization']['ended_at'] = {'point': last, 'bytes': size - len(trace)}
-            index['sanitization']['description'] += ' The bytes after a point left out, as ended_at says.'
+            index['sanitization']['description'] += f' The bytes after point {last} left out, as ended_at says.'
         if drop:
             size = len(trace)
             result['events'], trace = without(index, result['events'], trace, *drop)
             index['sanitization']['left_out'] = {'from': drop[0], 'to': drop[1], 'bytes': size - len(trace)}
-            index['sanitization']['description'] += ' The bytes from point FROM up to point TO left out, as left_out says.'
+            index['sanitization']['description'] += f' The bytes from point {drop[0]} up to point {drop[1]} left out, as left_out says.'
         left = re.findall(rb'/(?:home|var|tmp|Users)/[^\x00-\x20]*|[\w.+-]+@[\w-]+\.[\w.]+|sk-ant[\w-]*', trace)
         if left:
             raise SystemExit(f'{capture}: a path, address or key is left in the trace: {left}')
