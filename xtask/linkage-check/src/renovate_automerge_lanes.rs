@@ -2,14 +2,15 @@
 //! is decided by the ORDER of `renovate.json`'s packageRules, because a later
 //! matching rule overrides an earlier one. A broad automerge rule placed after
 //! a hold releases that hold, and nothing reports it: the config validator
-//! accepts either order, and the first sign is an unreviewed OpenCode minor or
+//! accepts either order, and the first sign is an unreviewed OpenCode major or
 //! a lone Tauri npm half on `main`.
 //!
 //! So this replays the real packageRules, in order, over a table of updates
 //! shaped like the ones that motivated each rule, and checks the outcome of
 //! each: the worked examples of #2790 (#2776, a vite patch, and #2748, a knip
-//! tool pin, automerge; #2715, a major, #2627, cargo-nextest, and an OpenCode
-//! 2.x minor do not) and every hold #2790 keeps.
+//! tool pin, automerge; #2715, a major, and #2627, cargo-nextest, do not), every
+//! hold #2790 keeps, and #2948's two changes: an OpenCode 2.x minor automerges,
+//! and a crate locked with build metadata is updated from one declaration.
 //!
 //! The replay covers `renovate.json`'s own packageRules only. The presets in
 //! `extends` add rules of their own before these, and none of them sets
@@ -41,13 +42,13 @@ fn real_config() -> Value {
 /// One update Renovate could propose. The package name doubles as the
 /// dependency name, which holds for every manager this repository uses
 /// (none sets a `packageNameTemplate`).
-struct Update {
-    manager: &'static str,
-    package: &'static str,
-    dep_type: Option<&'static str>,
-    file: &'static str,
-    update_type: &'static str,
-    current: &'static str,
+struct Update<'a> {
+    manager: &'a str,
+    package: &'a str,
+    dep_type: Option<&'a str>,
+    file: &'a str,
+    update_type: &'a str,
+    current: &'a str,
 }
 
 #[derive(Debug, PartialEq)]
@@ -119,6 +120,20 @@ fn glob_matches(glob: &str, path: &str) -> bool {
     Regex::new(&re).expect("a glob regex").is_match(path)
 }
 
+/// Does `path` satisfy a `matchFileNames` list? Renovate also tries the list
+/// against the package file's lock files, which this replay does not model. No
+/// glob in use names a lock file, but a negated one (`!Cargo.toml`) is
+/// satisfied by `Cargo.lock` and so matches every manifest (issue #2948).
+fn files_match(globs: &Value, path: &str) -> bool {
+    strings(globs).iter().any(|glob| {
+        assert!(
+            !glob.starts_with('!'),
+            "negated matchFileNames {glob} also matches through the lock file; list the files"
+        );
+        glob_matches(glob, path)
+    })
+}
+
 fn version(text: &str) -> (u64, u64, u64) {
     let parts: Vec<u64> = text
         .split('.')
@@ -176,9 +191,7 @@ fn rule_matches(rule: &Map<String, Value>, update: &Update) -> bool {
             "matchDepTypes" => update
                 .dep_type
                 .is_some_and(|dep_type| strings(value).contains(&dep_type)),
-            "matchFileNames" => strings(value)
-                .iter()
-                .any(|glob| glob_matches(glob, update.file)),
+            "matchFileNames" => files_match(value, update.file),
             "matchCurrentVersion" => current_version_matches(
                 value.as_str().expect("matchCurrentVersion is a string"),
                 update.current,
@@ -232,7 +245,7 @@ const fn update(
     file: &'static str,
     update_type: &'static str,
     current: &'static str,
-) -> Update {
+) -> Update<'static> {
     Update {
         manager,
         package,
@@ -251,7 +264,7 @@ const DESKTOP: &str = "desktop/package.json";
 /// Each update, with the outcome `renovate.json` must give it and why. Kept
 /// one case per line, so the table reads as a table.
 #[rustfmt::skip]
-fn cases() -> Vec<(&'static str, Update, Outcome)> {
+fn cases() -> Vec<(&'static str, Update<'static>, Outcome)> {
     use Outcome::*;
     let dev = Some("devDependencies");
     let deps = Some("dependencies");
@@ -264,6 +277,9 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("cross's minor", update("custom.regex", "cross", None, ".github/workflows/release.yml", "minor", "0.2.5"), MergedOnEveryCheck),
         ("OpenCode 2.x patch, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "patch", "2.4.5"), MergedOnEveryCheck),
         ("OpenCode 2.x patch, bootstrap half", update("custom.regex", "@opencode/cli", None, BOOTSTRAP, "patch", "2.4.5"), MergedOnEveryCheck),
+        // Issue #2948: its minors too.
+        ("OpenCode 2.x minor, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "minor", "2.4.5"), MergedOnEveryCheck),
+        ("OpenCode 2.x minor, bootstrap half", update("custom.regex", "@opencode/cli", None, BOOTSTRAP, "minor", "2.4.5"), MergedOnEveryCheck),
         // Holds #2790 keeps.
         ("#2715: a major", update("devbox", "ripgrep", None, "devbox.json", "major", "15.1.0"), Held),
         ("an npm major", update("npm", "vite", dev, DESKTOP, "major", "8.4.1"), Held),
@@ -276,8 +292,6 @@ fn cases() -> Vec<(&'static str, Update, Outcome)> {
         ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), MergedOnEveryCheck),
         ("pnpm in the workflows", update("custom.regex", "pnpm", None, WORKFLOW, "patch", "12.9.0"), Held),
         ("pnpm in devbox", update("devbox", "pnpm", None, "devbox.json", "minor", "12.9.0"), Held),
-        ("OpenCode 2.x minor, npm half", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "minor", "2.4.5"), Held),
-        ("OpenCode 2.x minor, bootstrap half", update("custom.regex", "@opencode/cli", None, BOOTSTRAP, "minor", "2.4.5"), Held),
         ("OpenCode 2.x major", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "major", "2.4.5"), Held),
         ("OpenCode 1.x patch, npm half", update("npm", "opencode-ai", deps, "scripts/opencode-pins/v1/package.json", "patch", "1.19.6"), Held),
         ("OpenCode 1.x patch, bootstrap half", update("custom.regex", "opencode-ai", None, BOOTSTRAP, "patch", "1.19.6"), Held),
@@ -347,7 +361,7 @@ fn each_unsafe_arrangement_is_caught() {
     let regex_automerge = |r: &Value| {
         r["matchManagers"] == serde_json::json!(["custom.regex"]) && r["automerge"] == true
     };
-    let opencode_patch = |r: &Value| {
+    let opencode_automerge = |r: &Value| {
         r["matchPackageNames"] == serde_json::json!(["@opencode/cli"]) && r["automerge"] == true
     };
     let tauri_npm_hold = |r: &Value| {
@@ -393,8 +407,8 @@ fn each_unsafe_arrangement_is_caught() {
             moved(&regex_automerge, true),
         ),
         (
-            "the OpenCode 2.x patch rule before its hold",
-            moved(&opencode_patch, false),
+            "the OpenCode 2.x automerge rule before its hold",
+            moved(&opencode_automerge, false),
         ),
         ("no Tauri npm hold", without(&tauri_npm_hold)),
         (
@@ -405,7 +419,7 @@ fn each_unsafe_arrangement_is_caught() {
             "the custom.regex lane on GitHub's auto-merge",
             platform(&regex_automerge),
         ),
-        // Not the OpenCode 2.x patch rule's own `platformAutomerge`: both of
+        // Not the OpenCode 2.x automerge rule's own `platformAutomerge`: both of
         // its halves inherit `false` from the npm and custom.regex rules
         // before it, so removing that copy changes no outcome. It stays on
         // the rule so the rule does not lean on theirs.
@@ -422,7 +436,7 @@ fn each_unsafe_arrangement_is_caught() {
 /// for the Rust toolchain, Cargo.toml's `rust-version`): for each, the halves
 /// that must land in one PR, as updates of one type.
 #[rustfmt::skip]
-fn toolchain_halves(update_type: &'static str) -> Vec<(&'static str, Vec<Update>)> {
+fn toolchain_halves(update_type: &'static str) -> Vec<(&'static str, Vec<Update<'static>>)> {
     vec![
         ("pnpm", vec![
             update("custom.regex", "pnpm", None, WORKFLOW, update_type, "12.9.0"),
@@ -614,4 +628,171 @@ fn an_update_type_pattern_is_refused() {
         .unwrap()
         .push(serde_json::json!({"matchUpdateTypes": ["!major"], "automerge": true}));
     let _ = mismatches(&config);
+}
+
+/// One declaration of a crate in a Cargo.toml that Renovate reads.
+struct Declaration {
+    krate: String,
+    dep_type: &'static str,
+    file: String,
+}
+
+/// Every crate declaration in the workspace's Cargo.toml files, except those
+/// under `tests/`, which `config:recommended` puts in Renovate's ignorePaths.
+fn declarations() -> Vec<Declaration> {
+    let read = |file: &str| -> toml_edit::DocumentMut {
+        fs::read_to_string(repo_root().join(file))
+            .unwrap_or_else(|e| panic!("read {file}: {e}"))
+            .parse()
+            .unwrap_or_else(|e| panic!("parse {file}: {e}"))
+    };
+    let root = read("Cargo.toml");
+    let members = root["workspace"]["members"]
+        .as_array()
+        .expect("workspace members");
+    let mut found = Vec::new();
+    for member in members {
+        let member = member.as_str().expect("a member is a string");
+        if member.starts_with("tests/") {
+            continue;
+        }
+        let file = match member {
+            "." => "Cargo.toml".to_string(),
+            member => format!("{member}/Cargo.toml"),
+        };
+        let manifest = read(&file);
+        let mut tables: Vec<&dyn toml_edit::TableLike> = vec![manifest.as_table()];
+        if let Some(targets) = manifest.get("target").and_then(|t| t.as_table_like()) {
+            tables.extend(targets.iter().filter_map(|(_, t)| t.as_table_like()));
+        }
+        for table in tables {
+            for dep_type in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                let Some(deps) = table.get(dep_type).and_then(|d| d.as_table_like()) else {
+                    continue;
+                };
+                for (name, spec) in deps.iter() {
+                    let krate = spec
+                        .as_table_like()
+                        .and_then(|t| t.get("package"))
+                        .and_then(|p| p.as_str())
+                        .unwrap_or(name);
+                    found.push(Declaration {
+                        krate: krate.to_string(),
+                        dep_type,
+                        file: file.clone(),
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The crates Cargo.lock holds at a version with build metadata, such as
+/// `0.25.22+spec-1.1.0`, each with the version Renovate reads (without it).
+fn locked_with_build_metadata() -> Vec<(String, String)> {
+    let lock: toml_edit::DocumentMut = fs::read_to_string(repo_root().join("Cargo.lock"))
+        .expect("read Cargo.lock")
+        .parse()
+        .expect("parse Cargo.lock");
+    lock["package"]
+        .as_array_of_tables()
+        .expect("Cargo.lock packages")
+        .iter()
+        .filter_map(|p| {
+            let (version, _) = p["version"].as_str()?.split_once('+')?;
+            Some((p["name"].as_str()?.to_string(), version.to_string()))
+        })
+        .collect()
+}
+
+/// What is wrong with how `config` updates the crates locked with build
+/// metadata: each in-range update must come from exactly one declaration and
+/// outside any group, or Renovate's Cargo.lock update fails (issue #2948).
+fn build_metadata_problems(config: &Value) -> Vec<String> {
+    let declarations = declarations();
+    let mut problems = Vec::new();
+    for (krate, current) in locked_with_build_metadata() {
+        let declared: Vec<&Declaration> =
+            declarations.iter().filter(|d| d.krate == krate).collect();
+        // A 0.x minor is out of range: it edits every Cargo.toml instead.
+        let in_range: &[&'static str] = if version(&current).0 >= 1 {
+            &["patch", "minor"]
+        } else {
+            &["patch"]
+        };
+        for &update_type in in_range.iter().filter(|_| !declared.is_empty()) {
+            let proposed: Vec<(&Declaration, Map<String, Value>)> = declared
+                .iter()
+                .map(|d| {
+                    let settings = merged(
+                        config,
+                        &Update {
+                            manager: "cargo",
+                            package: &krate,
+                            dep_type: Some(d.dep_type),
+                            file: &d.file,
+                            update_type,
+                            current: &current,
+                        },
+                    );
+                    (*d, settings)
+                })
+                .filter(|(_, s)| s.get("enabled") != Some(&Value::Bool(false)))
+                .collect();
+            if proposed.len() != 1 {
+                let places: Vec<String> = proposed
+                    .iter()
+                    .map(|(d, _)| format!("{} [{}]", d.file, d.dep_type))
+                    .collect();
+                problems.push(format!(
+                    "{krate} {update_type}: proposed from {} declarations, not 1: {places:?}",
+                    proposed.len()
+                ));
+            }
+            if proposed
+                .iter()
+                .any(|(_, s)| s.get("groupName").is_some_and(|g| !g.is_null()))
+            {
+                problems.push(format!("{krate} {update_type}: proposed inside a group"));
+            }
+        }
+    }
+    problems
+}
+
+/// Scenario: For each crate Cargo.lock holds at a version with build metadata,
+/// the real renovate.json proposes an in-range update from one declaration and
+/// in a PR of its own, so Renovate's Cargo.lock update can succeed.
+#[test]
+fn a_crate_with_build_metadata_is_updated_from_one_declaration() {
+    let problems = build_metadata_problems(&real_config());
+    assert!(
+        problems.is_empty(),
+        "Renovate cannot update Cargo.lock for these crates, so their PRs carry a red \
+         `renovate/artifacts` status and wait for a person (issue #2948); extend the TOML \
+         crates rules in renovate.json:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// Scenario: Removing any one of the TOML crates rules from renovate.json
+/// makes the check above report a problem, so each rule is needed.
+#[test]
+fn each_build_metadata_rule_is_needed() {
+    let mut checked = 0;
+    let rules = real_config()["packageRules"].as_array().unwrap().len();
+    for at in 0..rules {
+        let mut config = real_config();
+        let removed = config["packageRules"].as_array_mut().unwrap().remove(at);
+        let names = removed.get("matchPackageNames").map(strings);
+        if names.is_some_and(|n| n.contains(&"toml") || n.contains(&"toml_edit")) {
+            checked += 1;
+            assert!(
+                !build_metadata_problems(&config).is_empty(),
+                "removing this rule must be reported: {removed}"
+            );
+        }
+    }
+    assert!(checked > 0, "renovate.json has no TOML crates rule");
 }
