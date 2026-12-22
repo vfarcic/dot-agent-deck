@@ -246,6 +246,9 @@ async fn boundary_001_no_ack_wait_redelivers_a_receipt_hand_out() {
     assert_eq!(state_of(&hub, "p", held.as_str()), StateName::Fetched);
     assert_eq!(hub.lock().inbox.next_deadline(), None);
     assert_eq!(attempts_of(&hub, "p", "a", held.as_str()), 1);
+    // Issue #2951: handed out and not confirmed is still mail on its way.
+    assert!(!hub.panes_with_queued().contains(&"p".to_string()));
+    assert!(hub.panes_with_unsettled().contains("p"));
     peer.close().await;
 
     let back = hub

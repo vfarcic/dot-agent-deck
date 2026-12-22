@@ -155,6 +155,7 @@ pub mod hook_provenance;
 pub mod hooks_manage;
 pub mod hooks_refresh;
 pub mod hyperlink;
+pub mod idle_instances;
 // PRD #1666: the per-agent inbox every deck message is posted to (pure data).
 pub mod inbox;
 // PRD #1666 part 3 round 5-wake: human operations on an agent's input, arrival to PTY.

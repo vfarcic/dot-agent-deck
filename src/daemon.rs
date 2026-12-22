@@ -1317,6 +1317,13 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     let auto_restore_handle =
         crate::auto_restore::spawn(pty_registry.clone(), state.clone(), event_tx.clone());
 
+    // Issue #2951: remind orchestrators of on-demand agents that sit idle, and
+    // keep the idle ones on disk for the next start's restore to leave out.
+    let idle_instances_handle = tokio::spawn(crate::idle_instances::run(
+        pty_registry.clone(),
+        state.clone(),
+    ));
+
     // PRD #2050: unconditional — how an OpenCode agent runs is read from its
     // pane's process tree, and its card says when the deck cannot fully
     // support that. Idle unless an OpenCode agent runs.
@@ -1424,6 +1431,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     status_osc_handle.abort();
     input_held_handle.abort();
     opencode_mode_handle.abort();
+    idle_instances_handle.abort();
     if let Some(h) = auto_restore_handle {
         h.abort();
     }
