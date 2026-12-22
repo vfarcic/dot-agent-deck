@@ -112,6 +112,18 @@ fn unique_sentinel() -> String {
     format!("FLEET-2557-{:x}{:x}.txt", std::process::id(), nanos)
 }
 
+/// The sentinel's name as a part of a page id: lowercase letters, digits and
+/// hyphens only. Haiku, asked for an id with the file's dot in it, has written
+/// a hyphen instead (`…-txt`), so the page it sent no longer had that id.
+fn page_id_of(sentinel_name: &str) -> String {
+    sentinel_name
+        .trim_end_matches(".txt")
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 fn fleet_views(deck: &TuiDeck) -> FleetViewList {
     let response =
         common::attach_request_on(deck.attach_socket_path(), &AttachRequest::ListFleetViews)
@@ -797,8 +809,9 @@ fn press_live_fleet(launch: Launch) {
 fn fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press() {
     skip_unless!(common::check_claude_available());
     let sentinel_name = unique_sentinel();
-    let section_id = format!("sentinel-{sentinel_name}");
-    let button_id = format!("ack-{sentinel_name}");
+    let ids = page_id_of(&sentinel_name);
+    let section_id = format!("sentinel-{ids}");
+    let button_id = format!("ack-{ids}");
     let pending = format!("Awaiting acknowledgement {sentinel_name}");
     let acknowledged = format!("Acknowledged {sentinel_name}");
     let text = format!(
@@ -1142,9 +1155,10 @@ fn page_button(html: &str, id: &str) -> Option<typed::PageButton> {
 fn fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply() {
     skip_unless!(common::check_claude_available());
     let sentinel_name = unique_sentinel();
-    let other_id = format!("context-{sentinel_name}");
-    let section_id = format!("sentinel-{sentinel_name}");
-    let button_id = format!("ack-{sentinel_name}");
+    let ids = page_id_of(&sentinel_name);
+    let other_id = format!("context-{ids}");
+    let section_id = format!("sentinel-{ids}");
+    let button_id = format!("ack-{ids}");
     let context = format!("Context {sentinel_name} stays as it is");
     let pending = format!("Awaiting acknowledgement {sentinel_name}");
     let acknowledged = format!("Acknowledged {sentinel_name}");
