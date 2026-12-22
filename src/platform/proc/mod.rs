@@ -249,8 +249,8 @@ pub use windows::{
     AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, command_line_of,
     current_ppid, end_job, executable_of, exit_with_ancestors, force_kill_child_and_wait,
     force_kill_child_group, force_kill_pid, foreground_pgid, job_state, not_a_deck, parent_pid_of,
-    pin_process, process_is_gone, process_parents, process_start_of, process_table,
-    process_table_async, send_sigterm_to_child_group, spawn_detached,
+    pin_process, process_has_ended, process_is_gone, process_parents, process_start_of,
+    process_table, process_table_async, send_sigterm_to_child_group, spawn_detached,
     terminate_child_with_grace_and_wait, terminate_pid,
 };
 

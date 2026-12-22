@@ -802,6 +802,23 @@ pub fn process_is_gone(pid: u32) -> bool {
     )
 }
 
+/// PRD #2828: whether process `pid` has ended: no process has the number, or
+/// the one that has it exited and somebody still holds it open. One this user
+/// may not query reads as running, and so does one that ended with the code
+/// `STILL_ACTIVE`.
+pub fn process_has_ended(pid: u32) -> bool {
+    match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+        Ok(None) => true,
+        Ok(Some(process)) => {
+            let mut code = 0;
+            // SAFETY: `process` is open with query rights, which
+            // `GetExitCodeProcess` needs, and `code` outlives the call.
+            (unsafe { GetExitCodeProcess(process.0, &mut code) }) != 0 && code != STILL_ACTIVE
+        }
+        Err(_) => false,
+    }
+}
+
 /// PRD #2828: the arguments process `pid` was started with, its program first,
 /// split as Windows programs split them. `None` when the process is gone, this
 /// user may not query it, or it has none.
@@ -1286,6 +1303,22 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn the helper process tree")
+    }
+
+    /// PRD #2828: a process that ended while somebody holds it open keeps its
+    /// number, and has ended all the same.
+    #[test]
+    fn a_process_held_open_after_it_ended_has_ended() {
+        let mut child = spawn_helper_tree();
+        assert!(!process_has_ended(child.id()), "it runs");
+        let held = open_process(child.id(), PROCESS_QUERY_LIMITED_INFORMATION)
+            .expect("open it")
+            .expect("it runs");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!process_is_gone(child.id()), "the handle keeps its number");
+        assert!(process_has_ended(child.id()));
+        drop(held);
     }
 
     /// PRD #2828: a listed child can end and another program get its number

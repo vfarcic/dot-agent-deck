@@ -135,9 +135,8 @@ fn remove_leftovers(dir: &Path) {
         else {
             return false;
         };
-        pid.parse().is_ok_and(|pid: u32| {
-            pid == std::process::id() || proc::process_start_of(pid).is_none()
-        })
+        pid.parse()
+            .is_ok_and(|pid: u32| pid == std::process::id() || proc::process_has_ended(pid))
     };
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
