@@ -890,7 +890,7 @@ test("desktop/fleet-view/056 — a button that moved, or was not drawn before, s
 
   for (const [id, text, shown] of [["a", "Merge 1", "#one:not([hidden])"], ["b", "Merge 2", "#two[open]"], ["c", "Merge 3", "#three:not(.off)"]]) {
     await publishPage(page, body(line, hidden(false)));
-    /* That page is in the frame, its button hidden again, before the click waits for the next: nothing of it holds a button, so the page shows no sign of it otherwise. */
+    // This page brings no button, so `pageRead` cannot tell whether it has arrived: wait for what it changes. In the first round that is the `#foot` check (the page before had a foot line), in the others the button hidden again.
     await expect(frame.locator("#foot")).toHaveCount(0);
     await expect(frame.locator(`#${id}`)).toBeHidden();
     await pageRead(page);
@@ -904,6 +904,33 @@ test("desktop/fleet-view/056 — a button that moved, or was not drawn before, s
   expect(await sent()).toEqual(["Rerun 41", "Merge 42"]);
   await frame.locator("#a").click();
   await expect.poll(sent).toEqual(["Rerun 41", "Merge 42", "Merge 1"]);
+});
+
+/// Scenario: the user focuses a button with the keyboard, and a later page hides it: in a hidden section, with `display: none`, or in a closed `<details>`. Once the page could be read, the user presses Enter, then clicks another button. In Chromium and WebKit the Enter sends nothing, and only the other button is sent.
+test("desktop/fleet-view/056 — Enter sends nothing for a focused button a page has since hidden", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const sent: string[] = [];
+  for (const [n, open, gone, close] of [
+    ["1", `<section id="one">`, `<section id="one" hidden>`, "</section>"],
+    ["2", `<section id="one">`, `<section id="one" style="display:none">`, "</section>"],
+    ["3", `<details id="one" open><summary>More</summary>`, `<details id="one"><summary>More</summary>`, "</details>"],
+  ] as const) {
+    const body = (start: string) => `${start}<button id="a" data-fleet-prompt="Merge ${n}">Merge ${n}</button>${close}<button id="z" data-fleet-prompt="Other ${n}">Other ${n}</button>`;
+    await publishPage(page, body(open));
+    await expect(frame.locator("#z")).toHaveText(`Other ${n}`);
+    await pageRead(page);
+    await frame.locator("#a").focus();
+    await expect(frame.locator("#a")).toBeFocused();
+    await publishPage(page, body(gone));
+    await expect(frame.locator("#a")).toBeHidden();
+    await pageRead(page);
+    await page.keyboard.press("Enter");
+    await frame.locator("#z").click();
+    sent.push(`Other ${n}`);
+    await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text), { message: open }).toEqual(sent);
+  }
 });
 
 /// Scenario: the user puts the mouse button, or Space, down on a button that has just come, and lets it go once the page could be read. In Chromium and WebKit the press counts from when it went down, so it sends nothing.
