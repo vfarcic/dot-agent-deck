@@ -62,26 +62,50 @@ const LAUNCHERS: usize = 16;
 /// The option in `command` that would let its agent run commands without
 /// asking, by its usual spelling, or [`UNREADABLE`] or [`UNPLACED`], or none.
 pub fn blanket_approval(command: &str) -> Option<&'static str> {
-    scan(command, DEPTH)
+    scan(command, DEPTH, cfg!(windows)).refused()
 }
 
 /// [`blanket_approval`] for a start: its command, then the environment the
 /// agent gets, `env` given with the start over what it inherits from the
 /// deck, where Devin reads its mode as well.
 pub fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str> {
-    if let Some(option) = blanket_approval(command) {
-        return Some(option);
+    in_start_for(command, env, cfg!(windows))
+}
+
+/// [`in_start`], reading `command` as Windows' cmd would when `windows`.
+/// The environment is read for the program the command was read to run,
+/// behind whatever launchers it names.
+fn in_start_for(command: &str, env: &[(String, String)], windows: bool) -> Option<&'static str> {
+    match scan(command, DEPTH, windows) {
+        Reading::Refused(option) => Some(option),
+        Reading::Runs(Some(AgentType::Devin)) => {
+            let mode = env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == DEVIN_MODE)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(DEVIN_MODE).ok())?;
+            devin_mode(&mode)
+        }
+        Reading::Runs(_) => None,
     }
-    if AgentType::from_command(Some(command)) != Some(AgentType::Devin) {
-        return None;
+}
+
+/// What a command was read as: refused, naming why, or running a program,
+/// the agent it is when the deck knows it.
+#[derive(Debug, PartialEq)]
+enum Reading {
+    Refused(&'static str),
+    Runs(Option<AgentType>),
+}
+
+impl Reading {
+    fn refused(self) -> Option<&'static str> {
+        match self {
+            Reading::Refused(option) => Some(option),
+            Reading::Runs(_) => None,
+        }
     }
-    let mode = env
-        .iter()
-        .rev()
-        .find(|(key, _)| key == DEVIN_MODE)
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var(DEVIN_MODE).ok())?;
-    devin_mode(&mode)
 }
 
 /// The words a refused start of the setup agent says.
@@ -97,12 +121,18 @@ pub fn refusal(option: &str) -> String {
     )
 }
 
-/// The file name a token runs.
+/// The file name a token runs: its last path component, by `/` or by
+/// Windows' `\`, without a Windows program suffix (`.exe`, `.cmd`, `.bat`).
 fn basename(token: &str) -> &str {
-    std::path::Path::new(token)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(token)
+    let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    for suffix in [".exe", ".cmd", ".bat"] {
+        if name.len() > suffix.len()
+            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
 }
 
 fn is_shell(token: &str) -> bool {
@@ -117,13 +147,11 @@ fn is_shell(token: &str) -> bool {
 /// and backslashes are removed as the shell removes them; anything else
 /// (a second command, a redirection, a subshell, a variable, a command
 /// substitution, a pattern, brace expansion, an unclosed quote) is none.
-fn words(command: &str) -> Option<Vec<String>> {
-    words_for(command, cfg!(windows))
-}
-
-/// [`words`], for Windows' cmd when `windows`: it expands `%VAR%` and
+///
+/// For Windows' cmd when `windows`: it expands `%VAR%` and
 /// `!VAR!`, escapes with `^`, and takes no `'` as a quote, so any of those
-/// makes the command unreadable.
+/// makes the command unreadable. A `\` is a path's separator there, kept as
+/// written, except that inside double quotes `\"` puts a `"` in the word.
 fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
     if windows && command.contains(['%', '!', '^', '\'']) {
         return None;
@@ -157,6 +185,14 @@ fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
                 loop {
                     match chars.next()? {
                         '"' => break,
+                        '\\' if windows => {
+                            if chars.peek() == Some(&'"') {
+                                chars.next();
+                                word.push('"');
+                            } else {
+                                word.push('\\');
+                            }
+                        }
                         '\\' => match chars.next()? {
                             c @ ('$' | '`' | '"' | '\\') => word.push(c),
                             '\n' => {}
@@ -170,6 +206,10 @@ fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
                         c => word.push(c),
                     }
                 }
+            }
+            '\\' if windows => {
+                word.push('\\');
+                started = true;
             }
             // A backslash-newline joins lines and is no part of a word.
             '\\' => match chars.next() {
@@ -212,21 +252,22 @@ fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// One command's text: its words, then what they start.
-fn scan(command: &str, depth: usize) -> Option<&'static str> {
+/// One command's text: its words, then what they start, read as Windows'
+/// cmd would when `windows`.
+fn scan(command: &str, depth: usize, windows: bool) -> Reading {
     if depth == 0 {
-        return Some(UNPLACED);
+        return Reading::Refused(UNPLACED);
     }
-    match words(command) {
-        Some(words) => read(&words, depth),
-        None => Some(UNREADABLE),
+    match words_for(command, windows) {
+        Some(words) => read(&words, depth, windows),
+        None => Reading::Refused(UNREADABLE),
     }
 }
 
 /// One command's words: leading `NAME=value` assignments, launchers this
 /// module knows with their own options, then the program, whose options are
 /// read. A shell given `-c` runs its script, read as a command of its own.
-fn read(words: &[String], depth: usize) -> Option<&'static str> {
+fn read(words: &[String], depth: usize, windows: bool) -> Reading {
     let mut assignments: Vec<&str> = Vec::new();
     let mut at = 0;
     for _ in 0..LAUNCHERS {
@@ -235,7 +276,9 @@ fn read(words: &[String], depth: usize) -> Option<&'static str> {
             at += 1;
         }
         // Nothing left to run: nothing to read.
-        let word = words.get(at)?;
+        let Some(word) = words.get(at) else {
+            return Reading::Runs(None);
+        };
         let rest = &words[at + 1..];
         if let Some(agent) = agent_named(word) {
             if agent == AgentType::Devin
@@ -244,35 +287,42 @@ fn read(words: &[String], depth: usize) -> Option<&'static str> {
                     .filter_map(|word| word.strip_prefix(DEVIN_MODE)?.strip_prefix('='))
                     .find_map(devin_mode)
             {
-                return Some(found);
+                return Reading::Refused(found);
             }
-            return options(&agent, rest);
+            return match options(&agent, rest) {
+                Some(option) => Reading::Refused(option),
+                None => Reading::Runs(Some(agent)),
+            };
         }
         if is_shell(word) {
             return match shell_script(rest) {
-                Some(script) => scan(script, depth - 1),
+                Ok(Some(script)) => scan(script, depth - 1, windows),
                 // A shell given nothing: an interactive shell, with no
                 // option to read.
-                None if rest.is_empty() => None,
-                // A shell that runs a file, or given options: not readable
-                // here.
-                None => Some(UNPLACED),
+                Ok(None) if rest.is_empty() => Reading::Runs(None),
+                // A shell that runs a file, or given an option this module
+                // does not know: not readable here.
+                _ => Reading::Refused(UNPLACED),
             };
         }
         match launcher_end(basename(word), rest) {
             Some(Some(next)) => at += 1 + next,
-            Some(None) => return Some(UNPLACED),
+            Some(None) => return Reading::Refused(UNPLACED),
             // No launcher or agent the deck knows: what its options do cannot
             // be read, so it is refused once it is given one.
             None => {
-                return rest
+                let given_one = rest
                     .iter()
-                    .any(|word| word.starts_with('-') && word.len() > 1)
-                    .then_some(UNPLACED);
+                    .any(|word| word.starts_with('-') && word.len() > 1);
+                return if given_one {
+                    Reading::Refused(UNPLACED)
+                } else {
+                    Reading::Runs(None)
+                };
             }
         }
     }
-    Some(UNPLACED)
+    Reading::Refused(UNPLACED)
 }
 
 /// The agent `word` runs, by its file name, without a package version
@@ -287,14 +337,34 @@ fn agent_named(word: &str) -> Option<AgentType> {
         .or((name == "opencode-ai").then_some(AgentType::OpenCode))
 }
 
-/// The script a shell's `args` run with `-c`: the first word that is not
-/// one of the shell's options (`-o`/`-O` take the next word). None without
-/// `-c`.
-fn shell_script(args: &[String]) -> Option<&String> {
+/// The script a shell's `args` run with `-c`: the first word after the
+/// shell's options (`-o`/`-O`, `--rcfile` and `--init-file` take the next
+/// word), `Ok(None)` without `-c`, and `Err` for an option of a POSIX shell's
+/// this module does not list.
+fn shell_script(args: &[String]) -> Result<Option<&String>, ()> {
+    // Single-letter options of sh and bash, given with `-` or `+`, alone or
+    // together (`-lc`, `-ex`).
+    const LETTERS: &str = "abcefhiklmnoprstuvxBCEHOPT";
+    const LONG: [&str; 14] = [
+        "--login",
+        "--norc",
+        "--noprofile",
+        "--posix",
+        "--noediting",
+        "--restricted",
+        "--verbose",
+        "--debugger",
+        "--dump-strings",
+        "--dump-po-strings",
+        "--pretty-print",
+        "--rcfile",
+        "--init-file",
+        "--protected",
+    ];
     let mut j = 0;
     let mut runs_script = false;
     while let Some(arg) = args.get(j) {
-        if arg == "--" {
+        if arg == "--" || arg == "-" {
             j += 1;
             break;
         }
@@ -302,12 +372,21 @@ fn shell_script(args: &[String]) -> Option<&String> {
         if !is_option {
             break;
         }
+        let takes_value = if arg.starts_with("--") {
+            if !LONG.contains(&arg.as_str()) {
+                return Err(());
+            }
+            matches!(arg.as_str(), "--rcfile" | "--init-file")
+        } else {
+            if !arg[1..].chars().all(|c| LETTERS.contains(c)) {
+                return Err(());
+            }
+            arg.contains(['o', 'O'])
+        };
         runs_script |= is_shell_command_flag(arg);
-        let takes_value = !arg.starts_with("--") && arg.contains(['o', 'O'])
-            || matches!(arg.as_str(), "--rcfile" | "--init-file");
         j += if takes_value { 2 } else { 1 };
     }
-    runs_script.then(|| args.get(j)).flatten()
+    Ok(runs_script.then(|| args.get(j)).flatten())
 }
 
 /// For a launcher this module knows, where in `args` (the words after it)
@@ -481,7 +560,8 @@ enum Takes {
 
 /// The options this module knows take a value, from each agent's `--help`.
 /// One it does not list is read as taking none, so its value is read as a
-/// word of its own: that can refuse a start, never let one through.
+/// word of its own: a value spelt like a refused option then refuses the
+/// start, and a value of `--` ends the options read.
 fn takes(agent: &AgentType, option: &str) -> Takes {
     match agent {
         AgentType::ClaudeCode => match option {
@@ -662,6 +742,17 @@ mod tests {
     use super::*;
     use crate::agent_registry::ALL;
 
+    // The commands below are POSIX shell text, read as a POSIX shell reads
+    // them on every platform the tests run on; cmd's reading, which a
+    // Windows build uses, has tests of its own that ask for it.
+    fn blanket_approval(command: &str) -> Option<&'static str> {
+        scan(command, DEPTH, false).refused()
+    }
+
+    fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str> {
+        in_start_for(command, env, false)
+    }
+
     /// The setup agent's picker offers each agent with a command: its own
     /// default, which carries no such option.
     #[test]
@@ -771,6 +862,111 @@ mod tests {
         assert_eq!(
             in_start("DEVIN_PERMISSION_MODE=smart devin", &[]),
             Some("DEVIN_PERMISSION_MODE=smart")
+        );
+    }
+
+    /// The environment is read for the program the command was read to run,
+    /// behind any launcher the deck knows: Devin started through one reads
+    /// its mode from the start's environment as Devin started alone does.
+    #[test]
+    fn devin_behind_a_launcher_reads_its_mode_from_the_start_s_environment() {
+        let env = |value: &str| vec![(DEVIN_MODE.to_string(), value.to_string())];
+        for command in [
+            "devin",
+            "nice devin",
+            "nice -n 5 devin",
+            "nohup devin",
+            "devbox run devin",
+            "sudo -u dev devin",
+            "env A=1 devin",
+            "time -p devin",
+            "command devin",
+            "exec devin",
+            "sh -c 'nohup devin'",
+            "/usr/local/bin/devin",
+        ] {
+            assert_eq!(
+                in_start(command, &env("dangerous")),
+                Some("DEVIN_PERMISSION_MODE=dangerous"),
+                "{command}"
+            );
+            assert_eq!(in_start(command, &env("auto")), None, "{command}");
+        }
+        // Another agent behind the same launchers does not read Devin's mode.
+        for command in ["nice claude", "devbox run codex", "nohup opencode"] {
+            assert_eq!(in_start(command, &env("dangerous")), None, "{command}");
+        }
+        // A word naming Devin that is not the program is not read as Devin.
+        assert_eq!(
+            in_start("claude --system-prompt devin", &env("dangerous")),
+            None
+        );
+    }
+
+    /// A shell's options are read like a launcher's: one sh and bash take is
+    /// passed over, and one this module does not list is refused, since
+    /// what it does to the script cannot be read.
+    #[test]
+    fn a_shell_option_the_deck_does_not_know_is_refused() {
+        for command in [
+            "bash --not-a-shell-option -c 'claude --model haiku'",
+            "sh -Z -c 'claude --model haiku'",
+            "bash -c9 'claude --model haiku'",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        for command in [
+            "bash -lc 'claude --model haiku'",
+            "sh -e -c 'claude --model haiku'",
+            "bash --norc --noprofile -c 'claude --model haiku'",
+            "bash -o pipefail -c 'claude --model haiku'",
+            "bash --rcfile ./rc -c 'claude --model haiku'",
+        ] {
+            assert_eq!(blanket_approval(command), None, "{command}");
+        }
+        assert_eq!(
+            blanket_approval("bash -lc 'claude --dangerously-skip-permissions'"),
+            Some("--dangerously-skip-permissions")
+        );
+    }
+
+    /// On Windows a `\` separates a path's components and is kept as written,
+    /// quoted or not: the program's last component names the agent, with or
+    /// without its `.exe` or `.cmd`.
+    #[test]
+    fn a_windows_path_names_its_agent_by_its_last_component() {
+        let windows = |command: &str| in_start_for(command, &[], true);
+        for (command, found) in [
+            (r"C:\tools\claude --model haiku", None),
+            (
+                r"C:\tools\claude --dangerously-skip-permissions",
+                Some("--dangerously-skip-permissions"),
+            ),
+            (
+                r#""C:\Program Files\Claude\claude.exe" --model haiku "set it up""#,
+                None,
+            ),
+            (
+                r#""C:\Program Files\Claude\claude.exe" --permission-mode auto"#,
+                Some("--permission-mode auto"),
+            ),
+            (r"C:\tools\codex.cmd --yolo", Some("--yolo")),
+            (r"D:\bin\opencode.EXE --auto", Some("--auto")),
+            (r"C:\tools\my-agent.exe --yolo", Some(UNPLACED)),
+        ] {
+            assert_eq!(windows(command), found, "{command}");
+        }
+        assert_eq!(
+            words_for(r#""C:\Program Files\x\claude.exe" --model haiku"#, true),
+            Some(vec![
+                r"C:\Program Files\x\claude.exe".into(),
+                "--model".into(),
+                "haiku".into()
+            ])
+        );
+        assert_eq!(
+            words_for(r#"claude "say \"hi\"""#, true),
+            Some(vec!["claude".into(), "say \"hi\"".into()])
         );
     }
 

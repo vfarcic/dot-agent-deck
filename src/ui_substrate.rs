@@ -696,28 +696,6 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
 /// such as an emoji's variation selector, and what a zero-width joiner joins),
 /// each measured as a whole. A line is wider than `width` only when the indent
 /// leaves less room than one of its clusters takes.
-/// `word` split where a line may break: each part a character with the
-/// zero-width characters after it (variation selectors, combining marks, a
-/// zero-width joiner), and a character a joiner joins, kept with it.
-fn clusters(word: &str) -> Vec<&str> {
-    use unicode_width::UnicodeWidthChar as _;
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut joined = false;
-    for (at, c) in word.char_indices() {
-        let zero = c == '\u{200d}' || c.width() == Some(0);
-        if at > start && !zero && !joined {
-            parts.push(&word[start..at]);
-            start = at;
-        }
-        joined = c == '\u{200d}';
-    }
-    if start < word.len() {
-        parts.push(&word[start..]);
-    }
-    parts
-}
-
 pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthStr as _;
     // Measured in terminal cells, so a wide character counts two.
@@ -763,6 +741,28 @@ pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<
             }
         })
         .collect()
+}
+
+/// `word` split where a line may break: each part a character with the
+/// zero-width characters after it (variation selectors, combining marks, a
+/// zero-width joiner), and a character a joiner joins, kept with it.
+fn clusters(word: &str) -> Vec<&str> {
+    use unicode_width::UnicodeWidthChar as _;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut joined = false;
+    for (at, c) in word.char_indices() {
+        let zero = c == '\u{200d}' || c.width() == Some(0);
+        if at > start && !zero && !joined {
+            parts.push(&word[start..at]);
+            start = at;
+        }
+        joined = c == '\u{200d}';
+    }
+    if start < word.len() {
+        parts.push(&word[start..]);
+    }
+    parts
 }
 
 /// `text` cut to `width` columns, with an ellipsis when it was longer.
