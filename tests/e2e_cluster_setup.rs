@@ -160,7 +160,7 @@ fn setup_071_set_it_up_by_hand_checks_and_installs_through_the_tui() {
 #[allow(dead_code)]
 mod repository;
 
-/// Scenario: Ask a deck to start the agent that adds a deck in a cluster, once for each agent the picker offers, with that agent's option for running commands without asking (and Devin's mode also from the start's environment, Claude Code's whole-Bash allowance, and Codex's joined spelling). Each start is refused, naming the option by its usual spelling, and starts nothing; the same start with a command that keeps asking is started. Pi has no such option, so there is nothing of its to refuse.
+/// Scenario: Ask a deck to start the agent that adds a deck in a cluster, once for each agent the picker offers, with that agent's option for running commands without asking (and Devin's mode also from the start's environment, Claude Code's whole-Bash allowance, and Codex's joined spelling). Each start is refused, naming the option by its usual spelling, and starts nothing; a program the deck does not know, given an option, is refused with its own sentence; the same start with a command that keeps asking is started. Pi has no such option, so there is nothing of its to refuse.
 #[spec("cluster/setup/081")]
 #[test]
 fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
@@ -250,6 +250,18 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
             "a new agent needs its options here: {agent}"
         );
     }
+    // A program the deck does not know, given an option, is refused with
+    // its own sentence: not as two commands, and without its words.
+    let reply = start("my-agent --yolo", &[]);
+    assert_eq!(reply["ok"], false, "{reply}");
+    let said = reply.to_string();
+    assert!(
+        said.contains("a launcher DOT Deck knows")
+            && said.contains("Nothing was started")
+            && !said.contains("more than one command")
+            && !said.contains("my-agent"),
+        "{said}"
+    );
     let reply = start("cat", &[]);
     assert_eq!(
         reply["ok"], true,

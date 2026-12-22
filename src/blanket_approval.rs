@@ -22,8 +22,9 @@
 //! (`--opt value`, `--opt=value`, and for Codex `-avalue`), skipping the
 //! value of each option this module knows takes one, up to a `--` after which
 //! the agent reads text; a word naming an agent anywhere else is data. A
-//! program, or launcher, that is no agent the deck knows is refused as
-//! unreadable once any option is given to it, and left alone when none is.
+//! program, or launcher, that is no agent the deck knows is refused
+//! ([`UNPLACED`], with a sentence of its own) once any option is given to it,
+//! and left alone when none is.
 //!
 //! Each agent's list comes from its `--help`, read on 2026-12-20 (Claude Code,
 //! Codex 0.169, OpenCode, Devin, Antigravity 1.5.21). Pi asks before nothing,
@@ -42,8 +43,15 @@ use crate::event::{AgentType, is_env_assignment, is_shell_command_flag};
 const DEPTH: usize = 8;
 
 /// What a command is refused as when the words it runs cannot be told from
-/// its text. [`refusal`] gives it its own sentence.
+/// its text: more than one command, or words the shell fills in. [`refusal`]
+/// gives it its own sentence.
 pub(crate) const UNREADABLE: &str = "a command DOT Deck cannot read as one plain agent command";
+
+/// What a command is refused as when its words can be told but what they
+/// start cannot: an option given to a program or launcher this module does
+/// not know, a shell that runs a file, or launchers or shell scripts nested
+/// past what is followed. [`refusal`] gives it its own sentence.
+pub(crate) const UNPLACED: &str = "an option of a program or launcher DOT Deck cannot read";
 
 /// The variable Devin reads its permission mode from.
 const DEVIN_MODE: &str = "DEVIN_PERMISSION_MODE";
@@ -52,7 +60,7 @@ const DEVIN_MODE: &str = "DEVIN_PERMISSION_MODE";
 const LAUNCHERS: usize = 16;
 
 /// The option in `command` that would let its agent run commands without
-/// asking, by its usual spelling, or [`UNREADABLE`], or none.
+/// asking, by its usual spelling, or [`UNREADABLE`] or [`UNPLACED`], or none.
 pub fn blanket_approval(command: &str) -> Option<&'static str> {
     scan(command, DEPTH)
 }
@@ -80,6 +88,9 @@ pub fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str>
 pub fn refusal(option: &str) -> String {
     if option == UNREADABLE {
         return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one runs more than one command, or the shell fills in some of its words (a variable, a substitution, a pattern or a redirection), so DOT Deck cannot tell what it runs; start it with one plain agent command".into();
+    }
+    if option == UNPLACED {
+        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one gives options to a program DOT Deck does not know, or uses a launcher or a shell in a way DOT Deck does not read (an option or a subcommand it does not know, a script, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start the agent directly, or through a launcher DOT Deck knows".into();
     }
     format!(
         "the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without {option}"
@@ -204,7 +215,7 @@ fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
 /// One command's text: its words, then what they start.
 fn scan(command: &str, depth: usize) -> Option<&'static str> {
     if depth == 0 {
-        return Some(UNREADABLE);
+        return Some(UNPLACED);
     }
     match words(command) {
         Some(words) => read(&words, depth),
@@ -245,23 +256,23 @@ fn read(words: &[String], depth: usize) -> Option<&'static str> {
                 None if rest.is_empty() => None,
                 // A shell that runs a file, or given options: not readable
                 // here.
-                None => Some(UNREADABLE),
+                None => Some(UNPLACED),
             };
         }
         match launcher_end(basename(word), rest) {
             Some(Some(next)) => at += 1 + next,
-            Some(None) => return Some(UNREADABLE),
+            Some(None) => return Some(UNPLACED),
             // No launcher or agent the deck knows: what its options do cannot
             // be read, so it is refused once it is given one.
             None => {
                 return rest
                     .iter()
                     .any(|word| word.starts_with('-') && word.len() > 1)
-                    .then_some(UNREADABLE);
+                    .then_some(UNPLACED);
             }
         }
     }
-    Some(UNREADABLE)
+    Some(UNPLACED)
 }
 
 /// The agent `word` runs, by its file name, without a package version
@@ -961,8 +972,20 @@ mod tests {
             "nice -5 claude",
             "bash ./start.sh",
         ] {
-            assert_eq!(blanket_approval(command), Some(UNREADABLE), "{command}");
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
         }
+        // Its sentence says what is wrong with such a command, not that it
+        // runs two commands, and repeats none of its words.
+        let words = refusal(UNPLACED);
+        assert!(
+            words.contains("does not know") && words.contains("a launcher DOT Deck knows"),
+            "{words}"
+        );
+        assert!(!words.contains("more than one command"), "{words}");
+        assert!(
+            !words.contains("my-agent") && !words.contains("--whatever"),
+            "{words}"
+        );
         for command in [
             "/bin/cat",
             "cat",
@@ -1083,6 +1106,7 @@ mod tests {
         }
         let words = refusal(UNREADABLE);
         assert!(words.contains("one plain agent command"), "{words}");
+        assert!(words.contains("more than one command"), "{words}");
         assert!(!words.contains("FLAGS"), "{words}");
         // Separators and expansions inside single quotes, or in a value, are
         // text.

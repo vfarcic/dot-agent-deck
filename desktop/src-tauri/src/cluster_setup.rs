@@ -709,6 +709,11 @@ mod tests {
         );
         assert_eq!(blanket_refusal("claude"), None);
         assert_eq!(blanket_refusal("cat"), None);
+        // A program it does not know, given an option: the daemon's own
+        // sentence for it, not the one for two commands.
+        let refusal = blanket_refusal("my-agent --yolo").unwrap();
+        assert!(refusal.contains("a launcher DOT Deck knows"), "{refusal}");
+        assert!(!refusal.contains("more than one command"), "{refusal}");
     }
 
     fn piece(id: PieceId, state: PieceState, message: &str) -> CheckPiece {
