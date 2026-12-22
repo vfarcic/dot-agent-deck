@@ -8904,10 +8904,11 @@ pub struct AgentPtyRegistry {
     /// Test seam: holds the publisher before each run while set.
     #[cfg(test)]
     publisher_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
-    /// Test seam: run once by the next ring, holding the writer, after its
-    /// ledger drained and before admission reads the ledger.
+    /// Test seam: run once by the next ring, typed press or box check,
+    /// holding the writer, right before its admission reads
+    /// ([`Self::set_admission_seam`]).
     #[cfg(test)]
-    ring_admission_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    admission_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test seam: the first-ring settle window every typed generation gets
     /// while set, in place of the one its agent's facts give
     /// (`inbox/doorbell/041`).
@@ -11663,7 +11664,7 @@ impl AgentPtyRegistry {
             #[cfg(test)]
             publisher_gate: Mutex::new(None),
             #[cfg(test)]
-            ring_admission_seam: Mutex::new(None),
+            admission_seam: Mutex::new(None),
             #[cfg(test)]
             doorbell_settle_for_test: Mutex::new(None),
             #[cfg(test)]
@@ -31804,6 +31805,231 @@ mod spawn_tests {
         codex_composer_after_its_hooks_browser(Asks::TypedPress).await;
     }
 
+    /// A raw pane with Codex 0.178.0's hooks browser on screen, its first-ring
+    /// settle window off, and a closure for the admission seam: it closes the
+    /// browser, waits until the deck's frame shows the empty ready composer,
+    /// and dates that composer from the moment it returns, so a slow machine
+    /// doesn't use up the hold before admission reads the frame.
+    #[allow(clippy::type_complexity)]
+    fn codex_browser_that_closes(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+    ) -> (
+        String,
+        std::path::PathBuf,
+        tempfile::TempDir,
+        Box<dyn FnOnce() + Send>,
+    ) {
+        const STEM: &str = "codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200";
+        registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
+        let (id, typed, dir) = recorded_pane(registry, pane, AgentType::Codex, STEM, "list-again");
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
+                .unwrap();
+        let at = |point: &str| index["points"][point].as_u64().unwrap() as usize;
+        let closing = bytes[at("list-again")..at("closed")].to_vec();
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let profile = crate::doorbell_screen::profile_for_agent(Some(&AgentType::Codex)).unwrap();
+        let close = move || {
+            bus.push(closing);
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let mut state = bus.state.lock().unwrap();
+                let shows_composer = state.evidence.clean_frame().is_some_and(|grid| {
+                    let epoch = state.evidence.layout_epoch();
+                    crate::doorbell_screen::frame(profile, &grid, epoch, true, None)
+                        .empty_and_ready()
+                });
+                if shows_composer {
+                    state.last_output_ns = crate::input_mode::monotonic_ns().unwrap();
+                    return;
+                }
+                drop(state);
+                assert!(Instant::now() < deadline, "the composer never turned Clean");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        (id, typed, dir, Box::new(close))
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and ring it; once the ring holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The ring ends with nothing written (settling), and nothing reaches the pane.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_ring_admitted_just_after_a_codex_dialog_types_nothing() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        const PANE: &str = "pane-codex-ring-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, close) = codex_browser_that_closes(&registry, PANE);
+        registry.set_admission_seam(close);
+        let report = registry
+            .ring_doorbell(
+                PANE,
+                &id,
+                crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                true,
+                || async { true },
+            )
+            .await;
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::Settling)),
+            "{report:?}"
+        );
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and type a user's press; once the press holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The press goes back to waiting (agent not ready), and nothing reaches the pane.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_press_admitted_just_after_a_codex_dialog_types_nothing() {
+        const PANE: &str = "pane-codex-press-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, close) = codex_browser_that_closes(&registry, PANE);
+        registry.set_admission_seam(close);
+        let outcome = registry
+            .type_press(
+                PANE,
+                &id,
+                "delivery-after-dialog",
+                "Merge it.",
+                true,
+                Arc::new(|| TypedAdmission::Holds),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::AgentNotReady)
+        );
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        registry.shutdown_all();
+    }
+
+    /// Give agent `id`, a recorded Codex pane, an observer whose box checks
+    /// are refused only for what the pane shows and holds.
+    #[cfg(target_os = "linux")]
+    fn checkable_codex(
+        registry: &Arc<AgentPtyRegistry>,
+        id: &str,
+    ) -> (
+        Arc<crate::composer_probe::observe::Observer>,
+        tempfile::TempDir,
+    ) {
+        use crate::composer_probe::install::{Originals, PaneClass, ProbeAgent, install};
+        use crate::composer_probe::instance::{DaemonId, Instance};
+        use crate::composer_probe::observe::{Observer, Spawned};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("composer-after-dialog")
+            .rand_bytes(8)
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let instance = Instance::create(
+            &dir.path().join("state").join("editor"),
+            DaemonId {
+                pid: std::process::id(),
+                start: 1,
+                boot: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".to_string(),
+                nonce: "00112233445566778899aabbccddeeff".to_string(),
+            },
+            &mut std::fs::File::open("/bin/sh").unwrap(),
+        )
+        .unwrap();
+        let mut installation = install(
+            &instance,
+            PaneClass::Direct(ProbeAgent::Codex),
+            id,
+            &Originals::default(),
+        )
+        .unwrap();
+        installation.set_launch(Vec::new());
+        let input = Arc::clone(registry.inner.lock().agents[id].bus.input());
+        let observer = Observer::start(
+            installation,
+            Spawned {
+                agent_id: id.to_string(),
+                agent: Some(AgentType::Codex),
+                env: vec![],
+                child: None,
+                input,
+                latch: Box::new(|_| crate::doorbell_activation::LatchedRelease::Unseen),
+                assumed: &[],
+            },
+            &Arc::new(std::sync::OnceLock::new()),
+        )
+        .expect("observer");
+        observer.arm_for_test();
+        registry.set_composer_observer_for_test(id, Arc::clone(&observer));
+        (observer, dir)
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane and ask for a check of its input box, as the doorbell's tick does; once the check holds the writer, right before its admission reads the screen, the browser closes and the empty composer is drawn. The check is refused for the screen and no Ctrl+G reaches the pane; asked without the hold, as the control, the same check is not refused for the screen.
+    #[cfg(target_os = "linux")]
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_box_check_admitted_just_after_a_codex_dialog_types_nothing() {
+        use crate::agent_pty::segment_driver::{ProbeAsk, ProbeOutcome};
+        for held in [true, false] {
+            let pane = format!("pane-codex-check-after-dialog-{held}");
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let (id, typed, _dir, close) = codex_browser_that_closes(&registry, &pane);
+            let (observer, _state) = checkable_codex(&registry, &id);
+            registry.set_admission_seam(close);
+            let outcome = registry
+                .composer_probe(&pane, &id, ProbeAsk::First, held)
+                .await;
+            if held {
+                assert_eq!(outcome, ProbeOutcome::Refused("Surface".into()));
+                assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+            } else {
+                // The replay's own terminal queries may still hold it to the
+                // redraw estimate, which admission asks after the screen.
+                assert!(
+                    outcome == ProbeOutcome::Written
+                        || matches!(&outcome, ProbeOutcome::Refused(why) if why.starts_with("Estimate(")),
+                    "control: past the screen, {outcome:?}"
+                );
+            }
+            observer.stop();
+            registry.shutdown_all();
+        }
+    }
+
+    /// Scenario: A Codex pane's empty composer has been read standing for over a second, then its hooks browser is on screen when the deck asks for a check of its input box. The check is refused for the screen, and the browser it saw starts the wait again: a composer drawn right after it is held.
+    #[cfg(target_os = "linux")]
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_box_check_that_reads_a_codex_dialog_starts_the_hold_again() {
+        use crate::agent_pty::segment_driver::{ProbeAsk, ProbeOutcome};
+        use crate::doorbell_generation::{DIALOG_QUIET, Shown};
+        const PANE: &str = "pane-codex-check-on-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir, _close) = codex_browser_that_closes(&registry, PANE);
+        let (observer, _state) = checkable_codex(&registry, &id);
+        let doorbell = registry.generation_doorbell(&id).unwrap();
+        let now = || crate::input_mode::monotonic_ns().unwrap();
+        let stood = now() - 2 * u64::try_from(DIALOG_QUIET.as_nanos()).unwrap();
+        assert!(
+            !doorbell.after_dialog(Shown::Ready, stood, now()),
+            "a composer that has stood waits for nothing"
+        );
+        let outcome = registry
+            .composer_probe(PANE, &id, ProbeAsk::First, true)
+            .await;
+        assert_eq!(outcome, ProbeOutcome::Refused("Surface".into()));
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        let drawn = now();
+        assert!(
+            doorbell.after_dialog(Shown::Ready, drawn, drawn),
+            "the check did not note the browser it read"
+        );
+        observer.stop();
+        registry.shutdown_all();
+    }
+
     /// Scenario: Q19, the ledger as the doorbell's input: a human operation is admitted to the model editor's generation and held, then the deck rings; then, with nothing outstanding, the deck rings again while a human operation is admitted between admission and its first byte. Both rings end with nothing written (human input), the pane receives no deck byte, and once nothing is outstanding the next ring is admitted and submitted.
     #[spec("inbox/doorbell/050")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -31907,7 +32133,7 @@ mod spawn_tests {
                 Arc::clone(&ledger),
             );
             let (pane, id) = (editor.pane.clone(), editor.id.clone());
-            registry.clone().set_ring_admission_seam(move || {
+            registry.clone().set_admission_seam(move || {
                 let before = ledger.marks().watermark;
                 // Spawned from outside the runtime's workers, so it is not queued
                 // behind the ring on the worker this seam blocks.

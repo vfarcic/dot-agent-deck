@@ -1290,6 +1290,8 @@ impl AgentPtyRegistry {
             },
         )
         .await;
+        #[cfg(test)]
+        self.admission_seam_run();
         // The frame the screen is read from, with its layout epoch and place
         // in the output, in one hold: the writer refuses the screen unless it
         // still stands (U3-03, R-D-U2-01).
@@ -1299,10 +1301,12 @@ impl AgentPtyRegistry {
         // PRD #2905: Codex's composer just after a dialog is no screen to
         // check on yet: its hooks browser may open over the check's bytes. The
         // tick or driver that asked may have looked before it was drawn.
-        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref())
-            && !generation
-                .as_ref()
-                .is_some_and(|generation| self.generation_after_dialog(generation, true));
+        // Asked whatever the frame shows, so a dialog on it is noted and
+        // starts the wait again.
+        let after_dialog = generation
+            .as_ref()
+            .is_some_and(|generation| self.generation_after_dialog(generation, true));
+        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref()) && !after_dialog;
         // Issue #2130: on the frame the check is admitted on, Codex's status
         // line must still show the directory the generation was bound in.
         // Asked only of a frame that shows the composer, so a box holding a

@@ -877,7 +877,7 @@ impl AgentPtyRegistry {
             .await
             .is_some();
         #[cfg(test)]
-        self.ring_admission_seam_run();
+        self.admission_seam_run();
         let reads = loop {
             if let Some(reads) = self.admission_reads(&generation, hook_route) {
                 break reads;
@@ -1558,17 +1558,18 @@ impl AgentPtyRegistry {
         }
     }
 
-    /// Test seam: run `seam` once, in the next ring, after its ledger drained
-    /// and before admission reads the ledger.
+    /// Test seam: run `seam` once, in the next ring, typed press or box
+    /// check, with the writer held and right before its admission reads the
+    /// ledger and the frame.
     #[cfg(test)]
     #[cfg(unix)]
-    pub(crate) fn set_ring_admission_seam(&self, seam: impl FnOnce() + Send + 'static) {
-        *self.ring_admission_seam.lock().unwrap() = Some(Box::new(seam));
+    pub(crate) fn set_admission_seam(&self, seam: impl FnOnce() + Send + 'static) {
+        *self.admission_seam.lock().unwrap() = Some(Box::new(seam));
     }
 
     #[cfg(test)]
-    fn ring_admission_seam_run(&self) {
-        let seam = self.ring_admission_seam.lock().unwrap().take();
+    pub(super) fn admission_seam_run(&self) {
+        let seam = self.admission_seam.lock().unwrap().take();
         if let Some(seam) = seam {
             seam();
         }
@@ -2075,6 +2076,8 @@ impl AgentPtyRegistry {
         let drained = within_real_time(Duration::from_millis(100).min(left()), guard.until_idle())
             .await
             .is_some();
+        #[cfg(test)]
+        self.admission_seam_run();
         let reads = loop {
             if let Some(reads) = self.admission_reads(&generation, hook_route) {
                 break reads;

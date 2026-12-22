@@ -105,8 +105,9 @@ impl Shown {
 /// first time it is read after a dialog (or ever), its wait starts at the
 /// pane's last output, so a composer that has stood still for a while waits
 /// for nothing, and one drawn just now, right after the question was
-/// answered, waits the full second, by which time the browser has been drawn
-/// (the review read 20 to 440 ms between that composer and the browser).
+/// answered, waits the full second, over twice the longest gap the review
+/// read between that composer and the browser (20 to 440 ms). That is a
+/// measurement, not a bound: a browser slower than the hold is not covered.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DialogQuiet {
     /// When the empty ready composer has been read since, with no dialog read
