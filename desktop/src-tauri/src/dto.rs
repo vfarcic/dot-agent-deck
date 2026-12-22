@@ -2803,6 +2803,12 @@ pub struct FleetViewSnapshotDto {
     pub view_id: String,
     pub composed_at: String,
     pub messages: serde_json::Value,
+    /// PRD #2737: whether the deck would let a section update replace an
+    /// element of the view's pages, so the line shown under a press or a
+    /// message is the one the deck adds; absent from a daemon that predates
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_sections: Option<bool>,
 }
 
 /// PRD #2557: one control the user pressed, and where its text is now.
@@ -3345,6 +3351,7 @@ impl FleetDispatcherDto {
                             view_id: view.view_id,
                             composed_at: rfc3339(&view.composed_at),
                             messages: tolerated.shown,
+                            page_sections: view.page_sections,
                         }),
                         None,
                     ),

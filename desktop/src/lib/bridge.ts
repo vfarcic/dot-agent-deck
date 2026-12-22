@@ -2611,7 +2611,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, fleetPressLine(target.view?.messages, request.sourceComponentId)) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, fleetPressLine(target.view?.messages, request.sourceComponentId, target.view?.pageSections)) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -2650,7 +2650,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, fleetMessageLine(target.view?.messages)) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, fleetMessageLine(target.view?.messages, target.view?.pageSections)) }];
     this.pushFleetViews(next);
     return { messageId };
   }

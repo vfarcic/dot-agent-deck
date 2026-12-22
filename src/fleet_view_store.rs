@@ -88,8 +88,9 @@ pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 /// line: the desktop's `typedDelivery.test.ts` reads it from this file.
 pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
 
-/// [`PRESS_VIEW_LINE`] for a press of a button that is not part of a page: a
-/// section update can't change that button, so the whole view is sent again.
+/// [`PRESS_VIEW_LINE`] for a press of a button that is not part of a page, or
+/// of a page with no element a section update could replace: a section
+/// update can't change that button, so the whole view is sent again.
 /// One literal on one line, as that one is.
 pub const PRESS_WHOLE_VIEW_LINE: &str = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
 
@@ -99,8 +100,8 @@ pub const PRESS_WHOLE_VIEW_LINE: &str = "Before you do this, send the whole view
 /// [`PRESS_VIEW_LINE`] is.
 pub const MESSAGE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
 
-/// [`MESSAGE_VIEW_LINE`] for a dispatcher whose view has no page, or that has
-/// no view yet. One literal on one line, as that one is.
+/// [`MESSAGE_VIEW_LINE`] for a dispatcher whose view has no page, or no page
+/// with an element a section update could replace, or that has no view yet. One literal on one line, as that one is.
 pub const MESSAGE_WHOLE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
 
 /// PRD #2737: the line a press or a message gets, which names only the
@@ -110,11 +111,13 @@ pub const MESSAGE_WHOLE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send
 /// text, the receipt and the stored inbox body alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewLine {
-    /// A press of a button of a page.
+    /// A press of a button of a page with an element a section update
+    /// could replace.
     PressPage,
-    /// A press of any other control, also one beside a page.
+    /// A press of any other control, also one beside a page, or of a button
+    /// of a page with no such element.
     PressWholeView,
-    /// A message to a dispatcher whose view has a page.
+    /// A message to a dispatcher whose view has a page with such an element.
     MessagePage,
     /// A message to a dispatcher whose view has none, or with no view yet.
     MessageWholeView,
@@ -122,18 +125,21 @@ pub enum ViewLine {
 
 impl ViewLine {
     /// The line of a press of `component_id` in `view`: by what was pressed,
-    /// not by whether the view has a page.
-    fn of_control(view: &ValidatedView, component_id: &str) -> Self {
-        if view.html_pages.iter().any(|id| id == component_id) {
+    /// not by whether the view has a page. A page's button asks for its
+    /// section only when the page has one a section update could replace
+    /// (`sections`); otherwise the whole view is sent again.
+    fn of_control(view: &ValidatedView, sections: bool, component_id: &str) -> Self {
+        if sections && view.html_pages.iter().any(|id| id == component_id) {
             Self::PressPage
         } else {
             Self::PressWholeView
         }
     }
 
-    /// The line of a message to a dispatcher whose latest view is `view`.
-    fn of_message(view: Option<&ValidatedView>) -> Self {
-        if view.is_some_and(|view| !view.html_pages.is_empty()) {
+    /// The line of a message to a dispatcher whose latest view is `view`,
+    /// and whether a section update could replace an element of its pages.
+    fn of_message(view: Option<(&ValidatedView, bool)>) -> Self {
+        if view.is_some_and(|(view, sections)| sections && !view.html_pages.is_empty()) {
             Self::MessagePage
         } else {
             Self::MessageWholeView
@@ -221,7 +227,8 @@ pub fn request_text(version: u32) -> String {
 /// PRD #2737: what the deck asks a dispatcher whose page has aged past
 /// [`max_age`] when the user opens the fleet view again: not a new page, but
 /// the sections that changed. Short on purpose, as [`request_text`] is; a
-/// forced Refresh still sends [`request_text`].
+/// forced Refresh, and a page with no element a section update could
+/// replace, still get [`request_text`].
 pub fn catch_up_text() -> String {
     let bin = crate::platform::paths::binary_name();
     format!(
@@ -345,6 +352,13 @@ pub struct FleetViewSnapshot {
     /// versions sends none, which reads as 1.
     #[serde(default = "first_catalog_version")]
     pub catalog_version: u32,
+    /// PRD #2737: whether a section update could replace an element of the
+    /// view's pages ([`crate::fleet_page_html::has_replaceable_section`]),
+    /// which decides whether a press of a page's button, a message and a
+    /// catch-up ask for sections or for the whole view. A client choosing
+    /// the same line reads it here. A daemon that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_sections: Option<bool>,
 }
 
 fn first_catalog_version() -> u32 {
@@ -470,6 +484,9 @@ struct StoredView {
     /// PRD #2737: the deck targets its pages' `data-fleet-open` and
     /// `data-fleet-ref` attributes name, read once when it is stored.
     page_targets: Vec<(String, crate::fleet_page_html::PageTarget)>,
+    /// PRD #2737: whether a section update could replace an element of its
+    /// pages, read once when it is stored ([`view_page_sections`]).
+    sections: bool,
 }
 
 impl StoredView {
@@ -480,6 +497,7 @@ impl StoredView {
             composed_at: self.accepted_at,
             messages: self.view.messages.clone(),
             catalog_version: self.view.catalog_version,
+            page_sections: Some(self.sections),
         }
     }
 }
@@ -496,6 +514,16 @@ fn page_htmls(messages: &Value) -> Vec<&str> {
         .filter(|c| c.get("component").and_then(Value::as_str) == Some("HtmlPage"))
         .filter_map(|c| c.get("html").and_then(Value::as_str))
         .collect()
+}
+
+/// Whether a section update could replace an element of the pages of
+/// `messages`: the rule [`merge_sections`] applies to a section's id.
+fn view_page_sections(messages: &Value) -> bool {
+    let pages: Vec<crate::fleet_page_html::IdIndex> = page_htmls(messages)
+        .into_iter()
+        .map(crate::fleet_page_html::IdIndex::of)
+        .collect();
+    crate::fleet_page_html::has_replaceable_section(&pages)
 }
 
 /// The deck targets the pages of `messages` name, each once, at most
@@ -714,6 +742,7 @@ impl Inner {
             accepted_at: Utc::now(),
             accepted: Instant::now(),
             page_targets: view_page_targets(&view.messages),
+            sections: view_page_sections(&view.messages),
             view: Arc::new(view),
         });
         // Answered: the dispatcher is no longer not answering.
@@ -1560,14 +1589,15 @@ pub async fn request(
             requested
         };
         // PRD #2737: an aged page on an ordinary open is caught up section
-        // by section; Refresh, a view with no page, or an app that cannot
-        // draw a page gets the whole compose request.
+        // by section; Refresh, a view with no page, a page with no element a
+        // section update could replace, or an app that cannot draw a page
+        // gets the whole compose request.
         let catch_up = !force
             && version >= crate::fleet_view::CATALOG_VERSION_HTML
             && slot
                 .view
                 .as_ref()
-                .is_some_and(|v| !v.view.html_pages.is_empty());
+                .is_some_and(|v| v.sections && !v.view.html_pages.is_empty());
         (version, catch_up)
     };
     let (version, catch_up) = version;
@@ -1772,7 +1802,7 @@ pub(crate) async fn validate_control(
     };
     let agent_id = dispatcher.agent_id.clone();
     // Read what the check needs, then check outside the store's lock.
-    let (stored_view_id, stored_revision, view) = {
+    let (stored_view_id, stored_revision, view, sections) = {
         let inner = store.lock();
         let Some(stored) = inner
             .slots
@@ -1789,6 +1819,7 @@ pub(crate) async fn validate_control(
             stored.view_id.clone(),
             stored.revision,
             Arc::clone(&stored.view),
+            stored.sections,
         )
     };
     if stored_view_id != view_id || stored_revision != request.revision {
@@ -1807,7 +1838,7 @@ pub(crate) async fn validate_control(
     {
         return Err((CODE_TEXT_INVALID, format!("{why}; nothing was sent")));
     }
-    let line = ViewLine::of_control(&view, &request.source_component_id);
+    let line = ViewLine::of_control(&view, sections, &request.source_component_id);
     Ok((agent_id, line))
 }
 
@@ -1845,7 +1876,7 @@ pub(crate) async fn validate_message(
             .get(pane_id)
             .filter(|s| s.agent_id == agent_id)
             .and_then(|s| s.view.as_ref());
-        ViewLine::of_message(view.map(|stored| &*stored.view))
+        ViewLine::of_message(view.map(|stored| (&*stored.view, stored.sections)))
     };
     Ok((agent_id, line))
 }
@@ -2365,7 +2396,7 @@ fn merge_sections(
     messages: &Value,
     sections: &[crate::fleet_page_html::Section],
 ) -> Result<Value, Vec<String>> {
-    use crate::fleet_page_html::{IdIndex, SpliceRefusal, splice_all};
+    use crate::fleet_page_html::{IdIndex, SpliceRefusal, locate, splice_all};
     let mut pages: Vec<(String, &str)> = Vec::new();
     for (i, message) in messages.as_array().into_iter().flatten().enumerate() {
         let components = message
@@ -2388,31 +2419,16 @@ fn merge_sections(
         pages.iter().map(|_| Vec::new()).collect();
     for section in sections {
         let id = &section.id;
-        match total(&indexes, id) {
-            0 => {
-                problems.push(format!(
-                    "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
-                ));
-                continue;
-            }
-            1 => {}
-            more => {
-                problems.push(format!(
-                    "section `{id}` names {more} elements of the page; an id names one element"
-                ));
-                continue;
-            }
-        }
-        let Some(page) = indexes.iter().position(|ix| ix.count(id) > 0) else {
-            continue;
-        };
-        match indexes[page].span(id) {
-            Ok(span) => edits[page].push((span, section)),
+        match locate(&indexes, id) {
+            Ok((page, span)) => edits[page].push((span, section)),
+            Err(SpliceRefusal::Missing) => problems.push(format!(
+                "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
+            )),
+            Err(SpliceRefusal::Ambiguous(more)) => problems.push(format!(
+                "section `{id}` names {more} elements of the page; an id names one element"
+            )),
             Err(SpliceRefusal::Unclosed) => problems.push(format!(
                 "the page's element `{id}` has no end tag, so it cannot be replaced: send the whole view with `fleet send --file`"
-            )),
-            Err(SpliceRefusal::Missing | SpliceRefusal::Ambiguous(_)) => problems.push(format!(
-                "section `{id}` could not be found once in the page"
             )),
         }
     }

@@ -80,6 +80,20 @@ describe("desktop/fleet-view — the lines under the message box fit the view (P
     expect(shown()).toEqual([FLEET_PRESS_VIEW_LINE, FLEET_MESSAGE_VIEW_LINE]);
   });
 
+  /// Scenario: draw a dispatcher whose page the deck says has no element a section update could replace (no element with an id, say). The box shows the lines that send the whole view, and never names `--sections`.
+  it("a page with no section the deck would accept shows the lines that send the whole view", () => {
+    const views = htmlPageViews();
+    (views.dispatchers[0].view as { pageSections?: boolean }).pageSections = false;
+    draw(views);
+    expect(shown()).toEqual([FLEET_PRESS_WHOLE_VIEW_LINE, FLEET_MESSAGE_WHOLE_VIEW_LINE]);
+    expect(box()).not.toHaveTextContent("--sections");
+    const messages = views.dispatchers[0].view!.messages;
+    expect(fleetPressLine(messages, "page", false)).toBe(FLEET_PRESS_WHOLE_VIEW_LINE);
+    expect(fleetMessageLine(messages, false)).toBe(FLEET_MESSAGE_WHOLE_VIEW_LINE);
+    expect(fleetPressLine(messages, "page", true)).toBe(FLEET_PRESS_VIEW_LINE);
+    expect(fleetPressLine(messages, "page")).toBe(FLEET_PRESS_VIEW_LINE);
+  });
+
   /// Scenario: choose the line for a press and a message as the preview does, over a page with a button beside it, a view without a page, no view, and messages that are not a view.
   it("a press's line goes by what was pressed, a message's by whether there is a page", () => {
     const mixed = messagesWith([PAGE, BESIDE]);

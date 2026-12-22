@@ -704,6 +704,8 @@ interface FleetViewSnapshot {
   viewId: string;
   composedAt: string;
   messages: unknown[];
+  /** PRD #2737: whether the deck would let a section update replace an element of the view's pages; when it is `false`, a press of a page's button and a message ask for the whole view. Absent from a daemon that predates it. */
+  pageSections?: boolean;
 }
 
 /** One dispatcher on a deck, with its latest view. */

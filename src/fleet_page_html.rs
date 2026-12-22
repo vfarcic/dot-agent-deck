@@ -324,7 +324,7 @@ pub fn sections(fragment: &str) -> Result<Vec<Section>, Vec<String>> {
             return Err(problems);
         };
         match tag.id() {
-            Some(id) if !id.trim().is_empty() => {
+            Some(id) if is_section_id(id) => {
                 if out.iter().any(|s| s.id == id) {
                     problems.push(format!("section `{id}` is sent twice"));
                 } else {
@@ -424,6 +424,42 @@ impl IdIndex {
             Some(more) => Err(SpliceRefusal::Ambiguous(more.len())),
         }
     }
+}
+
+/// Whether `id` can name a section: not blank.
+fn is_section_id(id: &str) -> bool {
+    !id.trim().is_empty()
+}
+
+/// Where the one element `id` names across `pages`, the [`IdIndex`] of each
+/// page of one view, sits: the page and its bytes. An id must name exactly
+/// one element across all of them, and that element must close, for a
+/// section with that id to replace it.
+pub fn locate(pages: &[IdIndex], id: &str) -> Result<(usize, (usize, usize)), SpliceRefusal> {
+    match pages.iter().map(|page| page.count(id)).sum::<usize>() {
+        0 => Err(SpliceRefusal::Missing),
+        1 => {
+            let page = pages
+                .iter()
+                .position(|page| page.count(id) > 0)
+                .ok_or(SpliceRefusal::Missing)?;
+            pages[page].span(id).map(|span| (page, span))
+        }
+        more => Err(SpliceRefusal::Ambiguous(more)),
+    }
+}
+
+/// PRD #2737: whether a section update could replace some element of
+/// `pages`, the [`IdIndex`] of each page of one view: whether one of their
+/// ids is one a section may have ([`sections`]) and [`locate`] finds. When
+/// none is, the deck asks a dispatcher for the whole view instead of a
+/// section it would refuse.
+pub fn has_replaceable_section(pages: &[IdIndex]) -> bool {
+    pages.iter().any(|page| {
+        page.ids()
+            .iter()
+            .any(|id| is_section_id(id) && locate(pages, id).is_ok())
+    })
 }
 
 /// How often `id` names an element of `html`.

@@ -1879,6 +1879,52 @@ fn fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild() {
     );
 }
 
+/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with fleet send --file, not for a catch-up by sections with fleet get.
+#[test]
+#[spec("fleet-view/request/006")]
+fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let mut wrong = Vec::new();
+    for (case, (page, html)) in PAGES_WITHOUT_SECTIONS.iter().enumerate() {
+        let dispatcher = test.dispatcher(&format!("fleet-catch-up-whole-{case}"));
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true
+        );
+        accepted(&test, &dispatcher, &html_view(html), 1);
+        let answered_at = Instant::now();
+        assert!(
+            common::wait_until(common::load_scaled(WAIT), || {
+                answered_at.elapsed() >= Duration::from_millis(3200)
+            }),
+            "saved view must reach the configured maximum age"
+        );
+        let before = ids(&test, &dispatcher);
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true,
+            "{page}: the aged page must be asked for"
+        );
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "{page}: one request: {added:?}");
+        let text = message_body(&added[0]);
+        if !text.contains("fleet send --file")
+            || text.contains("fleet get")
+            || text.contains("--sections")
+        {
+            wrong.push(format!("{page}: {text}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "an aged page with no section the deck would accept must be asked for whole:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.
 #[test]
 #[spec("fleet-view/request/002")]
@@ -2191,6 +2237,102 @@ fn typed_026_inbox_bodies_from_a_page_ask_for_its_sections() {
     assert!(
         wrong.is_empty(),
         "a page's inbox messages must ask for its sections:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Pages the deck accepts that hold no element a section update could
+/// replace: no id at all, an id two elements share, and an id on an element
+/// the page never closes.
+const PAGES_WITHOUT_SECTIONS: [(&str, &str); 3] = [
+    (
+        "no id",
+        "<!doctype html><html><body><h1>Release train</h1><button data-fleet-prompt=\"Hold the release\">Hold</button></body></html>",
+    ),
+    (
+        "an id two elements share",
+        "<h1>Release train</h1><p id=\"note\">One</p><p id=\"note\">Two</p><button data-fleet-prompt=\"Hold the release\">Hold</button>",
+    ),
+    (
+        "an id on an element never closed",
+        "<h1>Release train</h1><button data-fleet-prompt=\"Hold the release\">Hold</button><div id=\"open\">left open",
+    ),
+];
+
+/// Scenario: A dispatcher publishes a page the deck accepts but holds no element a section update could replace: no id, an id two elements share, or an id on an element never closed. Pressing its button and writing to the dispatcher each post an inbox message ending with the line that asks for the whole view, never for sections, and the listing says the page has no sections; a page with an id says it has.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_a_page_without_a_section_asks_for_the_whole_view() {
+    let test = FleetDeck::new(&[]);
+    let mut wrong = Vec::new();
+    for (case, (page, html)) in PAGES_WITHOUT_SECTIONS.iter().enumerate() {
+        let dispatcher = test.dispatcher(&format!("fleet-no-section-{case}"));
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true
+        );
+        accepted(&test, &dispatcher, &html_view(html), 1);
+        let view_id = view_id_of(&test, &dispatcher);
+        let sections = entry(&test, &dispatcher)["view"]["page_sections"].clone();
+        if sections != json!(false) {
+            wrong.push(format!(
+                "{page}: the listing's page_sections is {sections}, expected false"
+            ));
+        }
+        for (name, request, expected) in [
+            (
+                "a press",
+                json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
+                    "revision":1, "view_id":view_id, "source_component_id":"page",
+                    "text":"Hold the release", "request_id":format!("no-section-press-{case}")}),
+                format!("Hold the release\n{}", lines::PRESS_WHOLE_VIEW),
+            ),
+            (
+                "a message",
+                json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+                    "expected_agent_id":dispatcher.agent,
+                    "text":CONTROL_TEXT, "request_id":format!("no-section-message-{case}")}),
+                format!(
+                    "Message from the user in Fleet: {CONTROL_TEXT}\n{}",
+                    lines::MESSAGE_WHOLE_VIEW
+                ),
+            ),
+        ] {
+            let before = ids(&test, &dispatcher);
+            let reply = inbox::attach(&test.daemon, request);
+            assert_eq!(reply["ok"], true, "{page}, {name}: {reply}");
+            let added: Vec<_> = messages(&test, &dispatcher)
+                .into_iter()
+                .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+                .collect();
+            assert_eq!(
+                added.len(),
+                1,
+                "{page}, {name}: one inbox message: {added:?}"
+            );
+            if message_body(&added[0]) != expected {
+                wrong.push(format!(
+                    "{page}, {name}: the inbox holds {:?}, expected {expected:?}",
+                    message_body(&added[0])
+                ));
+            }
+        }
+    }
+    let dispatcher = test.dispatcher("fleet-with-section");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    accepted(&test, &dispatcher, &html_view(HTML_PAGE), 1);
+    let sections = entry(&test, &dispatcher)["view"]["page_sections"].clone();
+    if sections != json!(true) {
+        wrong.push(format!(
+            "a page with an id: the listing's page_sections is {sections}, expected true"
+        ));
+    }
+    assert!(
+        wrong.is_empty(),
+        "a page with no section the deck would accept must be asked for whole:\n{}",
         wrong.join("\n")
     );
 }

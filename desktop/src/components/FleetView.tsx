@@ -2879,7 +2879,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
  * the text and says why.
  */
 function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
-  const lines = fleetViewLines(dispatcher.view?.messages);
+  const lines = fleetViewLines(dispatcher.view?.messages, dispatcher.view?.pageSections);
   const keysId = useId();
   const message = controls.message;
   const draft = message?.draftFor(dispatcher) ?? "";
