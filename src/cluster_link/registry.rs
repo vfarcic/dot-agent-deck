@@ -95,12 +95,22 @@ pub struct ClusterDeckEntry {
     pub namespace: String,
 }
 
+/// Whether `value`, or one of its `/`-separated parts, is as a whole a
+/// known token ([`crate::substrate::settings::is_credential_token`], the
+/// token rule every check shares). One that only holds a token inside a
+/// longer value is not: the list keeps it and shows it hidden.
+fn is_a_credential(value: &str) -> bool {
+    value
+        .split('/')
+        .any(|part| crate::substrate::settings::is_credential_token(part.trim()))
+}
+
 impl ClusterDeckEntry {
     /// Refuse a row that could not name a deck, whose values would reach
     /// `kubectl` as something other than the value they are, or one of whose
-    /// values is shaped like a credential pasted into the wrong field
-    /// ([`crate::substrate::repository::holds_credential`], the detector
-    /// the cluster commands use). A refusal names the field, never its value:
+    /// values is a credential pasted into the wrong field ([`is_a_credential`]).
+    /// A value that only holds one is kept as written and shown hidden
+    /// (M9b recheck 7). A refusal names the field, never its value:
     /// the value may be that credential (PRD #2662 M9b audit L2).
     pub fn validate(&self) -> Result<(), String> {
         let mut fields = vec![
@@ -116,10 +126,7 @@ impl ClusterDeckEntry {
         if let Some(path) = &kubeconfig {
             fields.push(("kubeconfig path", path.as_str()));
         }
-        if let Some((field, _)) = fields
-            .iter()
-            .find(|(_, value)| crate::substrate::repository::holds_credential(value))
-        {
+        if let Some((field, _)) = fields.iter().find(|(_, value)| is_a_credential(value)) {
             return Err(format!(
                 "the {field} looks like a credential (a token or a key), which no deck setting holds: give the {field} itself"
             ));
