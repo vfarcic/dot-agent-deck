@@ -33,7 +33,11 @@ What it writes, by kind:
   `<stem>.frames.txt`, with the run's disposable working directory, the one
   path of the recording machine a start-up draws, replaced in the trace by a
   label of the same byte length, so every offset and wrap stays; `sanitization`
-  says so and holds the original trace's hash.
+  says so and holds the original trace's hash. Two options trim it further,
+  each recorded there too: `--hide-plan` replaces the account's plan in the
+  header (`Claude Max`) by a label of the same byte length, and
+  `--without FROM TO` leaves out the bytes from point FROM up to point TO,
+  with the points, size changes and reads between them.
 
 It refuses a capture whose `result.json` records an error, and one whose
 `trace.bin` length differs from the sum of its read lengths. `--check`
@@ -52,7 +56,31 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build(kind, capture, captured_on):
+def without(index, events, trace, first, last):
+    """`trace` with the bytes from point `first` to point `last` left out.
+
+    Moves the index's points, size changes and reads, and the events, with it.
+    """
+    start, end = index['points'][first], index['points'][last]
+    ends, at = [], 0
+    for length in index['read_lens']:
+        at += length
+        ends.append(at)
+    if not (start < end and start in ends and end in ends):
+        raise SystemExit(f'{first} to {last} is not a run of whole reads')
+
+    def moved(items):
+        return [dict(item, off=item['off'] - (end - start) * (item['off'] >= end))
+                for item in items if not start <= item['off'] < end]
+
+    index['points'] = {name: at - (end - start) * (at >= end) for name, at in index['points'].items()
+                       if name == first or not start <= at < end}
+    index['edges'] = moved(index['edges'])
+    index['read_lens'] = [length for length, at in zip(index['read_lens'], ends) if not start < at <= end]
+    return moved(events), trace[:start] + trace[end:]
+
+
+def build(kind, capture, captured_on, hide_plan=False, drop=None):
     capture = Path(capture)
     result = json.loads((capture / 'result.json').read_text())
     if result.get('error') is not None:
@@ -79,6 +107,17 @@ def build(kind, capture, captured_on):
             'replaced': trace.count(workdir),
         }
         trace = trace.replace(workdir, label)
+        if hide_plan:
+            plan = re.search(rb'effort \xc2\xb7 (Claude \w+)', trace)
+            if plan is None:
+                raise SystemExit(f'{capture}: the trace draws no plan in its header')
+            hidden = b'hidden label'.ljust(len(plan[1]), b'.')[:len(plan[1])]
+            index['sanitization']['plan_replaced'] = trace.count(plan[1])
+            trace = trace.replace(plan[1], hidden)
+        if drop:
+            size = len(trace)
+            result['events'], trace = without(index, result['events'], trace, *drop)
+            index['sanitization']['left_out'] = {'from': drop[0], 'to': drop[1], 'bytes': size - len(trace)}
         left = re.findall(rb'/(?:home|var|tmp|Users)/[^\x00-\x20]*|[\w.+-]+@[\w-]+\.[\w.]+|sk-ant[\w-]*', trace)
         if left:
             raise SystemExit(f'{capture}: a path, address or key is left in the trace: {left}')
@@ -113,9 +152,13 @@ def main():
     parser.add_argument('capture')
     parser.add_argument('stem')
     parser.add_argument('--captured-on', default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+    parser.add_argument('--hide-plan', action='store_true')
+    parser.add_argument('--without', nargs=2, metavar=('FROM', 'TO'))
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    files = build(args.kind, args.capture, args.captured_on)
+    if args.kind != 'renderer' and (args.hide_plan or args.without):
+        parser.error('--hide-plan and --without are for the renderer kind')
+    files = build(args.kind, args.capture, args.captured_on, args.hide_plan, args.without)
     differs = False
     for suffix, data in files.items():
         path = Path(args.stem + suffix)
