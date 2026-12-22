@@ -890,7 +890,7 @@ test("desktop/fleet-view/056 — a button that moved, or was not drawn before, s
 
   for (const [id, text, shown] of [["a", "Merge 1", "#one:not([hidden])"], ["b", "Merge 2", "#two[open]"], ["c", "Merge 3", "#three:not(.off)"]]) {
     await publishPage(page, body(line, hidden(false)));
-    // This page brings no button, so `pageRead` cannot tell whether it has arrived: wait for what it changes. In the first round that is the `#foot` check (the page before had a foot line), in the others the button hidden again.
+    // This page brings no new button, so `pageRead` cannot tell whether it has arrived: wait for what it changes. In the first round that is the `#foot` check (the page before had a foot line), in the others the button hidden again.
     await expect(frame.locator("#foot")).toHaveCount(0);
     await expect(frame.locator(`#${id}`)).toBeHidden();
     await pageRead(page);
@@ -906,7 +906,7 @@ test("desktop/fleet-view/056 — a button that moved, or was not drawn before, s
   await expect.poll(sent).toEqual(["Rerun 41", "Merge 42", "Merge 1"]);
 });
 
-/// Scenario: the user focuses a button with the keyboard, and a later page hides it: in a hidden section, with `display: none`, or in a closed `<details>`. Once the page could be read, the user presses Enter, then clicks another button. In Chromium and WebKit the Enter sends nothing, and only the other button is sent.
+/// Scenario: the user focuses a button with the keyboard, and a later page hides it: in a hidden section, with `display: none`, or in a closed `<details>`. Once the page could be read, the user presses Enter, then clicks another button. In Chromium and WebKit the Enter sends nothing, and only the other button is sent; a last page's button, clicked after the three rounds, is the only press that follows them.
 test("desktop/fleet-view/056 — Enter sends nothing for a focused button a page has since hidden", async ({ page }) => {
   await dashboard(page, true);
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
@@ -931,6 +931,13 @@ test("desktop/fleet-view/056 — Enter sends nothing for a focused button a page
     sent.push(`Other ${n}`);
     await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text), { message: open }).toEqual(sent);
   }
+  // No Enter went out late either: the frame's presses arrive in order, so once a press made after them has arrived, nothing else is on its way.
+  await publishPage(page, `<button id="end" data-fleet-prompt="End">End</button>`);
+  await expect(frame.locator("#end")).toBeVisible();
+  await pageRead(page);
+  await frame.locator("#end").click();
+  sent.push("End");
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text), { message: "after the last round" }).toEqual(sent);
 });
 
 /// Scenario: the user puts the mouse button, or Space, down on a button that has just come, and lets it go once the page could be read. In Chromium and WebKit the press counts from when it went down, so it sends nothing.
