@@ -89,17 +89,18 @@ impl Shown {
 
 /// The doorbell's hold after a Codex dialog (PRD #2905). Codex 0.178.0 draws
 /// its ready composer for a moment between a start-up question and the hooks
-/// browser that the question's **Review hooks** opens, so a box check or a
-/// ring admitted on that moment types into the browser as it opens, where
-/// `t` trusts hooks and a space turns one off. So, for Codex, neither is
-/// admitted until the empty ready composer has stood for [`DIALOG_QUIET`]
-/// since the last frame that showed a dialog; a dialog frame in between
-/// starts the wait again. It is keyed on what the frames show, not on one
-/// dialog's exit, so it also holds over a browser that opens, closes and
-/// opens again.
+/// browser that the question's **Review hooks** opens, so a box check, a ring
+/// or a typed press admitted on that moment types into the browser as it
+/// opens, where `t` trusts hooks and a space turns one off. So, for Codex,
+/// none of them is admitted until the empty ready composer has stood for
+/// [`DIALOG_QUIET`] since the last frame that showed a dialog; a dialog frame
+/// in between starts the wait again. It is keyed on what the frames show, not
+/// on one dialog's exit, so it also holds over a browser that opens, closes
+/// and opens again.
 ///
-/// The doorbell reads frames when it looks (each tick while a message is
-/// queued, and at a ring's admission), so a dialog drawn and gone between two
+/// Frames are read when the doorbell's tick looks while a message is queued,
+/// when the typed driver looks while a press waits, and at the admission of
+/// each ring, press and box check, so a dialog drawn and gone between two
 /// looks is not seen. A composer is dated from the output that drew it: the
 /// first time it is read after a dialog (or ever), its wait starts at the
 /// pane's last output, so a composer that has stood still for a while waits
@@ -408,7 +409,10 @@ impl GenerationDoorbell {
     }
 
     /// PRD #2905: notes a frame for the hold after a dialog
-    /// ([`DialogQuiet::observe`]); `true` while it stands.
+    /// ([`DialogQuiet::observe`]); `true` while it stands. Called with the
+    /// pane's bus state held, the frame just read from it, so a reader that
+    /// saw an earlier composer can't note it after another noted a dialog,
+    /// which would end the wait early.
     pub fn after_dialog(&self, shown: Shown, drawn_ns: u64, now_ns: u64) -> bool {
         self.dialog_quiet
             .lock()

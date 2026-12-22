@@ -1225,6 +1225,8 @@ impl AgentPtyRegistry {
         if ask != ProbeAsk::Lapse && !input.probe_due(Instant::now()) {
             return ProbeOutcome::NotDue;
         }
+        // Looked up before the writer is held; read once it is.
+        let generation = self.doorbell_generation(pane_id, agent_id);
         // Settle a pending permission now rather than at the observer's next
         // sweep, and before the keymap read, which an unsettled generation
         // answers `Unmeasured` (U3-03). A settlement already in flight (the
@@ -1286,7 +1288,13 @@ impl AgentPtyRegistry {
         let marked = h.bus.clean_frame_marked();
         let mark = marked.as_ref().map(|(_, mark)| *mark);
         let frame = marked.map(|(grid, _)| grid);
-        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref());
+        // PRD #2905: Codex's composer just after a dialog is no screen to
+        // check on yet: its hooks browser may open over the check's bytes. The
+        // tick or driver that asked may have looked before it was drawn.
+        let surface = surface_shows_composer(h.agent.as_ref(), frame.as_ref())
+            && !generation
+                .as_ref()
+                .is_some_and(|generation| self.generation_after_dialog(generation, true));
         // Issue #2130: on the frame the check is admitted on, Codex's status
         // line must still show the directory the generation was bound in.
         // Asked only of a frame that shows the composer, so a box holding a

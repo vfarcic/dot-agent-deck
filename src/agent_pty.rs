@@ -31506,13 +31506,24 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
-    /// A raw `cat` pane, like [`ModelEditor`]'s, whose screen is a recorded
-    /// Claude Code capture replayed up to `point` and then left as it is:
-    /// the deck reads the real frame, and whatever it types lands in the
-    /// returned file. The capture's header latches its release.
+    /// [`recorded_pane`] for a Claude Code capture.
     fn recorded_claude_pane(
         registry: &Arc<AgentPtyRegistry>,
         pane: &str,
+        stem: &str,
+        point: &str,
+    ) -> (String, std::path::PathBuf, tempfile::TempDir) {
+        recorded_pane(registry, pane, AgentType::ClaudeCode, stem, point)
+    }
+
+    /// A raw `cat` pane, like [`ModelEditor`]'s, whose screen is a recorded
+    /// capture of `agent` replayed up to `point` and then left as it is:
+    /// the deck reads the real frame, and whatever it types lands in the
+    /// returned file. The capture's header latches its release.
+    fn recorded_pane(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+        agent: AgentType,
         stem: &str,
         point: &str,
     ) -> (String, std::path::PathBuf, tempfile::TempDir) {
@@ -31533,12 +31544,16 @@ mod spawn_tests {
             "stty raw -echo && exec cat > '{}'",
             typed.to_string_lossy().replace('\'', "'\\''")
         );
+        // A spawn typed Codex goes through the deck's wrapper, whose
+        // input-mode reports this pane has nothing to send, so its type is
+        // learned after the spawn, as a hook reveals an agent in a shell.
+        let learned = agent == AgentType::Codex;
         let id = registry
             .spawn_agent(SpawnOptions {
                 command: Some(&command),
                 rows,
                 cols,
-                agent_type: Some(AgentType::ClaudeCode),
+                agent_type: (!learned).then(|| agent.clone()),
                 env: crate::test_isolation::pin_unreachable_endpoints(vec![(
                     DOT_AGENT_DECK_PANE_ID.to_string(),
                     pane.to_string(),
@@ -31552,6 +31567,12 @@ mod spawn_tests {
         while doorbell.unwrapped_mode().is_err() {
             assert!(Instant::now() < deadline, "the pane never went raw");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if learned {
+            // A profile learned late waits for the agent's own full redraw.
+            registry.set_agent_type(pane, &agent);
+            let profile = crate::doorbell_screen::profile_for_agent(Some(&agent)).unwrap();
+            bus.push(profile.redraw_marker.to_vec());
         }
         bus.push(bytes[..upto].to_vec());
         registry.request_reprojection(pane, &id);
@@ -31631,6 +31652,156 @@ mod spawn_tests {
             );
             registry.shutdown_all();
         }
+    }
+
+    /// What asks to type into a recorded Codex pane in
+    /// [`codex_composer_after_its_hooks_browser`].
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Asks {
+        /// A queued inbox message, through the doorbell's tick.
+        Doorbell,
+        /// A user's press, through the typed-delivery driver.
+        TypedPress,
+    }
+
+    /// Codex 0.178.0 idle by its own hooks with its hooks browser on screen
+    /// and `asks` waiting to type; then the browser closes and the empty
+    /// ready composer is drawn. Nothing is typed until that composer has
+    /// stood for [`crate::doorbell_generation::DIALOG_QUIET`], and then
+    /// something is. No first-ring settle window, so only the hold after a
+    /// dialog can delay it.
+    async fn codex_composer_after_its_hooks_browser(asks: Asks) {
+        const STEM: &str = "codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200";
+        const PANE: &str = "pane-codex-after-dialog";
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
+        let (id, typed, _dir) =
+            recorded_pane(&registry, PANE, AgentType::Codex, STEM, "list-again");
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        for event_type in [
+            crate::event::EventType::SessionStart,
+            crate::event::EventType::Idle,
+        ] {
+            state.write().await.apply_event(crate::event::AgentEvent {
+                session_id: format!("{PANE}-session"),
+                agent_type: crate::event::AgentType::Codex,
+                event_type,
+                tool_name: None,
+                tool_detail: None,
+                cwd: None,
+                timestamp: chrono::Utc::now(),
+                user_prompt: None,
+                metadata: Default::default(),
+                pane_id: Some(PANE.into()),
+                agent_id: Some(id.clone()),
+                agent_version: None,
+                schema_version: None,
+                live_target: None,
+                background: None,
+                background_revision: None,
+            });
+        }
+        let driver = match asks {
+            Asks::Doorbell => {
+                registry
+                    .inbox()
+                    .post_direct(
+                        crate::inbox::Recipient::bound(PANE, &id),
+                        crate::inbox::Content::from_deck("seed", "task", "do it"),
+                    )
+                    .unwrap();
+                crate::doorbell::spawn(
+                    registry.clone(),
+                    state.clone(),
+                    tick_config(Duration::from_millis(50)),
+                )
+            }
+            Asks::TypedPress => {
+                registry
+                    .typed_deliveries()
+                    .enqueue(PANE, &id, "Merge it.".into(), None)
+                    .unwrap();
+                crate::typed_delivery_daemon::spawn_driver(registry.clone(), state.clone())
+            }
+        };
+        let typed_bytes = || std::fs::read(&typed).unwrap();
+        let hold = || registry.inbox().wake_hold(PANE, &id);
+        match asks {
+            Asks::Doorbell => {
+                until("awaiting_prompt", || {
+                    hold() == Some(crate::inbox_display::WakeHold::AwaitingPrompt)
+                })
+                .await
+            }
+            Asks::TypedPress => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+        assert!(typed_bytes().is_empty(), "typed into the hooks browser");
+
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
+                .unwrap();
+        let at = |point: &str| index["points"][point].as_u64().unwrap() as usize;
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let drawn = Instant::now();
+        bus.push(bytes[at("list-again")..at("closed")].to_vec());
+        let deadline = drawn + Duration::from_secs(15);
+        let quiet = crate::doorbell_generation::DIALOG_QUIET;
+        // Admission holds it too; this is what each asker does before that:
+        // the tick waits as in the settle window, which takes the reason off
+        // the card, and the driver reads the agent as not ready.
+        let mut tick_waited = false;
+        loop {
+            match asks {
+                Asks::Doorbell => tick_waited |= hold().is_none() && typed_bytes().is_empty(),
+                Asks::TypedPress => {
+                    let status = crate::typed_delivery_daemon::status_class_for_test(
+                        &registry, &state, PANE, &id,
+                    )
+                    .await;
+                    assert!(
+                        drawn.elapsed() >= quiet
+                            || status == crate::typed_delivery::StatusClass::NotReady,
+                        "the driver reads {status:?} inside the hold"
+                    );
+                }
+            }
+            if !typed_bytes().is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "nothing was typed once the composer had stood"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waited = drawn.elapsed();
+        assert!(
+            waited >= quiet,
+            "typed {waited:?} after Codex drew its composer"
+        );
+        assert!(
+            asks == Asks::TypedPress || tick_waited,
+            "the tick never waited: the card kept its reason until the ring"
+        );
+        driver.abort();
+        registry.shutdown_all();
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane while a message waits and the doorbell runs, then close the browser so its empty composer is drawn. The doorbell types nothing into the browser, and nothing into the composer until it has stood for a second; then it rings.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_the_tick_waits_out_the_hold_after_a_codex_dialog() {
+        codex_composer_after_its_hooks_browser(Asks::Doorbell).await;
+    }
+
+    /// Scenario: Replay real Codex 0.178.0 with its hooks browser open into a raw pane while a user's press waits to be typed, then close the browser so its empty composer is drawn. Nothing is typed into the browser, and nothing into the composer until it has stood for a second; then the press is typed.
+    #[spec("inbox/doorbell/036")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_036_a_typed_press_waits_out_the_hold_after_a_codex_dialog() {
+        codex_composer_after_its_hooks_browser(Asks::TypedPress).await;
     }
 
     /// Scenario: Q19, the ledger as the doorbell's input: a human operation is admitted to the model editor's generation and held, then the deck rings; then, with nothing outstanding, the deck rings again while a human operation is admitted between admission and its first byte. Both rings end with nothing written (human input), the pane receives no deck byte, and once nothing is outstanding the next ring is admitted and submitted.
