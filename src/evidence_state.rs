@@ -475,9 +475,13 @@ impl EvidenceState {
                 // the one for the rows in force, so a redraw for another
                 // height is not it, nor is the rest of one that had begun
                 // before the edge.
-                let of_rows = profile.rows_redraw_marker.map(|of| of(self.rows));
-                let markers = [Some(profile.redraw_marker), of_rows.as_deref()];
-                let markers = markers.into_iter().flatten();
+                let of_rows: Vec<Vec<u8>> = profile
+                    .rows_redraw_markers
+                    .iter()
+                    .map(|of| of(self.rows))
+                    .collect();
+                let markers =
+                    std::iter::once(profile.redraw_marker).chain(of_rows.iter().map(Vec::as_slice));
                 let Some(at) = markers
                     .clone()
                     .filter_map(|marker| find_marker(&window, marker))
