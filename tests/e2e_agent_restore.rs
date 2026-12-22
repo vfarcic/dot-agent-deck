@@ -1015,10 +1015,29 @@ fn journal_restore_191_a_dispatched_team_keeps_its_return_route() {
     let terminal = RefCell::new(Value::Null);
     assert!(
         common::wait_until(common::child_boot_budget(), || {
+            // Both roles start in the unit's worktree, in either order, and
+            // only the start role's report completes the unit.
+            let start_roles: Vec<_> = common::agent_records_on(&decks.live.attach_socket)
+                .into_iter()
+                .filter(|r| {
+                    matches!(
+                        r.tab_membership,
+                        Some(dot_agent_deck::agent_pty::TabMembership::Orchestration {
+                            is_start_role: true,
+                            ..
+                        })
+                    )
+                })
+                .filter_map(|r| r.pane_id_env)
+                .collect();
             *terminal.borrow_mut() = decks
                 .starts()
                 .into_iter()
-                .find(|s| s["cwd"] != json!(decks.repo) && s["cwd"] != dispatcher["cwd"])
+                .find(|s| {
+                    s["cwd"] != json!(decks.repo)
+                        && s["cwd"] != dispatcher["cwd"]
+                        && start_roles.contains(&string(s, "pane"))
+                })
                 .unwrap_or(Value::Null);
             !terminal.borrow().is_null()
         }),
