@@ -240,7 +240,11 @@ fn read(words: &[String], depth: usize) -> Option<&'static str> {
         if is_shell(word) {
             return match shell_script(rest) {
                 Some(script) => scan(script, depth - 1),
-                // A shell that runs a file or what it reads: not readable here.
+                // A shell given nothing: an interactive shell, with no
+                // option to read.
+                None if rest.is_empty() => None,
+                // A shell that runs a file, or given options: not readable
+                // here.
                 None => Some(UNREADABLE),
             };
         }
@@ -959,7 +963,14 @@ mod tests {
         ] {
             assert_eq!(blanket_approval(command), Some(UNREADABLE), "{command}");
         }
-        for command in ["/bin/cat", "cat", "./stand-in", "my-launcher claude"] {
+        for command in [
+            "/bin/cat",
+            "cat",
+            "./stand-in",
+            "my-launcher claude",
+            "/bin/sh",
+            "bash",
+        ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
     }
