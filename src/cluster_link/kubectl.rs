@@ -795,7 +795,8 @@ mod tests {
             ));
         }
         // PRD #2662 M9b recheck 3, finding B1: a control or bidi character
-        // inside a token ends no word, wherever the cut falls.
+        // inside a token, other than a line break, ends no word, wherever the
+        // cut falls. A line break ends one (`deck_list::ends_word`).
         let (first, rest) = token.split_at(20);
         for unseen in ['\t', '\r', '\u{85}', '\u{202e}'] {
             for after in (540..600).step_by(5) {

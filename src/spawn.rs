@@ -1260,9 +1260,10 @@ async fn spawn_with_unit(
                 // with no `SpawnHandle` returned, the caller had nothing to close
                 // them with and no tab was ever surfaced, so those children were
                 // unreachable by any close path the user has. Try to close them
-                // here instead; the `Err` names each one the rollback did not
-                // close ([`LeftRunning`]): kept on purpose with a sandbox that may
-                // hold work, or whose close failed and which may still run.
+                // here instead; the `Err` says what the rollback did not close
+                // ([`LeftRunning::sentence`]): how many agents it kept on purpose
+                // with a sandbox that may hold work, and why each close it could
+                // not finish failed, that agent possibly still running.
                 //
                 // Chosen over returning a PARTIAL handle because a half-spawned
                 // orchestration is not a usable product: the orchestrator has been
@@ -1334,7 +1335,7 @@ async fn spawn_with_unit(
                 //
                 // (Issue #600 has since decided the other half: the loop no
                 // longer just `?`s out — it tries to roll the already-spawned roles
-                // back, and its `Err` names any role the rollback left. This
+                // back, and its `Err` says what the rollback left. This
                 // registration is what the rollback UNDOES, and it still has to
                 // happen here rather than after the loop: the rollback tears down
                 // a role only after that role's `close_agent` has removed its
@@ -1636,8 +1637,9 @@ async fn abort_closed_orchestration(
 }
 
 /// Issue #600: tear down the roles an orchestration spawn had already started
-/// when a LATER role failed, so [`spawn`]'s `Err` means "nothing is running",
-/// or, for [`SpawnError::Agent`], says what its rollback left ([`LeftRunning`]).
+/// when a LATER role failed, and report the ones it did not close
+/// ([`LeftRunning`]), which [`spawn`]'s `Err` then describes
+/// ([`LeftRunning::sentence`]: how many were kept, and why each close failed).
 ///
 /// Before this, the role loop `?`d straight out: roles `0..N` stayed live in
 /// `AgentPtyRegistry` as PTY children, no `SpawnHandle` came back so the caller
@@ -1645,14 +1647,14 @@ async fn abort_closed_orchestration(
 /// would have given the user a tab is never reached on the failure path — so the
 /// children were unreachable by every close path that exists. It also left
 /// `handle_dispatch`'s rollback force-removing the worktree those children were
-/// rooted in (issue #575); with the teardown in place that rollback runs against
-/// a tree nothing occupies, which is the state its comment always claimed.
+/// rooted in (issue #575).
 ///
 /// It fails nothing on its own: the caller is already returning the ORIGINAL
 /// spawn error, which is what the user needs to see, and adds to it what this
-/// returns about each role it did not close ([`LeftRunning`]). Such a role is
-/// also guarded downstream — the dispatch rollback re-asks
-/// `worktree_still_in_use` before it removes anything.
+/// returns about the roles it did not close ([`LeftRunning`]). Such a role keeps
+/// its worktree: the dispatch rollback counts the agents still rooted in the
+/// tree (`worktree::agents_rooted_in_worktree`) before it removes anything, and
+/// keeps the tree while one is.
 ///
 /// Uses the same close protocol as the `AttachRequest::StopAgent` handler
 /// (`begin_pane_close` → `close_agent` → `unregister_pane` → `finish_pane_close`)
