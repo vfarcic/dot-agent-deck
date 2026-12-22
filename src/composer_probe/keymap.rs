@@ -45,7 +45,9 @@
 //! them before the spawn ([`CodexBaseline`]) and again at each check, each
 //! read compared with the last one accepted ([`CodexReads`]); any difference
 //! holds, except a rewrite of `config.toml` that only steps Codex's own
-//! start-up bookkeeping forward ([`CODEX_BOOKKEEPING`], [`codex_unchanged`]),
+//! start-up bookkeeping forward ([`CODEX_BOOKKEEPING`], [`codex_unchanged`])
+//! or adds the trust records a person's answer to one of its startup
+//! questions writes ([`CODEX_TRUST_WRITES`]),
 //! and a comparison that holds as changed holds the rest of the generation,
 //! as Claude's does. A bound agent that launched with other sources than the spawn's
 //! holds too (the deck wrapper's own `-c` pair left out,
@@ -1520,18 +1522,36 @@ pub fn codex_session_cwd(
 /// Whether `after` is the same launch's sources as `before` (CX-10b), else
 /// [`Hold::Changed`]. Every source compares by its whole read (identity
 /// and bytes, [`read_source`]), except that `$CODEX_HOME/config.toml` may
-/// also differ by Codex's own bookkeeping ([`codex_config_unchanged`]).
+/// also differ by Codex's own bookkeeping and the trust records its startup
+/// answers write ([`codex_config_step`]).
 pub fn codex_unchanged(before: &CodexRead, after: &CodexRead) -> Result<(), Hold> {
-    if codex_config_unchanged(&before.config, &after.config)
-        && before.profile == after.profile
-        && before.projects == after.projects
-        && before.overrides == after.overrides
-        && before.dotenv == after.dotenv
-    {
-        Ok(())
-    } else {
-        Err(Hold::Changed)
+    codex_step(before, after).map(|_| ())
+}
+
+/// [`codex_unchanged`], with what the step moved in `config.toml`: nothing
+/// for the same read, else Codex's bookkeeping, a trust record or both.
+pub fn codex_step(before: &CodexRead, after: &CodexRead) -> Result<CodexStep, Hold> {
+    match codex_config_step(&before.config, &after.config) {
+        Some(step)
+            if before.profile == after.profile
+                && before.projects == after.projects
+                && before.overrides == after.overrides
+                && before.dotenv == after.dotenv =>
+        {
+            Ok(step)
+        }
+        _ => Err(Hold::Changed),
     }
+}
+
+/// What one accepted step in `$CODEX_HOME/config.toml` moved
+/// ([`codex_step`]): Codex's start-up bookkeeping ([`CODEX_BOOKKEEPING`]),
+/// a trust record a startup answer writes ([`CODEX_TRUST_WRITES`]), or
+/// both. Both false for the same read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodexStep {
+    pub bookkeeping: bool,
+    pub trust: bool,
 }
 
 /// The keys Codex writes into its own `$CODEX_HOME/config.toml` as it
@@ -1547,31 +1567,122 @@ pub fn codex_unchanged(before: &CodexRead, after: &CodexRead) -> Result<(), Hold
 /// tests: no hit in the keymap or the key-handling code.
 pub const CODEX_BOOKKEEPING: [&str; 2] = ["screen_reader_detection_done", "model_availability_nux"];
 
+/// The trust records Codex writes into its own `$CODEX_HOME/config.toml`
+/// when a person answers one of its startup questions, each in the only
+/// shape it writes. Measured on Codex 0.178.0 (PRD #2905; contained, a
+/// scratch `CODEX_HOME`, each answer's `config.toml` read before and after):
+///
+/// - `projects`: the folder question's **Trust and continue** adds one
+///   table, `[projects."<the git root>"]` holding `trust_level = "trusted"`
+///   alone (started in a subfolder, Codex records the repository's root).
+///   **Back to Agent Command Center** and Esc write nothing.
+/// - `hooks.state`: the hooks question's **Trust all and continue**, `t` in
+///   the hook list and `t` on one hook all set `trusted_hash =
+///   "sha256:<64 hex>"` on `[hooks.state."<hooks file>:<event>:<i>:<j>"]`,
+///   adding the table for a new hook and replacing the hash of a changed one
+///   (Codex also writes an empty `[hooks.state]` header). **Continue without
+///   trusting** and Esc write nothing.
+///
+/// The update question's **Skip** writes nothing and **Skip until next
+/// version** writes `version.json`, which isn't a key-binding source.
+///
+/// Neither record can change a key binding or what the composer does with a
+/// key. Codex reads its bindings from `tui.keymap` alone ([`codex_keymap`]).
+/// A project's trust only decides which of the candidate project files
+/// Codex loads, and the deck already reads every candidate whatever its
+/// trust, holds when any of them has a `tui.keymap`
+/// ([`codex_projects_guard`]) and merges them all, so trusting one makes
+/// Codex load nothing the guard hadn't already allowed. A hook's
+/// `trusted_hash` only lets a hook already listed in a hooks file run on
+/// Codex's lifecycle events; a hook acts on a submitted prompt, a tool call
+/// or a turn's end, after the composer has handled the key, and a hook that
+/// blocks the deck's line leaves the doorbell's attempt not taken, which its
+/// submit evidence sees.
+pub const CODEX_TRUST_WRITES: [&str; 2] = ["projects", "hooks.state"];
+
 /// The highest tooltip count Codex writes: it raises a model's count only
 /// while it is below `MODEL_AVAILABILITY_NUX_MAX_SHOW_COUNT`, 4, in both
 /// pinned releases (`tui/src/app/startup_prompts.rs`, `rust-v0.160.0` :242,
 /// `rust-v0.164.0` :246), and the cxkey measurement's counts stopped at 4.
 pub const CODEX_NUX_MAX_COUNT: i64 = 4;
 
-/// Whether `config.toml` read as `after` loads what it did as `before`:
-/// the same read, or (cxkey) a rewrite whose only difference is a step
-/// forward in Codex's own bookkeeping ([`CODEX_BOOKKEEPING`],
-/// [`codex_bookkeeping_forward`]). Both are parsed; everything but those
-/// keys, in those shapes, must be equal, so any other key, a bookkeeping
-/// key of another shape, an unreadable or unparsable read, a rewrite that
-/// leaves the bookkeeping as it was (a hand edit undone, a touch) and one
-/// that moves it in a way Codex doesn't all differ. An absent file loads
-/// as an empty one.
-fn codex_config_unchanged(before: &SourceRead, after: &SourceRead) -> bool {
+/// Whether `config.toml` read as `after` loads what it did as `before`, and
+/// what moved: the same read, or (cxkey) a rewrite whose only difference is
+/// a step forward in Codex's own bookkeeping ([`CODEX_BOOKKEEPING`],
+/// [`codex_bookkeeping_forward`]), in the trust records its startup answers
+/// write ([`CODEX_TRUST_WRITES`], [`codex_trust_forward`]), or in both.
+/// Both are parsed; everything but those keys, in those shapes, must be
+/// equal, so any other key, a bookkeeping or trust key of another shape, an
+/// unreadable or unparsable read, a rewrite that moves none of them (a hand
+/// edit undone, a touch) and one that moves them in a way Codex doesn't all
+/// differ. An absent file loads as an empty one. `None` when they differ.
+fn codex_config_step(before: &SourceRead, after: &SourceRead) -> Option<CodexStep> {
     if before == after {
-        return true;
+        return Some(CodexStep::default());
     }
-    match (codex_config_split(before), codex_config_split(after)) {
-        (Some((before, kept_before)), Some((after, kept_after))) => {
-            before == after && codex_bookkeeping_forward(&kept_before, &kept_after)
-        }
-        _ => false,
+    let (rest_before, kept_before) = codex_config_split(before)?;
+    let (rest_after, kept_after) = codex_config_split(after)?;
+    if rest_before != rest_after {
+        return None;
     }
+    let bookkeeping = codex_bookkeeping_forward(&kept_before, &kept_after)?;
+    let trust = codex_trust_forward(&kept_before, &kept_after)?;
+    (bookkeeping || trust).then_some(CodexStep { bookkeeping, trust })
+}
+
+/// Whether the trust records `after` holds are ones Codex could have
+/// written over `before` ([`CODEX_TRUST_WRITES`]), and whether any moved;
+/// `None` when not. A step adds at most one project, as the folder
+/// question's answer does, and sets any number of hook hashes, as Trust all
+/// does; every record `before` holds is still there, the projects as they
+/// were. Nothing in the records is ever removed, and an existing project's
+/// table never changes.
+fn codex_trust_forward(before: &toml::Table, after: &toml::Table) -> Option<bool> {
+    let records = |kept: &toml::Table, key: &str| {
+        kept.get(key)
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (projects_was, projects_now) = (
+        records(before, CODEX_TRUST_WRITES[0]),
+        records(after, CODEX_TRUST_WRITES[0]),
+    );
+    let (hashes_was, hashes_now) = (
+        records(before, CODEX_TRUST_WRITES[1]),
+        records(after, CODEX_TRUST_WRITES[1]),
+    );
+    let kept = projects_was
+        .iter()
+        .all(|(path, was)| projects_now.get(path) == Some(was))
+        && hashes_was.keys().all(|key| hashes_now.contains_key(key));
+    let projects_added = projects_now.len() - projects_was.len().min(projects_now.len());
+    if !kept || projects_added > 1 {
+        return None;
+    }
+    let hashes_moved = hashes_now
+        .iter()
+        .any(|(key, hash)| hashes_was.get(key) != Some(hash));
+    Some(projects_added > 0 || hashes_moved)
+}
+
+/// `trust_level = "trusted"` alone: the table the folder question's Trust
+/// writes for a project ([`CODEX_TRUST_WRITES`]).
+fn codex_trusted_project(value: &toml::Value) -> bool {
+    value.as_table().is_some_and(|table| {
+        table.len() == 1
+            && table.get("trust_level").and_then(toml::Value::as_str) == Some("trusted")
+    })
+}
+
+/// `sha256:` and 64 lowercase hex digits: the hash the hooks question's
+/// trust writes ([`CODEX_TRUST_WRITES`]).
+fn codex_hook_hash(value: &toml::Value) -> bool {
+    value.as_str().is_some_and(|hash| {
+        hash.strip_prefix("sha256:").is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    })
 }
 
 /// Whether the bookkeeping `after` is one Codex could have written over
@@ -1582,11 +1693,12 @@ fn codex_config_unchanged(before: &SourceRead, after: &SourceRead) -> bool {
 /// an absent count reading as 0 (`tui/src/app/startup_prompts.rs`, which
 /// raises one model's count by 1 per start and rewrites the others as they
 /// were), so a new model's count is 1, and at most one count moves.
-/// Something must move, and no key may go: a marker or a count removed, a
-/// marker cleared, a count lowered, raised by more than 1 or past the
-/// maximum, a new one other than 1, or two counts moved in one rewrite is
-/// not Codex's write.
-fn codex_bookkeeping_forward(before: &toml::Table, after: &toml::Table) -> bool {
+/// No key may go: a marker or a count removed, a marker cleared, a count
+/// lowered, raised by more than 1 or past the maximum, a new one other than
+/// 1, or two counts moved in one rewrite is not Codex's write (`None`).
+/// `Some` says whether anything moved; [`codex_config_step`] requires that
+/// something did, here or in the trust records.
+fn codex_bookkeeping_forward(before: &toml::Table, after: &toml::Table) -> Option<bool> {
     let marker = |kept: &toml::Table| {
         kept.get(CODEX_BOOKKEEPING[0])
             .and_then(toml::Value::as_bool)
@@ -1629,11 +1741,17 @@ fn codex_bookkeeping_forward(before: &toml::Table, after: &toml::Table) -> bool 
         .filter(|(model, count)| was.get(*model) != Some(*count))
         .count();
     let moved = marker_was != marker_now || counts_moved > 0;
-    marker_ok && table_kept && counts_ok && counts_moved <= 1 && moved
+    (marker_ok && table_kept && counts_ok && counts_moved <= 1).then_some(moved)
 }
 
-/// `config.toml` parsed, and the bookkeeping taken out of it: the rest and
-/// the bookkeeping. `None` when it can't be read or parsed.
+/// `config.toml` parsed, and the bookkeeping and the trust records taken out
+/// of it, each only in the shape Codex writes it: the rest, and what was
+/// taken out. `None` when it can't be read or parsed. A project's table is
+/// taken out only when it is `trust_level = "trusted"` alone
+/// ([`codex_trusted_project`]), and a hook's `trusted_hash` only when it is
+/// a `sha256:` hash ([`codex_hook_hash`]): the hook's table and its other
+/// keys stay, unless the hash was all it held. Tables left empty by that
+/// are dropped.
 fn codex_config_split(read: &SourceRead) -> Option<(toml::Table, toml::Table)> {
     let mut table: toml::Table = match read {
         SourceRead::Absent => toml::Table::new(),
@@ -1660,6 +1778,43 @@ fn codex_config_split(read: &SourceRead) -> Option<(toml::Table, toml::Table)> {
         }
         if tui.is_empty() {
             table.remove("tui");
+        }
+    }
+    if let Some(toml::Value::Table(projects)) = table.get_mut(CODEX_TRUST_WRITES[0]) {
+        let trusted: Vec<String> = projects
+            .iter()
+            .filter(|(_, value)| codex_trusted_project(value))
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut taken = toml::Table::new();
+        for path in trusted {
+            taken.insert(path.clone(), projects.remove(&path)?);
+        }
+        if projects.is_empty() {
+            table.remove(CODEX_TRUST_WRITES[0]);
+        }
+        kept.insert(CODEX_TRUST_WRITES[0].into(), toml::Value::Table(taken));
+    }
+    if let Some(toml::Value::Table(hooks)) = table.get_mut("hooks") {
+        if let Some(toml::Value::Table(state)) = hooks.get_mut("state") {
+            let mut taken = toml::Table::new();
+            for (key, entry) in state.iter_mut() {
+                if let toml::Value::Table(entry) = entry
+                    && entry.get("trusted_hash").is_some_and(codex_hook_hash)
+                {
+                    taken.insert(key.clone(), entry.remove("trusted_hash")?);
+                }
+            }
+            state.retain(|key, entry| {
+                !(taken.contains_key(key) && entry.as_table().is_some_and(toml::Table::is_empty))
+            });
+            if state.is_empty() {
+                hooks.remove("state");
+            }
+            kept.insert(CODEX_TRUST_WRITES[1].into(), toml::Value::Table(taken));
+        }
+        if hooks.is_empty() {
+            table.remove("hooks");
         }
     }
     Some((table, kept))
@@ -1891,13 +2046,15 @@ impl CodexSources {
 /// (a hand edit undone, which Codex may have reloaded meanwhile) still holds
 /// as changed.
 ///
-/// At most [`CODEX_REWRITES_PER_GENERATION`] bookkeeping rewrites are
-/// accepted per generation, each a step forward from the last accepted read
-/// ([`codex_bookkeeping_forward`]); a further one holds.
+/// At most [`CODEX_REWRITES_PER_GENERATION`] bookkeeping rewrites and
+/// [`CODEX_TRUST_REWRITES_PER_GENERATION`] trust rewrites are accepted per
+/// generation, each a step forward from the last accepted read
+/// ([`codex_bookkeeping_forward`], [`codex_trust_forward`]); a further one
+/// holds. One read whose step moved both counts against both.
 ///
 /// Which way a read lies from the last accepted one is decided by content
 /// (the revcxkey2 review's LOW-1): Codex's bookkeeping only moves forward
-/// ([`codex_bookkeeping_forward`] requires a move, so no two different reads
+/// ([`codex_config_step`] requires a move, so no two different reads
 /// are each a step forward of the other). A read that is the same as the
 /// last accepted one, or a step forward of it, is adopted; one that lags
 /// behind it, a
@@ -1953,9 +2110,12 @@ struct CodexReadsState {
     last: CodexRead,
     /// The first comparison that failed, returned by every later check.
     held: Option<Hold>,
-    /// How many bookkeeping rewrites this generation has accepted, which is
-    /// how many times `last` has changed.
+    /// How many adopted reads moved Codex's bookkeeping this generation.
     rewrites: u8,
+    /// How many adopted reads moved a trust record this generation.
+    trust_rewrites: u8,
+    /// How many times `last` has changed.
+    adoptions: u8,
     /// [`codex_separator_siblings`] for the session's directory as the last
     /// [`CodexReads::check`] found it; `true` until one has.
     siblings: bool,
@@ -1967,6 +2127,14 @@ struct CodexReadsState {
 /// home's first start, one count on each of the next three. A further
 /// rewrite holds as changed, which can only refuse more.
 pub const CODEX_REWRITES_PER_GENERATION: u8 = 2;
+
+/// The most trust rewrites of `config.toml` one Codex generation accepts
+/// ([`CODEX_TRUST_WRITES`]): one per startup question Codex writes trust
+/// for, the folder question and the hooks question (Trust all and `t` in
+/// the hook list each write once; `t` on one hook writes once per hook, so
+/// trusting two or more hooks one by one holds). A further rewrite holds as
+/// changed, which can only refuse more.
+pub const CODEX_TRUST_REWRITES_PER_GENERATION: u8 = 2;
 
 impl CodexReads {
     /// A generation's reads from its spawn baseline.
@@ -1984,6 +2152,8 @@ impl CodexReads {
                 last: baseline.read.clone(),
                 held: None,
                 rewrites: 0,
+                trust_rewrites: 0,
+                adoptions: 0,
                 siblings: true,
             }),
         }
@@ -2041,13 +2211,13 @@ impl CodexReads {
     }
 
     /// The half of [`CodexReads::read`] before the file I/O: notes how many
-    /// rewrites had been adopted when the read began, so a read that lags
+    /// reads had been adopted when the read began, so a read that lags
     /// behind the last accepted one can be told from a file that stepped
     /// back ([`CodexReads::settle`]). It takes the comparison's lock only to
     /// copy that count.
     pub fn start_read(&self) -> CodexReadStart {
         CodexReadStart {
-            adopted: self.lock().rewrites,
+            adopted: self.lock().adoptions,
         }
     }
 
@@ -2068,8 +2238,10 @@ impl CodexReads {
 
     /// Checks `ticket`'s read (the half of [`CodexReads::check`] after the
     /// I/O). A read that is the same as the last accepted one, or a step
-    /// forward of it ([`codex_unchanged`]), is accepted and adopted, a step counting
-    /// against [`CODEX_REWRITES_PER_GENERATION`]. Else, a read that began
+    /// forward of it ([`codex_step`]), is accepted and adopted, a step counting
+    /// against [`CODEX_REWRITES_PER_GENERATION`] for what it moved in Codex's
+    /// bookkeeping and [`CODEX_TRUST_REWRITES_PER_GENERATION`] for a trust
+    /// record. Else, a read that began
     /// before a later one was adopted is accepted without being adopted when
     /// the last accepted read is the same as it or a step forward of it in
     /// Codex's bookkeeping alone ([`codex_unchanged`] with the two swapped).
@@ -2081,16 +2253,22 @@ impl CodexReads {
             if let Some(hold) = state.held {
                 return Err(hold);
             }
-            let compared = match codex_unchanged(&state.last, &now) {
-                Ok(()) if state.last == now => Ok(()),
-                Ok(()) if state.rewrites < CODEX_REWRITES_PER_GENERATION => {
-                    state.rewrites += 1;
+            let compared = match codex_step(&state.last, &now) {
+                Ok(_) if state.last == now => Ok(()),
+                Ok(step)
+                    if (!step.bookkeeping || state.rewrites < CODEX_REWRITES_PER_GENERATION)
+                        && (!step.trust
+                            || state.trust_rewrites < CODEX_TRUST_REWRITES_PER_GENERATION) =>
+                {
+                    state.rewrites += u8::from(step.bookkeeping);
+                    state.trust_rewrites += u8::from(step.trust);
+                    state.adoptions += 1;
                     state.last = now.clone();
                     Ok(())
                 }
-                Ok(()) => Err(Hold::Changed),
+                Ok(_) => Err(Hold::Changed),
                 Err(hold) => {
-                    if adopted < state.rewrites && codex_unchanged(&now, &state.last).is_ok() {
+                    if adopted < state.adoptions && codex_unchanged(&now, &state.last).is_ok() {
                         Ok(())
                     } else {
                         Err(hold)
@@ -2110,7 +2288,7 @@ impl CodexReads {
 }
 
 /// One read of a Codex generation's sources ([`CodexReads::read`]), with how
-/// many rewrites had been adopted when it began.
+/// many reads had been adopted when it began.
 #[derive(Debug)]
 pub struct CodexTicket {
     adopted: u8,
@@ -3146,4 +3324,250 @@ fn codex_bindings(merged: &toml::Table) -> Result<(), Hold> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Codex's startup-answer trust writes ([`CODEX_TRUST_WRITES`]), on the
+    //! `config.toml` bytes Codex 0.178.0 wrote (PRD #2905; contained, a
+    //! scratch `CODEX_HOME`, the scratch paths shortened to `/w`).
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    const ORDER: &[KeymapSource] = &[
+        KeymapSource::CodexConfig,
+        KeymapSource::CodexProfile,
+        KeymapSource::CodexProject,
+        KeymapSource::CodexOverride,
+    ];
+
+    /// Before the folder question's **Trust and continue**.
+    const FOLDER_BEFORE: &str = "[tui]\nscreen_reader_detection_done = true\n";
+    /// After it.
+    const FOLDER_AFTER: &str = "[tui]\nscreen_reader_detection_done = true\n\n[projects.\"/w/project\"]\ntrust_level = \"trusted\"\n";
+    /// Before the hooks question, the folder trusted.
+    const HOOKS_BEFORE: &str = "[projects.\"/w/project\"]\ntrust_level = \"trusted\"\n\n[tui]\nscreen_reader_detection_done = true\n";
+    /// After **Trust all and continue** (also `t` in the hook list and `t`
+    /// on the hook, byte for byte).
+    const HOOKS_AFTER: &str = "[projects.\"/w/project\"]\ntrust_level = \"trusted\"\n\n[tui]\nscreen_reader_detection_done = true\n\n[hooks.state]\n\n[hooks.state.\"/w/home/.codex/hooks.json:session_start:0:0\"]\ntrusted_hash = \"sha256:696abd07fc74736ff2d809abef82925e1ea697cd2e547d73317c677b0d407441\"\n";
+    /// Before Trust all for a changed hook: its old hash recorded.
+    const CHANGED_BEFORE: &str = "[projects.\"/w/project\"]\ntrust_level = \"trusted\"\n[hooks.state.\"/w/home/.codex/hooks.json:session_start:0:0\"]\ntrusted_hash = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\n\n[tui]\nscreen_reader_detection_done = true\n";
+
+    fn present(contents: &str) -> SourceRead {
+        SourceRead::Present {
+            identity: Identity {
+                dev: 1,
+                ino: 1,
+                size: contents.len() as u64,
+                mtime_ns: 0,
+                ctime_ns: 0,
+                hash: Sha256::digest(contents.as_bytes()).into(),
+            },
+            contents: contents.as_bytes().to_vec(),
+        }
+    }
+
+    fn read(config: &str) -> CodexRead {
+        CodexRead {
+            config: present(config),
+            profile: None,
+            projects: Vec::new(),
+            overrides: Vec::new(),
+            dotenv: SourceRead::Absent,
+        }
+    }
+
+    fn step(before: &str, after: &str) -> Result<CodexStep, Hold> {
+        codex_step(&read(before), &read(after))
+    }
+
+    const TRUST: Result<CodexStep, Hold> = Ok(CodexStep {
+        bookkeeping: false,
+        trust: true,
+    });
+
+    #[test]
+    fn codex_folder_trust_answer_is_codexs_own_write() {
+        assert_eq!(step(FOLDER_BEFORE, FOLDER_AFTER), TRUST);
+        assert_eq!(
+            codex_keymap(&read(FOLDER_BEFORE), &read(FOLDER_AFTER), ORDER),
+            Ok(())
+        );
+        // A home with no `config.toml` before the answer.
+        let fresh = CodexRead {
+            config: SourceRead::Absent,
+            ..read("")
+        };
+        let trusted = "[projects.\"/w/project\"]\ntrust_level = \"trusted\"\n";
+        assert_eq!(codex_step(&fresh, &read(trusted)), TRUST);
+    }
+
+    #[test]
+    fn codex_hook_trust_answers_are_codexs_own_write() {
+        assert_eq!(step(HOOKS_BEFORE, HOOKS_AFTER), TRUST, "a new hook");
+        assert_eq!(step(CHANGED_BEFORE, HOOKS_AFTER), TRUST, "a changed hook");
+        assert_eq!(
+            codex_keymap(&read(HOOKS_BEFORE), &read(HOOKS_AFTER), ORDER),
+            Ok(())
+        );
+        // The deck's own hook records, with `enabled`, stay as they were.
+        let deck = "\n[hooks.state.\"/w/home/.codex/hooks.json:stop:0:0\"]\nenabled = false\ntrusted_hash = \"sha256:1111111111111111111111111111111111111111111111111111111111111111\"\n";
+        assert_eq!(
+            step(
+                &format!("{HOOKS_BEFORE}{deck}"),
+                &format!("{HOOKS_AFTER}{deck}")
+            ),
+            TRUST
+        );
+        // Both answers between two reads, with Codex's marker.
+        assert_eq!(
+            step("", HOOKS_AFTER),
+            Ok(CodexStep {
+                bookkeeping: true,
+                trust: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_binding_change_in_the_same_write_still_holds() {
+        let rebound = "\n[tui.keymap.global]\nopen_external_editor = \"f6\"\n";
+        for (before, after) in [
+            (FOLDER_BEFORE, format!("{FOLDER_AFTER}{rebound}")),
+            (HOOKS_BEFORE, format!("{HOOKS_AFTER}{rebound}")),
+            (
+                HOOKS_BEFORE,
+                format!(
+                    "{HOOKS_AFTER}\n[projects.\"/w/project/sub\"]\ntrust_level = \"trusted\"\n[projects.\"/w/project/sub\".tui.keymap.global]\nopen_external_editor = \"f6\"\n"
+                ),
+            ),
+        ] {
+            assert_eq!(step(before, &after), Err(Hold::Changed), "{after}");
+        }
+    }
+
+    #[test]
+    fn look_alike_trust_keys_still_hold() {
+        let hash = "sha256:696abd07fc74736ff2d809abef82925e1ea697cd2e547d73317c677b0d407441";
+        for (row, before, after) in [
+            (
+                "a project left untrusted",
+                FOLDER_BEFORE.to_string(),
+                format!("{FOLDER_BEFORE}\n[projects.\"/w/p\"]\ntrust_level = \"untrusted\"\n"),
+            ),
+            (
+                "a project's table with more than its trust",
+                FOLDER_BEFORE.to_string(),
+                format!(
+                    "{FOLDER_BEFORE}\n[projects.\"/w/p\"]\ntrust_level = \"trusted\"\nmodel = \"o3\"\n"
+                ),
+            ),
+            (
+                "a trust level as a boolean",
+                FOLDER_BEFORE.to_string(),
+                format!("{FOLDER_BEFORE}\n[projects.\"/w/p\"]\ntrust_level = true\n"),
+            ),
+            (
+                "two projects in one write",
+                FOLDER_BEFORE.to_string(),
+                format!("{FOLDER_AFTER}\n[projects.\"/w/q\"]\ntrust_level = \"trusted\"\n"),
+            ),
+            (
+                "a project's trust taken away",
+                FOLDER_AFTER.to_string(),
+                FOLDER_BEFORE.to_string(),
+            ),
+            (
+                "a project's trust changed",
+                FOLDER_AFTER.to_string(),
+                FOLDER_AFTER.replace("\"trusted\"", "\"untrusted\""),
+            ),
+            (
+                "trust_level under [tui]",
+                FOLDER_BEFORE.to_string(),
+                format!("{FOLDER_BEFORE}trust_level = \"trusted\"\n"),
+            ),
+            (
+                "trusted_hash under [tui]",
+                FOLDER_BEFORE.to_string(),
+                format!("{FOLDER_BEFORE}trusted_hash = \"{hash}\"\n"),
+            ),
+            (
+                "trusted_hash on [hooks]",
+                HOOKS_BEFORE.to_string(),
+                format!("{HOOKS_BEFORE}\n[hooks]\ntrusted_hash = \"{hash}\"\n"),
+            ),
+            (
+                "trusted_hash on a project",
+                HOOKS_BEFORE.to_string(),
+                HOOKS_BEFORE.replace(
+                    "trust_level = \"trusted\"\n",
+                    &format!("trust_level = \"trusted\"\ntrusted_hash = \"{hash}\"\n"),
+                ),
+            ),
+            (
+                "a hash that isn't sha256",
+                HOOKS_BEFORE.to_string(),
+                HOOKS_AFTER.replace("sha256:", "sha1:"),
+            ),
+            (
+                "a hash in upper case",
+                HOOKS_BEFORE.to_string(),
+                HOOKS_AFTER.replace("696abd07fc", "696ABD07FC"),
+            ),
+            (
+                "a hook's hash beside a new key",
+                HOOKS_BEFORE.to_string(),
+                format!("{HOOKS_AFTER}enabled = true\n"),
+            ),
+            (
+                "a hook's hash taken away",
+                HOOKS_AFTER.to_string(),
+                HOOKS_BEFORE.to_string(),
+            ),
+            (
+                "only the [hooks.state] header added",
+                HOOKS_BEFORE.to_string(),
+                format!("{HOOKS_BEFORE}\n[hooks.state]\n"),
+            ),
+        ] {
+            assert_eq!(step(&before, &after), Err(Hold::Changed), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_generation_accepts_one_folder_and_one_hooks_trust_write() {
+        let sources = CodexSources {
+            config: PathBuf::from("/w/home/.codex/config.toml"),
+            profile: None,
+            projects: Vec::new(),
+            overrides: Vec::new(),
+            dotenv: PathBuf::from("/w/home/.codex/.env"),
+        };
+        let reads = CodexReads::new(&CodexBaseline {
+            sources,
+            read: read(FOLDER_BEFORE),
+        });
+        let settle = |config: &str| {
+            let adopted = reads.lock().adoptions;
+            reads.settle(
+                CodexTicket {
+                    adopted,
+                    read: read(config),
+                },
+                ORDER,
+            )
+        };
+        assert_eq!(settle(FOLDER_AFTER), Ok(()), "the folder answer");
+        let hooks = format!(
+            "{FOLDER_AFTER}\n[hooks.state.\"/w/h.json:session_start:0:0\"]\ntrusted_hash = \"sha256:{}\"\n",
+            "a".repeat(64)
+        );
+        assert_eq!(settle(&hooks), Ok(()), "the hooks answer");
+        let another = format!(
+            "{hooks}\n[hooks.state.\"/w/h.json:stop:0:0\"]\ntrusted_hash = \"sha256:{}\"\n",
+            "b".repeat(64)
+        );
+        assert_eq!(settle(&another), Err(Hold::Changed), "a third trust write");
+    }
 }

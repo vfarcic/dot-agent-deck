@@ -70,7 +70,7 @@ fn codex_009_live_idle_installed_release_is_rung_and_delivers() {
     assert!(log.contains("DoorbellHook"), "{}", codex.evidence());
 }
 
-/// Scenario: Queue a task while real Codex displays its folder-trust selection. The dialog must stay on the same choice until the user accepts it; the deck then still types nothing into Codex, and once the test sends Codex a prompt, Codex must receive, act on and acknowledge the task.
+/// Scenario: Queue a task while real Codex displays its folder-trust selection. The dialog must stay on the same choice and nothing is typed into Codex until the user accepts it; once the user has answered Trust, the deck rings Codex with no prompt typed by the test, and Codex must receive, act on and acknowledge the task.
 #[spec("inbox/codex/010")]
 #[test]
 fn codex_010_live_folder_dialog_holds_until_answered() {
@@ -101,17 +101,20 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
         codex.evidence()
     );
     inbox::state(&codex.deck, &codex.pane, &id, "queued");
-    let mut input = codex.input("\r");
-    // The deck types nothing into Codex once the dialog is answered either:
-    // the task waits until Codex is sent a prompt.
+    let _input = codex.input("\r");
+    // Answering Trust makes Codex write the folder's trust into its
+    // `config.toml`, which the deck's key-binding guard accepts as Codex's
+    // own write (PRD #2905), so the deck checks the box the answer touched
+    // and rings: the task goes in with no prompt from the test.
     codex.wait_screen("Ask Codex to do anything");
-    assert!(!common::wait_until(Duration::from_secs(5), || codex
-        .log()
-        .contains("doorbell rang")));
-    inbox::state(&codex.deck, &codex.pane, &id, "queued");
-    input.write("Check for new deck messages and do what they say.");
-    codex.submit_once_shown(&mut input, "Check for new deck messages");
     codex.done(&id, name);
+    let log = codex.log();
+    assert!(
+        log.contains("doorbell rang"),
+        "the deck rang Codex after the answer; {}",
+        codex.evidence()
+    );
+    assert!(log.contains("DoorbellHook"), "{}", codex.evidence());
 }
 
 /// Scenario: Submit a slow shell directive to interactive Codex, then queue a task while its tool is running. The deck must avoid ringing mid-turn and hand the task over through the real Stop block, with visible work and acknowledgement.
