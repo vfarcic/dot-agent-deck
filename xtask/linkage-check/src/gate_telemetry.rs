@@ -1158,7 +1158,7 @@ mod tests {
         let memory = Memory::default();
         let resource = vec![("service.name".to_string(), "s".to_string())];
         let spans = RunTrace::start(Began::now(), info()).finish();
-        report(
+        let _ = report(
             ExitCode::SUCCESS,
             Some(Box::new(memory.clone())),
             resource.clone(),

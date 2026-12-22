@@ -799,6 +799,13 @@ function onDemandAgents(scene: "open" | "instances" | "crashed"): AgentSession[]
   return [orchestrator, tenth, first, second];
 }
 
+/** Issue #2951 — an on-demand orchestration after a restart (`interrupted=auto-idle`): the orchestrator and reviewer-2, each idle and up a minute; reviewer-1 was idle and stayed stopped. */
+function autoRestoredOnDemandAgents(): AgentSession[] {
+  return onDemandAgents("instances")
+    .filter((agent) => agent.displayName === "orchestrator" || agent.displayName === "reviewer-2")
+    .map((agent) => ({ ...agent, status: "idle" as const, activeTool: undefined, activeToolDetail: undefined, spawnedAtMs: Date.now() - 60_000 }));
+}
+
 /** PRD #929 — the instance the `on-demand=crashed` scene's deck reports as exited, worded as the daemon words it (`tests/fixtures/ended-role.json`). */
 function onDemandEndedRoles(): EndedRole[] {
   return [{
@@ -1836,6 +1843,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         ? autoRestoredDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-idle")
+        ? autoRestoredOnDemandAgents()
         /* Held: the deck brought none of them back. */
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []

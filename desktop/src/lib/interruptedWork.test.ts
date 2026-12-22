@@ -187,6 +187,7 @@ describe("the interrupted work wording", () => {
     ["NotResumed", "not-resumed", "The deck tried to restore the agent's conversation and could not."],
     ["OldProcessUnknown", "old-process-unknown", "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."],
     ["Restored", "restored", "The deck already brought this agent back."],
+    ["IdleInstance", "idle-instance", "This on-demand worker was idle, and a restart brings back only the ones that were not."],
     ["Unknown", "unknown", "The agent cannot be restored."],
   ] as const;
 
