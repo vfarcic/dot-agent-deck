@@ -100,19 +100,94 @@ fn read_until(reader: &mut dyn Read, seen: &mut String, needle: &str) {
     }
 }
 
+/// How long one step of [`a_remote_pty_runs_an_agent_on_its_host`] may take:
+/// each takes well under a second on Linux and macOS alike, so a step past
+/// this is stuck, and the test fails naming it rather than running into
+/// nextest's timeout with nothing said.
+const STEP: Duration = Duration::from_secs(30);
+
+/// A PTY reader read on a thread of its own, so a wait for what it gives is
+/// bounded: its chunks arrive on a channel, which closes at EOF.
+struct Pumped(std::sync::mpsc::Receiver<Vec<u8>>);
+
+impl Pumped {
+    fn new(mut reader: Box<dyn Read + Send>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self(rx)
+    }
+
+    /// Read into `seen` until it holds `needle`, for at most [`STEP`].
+    fn until(&self, seen: &mut String, needle: &str) {
+        let deadline = Instant::now() + STEP;
+        while !seen.contains(needle) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.0.recv_timeout(left) {
+                Ok(chunk) => seen.push_str(&String::from_utf8_lossy(&chunk)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("no {needle:?} within {STEP:?}: {seen:?}")
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("EOF before {needle:?}: {seen:?}")
+                }
+            }
+        }
+    }
+
+    /// Wait for EOF, for at most [`STEP`].
+    fn until_eof(&self, what: &str) {
+        let deadline = Instant::now() + STEP;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.0.recv_timeout(left) {
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("{what}: no EOF within {STEP:?}")
+                }
+            }
+        }
+    }
+}
+
+/// Run `step` on a thread of its own and wait for it at most [`STEP`],
+/// failing with `what` when it does not finish.
+fn bounded<T: Send + 'static>(what: &str, step: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(step());
+    });
+    rx.recv_timeout(STEP)
+        .unwrap_or_else(|e| panic!("{what}: not done within {STEP:?} ({e})"))
+}
+
 /// Scenario: Start a Claude pane on an in-process agent host, resize it and type a command, then send its Thinking hook alongside a hook claiming to be Codex. Output and the genuine status arrive, no relayed status claims another agent type, and stopping the pane ends its output and cleans up the launch.
 #[test]
 fn a_remote_pty_runs_an_agent_on_its_host() {
+    // The host and the link say why they drop a hook or refuse a peer in a
+    // warning: shown with the test's output, so a step that fails says it.
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
     let served = serve_host();
     // The daemon's hook socket, as the relay sees it.
     let daemon_hooks = served.dir.path().join("daemon-hook.sock");
     let listener = std::os::unix::net::UnixListener::bind(&daemon_hooks).unwrap();
-    let relayed = std::thread::spawn(move || {
+    let (relayed_tx, relayed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut line = Vec::new();
         stream.read_to_end(&mut line).unwrap();
         stream.write_all(b"answered\n").unwrap();
-        line
+        let _ = relayed_tx.send(line);
     });
 
     let cleaned = Arc::new(AtomicBool::new(false));
@@ -145,15 +220,16 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
         mut child,
         master,
         mut writer,
-        mut reader,
+        reader,
         process_group,
         ..
     } = pty;
     assert_eq!(child.process_id(), None, "no local pid");
     assert!(child.try_wait().unwrap().is_none());
 
+    let reader = Pumped::new(reader);
     let mut seen = String::new();
-    read_until(&mut *reader, &mut seen, "ready");
+    reader.until(&mut seen, "ready");
     master
         .resize(portable_pty::PtySize {
             rows: 40,
@@ -167,12 +243,13 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     writer
         .write_all(b"echo pane=$DOT_AGENT_DECK_PANE_ID; stty size\n")
         .unwrap();
-    read_until(&mut *reader, &mut seen, "pane=remote-1");
-    read_until(&mut *reader, &mut seen, "40 120");
+    reader.until(&mut seen, "pane=remote-1");
+    reader.until(&mut seen, "40 120");
 
     // A status hook connection inside the host is relayed into the
     // daemon's socket, and its answer comes back.
     let mut hook = crate::agent_host::test_support::connect_blocking(&relay);
+    hook.set_read_timeout(Some(STEP)).unwrap();
     let status = status_line("remote-1");
     let mut other_type: serde_json::Value = serde_json::from_str(&status).unwrap();
     other_type["agent_type"] = "codex".into();
@@ -181,10 +258,17 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
         .unwrap();
     hook.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = String::new();
-    hook.read_to_string(&mut answer).unwrap();
+    hook.read_to_string(&mut answer)
+        .expect("the hook's answer, or its end, within the step");
     let got: Vec<serde_json::Value> = relayed
-        .join()
-        .unwrap()
+        .recv_timeout(STEP)
+        .unwrap_or_else(|e| {
+            panic!(
+                "the hook never reached the daemon's socket within {STEP:?} ({e}); \
+                 the hook connection ended with {answer:?}: a warning above says \
+                 who dropped it"
+            )
+        })
         .split(|b| *b == b'\n')
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_slice(line).expect("a status JSON line"))
@@ -193,10 +277,12 @@ fn a_remote_pty_runs_an_agent_on_its_host() {
     assert_eq!(answer, "answered\n");
 
     // The teardown's group kill goes over the link and the exit comes back.
-    crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+    let mut child = bounded("the kill's exit coming back over the link", move || {
+        crate::platform::proc::force_kill_child_and_wait(&mut child, &process_group);
+        child
+    });
     assert!(child.try_wait().unwrap().is_some(), "exited");
-    let mut rest = Vec::new();
-    reader.read_to_end(&mut rest).expect("drains to EOF");
+    reader.until_eof("the output after the kill");
 
     drop((child, master, writer, reader));
     let deadline = Instant::now() + Duration::from_secs(10);
