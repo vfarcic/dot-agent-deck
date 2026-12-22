@@ -860,37 +860,41 @@ test("desktop/fleet-view/056 — a button that moved, or was not drawn before, s
   const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
   const sent = async () => (await calls(page)).controls.map(({ text }) => text);
   const refused = page.getByTestId("fleet-view-page-refused-page");
-  // Clicked from inside the frame, as the page changes, at the place Hold 42 had, then on the ids given.
-  const clickAsItChanges = (ids: string[]) => child.evaluate((pressed) => {
+  // Clicked from inside the frame as the change that `ready` names arrives, at the place Hold 42 had, then on the ids given. Only that change: the deck's own marks, or a page that came before it, change the page too.
+  const clickAsItChanges = (ids: string[], ready: string) => child.evaluate(([pressed, arrived]) => {
     const hold = document.getElementById("hold")!.getBoundingClientRect();
     (window as Pressing).__pressed = new Promise((done) => {
       const watch = new MutationObserver(() => {
+        if (document.querySelector(arrived) === null) return;
         watch.disconnect();
         if (pressed.length === 0) (document.elementFromPoint(hold.left + 5, hold.top + hold.height / 2) as HTMLElement).click();
         for (const id of pressed) document.getElementById(id)!.click();
         done();
       });
-      watch.observe(document.body, { childList: true, subtree: true });
+      watch.observe(document.body, { childList: true, subtree: true, attributes: true });
     });
-  }, ids);
+  }, [ids, ready] as const);
   const done = () => child.evaluate(() => (window as Pressing).__pressed);
   const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
   const line = `<p id="news" style="margin:0;height:${await child.evaluate(() => document.getElementById("hold")!.getBoundingClientRect().top - document.getElementById("merge")!.getBoundingClientRect().top)}px">Working on it: merging #41</p>`;
 
-  await clickAsItChanges([]);
+  await clickAsItChanges([], "#news");
   await publishPage(page, body(line, hidden(false)));
   await done();
   await expect(refused, "Merge 42 is where Hold 42 was").toHaveText(early("Merge 42"));
   await pageRead(page);
-  await clickAsItChanges(["top", "merge"]);
-  await publishPage(page, body(line, `${hidden(false)}<p>Foot</p>`));
+  await clickAsItChanges(["top", "merge"], "#foot");
+  await publishPage(page, body(line, `${hidden(false)}<p id="foot">Foot</p>`));
   await done();
   await expect.poll(sent, { message: "neither moved this time" }).toEqual(["Rerun 41", "Merge 42"]);
 
-  for (const [id, text] of [["a", "Merge 1"], ["b", "Merge 2"], ["c", "Merge 3"]]) {
+  for (const [id, text, shown] of [["a", "Merge 1", "#one:not([hidden])"], ["b", "Merge 2", "#two[open]"], ["c", "Merge 3", "#three:not(.off)"]]) {
     await publishPage(page, body(line, hidden(false)));
+    /* That page is in the frame, its button hidden again, before the click waits for the next: nothing of it holds a button, so the page shows no sign of it otherwise. */
+    await expect(frame.locator("#foot")).toHaveCount(0);
+    await expect(frame.locator(`#${id}`)).toBeHidden();
     await pageRead(page);
-    await clickAsItChanges([id]);
+    await clickAsItChanges([id], shown);
     await publishPage(page, body(line, hidden(true)));
     await done();
     await expect(refused, id).toHaveText(early(text));
