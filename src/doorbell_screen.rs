@@ -1017,11 +1017,13 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         })
 }
 
-/// The shapes of the flakes Claude Code 2.1.355's snow drops onto the row
-/// above its start-up hints, each one cell wide: the four recorded there at
-/// 80 columns on 2026-12-22. Another shape there leaves that screen unread
-/// until it moves on.
-const CLAUDE_SNOWFLAKES: [&str; 4] = ["*", "✻", "⠂", "⠈"];
+/// The shapes of the flakes Claude Code 2.1.355's snow draws, each one cell
+/// wide, recorded on 2026-12-22: `*`, `✻`, `⠂` and `⠈` on the row above its
+/// start-up hints in the full 80-column captures, and `⠐` and `⠁` elsewhere on
+/// the screen in the committed start-hints fixtures (at 80, 100 and 120
+/// columns). Another shape there, the rest of the braille block included,
+/// leaves that screen unread until it moves on.
+const CLAUDE_SNOWFLAKES: [&str; 6] = ["*", "✻", "⠂", "⠈", "⠐", "⠁"];
 
 /// Whether `row`, right above a notice naming a command in the right half,
 /// is the other start-up hint Claude Code 2.1.355 draws there (`/snow to turn

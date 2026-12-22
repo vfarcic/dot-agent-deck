@@ -1011,7 +1011,7 @@ fn doorbell_069_a_list_above_the_box_is_no_start_hint() {
     );
 }
 
-/// Scenario: Replay the three 2.1.355 starts with their two hints, and draw a slash-list entry (`/deep-research` at the list's indent) on the row above `/snow to turn off`, as if that row were the rest of the entry's description. The box does not read empty; with only a snowflake there, of any shape the recordings show (`*`, `✻`, `⠂`, `⠈`), it does.
+/// Scenario: Replay the three 2.1.355 starts with their two hints, and draw a slash-list entry (`/deep-research` at the list's indent) on the row above `/snow to turn off`, as if that row were the rest of the entry's description. The box does not read empty; with only a snowflake there, of any shape the recordings show (`*`, `✻`, `⠂`, `⠈`, `⠐`, `⠁`), it does; with another shape (`✦`) or a letter there it does not.
 #[spec("inbox/doorbell/069")]
 #[test]
 fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
@@ -1026,6 +1026,10 @@ fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
             ("✻", flake, true),
             ("⠂", flake, true),
             ("⠈ ✻", flake, true),
+            ("⠐", flake, true),
+            ("⠁", flake, true),
+            ("✦", flake, false),
+            ("x", flake, false),
         ] {
             let mut grid = both.clone();
             draw(&mut grid, over, column, text, &blank());
