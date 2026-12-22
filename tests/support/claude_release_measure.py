@@ -378,7 +378,7 @@ class Recorder:
             return
         rng = random.Random(1666 + self.cols)
         for i in range(1, 16):
-            token = ''.join(rng.choice('abcdfgimoprtvwxz') for _ in range(6))
+            token = ''.join(rng.choice('abcdfgimoprvwxz') for _ in range(6))
             line = f'({token}) dot-agent-deck: message m-q65abcde-{i:016x} waiting, run: dot-agent-deck inbox fetch'
             self.lines.append(line)
             self.points[f'mark:trial-{i}'] = len(self.raw)

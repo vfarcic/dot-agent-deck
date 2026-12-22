@@ -103,8 +103,8 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
     inbox::state(&codex.deck, &codex.pane, &id, "queued");
     let _input = codex.input("\r");
     // Answering Trust makes Codex write the folder's trust into its
-    // `config.toml`, which the deck's key-binding guard accepts as Codex's
-    // own write (PRD #2905), so the deck checks the box the answer touched
+    // `config.toml`, a record the deck's key-binding guard accepts in that
+    // shape (PRD #2905), so the deck checks the box the answer touched
     // and rings: the task goes in with no prompt from the test.
     codex.wait_screen("Ask Codex to do anything");
     codex.done(&id, name);

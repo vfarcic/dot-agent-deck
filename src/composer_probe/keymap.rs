@@ -46,8 +46,8 @@
 //! read compared with the last one accepted ([`CodexReads`]); any difference
 //! holds, except a rewrite of `config.toml` that only steps Codex's own
 //! start-up bookkeeping forward ([`CODEX_BOOKKEEPING`], [`codex_unchanged`])
-//! or adds the trust records a person's answer to one of its startup
-//! questions writes ([`CODEX_TRUST_WRITES`]),
+//! or adds trust records in the shape Codex's answers to its startup
+//! questions write them ([`CODEX_TRUST_WRITES`]),
 //! and a comparison that holds as changed holds the rest of the generation,
 //! as Claude's does. A bound agent that launched with other sources than the spawn's
 //! holds too (the deck wrapper's own `-c` pair left out,
@@ -1304,6 +1304,13 @@ impl CodexSources {
                 Flag::Profile => profile = Some(value),
             }
         }
+        // The profile comes from `-p`/`--profile` alone. A `profile` key in a
+        // loaded file selects nothing on Codex 0.178.0 (PRD #2905 review I2,
+        // read in its source and measured contained, with `x.config.toml`
+        // rebinding the editor action to F6): in `$CODEX_HOME/config.toml`
+        // Codex exits ("legacy `profile = "x"` config is no longer
+        // supported"), and a project's `.codex/config.toml` drops it
+        // (`PROJECT_LOCAL_CONFIG_DENYLIST`), Ctrl+G still opening the editor.
         let profile = match profile {
             Some("") => return Err(Hold::Unparsable),
             Some(name) => Some(codex_home.join(format!("{name}.config.toml"))),
@@ -1569,7 +1576,10 @@ pub const CODEX_BOOKKEEPING: [&str; 2] = ["screen_reader_detection_done", "model
 
 /// The trust records Codex writes into its own `$CODEX_HOME/config.toml`
 /// when a person answers one of its startup questions, each in the only
-/// shape it writes. Measured on Codex 0.178.0 (PRD #2905; contained, a
+/// shape it writes. The guard accepts a record in that shape whoever wrote
+/// it: it can't tell Codex's write from another writer's, and doesn't need
+/// to, because neither record can move a key binding (below). Measured on
+/// Codex 0.178.0 (PRD #2905; contained, a
 /// scratch `CODEX_HOME`, each answer's `config.toml` read before and after):
 ///
 /// - `projects`: the folder question's **Trust and continue** adds one
@@ -2053,18 +2063,21 @@ impl CodexSources {
 /// holds. One read whose step moved both counts against both.
 ///
 /// Which way a read lies from the last accepted one is decided by content
-/// (the revcxkey2 review's LOW-1): Codex's bookkeeping only moves forward
-/// ([`codex_config_step`] requires a move, so no two different reads
-/// are each a step forward of the other). A read that is the same as the
-/// last accepted one, or a step forward of it, is adopted; one that lags
-/// behind it, a
-/// read that was in flight when a later one was adopted (the revcxkey
-/// review's M2: the daemon's two callers, admission and the observer's
-/// re-read, read outside the lock and may take it in either order), is
-/// accepted but never adopted, so the last accepted read can't wind back. A
-/// read may lag only when it began before the last adoption
-/// ([`CodexReads::start_read`]); one that began after it and still lags
-/// found the file itself stepped back, and holds.
+/// (the revcxkey2 review's LOW-1): Codex's bookkeeping only moves forward,
+/// and so does a project's trust, which is only ever added
+/// ([`codex_config_step`] requires a move). A hook's trusted hash replaced
+/// by another is the exception: two reads that differ only in that are each
+/// a step forward of the other. A read that is the same as the last
+/// accepted one is accepted. One that began before the last adoption
+/// ([`CodexReads::start_read`]), a read that was in flight when a later one
+/// was adopted (the revcxkey review's M2: the daemon's two callers,
+/// admission and the observer's re-read, read outside the lock and may take
+/// it in either order), is accepted but never adopted when it lags behind
+/// the last accepted read, so the last accepted read can't wind back, a
+/// replaced hash included (the PRD #2905 review's F1). Otherwise a read that
+/// is a step forward of the last accepted one is adopted; one that began
+/// after the last adoption and still lags found the file itself stepped
+/// back, and holds.
 ///
 /// The first comparison that fails latches (the revcxkey review's H1): it is
 /// returned by that check and every later one of the generation, whatever
@@ -2128,11 +2141,12 @@ struct CodexReadsState {
 /// rewrite holds as changed, which can only refuse more.
 pub const CODEX_REWRITES_PER_GENERATION: u8 = 2;
 
-/// The most trust rewrites of `config.toml` one Codex generation accepts
+/// The most trust rewrites of `config.toml` one Codex generation adopts
 /// ([`CODEX_TRUST_WRITES`]): one per startup question Codex writes trust
 /// for, the folder question and the hooks question (Trust all and `t` in
-/// the hook list each write once; `t` on one hook writes once per hook, so
-/// trusting two or more hooks one by one holds). A further rewrite holds as
+/// the hook list each write once; `t` on one hook writes once per hook). The
+/// cap counts adopted reads, not writes: several writes between two checks
+/// are one adopted read, so a third trust rewrite seen by a check holds, as
 /// changed, which can only refuse more.
 pub const CODEX_TRUST_REWRITES_PER_GENERATION: u8 = 2;
 
@@ -2237,15 +2251,17 @@ impl CodexReads {
     }
 
     /// Checks `ticket`'s read (the half of [`CodexReads::check`] after the
-    /// I/O). A read that is the same as the last accepted one, or a step
-    /// forward of it ([`codex_step`]), is accepted and adopted, a step counting
-    /// against [`CODEX_REWRITES_PER_GENERATION`] for what it moved in Codex's
-    /// bookkeeping and [`CODEX_TRUST_REWRITES_PER_GENERATION`] for a trust
-    /// record. Else, a read that began
-    /// before a later one was adopted is accepted without being adopted when
-    /// the last accepted read is the same as it or a step forward of it in
-    /// Codex's bookkeeping alone ([`codex_unchanged`] with the two swapped).
-    /// Anything else, an edit included, holds and latches.
+    /// I/O). A read that is the same as the last accepted one is accepted. A
+    /// read that began before a later one was adopted is accepted without
+    /// being adopted when the last accepted read is a step forward of it
+    /// ([`codex_unchanged`] with the two swapped: a step in Codex's
+    /// bookkeeping, in its trust records, or both); that is decided first,
+    /// because a replaced hook hash is a step both ways. Else a step forward
+    /// of the last accepted read ([`codex_step`]) is accepted and adopted, a
+    /// step counting against [`CODEX_REWRITES_PER_GENERATION`] for what it
+    /// moved in Codex's bookkeeping and [`CODEX_TRUST_REWRITES_PER_GENERATION`]
+    /// for a trust record. Anything else, an edit included, holds and
+    /// latches.
     pub fn settle(&self, ticket: CodexTicket, precedence: &[KeymapSource]) -> Result<(), Hold> {
         let CodexTicket { adopted, read: now } = ticket;
         {
@@ -2253,8 +2269,14 @@ impl CodexReads {
             if let Some(hold) = state.held {
                 return Err(hold);
             }
+            // A read that began before the last adoption is checked as a
+            // late one first: a hook hash replaced is a step both ways
+            // ([`codex_trust_forward`]), so such a read can also be a step
+            // forward of the last, and adopting it would wind the last back.
+            let late = adopted < state.adoptions;
             let compared = match codex_step(&state.last, &now) {
                 Ok(_) if state.last == now => Ok(()),
+                _ if late && codex_unchanged(&now, &state.last).is_ok() => Ok(()),
                 Ok(step)
                     if (!step.bookkeeping || state.rewrites < CODEX_REWRITES_PER_GENERATION)
                         && (!step.trust
@@ -2267,13 +2289,7 @@ impl CodexReads {
                     Ok(())
                 }
                 Ok(_) => Err(Hold::Changed),
-                Err(hold) => {
-                    if adopted < state.adoptions && codex_unchanged(&now, &state.last).is_ok() {
-                        Ok(())
-                    } else {
-                        Err(hold)
-                    }
-                }
+                Err(hold) => Err(hold),
             };
             if let Err(hold) = compared {
                 state.held = Some(hold);
@@ -3387,7 +3403,7 @@ mod tests {
     });
 
     #[test]
-    fn codex_folder_trust_answer_is_codexs_own_write() {
+    fn a_folder_trust_record_in_codexs_shape_is_accepted() {
         assert_eq!(step(FOLDER_BEFORE, FOLDER_AFTER), TRUST);
         assert_eq!(
             codex_keymap(&read(FOLDER_BEFORE), &read(FOLDER_AFTER), ORDER),
@@ -3403,7 +3419,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_hook_trust_answers_are_codexs_own_write() {
+    fn hook_trust_records_in_codexs_shape_are_accepted() {
         assert_eq!(step(HOOKS_BEFORE, HOOKS_AFTER), TRUST, "a new hook");
         assert_eq!(step(CHANGED_BEFORE, HOOKS_AFTER), TRUST, "a changed hook");
         assert_eq!(
@@ -3569,5 +3585,43 @@ mod tests {
             "b".repeat(64)
         );
         assert_eq!(settle(&another), Err(Hold::Changed), "a third trust write");
+    }
+
+    #[test]
+    fn a_late_read_of_a_replaced_hook_hash_is_not_adopted() {
+        let sources = CodexSources {
+            config: PathBuf::from("/w/home/.codex/config.toml"),
+            profile: None,
+            projects: Vec::new(),
+            overrides: Vec::new(),
+            dotenv: PathBuf::from("/w/home/.codex/.env"),
+        };
+        let reads = CodexReads::new(&CodexBaseline {
+            sources,
+            read: read(CHANGED_BEFORE),
+        });
+        let settle = |config: &str, adopted: u8| {
+            reads.settle(
+                CodexTicket {
+                    adopted,
+                    read: read(config),
+                },
+                ORDER,
+            )
+        };
+        // Two checks read the file before Codex replaced the changed hook's
+        // hash; the second check's read comes after it and settles first.
+        let replaced = CHANGED_BEFORE.replace(&"0".repeat(64), &"a".repeat(64));
+        assert_eq!(settle(&replaced, 0), Ok(()), "Codex's replacement");
+        assert_eq!(settle(CHANGED_BEFORE, 0), Ok(()), "the late read");
+        assert_eq!(reads.lock().last, read(&replaced), "the last stays forward");
+        assert_eq!(reads.lock().trust_rewrites, 1);
+        // The next check reads the file as it now is: the same as the last.
+        let adopted = reads.lock().adoptions;
+        assert_eq!(settle(&replaced, adopted), Ok(()), "the file as it is");
+        // The folder's answer is the generation's second trust rewrite.
+        let folder = format!("{replaced}\n[projects.\"/w/other\"]\ntrust_level = \"trusted\"\n");
+        let adopted = reads.lock().adoptions;
+        assert_eq!(settle(&folder, adopted), Ok(()), "a second trust rewrite");
     }
 }

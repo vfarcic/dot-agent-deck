@@ -1750,8 +1750,9 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
     }
 }
 
-/// The bytes the token head can contain: two parentheses and sixteen letters.
-const TOKEN_HEAD_ALPHABET: usize = 18;
+/// The bytes the token head can contain: two parentheses and fifteen letters
+/// (sixteen until PRD #2905 took `t` out, for Codex 0.178.0's hooks browser).
+const TOKEN_HEAD_ALPHABET: usize = 17;
 
 /// Scenario: Replay the staged composer series recorded on Codex 0.164.0 and 0.160.0 at 24 × 80 through the frame builder the transaction reads. On every trial the screen after the head's one write shows only the placeholder or a prefix of the head until the composer holds exactly the eight-character head with the cursor after it, and no dialog; after the rest's write it shows only prefixes of the line until it holds exactly the whole line; after the Enter a frame shows the line as a user message with the composer no longer holding it. On every head-only trial the composer holds exactly the head, and after the eight deletes it shows the placeholder again.
 #[spec("inbox/doorbell/036")]
@@ -1875,19 +1876,36 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
         ),
     ] {
         let trace = fixture(stem);
-        let line = &trace.lines[0];
+        // The first trial whose recorded token the deck can still type: the
+        // captures used the alphabet of their day, which held `t` (PRD #2905
+        // took it out), and every token of Codex 0.164.0's first four trials
+        // has one.
+        let trial = 1 + trace
+            .lines
+            .iter()
+            .position(|line| {
+                line.as_bytes()[1..7]
+                    .iter()
+                    .all(|b| dot_agent_deck::doorbell_txn::TOKEN_ALPHABET.contains(b))
+            })
+            .expect("a trial the alphabet can type");
+        let line = &trace.lines[trial - 1];
+        let typed_point = format!("typed-{trial:02}");
         let empty = frame(profile, &trace.grid("empty"), 3, true, Some(line));
         assert!(empty.empty_and_ready(), "{stem}: empty");
         assert_eq!(empty.epoch, 3);
         assert!(empty.user_cells.is_empty());
-        let typed = frame(profile, &trace.grid("typed-01"), 3, true, Some(line));
+        let typed = frame(profile, &trace.grid(&typed_point), 3, true, Some(line));
         assert!(typed.holds_exactly(line), "{stem}: typed {typed:?}");
         assert!(!typed.empty_and_ready());
         assert!(
             typed.user_cells.is_empty(),
             "{stem}: the composer is no user cell"
         );
-        let after = trace.reads_between(trace.points["mark:cr-1"], trace.points["after-01"]);
+        let after = trace.reads_between(
+            trace.points[format!("mark:cr-{trial}").as_str()],
+            trace.points[format!("after-{trial:02}").as_str()],
+        );
         // These measurements deliberately block the prompt hook, which later
         // restores the draft. Replay through the first empty post-Enter frame
         // and hold it: the transient transcript must suffice without that hook.
@@ -1895,7 +1913,7 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
             .iter()
             .position(|grid| frame(profile, grid, 1, true, Some(line)).empty_and_ready())
             .expect("an empty composer after Enter");
-        let outcome = replay_transaction(&trace, profile, &after[..=echo_end]);
+        let outcome = replay_trial(&trace, trial, profile, &after[..=echo_end]);
         eprintln!("{stem}: no-hook transaction = {outcome:?}");
         if outcome != Outcome::Submitted {
             failures.push(format!("{stem}: expected Submitted, got {outcome:?}"));
@@ -1909,7 +1927,7 @@ fn doorbell_036_the_transaction_reads_real_frames_through_the_profile() {
         } else {
             failures.push(format!("{stem}: no frame shows the line as a user message"));
         }
-        let dirty = frame(profile, &trace.grid("typed-01"), 4, false, Some(line));
+        let dirty = frame(profile, &trace.grid(&typed_point), 4, false, Some(line));
         assert!(!dirty.clean);
         assert!(dirty.composer.is_none() && dirty.dialog.is_none());
         assert!(
@@ -1928,6 +1946,17 @@ fn replay_transaction(
     profile: &ScreenProfile,
     after: &[Grid],
 ) -> dot_agent_deck::doorbell_txn::Outcome {
+    replay_trial(trace, 1, profile, after)
+}
+
+/// [`replay_transaction`] for the recording's `trial` (from 1): its line and
+/// its typed frame.
+fn replay_trial(
+    trace: &Trace,
+    trial: usize,
+    profile: &ScreenProfile,
+    after: &[Grid],
+) -> dot_agent_deck::doorbell_txn::Outcome {
     use dot_agent_deck::doorbell_screen::frame;
     use dot_agent_deck::doorbell_txn::{
         Action, Admission, AttemptCounter, AttemptRing, Caps, Event, Job, LatchCell, Seam,
@@ -1943,7 +1972,7 @@ fn replay_transaction(
             Some(self.0.clone())
         }
     }
-    let line = &trace.lines[0];
+    let line = &trace.lines[trial - 1];
     let id = MessageId::parse(
         line.split("message ")
             .nth(1)
@@ -1954,7 +1983,13 @@ fn replay_transaction(
     )
     .unwrap();
     let empty = frame(profile, &trace.grid("empty"), 1, true, Some(line));
-    let typed = frame(profile, &trace.grid("typed-01"), 1, true, Some(line));
+    let typed = frame(
+        profile,
+        &trace.grid(&format!("typed-{trial:02}")),
+        1,
+        true,
+        Some(line),
+    );
     let admission = Admission {
         activation: Ok(()),
         mode: Ok(()),

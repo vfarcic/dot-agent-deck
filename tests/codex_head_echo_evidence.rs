@@ -5,7 +5,7 @@
 mod head_echo;
 
 use dot_agent_deck::doorbell_activation::{
-    AGENT_FACTS, KeyEffect, Measurement, RECORDED_RELEASES, first_stage_bytes,
+    AGENT_FACTS, DialogKeys, KeyEffect, Measurement, RECORDED_RELEASES, first_stage_bytes,
 };
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{ECHO_WAIT, TOKEN_ALPHABET};
@@ -227,13 +227,22 @@ fn doorbell_036_codex_164_head_echo_controls_capture() {
     }
 }
 
-/// Scenario: Over Codex's facts and every recorded Codex release the deck carries, check each dialog's key table: both parentheses and every token letter are classified there and classified inert, and every token head typed in the committed captures is made only of those bytes. A future table that makes a token byte commit, move or dismiss, or leaves one unmeasured, fails here.
+/// Scenario: Over Codex's facts and every recorded Codex release the deck carries, check each dialog's key table: both parentheses and every token letter are classified there and classified inert, and every byte of each token head typed in the committed captures, which used the alphabet of their day, is classified inert in every one of those tables. A future table that makes a token byte commit, move or dismiss, or leaves one unmeasured, fails here.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_codex_token_head_bytes_are_inert_in_every_dialog() {
     let first: Vec<u8> = first_stage_bytes().collect();
     assert_eq!(first.len(), 2 + TOKEN_ALPHABET.len());
     let mut checked = 0;
+    let inert = |byte: u8, dialogs: &[DialogKeys<'_>]| {
+        dialogs.iter().all(|dialog| {
+            dialog
+                .keys
+                .iter()
+                .any(|&(k, e)| k == byte && e == KeyEffect::Inert)
+        })
+    };
+    let mut every = Vec::new();
     let tables = RECORDED_RELEASES
         .iter()
         .filter(|r| r.measured.agent == AgentType::Codex)
@@ -248,6 +257,7 @@ fn doorbell_036_codex_token_head_bytes_are_inert_in_every_dialog() {
         let Measurement::Verified(dialogs) = facts.key_effects else {
             panic!("{release}: key effects not verified");
         };
+        every.extend(dialogs.iter().cloned());
         for dialog in dialogs.iter() {
             for &byte in &first {
                 let effect = dialog
@@ -268,11 +278,43 @@ fn doorbell_036_codex_token_head_bytes_are_inert_in_every_dialog() {
         }
     }
     assert!(checked > 0);
+    // The captures were typed with the alphabet of their day, which held `t`
+    // (PRD #2905 took it out for Codex 0.178.0's hooks browser), so each
+    // head is checked byte by byte against every table rather than against
+    // today's alphabet.
     for &(stem, ..) in STAGED.iter().chain(&[("controls", 0, 0, Hooks::Trusted)]) {
         for line in capture(stem).lines() {
             let head: Vec<u8> = line.bytes().take(TOKEN_HEAD_CHARS).collect();
-            assert!(head.iter().all(|b| first.contains(b)), "{stem}: {line}");
+            assert_eq!(head.len(), TOKEN_HEAD_CHARS, "{stem}: {line}");
+            assert!(head.iter().all(|&b| inert(b, &every)), "{stem}: {line}");
         }
+    }
+}
+
+/// The plain keys Codex 0.178.0's hooks browser acts on, read from its
+/// source at `rust-v0.178.0` (a checkout outside this repository):
+/// `HooksBrowserView::handle_key_event` in
+/// `codex-rs/tui/src/bottom_pane/hooks_browser_view.rs` takes `t` (trust every
+/// hook on the events page, the highlighted one on a hook's page), space
+/// (turn the highlighted hook on or off) and the list keymap's defaults in
+/// `codex-rs/tui/src/keymap.rs`: `k`/`j` and Up/Down with Ctrl+P/N/K/J to
+/// move, Ctrl+H/L, Ctrl+B/F, Enter to open an event or toggle a hook, Esc to
+/// go back. Arrows, Home, End and the page keys arrive as escape sequences,
+/// which begin with Esc.
+const CODEX_0178_HOOKS_BROWSER_KEYS: &[u8] = &[
+    b't', b' ', b'j', b'k', b'\r', 0x1b, 0x10, 0x0e, 0x0b, 0x0a, 0x08, 0x0c, 0x02, 0x06,
+];
+
+/// Scenario: Check every byte the doorbell's first stage can type, the token head's parentheses and letters, against the keys Codex 0.178.0's hooks browser acts on, read from Codex's source. None of them may be one: the browser can open on its own after the deck read the screen, and `t` there trusts hooks the person chose to review.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_token_head_bytes_do_nothing_in_the_hooks_browser() {
+    for byte in first_stage_bytes() {
+        assert!(
+            !CODEX_0178_HOOKS_BROWSER_KEYS.contains(&byte),
+            "{:?} acts in Codex 0.178.0's hooks browser",
+            char::from(byte)
+        );
     }
 }
 

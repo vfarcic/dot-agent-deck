@@ -958,7 +958,9 @@ fn history_submit_trial(
     let release = claude.release.as_str();
     let alphabet = dot_agent_deck::doorbell_txn::TOKEN_ALPHABET;
     let token: String = (0..6)
-        .map(|i| char::from(alphabet[(trial * 3 + i * 5 + presses * 7 + cols as usize) % 16]))
+        .map(|i| {
+            char::from(alphabet[(trial * 3 + i * 5 + presses * 7 + cols as usize) % alphabet.len()])
+        })
         .collect();
     let id = format!("m-hist319{}-0f3c9a71d2e4b8{presses}{trial}", &case[..1]);
     // Issue #1730: the line a deck types names the binary its daemon runs.
