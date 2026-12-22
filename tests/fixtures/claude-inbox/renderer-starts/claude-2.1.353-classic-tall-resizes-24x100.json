@@ -122,7 +122,7 @@
     "a draft the user has not sent"
   ],
   "sanitization": {
-    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes from point FROM up to point TO left out, as left_out says.",
     "original_trace_sha256": "2c948436ecbce0bf60f17f1fe473e571979ee88e21658e02d704b43226a3fc17",
     "replaced": 8,
     "plan_replaced": 8,

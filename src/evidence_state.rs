@@ -10,8 +10,8 @@
 //!
 //! From an edge the state is **Dirty** and no parser runs. It waits for the
 //! profile's full-redraw marker in the bytes pushed after the edge (Claude
-//! Code has two, one per renderer; the classic one's is built from the
-//! terminal's rows at the edge, issue #2916); a fresh
+//! Code has three: one for full screen, and two for the classic renderer,
+//! each built from the terminal's rows at the edge, issue #2916); a fresh
 //! parser at the new geometry starts at the marker, with the terminal modes in
 //! force there, and bytes before it are never parsed. The state turns
 //! **Clean** only once a frame from that parser shows the profile's width

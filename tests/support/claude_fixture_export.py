@@ -34,8 +34,8 @@ What it writes, by kind:
   path of the recording machine a start-up draws, replaced in the trace by a
   label of the same byte length, so every offset and wrap stays; `sanitization`
   says so and holds the original trace's hash. Two options trim it further,
-  each recorded there too: `--hide-plan` replaces the account's plan in the
-  header (`Claude Max`) by a label of the same byte length, and
+  each recorded there too: `--hide-plan` replaces the account's plan label
+  after the model name in the header by a label of the same byte length, and
   `--without FROM TO` leaves out the bytes from point FROM up to point TO,
   with the points, size changes and reads between them.
 
@@ -113,11 +113,13 @@ def build(kind, capture, captured_on, hide_plan=False, drop=None):
                 raise SystemExit(f'{capture}: the trace draws no plan in its header')
             hidden = b'hidden label'.ljust(len(plan[1]), b'.')[:len(plan[1])]
             index['sanitization']['plan_replaced'] = trace.count(plan[1])
+            index['sanitization']['description'] += ' The account plan label after the model name replaced the same way.'
             trace = trace.replace(plan[1], hidden)
         if drop:
             size = len(trace)
             result['events'], trace = without(index, result['events'], trace, *drop)
             index['sanitization']['left_out'] = {'from': drop[0], 'to': drop[1], 'bytes': size - len(trace)}
+            index['sanitization']['description'] += ' The bytes from point FROM up to point TO left out, as left_out says.'
         left = re.findall(rb'/(?:home|var|tmp|Users)/[^\x00-\x20]*|[\w.+-]+@[\w-]+\.[\w.]+|sk-ant[\w-]*', trace)
         if left:
             raise SystemExit(f'{capture}: a path, address or key is left in the trace: {left}')

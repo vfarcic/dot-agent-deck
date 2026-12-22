@@ -43,7 +43,7 @@
     "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch"
   ],
   "sanitization": {
-    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way.",
     "original_trace_sha256": "bf32c21a9ba8e1c443c9494cda3a06e767c1bf1faa0dac7b3b3d9fac7b59cfa3",
     "replaced": 3,
     "plan_replaced": 3

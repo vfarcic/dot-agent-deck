@@ -256,7 +256,7 @@
     "Write the numbers from 1 to 40, one on each line, and nothing else."
   ],
   "sanitization": {
-    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way.",
     "original_trace_sha256": "759ca6366c1d222b5c8c9f4da62ab6a4817b5771b16d39c05a4f25283eefc707",
     "replaced": 2,
     "plan_replaced": 2
