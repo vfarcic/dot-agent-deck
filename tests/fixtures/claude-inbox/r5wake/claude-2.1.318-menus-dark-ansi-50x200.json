@@ -192,13 +192,18 @@
     "overview": 17137
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "9a07afc6b50e3d36199c1b25fc57cc3e40896dc12c02f162e016ca47b33ca7d3",
+    "plan_replaced": 1
+  },
   "lines": [
     "Quoted UI phrases: Your conversation moved to the background; describe a task for a new session; Press Ctrl-C again to exit; /help; @file; ! shell mode."
   ],
   "source_capture": "dad-claude-release-measure-znnHAP",
   "release": "2.1.318",
   "executable_sha256": "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd",
-  "trace_sha256": "9a07afc6b50e3d36199c1b25fc57cc3e40896dc12c02f162e016ca47b33ca7d3",
+  "trace_sha256": "cd7847809caa53b1e29da924d0bbf666ae99db96cd3d259ac955afe157ddc855",
   "theme": "dark-ansi",
   "colorterm": null,
   "term": "xterm-256color",

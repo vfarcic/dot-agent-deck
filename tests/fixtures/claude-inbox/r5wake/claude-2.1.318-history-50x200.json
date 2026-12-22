@@ -124,13 +124,18 @@
     "end": 7457
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "c87ab96fe573fc616bbfff4ab9832f55c1e9afc475bc03986ab4fb9ceb59f329",
+    "plan_replaced": 1
+  },
   "lines": [
     "HISTORYBLOCKEDgolf"
   ],
   "source_capture": "dad-claude-release-measure-YSBO42",
   "release": "2.1.318",
   "executable_sha256": "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd",
-  "trace_sha256": "c87ab96fe573fc616bbfff4ab9832f55c1e9afc475bc03986ab4fb9ceb59f329",
+  "trace_sha256": "66e3f3edf2af23a198867e54f13db11f4eb691af098fa1c7a7c922197d21b2e7",
   "theme": "dark",
   "colorterm": null,
   "term": "xterm-256color",
