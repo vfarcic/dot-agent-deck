@@ -2289,7 +2289,7 @@ fn codex_background_command_reads_waiting_until_it_exits(launched: bool) {
     settle_after_exit(&deck, &events, &agent_id, "status-waiting-024", running_at);
 }
 
-/// Scenario: On a host where `codex` exists only inside the launcher (the `devbox run` shape), start real interactive Codex through Ctrl+N as a shell command line in a pane declared as Codex, so the deck cannot get its hooks trusted and Codex starts its home's shared app-server daemon. No prompt is ever sent: once Codex waits at its empty input box the card reads Idle and keeps reading Idle, never Working (issue #2950).
+/// Scenario: On a host where `codex` exists only inside the launcher (the `devbox run` shape), start real interactive Codex through Ctrl+N as a shell command line in a pane declared as Codex, so the deck cannot get its hooks trusted and Codex starts its home's shared app-server daemon. No prompt is ever sent: once Codex waits at its empty input box the card settles on Idle and never reads Working (issue #2950).
 #[spec("status/shell-activity/009")]
 #[test]
 fn shell_activity_009_real_codex_behind_a_launcher_reads_idle_before_any_prompt() {
@@ -2356,16 +2356,20 @@ fn shell_activity_009_real_codex_behind_a_launcher_reads_idle_before_any_prompt(
             deck.snapshot_grid()
         );
     }
+    // Untrusted, the card shows Thinking while Codex redraws, so a late redraw
+    // of its start screen may leave Idle for a moment. What must not happen is
+    // Working: watched over many samples of the 500 ms shell-activity poll.
+    let worked = deck
+        .wait_for_grid_predicate_within(Duration::from_secs(12), |grid| grid.contains("Working"));
     let settled = deck.wait_for_grid_predicate_within(Duration::from_secs(15), card_settled_idle);
-    // Several samples of the 500 ms shell-activity poll.
-    let left = settled
-        && deck.wait_for_grid_predicate_within(Duration::from_secs(8), |grid| {
-            !card_settled_idle(grid)
-        });
+    let busy = events.snapshot().iter().any(|event| {
+        event.agent_id.as_deref() == Some(&agent_id) && event.event_type == EventType::ShellBusy
+    });
     assert!(
-        settled && !left,
-        "no prompt was sent, so the card must read Idle and keep reading it (settled={settled}, \
-         left={left}); detached sessions: {:#?}; events: {:#?}\n{}",
+        settled && !worked && !busy,
+        "no prompt was sent, so the card must settle on Idle and never read Working \
+         (settled={settled}, worked={worked}, ShellBusy sent={busy}); detached sessions: {:#?}; \
+         events: {:#?}\n{}",
         detached_sessions_report(),
         describe_events_since(&events, &agent_id, chrono::DateTime::UNIX_EPOCH),
         deck.snapshot_grid()

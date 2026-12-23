@@ -4384,7 +4384,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/shell-activity/009 — A real Codex behind a launcher, with the deck's hooks untrusted and Codex's shared app-server daemon running, reads Idle at its empty input box before any prompt (issue #2950).
 - **Layer:** L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2; e2e + e2e-live + Unix).
 - **Agent:** real interactive Codex on the harness's cheap test model, spawned through Ctrl+N as `dot-agent-deck wrap --agent codex -- sh -c 'PATH=… exec codex …'` with no `codex` on the deck's own `PATH` (the `devbox run` shape), so the wrapper cannot record hook trust; developer credentials required, no prompt is sent.
-- **Asserts:** the premise that Codex's app-server daemon runs below the deck; after Codex's hooks review is skipped with Esc, the rendered card reads Idle and keeps reading it for 8 s.
+- **Asserts:** the premise that Codex's app-server daemon runs below the deck; after Codex's hooks review is skipped with Esc, the rendered card does not read Working for 12 s, settles on Idle, and the daemon sent no `ShellBusy` for the pane. It allows the Thinking an untrusted Codex shows while it redraws.
 - **Does not assert:** a trusted Codex behind a launcher (`status/waiting/024`), a second Codex sharing the daemon, desktop.
 - **Verified load-bearing:** red before the fix on Codex 0.178.0 (2026-12-23): the card read Working, with `ShellBusy` sent again right after Codex's output went quiet.
 - **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
