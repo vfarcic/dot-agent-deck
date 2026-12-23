@@ -209,3 +209,39 @@ fn codex_status_003_untrusted_codex_card_settles_when_its_output_goes_quiet() {
     );
     assert_card_status(&deck, "Idle", "second paint over, output quiet");
 }
+
+/// Scenario: Restore a pane running a wrapped launcher whose Codex stand-in sits at its empty input box with its home's app-server daemon and that daemon's updater beside it, each in a session of its own, and detach to the dashboard. The card reads Idle and stays Idle before any prompt; a command started below the daemon turns it Working until the command ends, and so does another program started with the updater's command line.
+#[spec("codex/status/004")]
+#[test]
+#[cfg(target_os = "linux")]
+fn codex_status_004_codex_app_server_daemon_is_not_a_running_command() {
+    let deck = wrapped_codex_deck("/bin/sh codex-daemon-standin.sh", true);
+    let work = deck.workdir().to_path_buf();
+    assert!(
+        common::wait_for_path(&work.join("booted.log"), Duration::from_secs(20)),
+        "the wrapped Codex stand-in never reached its input box:\n{}",
+        deck.snapshot_grid()
+    );
+    assert_card_status(&deck, "Idle", "empty input box, daemon running");
+    // Several samples of the 500 ms shell-activity poll.
+    assert_card_holds(
+        &deck,
+        "Idle",
+        Duration::from_secs(4),
+        "empty input box, daemon running",
+    );
+
+    go(&deck, "command");
+    assert_card_status(&deck, "Working", "a command runs below the daemon");
+    go(&deck, "commanddone");
+    assert_card_status(&deck, "Idle", "the command below the daemon ended");
+
+    go(&deck, "forged");
+    assert_card_status(
+        &deck,
+        "Working",
+        "another program runs under the updater's command line",
+    );
+    go(&deck, "forgeddone");
+    assert_card_status(&deck, "Idle", "that program ended");
+}

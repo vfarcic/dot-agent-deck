@@ -728,7 +728,7 @@ pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `Html
 ## Keeping the page current\n\n\
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck fleet get` to read the page the deck holds, then send only what changed with `dot-agent-deck fleet send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `fleet send --file` only when the deck asks for one or the layout itself changes.\n\
-- Send only in answer to the deck: its request, a press or a message. Never send unprompted; nobody may be looking.\n\
+- Send only in answer to the deck: its request, a press or a message. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the view. Say what is urgent in your conversation.\n\
 - A press: before you do what it asks, send the section holding the pressed button again (`fleet send --sections`) with a short line beside the button, never in it (\"Working on it: merging #41\"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long, and send the section again with the result; only then may you change or remove the button. When the line under the press asks for the whole view instead (a `PromptButton` beside the page, or a page with no `id` the deck can replace), send the whole view again (`fleet send --file`).\n\
 - A message from the user: answer it with `dot-agent-deck fleet send --reply <text>` (the app shows it beside the message box), and update the sections it changes.\n\n\
 ## Page buttons\n\n\
@@ -1433,7 +1433,7 @@ fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
 }
 
 /// Whether `c` is refused wherever it appears ([`REFUSED_RANGES`]).
-fn always_refused(c: char) -> bool {
+pub(crate) fn always_refused(c: char) -> bool {
     in_ranges(c, REFUSED_RANGES)
 }
 
@@ -1447,7 +1447,7 @@ fn is_selector(c: char) -> bool {
 
 /// A character that shows something of its own: not whitespace, not refused,
 /// and neither a joiner nor a variation selector.
-fn visible(c: char) -> bool {
+pub(crate) fn visible(c: char) -> bool {
     !in_ranges(c, WHITESPACE_RANGES) && !always_refused(c) && !is_joiner(c) && !is_selector(c)
 }
 

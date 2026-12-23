@@ -821,6 +821,7 @@ mod tests {
                 prompt_template: None,
             }],
             verdict: TrustVerdict::NeverApproved,
+            approved_roles: None,
         }
     }
 

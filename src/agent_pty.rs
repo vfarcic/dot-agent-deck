@@ -20890,8 +20890,9 @@ impl AgentPtyRegistry {
         candidates.iter().map(|c| c.shell_pid).collect()
     }
 
-    /// The **classification half** of the snapshot: pure, lock-free work over a
-    /// table the caller already sampled (PRD #386 Route A — one sample reused
+    /// The **classification half** of the snapshot: lock-free work over a table
+    /// the caller already sampled, plus one executable lookup per Codex daemon
+    /// process ([`Self::classify_command_sessions_with`]) (PRD #386 Route A — one sample reused
     /// for every pane, and every pane in a tick classified against one
     /// consistent sample).
     ///
@@ -20923,15 +20924,47 @@ impl AgentPtyRegistry {
         &'c ShellActivityCandidate,
         crate::platform::proc::CommandSessions,
     )> {
+        Self::classify_command_sessions_with(candidates, table, |pid| {
+            crate::platform::proc::executable_of(u32::try_from(pid).ok()?)
+        })
+    }
+
+    /// [`Self::classify_command_sessions`] with the executable of a process
+    /// read through `executable_of`. Issue #2950: it is asked only about a
+    /// process with the place and command line of the pane's own Codex
+    /// app-server daemon
+    /// ([`crate::platform::proc::codex_app_server_daemon_candidates`]), whatever
+    /// kind the registry holds for the pane, because a Codex behind a launcher
+    /// can run in a pane whose kind is not known yet.
+    fn classify_command_sessions_with<'c>(
+        candidates: &'c [ShellActivityCandidate],
+        table: &[crate::platform::proc::ProcessInfo],
+        executable_of: impl Fn(i32) -> Option<std::path::PathBuf>,
+    ) -> Vec<(
+        &'c ShellActivityCandidate,
+        crate::platform::proc::CommandSessions,
+    )> {
         candidates
             .iter()
             .filter_map(|candidate| {
+                let codex_daemons = crate::platform::proc::codex_app_server_daemon_candidates(
+                    table,
+                    candidate.shell_pid,
+                )
+                .into_iter()
+                .filter(|pid| {
+                    executable_of(*pid).is_some_and(|exe| {
+                        crate::platform::proc::is_codex_app_server_daemon_executable(&exe)
+                    })
+                })
+                .collect();
                 let sessions = crate::platform::proc::command_sessions_in_pane(
                     table,
                     candidate.shell_pid,
                     &candidate.shapes,
                     candidate.server,
                     candidate.wrapper,
+                    &codex_daemons,
                 )?;
                 Some((candidate, sessions))
             })
@@ -23734,6 +23767,53 @@ mod tests {
             assert_eq!(command_wrapper_of(Some(&other)), None, "{other:?}");
         }
         assert_eq!(command_wrapper_of(None), None);
+    }
+
+    /// Issue #2950: a process with the command line of Codex's app-server
+    /// daemon is left out of the count only when its executable is the one a
+    /// Codex home keeps for it, and that holds for a pane whose agent kind is
+    /// not known yet. One that runs another program, or whose executable
+    /// cannot be read, still counts.
+    #[test]
+    fn a_codex_daemon_command_line_is_confirmed_by_its_executable() {
+        use crate::platform::proc::{CommandLine, ProcessInfo};
+        const BIN: &str = "/h/.codex/packages/app-server-daemon/releases/0.178.0/bin/codex";
+        let row = |pid: i32, ppid: i32, argv: Option<String>| ProcessInfo {
+            pid,
+            ppid,
+            session_id: pid,
+            has_controlling_tty: false,
+            session_leader: true,
+            command_line: argv.map_or(CommandLine::NotSampled, CommandLine::Read),
+        };
+        let table = [
+            row(100, 1, None),
+            row(
+                200,
+                100,
+                Some(format!("{BIN} app-server daemon pid-update-loop")),
+            ),
+        ];
+        let candidate = ShellActivityCandidate {
+            pane_id: "p".into(),
+            agent_id: "a".into(),
+            shell_pid: 100,
+            shapes: Vec::new(),
+            server: None,
+            wrapper: None,
+        };
+        let busy = |exe: Option<&str>| {
+            let exe = exe.map(std::path::PathBuf::from);
+            let read = AgentPtyRegistry::classify_command_sessions_with(
+                std::slice::from_ref(&candidate),
+                &table,
+                |pid| (pid == 200).then(|| exe.clone()).flatten(),
+            );
+            !read[0].1.is_empty()
+        };
+        assert!(!busy(Some(BIN)));
+        assert!(busy(Some("/usr/bin/sleep")));
+        assert!(busy(None));
     }
 
     #[test]

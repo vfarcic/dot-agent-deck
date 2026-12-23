@@ -76,6 +76,10 @@ dot-agent-deck dispatch login-bug-team --dir . --orchestration 'prd' --task-file
 
 The orchestrator works from the same branch and files. The deck keeps `handoff-*.md` files when a team starts, but clears other Markdown files in `.dot-agent-deck/` that have not changed in a while, so name briefs `handoff-…`. The team appears as an **ORCHESTRATION** group in the desktop app and as a tab in the TUI.
 
+## Get an overview in Fleet
+
+In the desktop app, the experimental [Fleet view](fleet-view.md) shows the dispatcher's own page about its units and what needs you. The dispatcher does not keep that page up to date while you are not looking: opening Fleet asks it for a fresh version, and the last one stays on screen with its age until that arrives ([What it costs](fleet-view.md#what-it-costs)). The TUI has no Fleet view: open the dispatcher's pane and ask it for a summary.
+
 ## `dispatch` reference
 
 ```

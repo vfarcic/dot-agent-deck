@@ -169,7 +169,7 @@ A deck hook you turned off in Codex's `/hooks` list stays off, and the install n
 
 ### Two Codex panes report as one
 
-A Codex pane started with a direct `codex` command reports as itself, because the deck starts it without Codex's shared background server (Codex may print a one-line notice about that). Panes can still share it and report as one when:
+A Codex pane started with a direct `codex` command reports as itself, because the deck starts it without Codex's shared background server (Codex may print a one-line notice about that). Panes can still share it and report as one, with a command one of them runs shown on the other's card, when:
 
 - **A launcher, script or alias** starts Codex (`devbox run codex-big`, `FOO=1 codex`, a command with `&&` or `|`): add `--no-daemon` (Codex 0.156.0 or later), or `-c 'shell_environment_policy.set={}'` before Codex's other arguments, to the command the launcher runs.
 - **`--remote` or Codex's agents overview** is used, which share a server.

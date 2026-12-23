@@ -9,23 +9,16 @@ expression: restore
   │ Project: /work/demo-project                                                                  │
   │ Orchestration: team                                                                          │
   │ State: changed since you approved it                                                         │
+  │ Changes: 1 command changed, 1 role added, 1 role removed                                     │
   │                                                                                              │
   │ Starting it runs these commands and gives these prompts to its agents. Approve only what you │
   │ trust.                                                                                       │
   │                                                                                              │
-  │ Role: orchestrator                                                                           │
-  │   command: claude                                                                            │
-  │   start: true — the orchestration starts with this role                                      │
-  │   clear: false — keeps running between tasks                                                 │
-  │   description: The orchestrator of the team                                                  │
-  │   prompt: Coordinate the team.                                                               │
-  │                                                                                              │
   │ Role: coder  changed                                                                         │
-  │   command: claude --model opus                                                               │
-  │   start: false                                                                               │
-  │   clear: false — keeps running between tasks                                                 │
-  │   description: The coder of the team                                                         │
-  │   prompt: Write the code.                                                                    │
+  │   command (this is what runs as you):                                                        │
+  │    - claude --model sonnet                                                                   │
+  │    + claude --model opus                                                                     │
+  │   unchanged: start, clear, description, prompt                                               │
   │                                                                                              │
   │ Role: tester  new                                                                            │
   │   command: opencode                                                                          │
@@ -35,6 +28,13 @@ expression: restore
   │   prompt: Write the failing test first.                                                      │
   │                                                                                              │
   │ Removed since you approved it: reviewer                                                      │
+  │   command: codex                                                                             │
+  │   start: false                                                                               │
+  │   clear: false — keeps running between tasks                                                 │
+  │   description: The reviewer of the team                                                      │
+  │   prompt: Review every diff.                                                                 │
   │                                                                                              │
-  │ a approve and restore · Esc cancel · ↑↓ scroll                                               │
+  │ Unchanged roles: orchestrator                                                                │
+  │                                                                                              │
+  │ a approve and restore · Esc cancel · f full text · ↑↓ scroll                                 │
   └──────────────────────────────────────────────────────────────────────────────────────────────┘

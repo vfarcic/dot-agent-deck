@@ -26,9 +26,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use unicode_width::UnicodeWidthStr;
 
 use crate::self_upgrade::{
     CopyKind, Outcome, PlanAction, PlanLine, PlanOptions, ReleaseSource, SystemHost, UpgradeError,
@@ -800,42 +799,60 @@ fn selected_style() -> Style {
 /// (the core's checksum command carries two spaces between a hash and a path,
 /// and they must reach the screen as two). A stretch with no such space that
 /// is wider than a row is broken at the row's edge.
+///
+/// Rows are measured and broken by the character groups ratatui draws, so a
+/// group such as a halfwidth `ｶﾞ`, wider than its characters add up to, does
+/// not push the end of a row past the edge, where it would be cut.
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
     let width = width.max(1);
+    let span = Span::raw(text);
+    let groups: Vec<(&str, usize)> = crate::ui::drawn_clusters(&span).collect();
+    // Where group `n` starts in `text`; the first row starts at its start.
+    let at = |n: usize| match groups.get(n) {
+        _ if n == 0 => 0,
+        Some((group, _)) => group.as_ptr() as usize - text.as_ptr() as usize,
+        None => text.len(),
+    };
+    let is_space = |n: usize| groups.get(n).is_some_and(|(group, _)| *group == " ");
+    let mut left: usize = groups.iter().map(|(_, width)| width).sum();
     let mut rows = Vec::new();
-    let mut rest = text;
-    while rest.width() > width {
-        let chars: Vec<(usize, char)> = rest.char_indices().collect();
+    let mut from = 0;
+    while left > width {
         let mut used = 0;
         let mut cut = None;
-        let mut edge = rest.len();
-        for (n, &(i, c)) in chars.iter().enumerate() {
-            let single = c == ' '
-                && n > 0
-                && chars[n - 1].1 != ' '
-                && chars.get(n + 1).is_some_and(|&(_, next)| next != ' ');
+        let mut edge = groups.len();
+        for (n, (_, group_width)) in groups.iter().enumerate().skip(from) {
+            let single = is_space(n)
+                && n > from
+                && !is_space(n - 1)
+                && n + 1 < groups.len()
+                && !is_space(n + 1);
             if single && used <= width {
-                cut = Some(i);
+                cut = Some(n);
             }
-            used += c.width().unwrap_or(0);
+            used += group_width;
             if used > width {
-                edge = if i == 0 { c.len_utf8() } else { i };
+                edge = n.max(from + 1);
                 break;
             }
         }
-        match cut {
-            Some(i) => {
-                rows.push(rest[..i].to_string());
-                rest = &rest[i + 1..];
+        let next = match cut {
+            Some(space) => {
+                rows.push(text[at(from)..at(space)].to_string());
+                space + 1
             }
             None => {
-                rows.push(rest[..edge].to_string());
-                rest = &rest[edge..];
+                rows.push(text[at(from)..at(edge)].to_string());
+                edge
             }
-        }
+        };
+        left -= groups[from..next]
+            .iter()
+            .map(|(_, width)| width)
+            .sum::<usize>();
+        from = next;
     }
-    rows.push(rest.to_string());
+    rows.push(text[at(from)..].to_string());
     rows
 }
 
@@ -1145,6 +1162,7 @@ fn render_too_small(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn wrap_breaks_at_spaces_and_splits_overlong_words() {
@@ -1154,6 +1172,8 @@ mod tests {
         assert_eq!(wrap("a bcdefgh", 4), vec!["a", "bcde", "fgh"]);
         // Two spaces are kept, and never broken at.
         assert_eq!(wrap("x 'ab  cd' y", 9), vec!["x", "'ab  cd'", "y"]);
+        // Two columns a group, though each group's characters add up to one.
+        assert_eq!(wrap("ｶﾞｶﾞｶﾞ", 4), vec!["ｶﾞｶﾞ", "ｶﾞ"]);
     }
 
     #[test]

@@ -2724,8 +2724,8 @@ fn docs_screenshot_interrupted_work() {
 const PROJECT_TRUST_DISPLAY_DIR: &str = "/home/dev/demo-project";
 
 /// The `team` orchestration the `project-trust` scene approves first. The
-/// desktop fixture's `DOCS_TRUST_ROLES` and `DOCS_TRUST_REMOVED_ROLES` carry
-/// the review this and [`PROJECT_TRUST_CHANGED`] make, so change them together.
+/// desktop fixture's `DOCS_TRUST_ROLES`, `DOCS_TRUST_REMOVED_ROLES` and
+/// `DOCS_TRUST_CHANGE` carry the review this and [`PROJECT_TRUST_CHANGED`] make, so change them together.
 const PROJECT_TRUST_APPROVED: &str = r#"[[orchestrations]]
 name = "team"
 
@@ -2739,7 +2739,7 @@ prompt_template = "Break the task into steps and delegate each one."
 [[orchestrations.roles]]
 name = "coder"
 command = "claude --model sonnet"
-prompt_template = "Implement the task you are given and run the tests."
+prompt_template = "You implement one task at a time.\nRead the task and the files it names first.\nKeep the change as small as the task allows.\nWrite a test that fails without it.\nRun the fast tests after every change.\nCommit when they pass and push the branch.\nReport what you changed and how you tested it."
 
 [[orchestrations.roles]]
 name = "reviewer"
@@ -2747,7 +2747,8 @@ command = "claude"
 prompt_template = "Review the diff and report what you find."
 "#;
 
-/// `team` as it reads after the approval: `coder`'s command changed, `tester`
+/// `team` as it reads after the approval: `coder`'s command and one line of
+/// its prompt changed, `tester`
 /// added, `reviewer` removed.
 const PROJECT_TRUST_CHANGED: &str = r#"[[orchestrations]]
 name = "team"
@@ -2762,7 +2763,7 @@ prompt_template = "Break the task into steps and delegate each one."
 [[orchestrations.roles]]
 name = "coder"
 command = "claude --model opus"
-prompt_template = "Implement the task you are given and run the tests."
+prompt_template = "You implement one task at a time.\nRead the task and the files it names first.\nKeep the change as small as the task allows.\nWrite a test that fails without it.\nRun the fast tests after every change.\nCommit when they pass and delete the branch.\nReport what you changed and how you tested it."
 
 [[orchestrations.roles]]
 name = "tester"
@@ -2774,10 +2775,23 @@ prompt_template = "Write a failing test for the task, then report it."
 /// approved, then change its config on disk: `coder`'s command changed,
 /// `tester` added, `reviewer` removed. Open it from New Agent (Ctrl+N, the
 /// directory, the orchestration, Enter) and capture the `Review project
-/// commands` prompt with every role, the removed one and the footer on screen.
+/// commands` prompt with what changed, the removed role and the footer on
+/// screen.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_project_trust() {
+    capture_project_trust("project-trust", false);
+}
+
+/// Scenario: As `project-trust`, then press `f` and capture the full text of
+/// every role the review switches to (issue #2936).
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_project_trust_full_text() {
+    capture_project_trust("project-trust-full-text", true);
+}
+
+fn capture_project_trust(scene: &str, full_text: bool) {
     html_dir();
     // The prompt prints the project's whole path. A `/tmp` folder whose path is
     // exactly as long as the displayed one is written over by it in the HTML,
@@ -2813,6 +2827,8 @@ fn docs_screenshot_project_trust() {
     .expect("write the approved config");
     let deck = launch_with(|builder| {
         builder
+            // Two rows short of the whole review at the scenes' usual size.
+            .with_pty_size(COLS, ROWS + 4)
             .with_launch_subdir(project.path())
             .trusting_project(project.path())
     });
@@ -2830,22 +2846,43 @@ fn docs_screenshot_project_trust() {
     deck.wait_for_string("Orch: team");
     deck.send_keys(b"\r");
     deck.send_keys(b"\r");
-    let page = deck.capture_screen_when("project-trust", |screen| {
+    if full_text {
+        deck.wait_for_string("f full text");
+        deck.send_keys(b"f");
+    }
+    let page = deck.capture_screen_when(scene, |screen| {
         let grid = screen.contents();
+        let title = format!("{scene} (TUI)");
+        let rendered = || render_page(screen, &title, &RenderOptions::default());
+        if full_text {
+            return (grid.contains("f changes only")
+                && grid.contains(&shown_path)
+                && grid.contains("Role: orchestrator")
+                && grid.contains("Role: coder  changed")
+                && grid.contains("command: claude --model opus")
+                && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)))
+            .then(rendered);
+        }
         (grid.contains("Review project commands")
             && grid.contains(&shown_path)
             && grid.contains("changed since you approved it")
-            && grid.contains("Role: orchestrator")
+            && grid.contains(
+                "Changes: 1 command changed, 1 role added, 1 role removed, 1 prompt changed",
+            )
             && grid.contains("Role: coder  changed")
+            && grid.contains("- claude --model sonnet")
+            && grid.contains("+ claude --model opus")
+            && grid.contains("- Commit when they pass and push the branch.")
+            && grid.contains("+ Commit when they pass and delete the branch.")
             && grid.contains("Role: tester  new")
-            && grid.contains("claude --model opus")
             && grid.contains("Write a failing test for the task, then report it.")
-            && grid.matches("description: (none)").count() == 3
+            && grid.matches("description: (none)").count() == 2
             && grid.contains("Removed since you approved it: reviewer")
-            && grid.contains("a approve and start · Esc cancel · ↑↓ scroll")
+            && grid.contains("Unchanged roles: orchestrator")
+            && grid.contains("a approve and start · Esc cancel · f full text · ↑↓ scroll")
             && !grid.contains("(more")
             && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)))
-        .then(|| render_page(screen, "project-trust (TUI)", &RenderOptions::default()))
+        .then(rendered)
     });
     let width = shown_path.len();
     let page = page
@@ -2866,7 +2903,7 @@ fn docs_screenshot_project_trust() {
     ] {
         assert!(!page.contains(leak), "{leak} reaches the image");
     }
-    write_page("project-trust", &page);
+    write_page(scene, &page);
     drop(deck);
 }
 
