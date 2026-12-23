@@ -58427,7 +58427,8 @@ mod tests {
     /// Claude Code's hooks: the status line reads "Installed or repaired the
     /// deck's hooks for Claude Code." and nothing is kept for the exit report.
     /// Start it after one that could not update them: the status line gives
-    /// the reason, and the exit report keeps it with the fix.
+    /// the reason, and the exit report keeps it with the fix. Start it after
+    /// one that could not check Claude Code's version: both say so.
     #[spec("dashboard/status-message/008")]
     #[test]
     fn status_message_008_the_startup_hook_install_is_on_the_status_line() {
@@ -58440,7 +58441,8 @@ mod tests {
         assert_eq!(surface_startup_hook_note(&mut ui, None), None);
         assert_eq!(glossary_status_text(&ui), None);
 
-        let shown = surface_startup_hook_note(&mut ui, startup_note(&[AgentType::ClaudeCode], &[]));
+        let shown =
+            surface_startup_hook_note(&mut ui, startup_note(&[AgentType::ClaudeCode], &[], &[]));
         assert!(ui.session_warnings.is_empty());
 
         // A slow hydration does not use up the note's lifetime before the
@@ -58460,7 +58462,7 @@ mod tests {
         let why = "~/.claude/settings.json is not valid JSON (left unchanged)".to_string();
         let _ = surface_startup_hook_note(
             &mut ui,
-            startup_note(&[], &[(AgentType::ClaudeCode, vec![why])]),
+            startup_note(&[], &[(AgentType::ClaudeCode, vec![why])], &[]),
         );
         let line = "Claude Code's hooks could not be updated: ~/.claude/settings.json is not valid JSON (left unchanged).";
         assert_eq!(glossary_status_text(&ui), Some(line));
@@ -58469,6 +58471,15 @@ mod tests {
             vec![line.to_string(), STARTUP_FIX.to_string()]
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  Claude Code's hooks could not be updated: ~/.claude/settings.json is not valid JSON (left");
+
+        // Issue #2946: Claude Code's version could not be checked, so its
+        // hooks were left alone. Said in both places too.
+        let mut ui = default_ui();
+        let note = "Claude Code's version could not be checked: `claude --version` gave no version within 2 seconds.".to_string();
+        let _ =
+            surface_startup_hook_note(&mut ui, startup_note(&[], &[], std::slice::from_ref(&note)));
+        assert_eq!(ui.session_warnings, vec![note]);
+        insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  Claude Code's version could not be checked: `claude --version` gave no version within 2 se");
     }
 
     /// Scenario: Type into a focused pane and have the daemon refuse the input
