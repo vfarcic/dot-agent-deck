@@ -1898,7 +1898,10 @@ fn kind_048_a_removed_deck_leaves_an_empty_atespace_from_every_stopping_point() 
         "{said}\n{}",
         install.deck_log()
     );
-    assert!(said.contains("its atespace is empty"), "{said}");
+    assert!(
+        said.contains("nothing it made is left in its atespace"),
+        "{said}"
+    );
     assert!(
         said.contains(" delete atespace "),
         "the owner's step: {said}"
@@ -2154,7 +2157,7 @@ fn kind_051_an_upgrade_keeps_a_working_agent_and_an_older_deck_refuses_a_newer_f
     );
 }
 
-/// Scenario: On the KinD cluster, install a deck with a dummy credential for github.com and start a stand-in agent that sends the stub a request under github.com and gitlab.example.com, then run `cluster-deck credentials … --yes --chart <the checkout's chart>` adding gitlab.example.com with the same dummy Secret. The command returns once the pod is replaced and the deck lists the new credential. The running agent comes back and still gets only github.com's credential, while an agent started afterwards gets it for both hosts.
+/// Scenario: On the KinD cluster, install a deck with a dummy credential for github.com and start a stand-in agent that sends the stub a request under github.com and gitlab.example.com, then run `cluster-deck credentials … --yes --chart <the checkout's chart>` adding gitlab.example.com with the same dummy Secret. The command returns once the pod is replaced and the deck lists the new credential. The running agent comes back and still reaches only github.com, with its credential, while an agent started afterwards reaches both hosts with it.
 #[spec("substrate/kind/055")]
 #[test]
 fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
@@ -2227,19 +2230,16 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
         received.sort();
         received
     };
-    let got = |github: &str, gitlab: &str| {
-        vec![
-            ("github-com".to_string(), github.to_string()),
-            ("gitlab-example-com".to_string(), gitlab.to_string()),
-        ]
-    };
+    // With no credential for it and no permission, gitlab.example.com is a
+    // blocked host: the stub receives nothing for it.
+    let github_only = || vec![("github-com".to_string(), INJECTED.to_string())];
 
     let link = link_connection(&rt, &install);
     let kept = start(link.connect_address(), "kind055-before");
     assert_eq!(
         ask(link.connect_address(), &kept, "first"),
-        got(INJECTED, OWN),
-        "before the change, only github.com gets the credential"
+        github_only(),
+        "before the change, only github.com is reached, with the credential"
     );
     drop(link);
     let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("charts/dot-agent-deck");
@@ -2283,13 +2283,13 @@ fn kind_055_changed_credentials_replace_the_pod_and_reach_new_agents() {
     );
     assert_eq!(
         ask(&address, &kept, "kept"),
-        got(INJECTED, OWN),
+        github_only(),
         "the running agent keeps the list it started with"
     );
     let fresh = start(&address, "kind055-after");
     assert_eq!(
         ask(&address, &fresh, "fresh"),
-        got(INJECTED, INJECTED),
+        ["github-com", "gitlab-example-com"].map(|host| (host.to_string(), INJECTED.to_string())),
         "an agent started after the change gets the new list"
     );
 }

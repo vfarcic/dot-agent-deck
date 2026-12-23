@@ -141,8 +141,10 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: state
+        # Kubernetes refuses a change of this template, so it carries only
+        # labels that no upgrade changes: never the chart's version.
         labels:
-          {{- include "deck.labels" . | nindent 10 }}
+          {{- include "deck.selector" . | nindent 10 }}
       spec:
         accessModes:
           - ReadWriteOnce

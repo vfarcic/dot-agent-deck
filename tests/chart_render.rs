@@ -186,6 +186,16 @@ fn install_007_the_chart_renders_exactly_the_designs_objects() {
     assert_eq!(str_at(claim, "spec:accessModes:0"), "ReadWriteOnce");
     assert_eq!(str_at(claim, "spec:resources:requests:storage"), "1Gi");
     assert_eq!(str_at(claim, "spec:storageClassName"), "fast-ssd");
+    // A StatefulSet's claims cannot change, so a label that a new version
+    // changes would make every upgrade fail (`substrate/kind/051`).
+    let labels = get(claim, "metadata:labels").as_hash().unwrap();
+    let mut labels: Vec<_> = labels.keys().filter_map(Yaml::as_str).collect();
+    labels.sort_unstable();
+    assert_eq!(
+        labels,
+        ["app.kubernetes.io/name", "deck.devopstoolkit.ai/id"],
+        "only labels that no upgrade changes"
+    );
 
     let pod = get(set, "spec:template");
     assert!(str_at(pod, "metadata:annotations:checksum/install").len() == 64);
