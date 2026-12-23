@@ -257,14 +257,77 @@ fn check(f: &Fixture) {
         !f.path("editor-started").exists(),
         "a checked empty box must skip the user's editor"
     );
-    assert!(
+    let settled = || {
         common::wait_until(WAIT, || {
             let (epoch, observed, _) = f.epoch();
             epoch > 0 && observed == epoch
-        }),
-        "the real installed helper's empty observation must settle"
+        })
+    };
+    let mut sent = b"x\x7f\x07".to_vec();
+    if !settled() {
+        // The helper gives up on the daemon after two seconds
+        // (`helper::EXCHANGE_BOUND`), so on a busy machine a check can end
+        // with no answer. The deck then checks again after a pause, or at once
+        // when the box is edited (`inbox/probe/010`). Only that is checked
+        // again here: a check the daemon answered that did not settle, or a
+        // helper connection the daemon refused, is a failure, whatever the
+        // load.
+        let refused = helper_refused(f);
+        assert!(
+            !helper_answered(f) && refused.is_empty(),
+            "the real installed helper's empty observation must settle; refused: {refused:?}{}",
+            common::load_context::failure_report()
+        );
+        eprintln!("the daemon never answered the first helper: checking again");
+        human.write("x\x7f");
+        sent.extend(b"x\x7f");
+        f.expect(&sent);
+        let reply = f.probe();
+        assert_eq!(reply["composer_probe"]["outcome"], "written", "{reply}");
+        f.wait("helper-exited-2");
+        sent.push(0x07);
+        f.expect(&sent);
+        assert!(
+            !f.path("editor-started").exists(),
+            "a checked empty box must skip the user's editor"
+        );
+        assert!(
+            settled(),
+            "the real installed helper's second empty observation must settle"
+        );
+    }
+    f.stable(&sent);
+}
+
+/// The daemon's log lines refusing the helper this fixture's agent last
+/// started a connection, by their step: the observer's refusals and a
+/// capability the daemon withheld. Every hook of the agent asks for
+/// capabilities too and is refused as not the helper, so only a line naming
+/// the helper's own pid counts.
+fn helper_refused(f: &Fixture) -> Vec<String> {
+    let started = live::read_json(&f.path("helper-started"));
+    let peer = format!(
+        "peer_pid={}",
+        started["pid"].as_u64().expect("the helper's pid")
     );
-    f.stable(b"x\x7f\x07");
+    f.log_text()
+        .lines()
+        .filter(|line| {
+            (line.contains("editor helper connection refused")
+                || line.contains("editor helper capability withheld"))
+                && line.split_whitespace().any(|field| field == peer)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the daemon answered an editor helper of this generation, whatever
+/// it answered: the daemon logs each answer.
+fn helper_answered(f: &Fixture) -> bool {
+    let agent = format!("agent_id={} ", f.generation);
+    f.log_text()
+        .lines()
+        .any(|line| line.contains("editor helper invocation answered") && line.contains(&agent))
 }
 
 fn bound(f: &Fixture, ready: &Value) {

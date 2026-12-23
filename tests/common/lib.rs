@@ -6084,6 +6084,41 @@ pub fn is_deck_telemetry_shim_dir(dir: &Path) -> bool {
     shims > 0
 }
 
+/// What a lane-2 test that launches `claude` by path says when
+/// [`real_agent_on_path`] finds none. Its credential preflight
+/// (`check_claude_available`) accepts a deck's telemetry shim as `claude`, so
+/// the likely cause is that every `claude` on `PATH` is such a shim, which a
+/// run from a deck pane puts first.
+#[allow(dead_code)]
+pub const NO_REAL_CLAUDE_ON_PATH: &str = "no real `claude` on PATH that this user can run: the likely cause is that the only `claude` there is a deck's telemetry shim, which a run from a deck pane puts first on PATH and this test cannot launch through. Set DAD_AGENT_BIN to an absolute directory holding a real `claude` (docs/develop/e2e-lanes.md)";
+
+/// The first `name` on this test process's `PATH` that `usable` accepts, for a
+/// test that launches a real agent by absolute path, passing over a deck's
+/// telemetry shim: a shim directory ([`is_deck_telemetry_shim_dir`]) and a
+/// shim script in any other directory (`telemetry::shim::is_shim_file`).
+///
+/// A lane-2 run from a deck pane has the outer deck's shim directory on its
+/// `PATH` ahead of the real agent. An agent launched through that shim runs
+/// under the name the shim gives it, not the path the launch named, so the
+/// deck under test cannot bind the process it launched as its agent and its
+/// composer probe never arms: a typed press into a touched box then waits on
+/// `CannotCheckInput` until the test times out. Found on Claude Code 2.1.353
+/// and blamed on that release at first; any release fails the same way.
+///
+/// It reads the process `PATH`, so a `DAD_AGENT_BIN` pin, which is put first
+/// there before `main`, still wins. `usable` is the caller's executable test,
+/// so each caller keeps the rule its skip guard uses.
+#[allow(dead_code)]
+pub fn real_agent_on_path(name: &str, usable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .filter(|dir| !is_deck_telemetry_shim_dir(dir))
+        .map(|dir| dir.join(name))
+        .find(|candidate| {
+            usable(candidate) && !dot_agent_deck::telemetry::shim::is_shim_file(candidate)
+        })
+}
+
 /// Whether the file at `path`, links followed, is a deck's telemetry shim
 /// script: a `#!` script with an `exec` line running the deck's shim
 /// subcommand. `false` when it cannot be read as text.
@@ -9179,6 +9214,7 @@ pub fn seed_claude_project_trust(
         .or_else(|| {
             let mut host = read_claude_json_object(&host_home().join(".claude.json"))?;
             without_claude_check_holds(&mut host);
+            without_host_launch_state(&mut host);
             Some(host)
         })
         .unwrap_or_else(|| serde_json::json!({ "hasCompletedOnboarding": true }));
@@ -9460,6 +9496,23 @@ pub(crate) fn strip_hooks_from_claude_settings(raw: &str) -> std::io::Result<Str
     without_claude_check_holds(&mut v);
     serde_json::to_string_pretty(&v)
         .map_err(|e| std::io::Error::other(format!("serialize sanitized settings.json: {e}")))
+}
+
+/// Removes from the host `~/.claude.json` a test HOME is re-based from what
+/// Claude Code records about the host's own launches: `fullscreenBootPending`,
+/// the full-screen starts it has not seen finish. A host entry left by a
+/// launch that was killed while it started (Claude Code 2.1.353 records one
+/// per start, keyed by pid) makes every test's Claude Code take its classic
+/// renderer, with a "fullscreen renderer didn't finish starting last time on
+/// this machine" notice drawn above its start-up header. The deck reads no
+/// release under that notice, so the run is not the one the test meant:
+/// typed delivery is off for it, and a typed press goes through the inbox
+/// instead. The entry describes the host's processes, not the test's, so a
+/// test HOME has no use for it.
+pub(crate) fn without_host_launch_state(v: &mut serde_json::Value) {
+    if let Some(members) = v.as_object_mut() {
+        members.remove("fullscreenBootPending");
+    }
 }
 
 /// Removes from a host Claude Code document (its `settings.json`, or the
@@ -14398,7 +14451,9 @@ pub fn exec_profiled_recorder(script: &Path, bin: &str, record: &Path) -> String
 /// [`write_late_announcing_paste_agent`]'s prologue and genuine
 /// `SessionStart`, then [`PROFILED_AGENT`] in its `late` style as the
 /// reader. Answers the command to start, which names the profiled agent's
-/// path, and that path.
+/// path, and that path. The wrapper it starts is a file named `claude`, since
+/// the agent that sets up a deck in a cluster starts only as an agent the
+/// deck knows.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn write_late_announcing_profiled_agent(
@@ -14424,11 +14479,13 @@ pub fn write_late_announcing_profiled_agent(
             bin = quote(bin),
         ),
     );
+    let agent = dir.join("claude");
+    std::fs::rename(&shell, &agent).expect("name the stand-in after an agent");
     // `exec` all the way down, so the pane's own process is the one that runs
     // the profiled agent's path.
     let command = format!(
         "exec {} {}",
-        quote(&shell.to_string_lossy()),
+        quote(&agent.to_string_lossy()),
         quote(&script.to_string_lossy())
     );
     (command, script)

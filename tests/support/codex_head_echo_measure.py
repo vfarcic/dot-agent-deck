@@ -44,6 +44,8 @@ import sys
 import termios
 import time
 
+from installed_program import installed
+
 # A run measures whichever Codex `codex` resolves to on the pane's PATH
 # (issue #2146): it reads the native executable's release from `--version`,
 # records its SHA-256, and checks that the running Codex is that executable
@@ -74,7 +76,7 @@ def message_id():
 def native_codex():
     """The native executable `codex` resolves to: itself, or the platform
     binary the npm launcher script spawns."""
-    found = Path(shutil.which('codex')).resolve(strict=True)
+    found = installed('codex')
     with found.open('rb') as head:
         script = head.read(2) == b'#!'
     if not script:

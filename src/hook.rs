@@ -3499,8 +3499,42 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
             why: "the request could not be encoded",
         };
     };
-    send_gated(&question, &mutation, confirms_fleet_view)
+    if request.kind.is_view() {
+        return send_gated(&question, &mutation, confirms_fleet_view);
+    }
+    // PRD #2737: a section update, a reply or a read only on a connection
+    // whose answer also named the updates, so an older daemon is never sent
+    // one it would read as a whole view.
+    send_gated_at_within(
+        &client_socket_path(),
+        &question,
+        &mutation,
+        confirms_fleet_view_updates,
+        GATED_QUESTION_WAIT,
+        GATED_REPLY_WAIT,
+        FLEET_VIEW_GET_MAX_LINE,
+    )
 }
+
+/// PRD #2737: whether a capabilities answer confirms both
+/// [`crate::event::FLEET_VIEW`] and [`crate::event::FLEET_VIEW_UPDATES`], by
+/// equality. A refusal of the question comes back with its code and message.
+pub fn confirms_fleet_view_updates(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.fleet_view == Some(crate::event::FLEET_VIEW)
+        && reply.fleet_view_updates == Some(crate::event::FLEET_VIEW_UPDATES)
+    {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// PRD #2737: the longest answer to `fleet get` the CLI reads: a whole view
+/// ([`crate::fleet_view::MAX_VIEW_BYTES`]) escaped as JSON inside the answer,
+/// with room to spare.
+pub const FLEET_VIEW_GET_MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// Issue #929: whether a capabilities answer confirms
 /// [`crate::event::ON_DEMAND_INSTANCES`], by equality. A refusal of the

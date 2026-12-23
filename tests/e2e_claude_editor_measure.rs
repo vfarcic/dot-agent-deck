@@ -7,8 +7,8 @@
 //!
 //! Each test runs `tests/support/claude_editor_measure.py` in a pane of the
 //! deck's TUI harness, with the harness's own HOME and work directory, never
-//! the host's. The recorder launches the installed `claude` selected before
-//! the deck adds its launch wrappers to `PATH`, on its own PTY, sets the
+//! the host's. The recorder launches the `claude` the harness's `PATH`
+//! resolves on its own PTY, sets the
 //! user's editor to a stand-in that logs its argv, environment and export and
 //! then keeps or rewrites the file, and drives Ctrl+G and the other keys. No
 //! prompt is submitted; a private UserPromptSubmit hook blocks any that is,
@@ -63,17 +63,10 @@ fn measure(mode: &str, wait: Duration) -> Option<Capture> {
         .keep();
     let output = root.join("capture");
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    installed::write_lookup(&root);
     let script = root.join("claude_editor_measure.py");
     std::fs::write(&script, include_str!("support/claude_editor_measure.py")).unwrap();
-    // The deck prepends its own launch wrappers to a pane's PATH. Pass the
-    // selected executable explicitly so the recorder measures and hashes
-    // Claude itself, preserving assert_recorded's path and digest checks.
-    let command = format!(
-        "exec python3 {} {mode} {} {}",
-        quote(&script),
-        quote(&output),
-        quote(&claude.executable)
-    );
+    let command = format!("exec python3 {} {mode} {}", quote(&script), quote(&output));
     let deck = common::TuiDeck::builder()
         .with_env("PATH", claude.path.clone())
         .with_env(

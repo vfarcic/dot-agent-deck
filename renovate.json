@@ -120,6 +120,38 @@
       "description": "A 0.x minor is a BREAKING change as far as Cargo is concerned (0.8 -> 0.9 is not compatible), so it is a major in everything but Renovate's label. Held for a human, matching the intent 'automerge anything that is not a major'. Stated as its own rule rather than left to the default so the intent is explicit and labelled: portable-pty 0.9.0 reached main through exactly this gap."
     },
     {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["toml", "toml_edit", "toml_parser"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": null,
+      "description": "Issue #2948: patches of the TOML crates leave the `Rust crates (patch)` group and get a PR each, and the three rules after this one leave a single declaration of `toml` and `toml_edit` to carry an in-range update. WHY: these crates are published with build metadata (`0.25.22+spec-1.1.0`). Renovate drops it from the version it proposes (`0.25.22`) while Cargo.lock keeps it. For an in-range update Renovate runs `cargo update --package <crate>@<old> --precise <new>` once per DECLARATION, and the workspace has one Cargo.lock, so the second run no longer finds the old version. Renovate's retry drops a crate the lock already has at the new version, but compares the two spellings as text, so for these crates it never matches and the update ends in a red `renovate/artifacts` status. Renovate merges only when the statuses are green, and GitHub's auto-merge, which Renovate also arms, waits for an approval, so the PR sat until a person approved it although its Cargo.lock was right (#2872, four days; #2522 failed the same way). THE GROUP IS HALF OF IT: another crate declared twice (libc is) makes Renovate retry the whole group, and the retry meets the same mismatch even for a TOML crate declared once. Both halves were reproduced by running Renovate 45.47.2's own cargo artifact code on this workspace. `renovate_automerge_lanes` in xtask/linkage-check fails when a crate locked with build metadata is declared in a second place these rules do not cover."
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["toml"],
+      "matchFileNames": ["desktop/**", "xtask/**"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "enabled": false,
+      "description": "Issue #2948: `toml` patches and minors are proposed from the root Cargo.toml alone, for the reason the rule above gives. Nothing is lost while every declaration is a 1.x range: such an update is in range, so it moves the shared Cargo.lock and no Cargo.toml. Majors are untouched, since they edit each Cargo.toml. The files are listed rather than written as `!Cargo.toml`, because Renovate also tries `matchFileNames` against the lock file: `Cargo.lock` satisfies the negation, which disabled the root declaration too (measured in a Renovate 45.47.2 dry run)."
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["toml"],
+      "matchFileNames": ["Cargo.toml"],
+      "matchDepTypes": ["dev-dependencies", "build-dependencies"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "enabled": false,
+      "description": "Issue #2948: the root Cargo.toml declares `toml` three times (dependencies, dev-dependencies, build-dependencies), and only the `dependencies` one carries an in-range update, for the reason the TOML crates rule above gives."
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["toml_edit"],
+      "matchFileNames": ["desktop/**", "xtask/**"],
+      "matchUpdateTypes": ["patch"],
+      "enabled": false,
+      "description": "Issue #2948: `toml_edit` patches are proposed from the root Cargo.toml alone, for the reason the TOML crates rule above gives. PATCH ONLY, unlike `toml`: `toml_edit` is 0.x, so its minor is out of range and has to edit every Cargo.toml that declares it. If it reaches 1.0, add `minor` here."
+    },
+    {
       "matchPackageNames": ["portable-pty"],
       "enabled": false,
       "description": "Renovate ignores this crate entirely: no PRs, and no Dependency Dashboard entry to remember to check. portable-pty is held at =0.8.1 deliberately (see the Cargo.toml comment): 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, so ConPTY withholds a Windows pane's output until a terminal answers ESC[6n, stalling every pane. Renovate re-proposed 0.9.0 within minutes of the v0.35.1 release; a standing PR for a pin held on purpose is pure noise, and the unpin is gated on a PRODUCT decision (native Windows support), not on a version becoming available — so no dependency bot can know when the time is right. Safe to silence because the `security` CI job runs `cargo audit` on every PR and every push to main, so a vulnerability in this crate surfaces there regardless of Renovate. The reminder to revisit lives in the Cargo.toml comment and the tracking issue, i.e. where the Windows decision will actually be made."
@@ -314,12 +346,12 @@
     },
     {
       "matchPackageNames": ["@opencode/cli"],
-      "matchUpdateTypes": ["patch"],
+      "matchUpdateTypes": ["patch", "minor"],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false,
       "labels": ["dependencies"],
-      "description": "Issue #2790: OpenCode 2.x PATCH releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its minors and majors stay with the OpenCode 2.x rule above, which this rule overrides for patches only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
+      "description": "Issues #2790 and #2948: OpenCode 2.x PATCH AND MINOR releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its majors stay with the OpenCode 2.x rule above, which this rule overrides for patches and minors only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. What green does not cover: no test in CI runs OpenCode against a model, so a minor that changes how a real OpenCode agent behaves is found by the next lane-2 run on a developer's machine, after it is on `main`. The maintainer accepted that for minors on 2026-12-21 (#2948); #2790 had held them. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
     },
     {
       "matchManagers": ["github-actions"],

@@ -92,6 +92,13 @@ async function until(deck: Deck, description: string, accept: (view: Seen) => bo
 async function pressAddDeck(deck: Deck): Promise<void> {
   await deck.element(connected, "the deck group to report connected");
   await deck.session.click(await deck.element('[data-testid="overview-add-deck"]', "the Dashboard's Add a deck button"));
+  // PRD #2662 M9d: the first step opens on the cluster; these tests add a deck on another machine.
+  await deck.session.click(await deck.element('[data-testid="add-deck-where-ssh"]', "the first step's Another machine (SSH)"));
+}
+
+/** Start the agent chosen for the user (PRD #2662 M9d: nothing starts by itself). */
+async function pressStart(deck: Deck): Promise<void> {
+  await deck.session.click(await deck.element('[data-testid="add-deck-start"]:not([disabled])', "Start the agent, enabled"));
 }
 
 /**
@@ -120,7 +127,7 @@ async function assertAgentOpened(deck: Deck, ready: string): Promise<void> {
 /// that only works inside a project (`devbox run agent`, played by a stand-in
 /// `devbox` that fails without a devbox.json, as the real one does) and two
 /// agents installed (Claude Code and Codex, as stand-ins). Press Add a deck on
-/// the Dashboard: the dialog starts the launcher without asking, the daemon
+/// the Dashboard, then Start the agent with the launcher chosen: the daemon
 /// accepts the start, and the agent it started in HOME exits a moment later.
 /// The dialog must not vanish: it goes back to the agent picker, says the agent
 /// stopped as soon as it started and names the command, so another agent can
@@ -141,6 +148,7 @@ test("add_deck_012_1 an add-a-deck agent that stops at once sends the dialog bac
     await withDeck("add_deck_012_1", { daemonFirst: true, defaultCommand: "devbox run agent", env: { PATH: bin.path } }, async (deck) => {
       mkdirSync(join(deck.sandbox, "home", ".claude"));
       await pressAddDeck(deck);
+      await pressStart(deck);
       const view = await until(
         deck,
         "the dialog to say the agent stopped",
@@ -157,7 +165,7 @@ test("add_deck_012_1 an add-a-deck agent that stops at once sends the dialog bac
 });
 
 /// Scenario: with a working `default_command` (a stand-in shell), press Add a
-/// deck on the Dashboard. The dialog starts that command without asking, then
+/// deck on the Dashboard and Start the agent, with that command chosen; then
 /// the started agent's pane opens with the keyboard in its terminal, and the
 /// Dashboard lists the `add a deck` agent once the pane is closed.
 test("add_deck_012_2 a configured default_command starts the agent and opens its pane", async () => {
@@ -165,6 +173,7 @@ test("add_deck_012_2 a configured default_command starts the agent and opens its
   try {
     await withDeck("add_deck_012_2", { daemonFirst: true, defaultCommand: "deck-agent", env: { PATH: bin.path } }, async (deck) => {
       await pressAddDeck(deck);
+      await pressStart(deck);
       await assertAgentOpened(deck, "default-stand-in-ready");
     });
   } finally {
@@ -174,7 +183,7 @@ test("add_deck_012_2 a configured default_command starts the agent and opens its
 
 /// Scenario: with no `default_command` and exactly one supported agent
 /// installed (Claude Code: its ~/.claude directory and a stand-in `claude` on
-/// PATH), press Add a deck. The dialog starts that agent without asking, its
+/// PATH), press Add a deck and Start the agent, with that agent chosen. Its
 /// pane opens with the keyboard in its terminal, and the Dashboard lists it.
 test("add_deck_012_3 the one installed agent starts and its pane opens", async () => {
   const bin = standIns({ claude: shellAgent("claude") });
@@ -182,6 +191,7 @@ test("add_deck_012_3 the one installed agent starts and its pane opens", async (
     await withDeck("add_deck_012_3", { daemonFirst: true, env: { PATH: bin.path } }, async (deck) => {
       mkdirSync(join(deck.sandbox, "home", ".claude"));
       await pressAddDeck(deck);
+      await pressStart(deck);
       await assertAgentOpened(deck, "claude-stand-in-ready");
     });
   } finally {

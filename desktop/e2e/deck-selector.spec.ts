@@ -190,6 +190,9 @@ test.describe("the Deck selector on the dashboard", () => {
     await expect(menu).toBeHidden();
     const dialog = page.getByRole("dialog", { name: "Add a deck" });
     await expect(dialog).toBeVisible();
+    /* PRD #2662 M9d — the first step opens on the cluster, as the TUI's does; another machine is one click away. */
+    await expect(dialog.getByTestId("add-deck-where-cluster")).toBeChecked();
+    await dialog.getByTestId("add-deck-where-ssh").check();
     await expect(dialog.getByTestId("add-deck-start")).toBeDisabled();
     await dialog.getByTestId("add-deck-agent-codex").click();
     await expect(dialog.getByTestId("add-deck-agent-codex")).toHaveAttribute("aria-pressed", "true");

@@ -41,6 +41,8 @@ import sys
 import termios
 import time
 
+from installed_program import installed
+
 UNBIND = {'bindings': [{'context': 'Chat', 'bindings': {'ctrl+g': None, 'ctrl+e': 'chat:externalEditor'}}]}
 FORMS = [('bel', '\x07'), ('esc-bel', '\x1b\x07')]
 for _cp in (103, 71):
@@ -508,10 +510,9 @@ def main():
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
     assert Path(os.environ['DOT_AGENT_DECK_ATTACH_SOCKET']).parent == home.parent, 'requires private endpoint'
-    # The Rust harness selects the installed executable before the deck
-    # prepends its launch wrappers to PATH. Measure that file, not a wrapper.
-    binary = Path(sys.argv[3]).resolve(strict=True)
-    # Its release and SHA-256 are recorded, and the run fails if it changes.
+    binary = installed('claude')
+    # Whichever Claude Code `claude` resolves to (issue #2146): its release
+    # and SHA-256 are recorded, and the run fails if it changes meanwhile.
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     release = subprocess.check_output([str(binary), '--version'], text=True).split()[0]
     out.mkdir(mode=0o700)

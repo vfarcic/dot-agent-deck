@@ -867,6 +867,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(subscribeClusterDecks ? { subscribeClusterDecks } : {}),
     testEndpoint,
     ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
+    ...(bridge.clusterSetup ? { clusterSetup: bridge.clusterSetup } : {}),
     renameDeck,
     defaultDeckName,
     checkDeckName,

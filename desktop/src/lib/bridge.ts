@@ -1,4 +1,5 @@
 import { clusterDeckFleet, createFixtureCardCatalog, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamCards, substrateTeamScene, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -22,7 +23,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
-import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
+import { fleetMessageLine, fleetPressLine } from "./fleetViewLines";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
@@ -1120,7 +1121,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" | "add-deck"; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -1300,6 +1301,12 @@ export interface DeckBridge {
    * Optional: a bridge without it offers no Substrate section controls.
    */
   readonly substrate?: SubstrateApi;
+  /**
+   * PRD #2662 M9d — Add a deck in a Kubernetes cluster by hand, and a cluster
+   * deck's readiness (`lib/clusterSetup.ts`). Optional: a bridge without it
+   * offers no Set it up by hand and no readiness lines.
+   */
+  readonly clusterSetup?: ClusterSetupApi;
   /**
    * Rename the stored deck `deck` — the row as the window shows it — to `name`
    * in the shared deck list (issue #1426), resolving with the settings as they
@@ -1716,15 +1723,58 @@ function fleetUnanswered(error: unknown): FleetControlUnanswered {
 }
 
 /**
+ * PRD #2737 (PR #2918 review) — what a control press's or message's error starts with when the deck refused it and gave
+ * the refusal's code (`FLEET_CONTROL_REFUSED` in `desktop/src-tauri/src/lib.rs`): `fleet_control_refused: (<code>)
+ * <sentence>`. A refusal whose daemon sends no code (one from before typed presses) is the sentence alone.
+ */
+export const FLEET_CONTROL_REFUSED = "fleet_control_refused";
+
+/** The refusal code of a press made in a view the dispatcher has replaced (`CODE_STALE_VIEW` in `src/typed_delivery.rs`). */
+export const FLEET_REFUSED_STALE_VIEW = "stale_view";
+
+/** A press or message the deck refused, with the deck's code for why: nothing was sent. `message` is the deck's sentence alone. */
+export class FleetControlRefused extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.name = "FleetControlRefused";
+    if (code !== undefined) this.code = code;
+  }
+}
+
+/** The error a press or message rejects with: unanswered and refused in their own types, the backend's markers out of their words; any other as it is. */
+function fleetSendError(error: unknown): unknown {
+  /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+  if (isFleetControlUnanswered(error)) return fleetUnanswered(error);
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  if (!text.startsWith(`${FLEET_CONTROL_REFUSED}:`)) return error;
+  const rest = text.slice(FLEET_CONTROL_REFUSED.length + 1).trim();
+  const coded = /^\(([a-z0-9_]+)\)\s*/.exec(rest);
+  return coded ? new FleetControlRefused(rest.slice(coded[0].length), coded[1]) : new FleetControlRefused(rest);
+}
+
+/** What an error of a Fleet request says to the user: its own words, without the client library's "daemon returned error:" in front. */
+export function fleetErrorWords(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/^daemon returned error:\s*/, "");
+}
+
+/** The deck's code for why it refused a press, from the error the press rejected with; `undefined` when it gave none. */
+export function fleetRefusalCode(error: unknown): string | undefined {
+  const code = error instanceof Error ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" ? code : undefined;
+}
+
+/**
  * Issue #2620 — a press as the fixture's deck takes it: typed into the
  * dispatcher's input box, waiting while it is busy and delivered at once
- * while it is idle.
+ * while it is idle. `line` is what the deck adds under it, a press's or a
+ * message's.
  */
-function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
+function fixtureTyped(status: string, text: string, line: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
   const busy = status === "working" || status === "thinking" || status === "compacting";
   return busy
-    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` }
-    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` };
+    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${line}` }
+    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${line}` };
 }
 
 /** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
@@ -1734,6 +1784,7 @@ export function typedPressStatusOf(answer: unknown): TypedPressStatus {
   return {
     outcome,
     ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.code === "string" ? { code: record.code } : {}),
     ...(typeof record.typedState === "string" ? { typedState: record.typedState } : {}),
   };
 }
@@ -2607,6 +2658,17 @@ const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
   "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again each time it starts."],
 };
 
+/** The cluster setup fixture's options from the preview's URL (PRD #2662 M9d). */
+function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureClusterSetupApi>[0] {
+  const params = new URLSearchParams(search);
+  return {
+    helm: params.get("cluster-helm") === "missing" ? "missing" : "found",
+    ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
+    deckReady: params.get("cluster-readiness") !== "owner",
+    addedReady: params.get("cluster-added") === "ready",
+  };
+}
+
 function substrateFixtureOptions(search: string): Parameters<typeof fixtureSubstrateApi>[0] {
   const params = new URLSearchParams(search);
   const check = params.get("substrate-check");
@@ -2636,6 +2698,15 @@ class FixtureDeckBridge implements DeckBridge {
    * problem with the settings (`FIXTURE_SUBSTRATE_PROBLEMS`).
    */
   readonly substrate = fixtureSubstrateApi(substrateFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
+  /**
+   * PRD #2662 M9d — the preview's cluster setup, the TUI capture's stand-in
+   * cluster: `cluster-helm=missing` makes the button Prepare and show the
+   * command, `cluster-substrate=unread` makes the check's Substrate line a
+   * warning, `cluster-readiness=owner` makes every cluster deck's section wait for the
+   * Substrate owner's step, and `cluster-added=ready` makes a deck added by
+   * hand ready at once.
+   */
+  readonly clusterSetup = fixtureClusterSetupApi(clusterSetupFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**
    * PRD #2119: the preview answers Generate config as a daemon that posted the
    * request would, with the sentence the app shows for it. Nothing is sent.
@@ -2761,14 +2832,14 @@ class FixtureDeckBridge implements DeckBridge {
     const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
     if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
     /* As the deck does: a press names the view it was made in. */
-    if (row.view?.viewId !== request.viewId) throw new Error("the view this control was pressed in is no longer shown; nothing was sent");
+    if (row.view?.viewId !== request.viewId) throw new FleetControlRefused("the view this control was pressed in is no longer shown; nothing was sent", FLEET_REFUSED_STALE_VIEW);
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
     this.fleetCalls.controls.push({ ...request });
     const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, fleetPressLine(target.view?.messages, request.sourceComponentId, target.view?.pageSections)) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -2807,7 +2878,7 @@ class FixtureDeckBridge implements DeckBridge {
     const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text) }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, fleetMessageLine(target.view?.messages, target.view?.pageSections)) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -2832,8 +2903,8 @@ class FixtureDeckBridge implements DeckBridge {
     const asked = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("interrupted");
     const restorable = asked === "restore" || asked === "restore-long";
     /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
-    /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, for the docs screenshots. */
-    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : undefined;
+    /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, and `interrupted=auto-idle` over an on-demand team whose idle worker stayed stopped, for the docs screenshots. */
+    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : asked === "auto-idle" ? "idle" : undefined;
     return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
@@ -3637,7 +3708,7 @@ class FixtureDeckBridge implements DeckBridge {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
       agents: fixtureAgentRegistry(),
-      authoringKinds: ["schedule", "dispatcher", "add-deck"],
+      authoringKinds: ["schedule", "dispatcher", "add-deck", "add-cluster-deck"],
       installedAgents: fixtureInstalledAgents(),
       ...remembered,
     };
@@ -3858,6 +3929,7 @@ export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
   /** PRD #2662: the deck's daemon verbs, over `substrate_settings`, `substrate_set` and `substrate_test`. */
   readonly substrate = tauriSubstrateApi(() => this.getInvoke());
+  readonly clusterSetup = tauriClusterSetupApi(() => this.getInvoke());
   /*
    * # Every per-agent map below is keyed by `boundAgentKey(target)`
    *
@@ -5790,9 +5862,7 @@ export class TauriDeckBridge implements DeckBridge {
       const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
       return { messageId };
     } catch (error) {
-      /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
-      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
-      throw error;
+      throw fleetSendError(error);
     }
   }
 
@@ -5805,9 +5875,7 @@ export class TauriDeckBridge implements DeckBridge {
       const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, ...(request.incarnation !== undefined ? { incarnation: request.incarnation } : {}), text: request.text, requestId: request.requestId });
       return { messageId };
     } catch (error) {
-      /* As a control's: an answer not read is not a refusal. */
-      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
-      throw error;
+      throw fleetSendError(error);
     }
   }
 

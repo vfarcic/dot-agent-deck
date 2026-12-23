@@ -188,6 +188,30 @@ pub const PTY_RESIZE_DIM_MAX: u16 = 4096;
 /// life of a very wide terminal. See [`AgentPtyRegistry::resize`].
 static OVERSIZED_RESIZE_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// A running repaint nudge's entry in [`AgentPtyRegistry::repaint_nudges`],
+/// removed on drop while `armed`. It is made where the entry is registered
+/// and moved into the nudge's task, which disarms it where
+/// [`AgentPtyRegistry::nudge_finish`] has removed the entry, so an entry a
+/// newer nudge registered after that is never taken, and a task that panics
+/// or is dropped before then, polled or not, leaves none.
+struct NudgeEntry {
+    registry: Arc<AgentPtyRegistry>,
+    agent_id: String,
+    armed: bool,
+}
+
+impl Drop for NudgeEntry {
+    fn drop(&mut self) {
+        if self.armed {
+            self.registry
+                .repaint_nudges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&self.agent_id);
+        }
+    }
+}
+
 /// Normalize a requested PTY geometry to what the child process will actually
 /// be given: each axis clamped to [`PTY_RESIZE_DIM_MAX`].
 ///
@@ -5274,7 +5298,9 @@ pub struct RunningAgent {
     /// no-change guard returns before the count, so a re-apply that settles on
     /// the size already in force is not one. Read through
     /// [`AgentPtyRegistry::geometry_changes_of`], for tests and diagnostics —
-    /// it is how the focus-claim coalescing's bound on that work is observed.
+    /// it is how the focus-claim coalescing's bound on that work is observed —
+    /// and by the doorbell, which asks for one redraw per size change while
+    /// something waits (PR #2918).
     pub geometry_changes: u64,
     /// PRD #93 round-2 reviewer REV-3: set to `true` by the reader thread
     /// once the PTY returns EOF (the child died or was killed). The daemon's
@@ -21181,24 +21207,42 @@ impl AgentPtyRegistry {
     /// real resize during the gap wins. Coalesced per agent: a request while
     /// one runs schedules at most one more after it, one gap after its restore.
     pub fn nudge_repaint(self: &Arc<Self>, agent_id: &str) {
-        if let Some(deferred) = self.doorbell_txns.lock().unwrap().get_mut(agent_id) {
-            *deferred = true;
-            tracing::debug!(target: "pane_layout", agent_id, "pane layout nudge deferred");
-            return;
-        }
-        if !self.nudge_begin(agent_id) {
-            return;
-        }
+        let entry = {
+            // Held while the nudge is registered (PR #2918 re-check): a
+            // transaction that begins after this registration sees the nudge
+            // in flight (`repaint_nudge_in_flight`), and one that began
+            // before it defers the nudge.
+            let mut txns = self.doorbell_txns.lock().unwrap();
+            if let Some(deferred) = txns.get_mut(agent_id) {
+                *deferred = true;
+                tracing::debug!(target: "pane_layout", agent_id, "pane layout nudge deferred");
+                return;
+            }
+            if !self.nudge_begin(agent_id) {
+                return;
+            }
+            // From here the entry goes with whatever holds this: a nudge
+            // that can't start, or a task that panics or is dropped before
+            // its end, even one never polled, so a press does not wait as
+            // busy for good.
+            NudgeEntry {
+                registry: Arc::clone(self),
+                agent_id: agent_id.to_string(),
+                armed: true,
+            }
+        };
         if tokio::runtime::Handle::try_current().is_err() {
-            self.repaint_nudges.lock().unwrap().remove(agent_id);
             return;
         }
         let registry = Arc::clone(self);
         let agent_id = agent_id.to_string();
         tokio::spawn(async move {
+            // Names the whole guard, so the task takes it: a block that used
+            // only its `armed` would capture a copy of that field, and the
+            // guard would drop with this function.
+            let mut entry = entry;
             loop {
                 if !registry.nudge_shrink(&agent_id) {
-                    registry.repaint_nudges.lock().unwrap().remove(&agent_id);
                     return;
                 }
                 let gap =
@@ -21206,6 +21250,7 @@ impl AgentPtyRegistry {
                 tokio::time::sleep(gap).await;
                 registry.nudge_restore(&agent_id);
                 if !registry.nudge_finish(&agent_id) {
+                    entry.armed = false;
                     return;
                 }
                 // The follow-up waits a gap too: a shrink right after the
@@ -21213,6 +21258,12 @@ impl AgentPtyRegistry {
                 tokio::time::sleep(gap).await;
             }
         });
+    }
+
+    /// Whether a repaint nudge for `agent_id` is in flight: its pane may be
+    /// one column narrower, or about to be.
+    pub fn repaint_nudge_in_flight(&self, agent_id: &str) -> bool {
+        self.repaint_nudges.lock().unwrap().contains_key(agent_id)
     }
 
     /// Whether a nudge for `agent_id` should start now: `false` when one is
@@ -21296,6 +21347,7 @@ impl AgentPtyRegistry {
                     })
                 },
             );
+            tracing::debug!(target: "pane_layout", agent_id, rows, cols, "pane layout nudge restored");
         }
     }
 
@@ -22967,8 +23019,9 @@ impl AgentPtyRegistry {
         candidates.iter().map(|c| c.shell_pid).collect()
     }
 
-    /// The **classification half** of the snapshot: pure, lock-free work over a
-    /// table the caller already sampled (PRD #386 Route A — one sample reused
+    /// The **classification half** of the snapshot: lock-free work over a table
+    /// the caller already sampled, plus one executable lookup per Codex daemon
+    /// process ([`Self::classify_command_sessions_with`]) (PRD #386 Route A — one sample reused
     /// for every pane, and every pane in a tick classified against one
     /// consistent sample).
     ///
@@ -23000,15 +23053,47 @@ impl AgentPtyRegistry {
         &'c ShellActivityCandidate,
         crate::platform::proc::CommandSessions,
     )> {
+        Self::classify_command_sessions_with(candidates, table, |pid| {
+            crate::platform::proc::executable_of(u32::try_from(pid).ok()?)
+        })
+    }
+
+    /// [`Self::classify_command_sessions`] with the executable of a process
+    /// read through `executable_of`. Issue #2950: it is asked only about a
+    /// process with the place and command line of the pane's own Codex
+    /// app-server daemon
+    /// ([`crate::platform::proc::codex_app_server_daemon_candidates`]), whatever
+    /// kind the registry holds for the pane, because a Codex behind a launcher
+    /// can run in a pane whose kind is not known yet.
+    fn classify_command_sessions_with<'c>(
+        candidates: &'c [ShellActivityCandidate],
+        table: &[crate::platform::proc::ProcessInfo],
+        executable_of: impl Fn(i32) -> Option<std::path::PathBuf>,
+    ) -> Vec<(
+        &'c ShellActivityCandidate,
+        crate::platform::proc::CommandSessions,
+    )> {
         candidates
             .iter()
             .filter_map(|candidate| {
+                let codex_daemons = crate::platform::proc::codex_app_server_daemon_candidates(
+                    table,
+                    candidate.shell_pid,
+                )
+                .into_iter()
+                .filter(|pid| {
+                    executable_of(*pid).is_some_and(|exe| {
+                        crate::platform::proc::is_codex_app_server_daemon_executable(&exe)
+                    })
+                })
+                .collect();
                 let sessions = crate::platform::proc::command_sessions_in_pane(
                     table,
                     candidate.shell_pid,
                     &candidate.shapes,
                     candidate.server,
                     candidate.wrapper,
+                    &codex_daemons,
                 )?;
                 Some((candidate, sessions))
             })
@@ -25972,6 +26057,53 @@ mod tests {
             assert_eq!(command_wrapper_of(Some(&other)), None, "{other:?}");
         }
         assert_eq!(command_wrapper_of(None), None);
+    }
+
+    /// Issue #2950: a process with the command line of Codex's app-server
+    /// daemon is left out of the count only when its executable is the one a
+    /// Codex home keeps for it, and that holds for a pane whose agent kind is
+    /// not known yet. One that runs another program, or whose executable
+    /// cannot be read, still counts.
+    #[test]
+    fn a_codex_daemon_command_line_is_confirmed_by_its_executable() {
+        use crate::platform::proc::{CommandLine, ProcessInfo};
+        const BIN: &str = "/h/.codex/packages/app-server-daemon/releases/0.178.0/bin/codex";
+        let row = |pid: i32, ppid: i32, argv: Option<String>| ProcessInfo {
+            pid,
+            ppid,
+            session_id: pid,
+            has_controlling_tty: false,
+            session_leader: true,
+            command_line: argv.map_or(CommandLine::NotSampled, CommandLine::Read),
+        };
+        let table = [
+            row(100, 1, None),
+            row(
+                200,
+                100,
+                Some(format!("{BIN} app-server daemon pid-update-loop")),
+            ),
+        ];
+        let candidate = ShellActivityCandidate {
+            pane_id: "p".into(),
+            agent_id: "a".into(),
+            shell_pid: 100,
+            shapes: Vec::new(),
+            server: None,
+            wrapper: None,
+        };
+        let busy = |exe: Option<&str>| {
+            let exe = exe.map(std::path::PathBuf::from);
+            let read = AgentPtyRegistry::classify_command_sessions_with(
+                std::slice::from_ref(&candidate),
+                &table,
+                |pid| (pid == 200).then(|| exe.clone()).flatten(),
+            );
+            !read[0].1.is_empty()
+        };
+        assert!(!busy(Some(BIN)));
+        assert!(busy(Some("/usr/bin/sleep")));
+        assert!(busy(None));
     }
 
     #[test]
@@ -32442,6 +32574,52 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// Scenario: A repaint nudge starts on a `cat` pane with a long gap, and its task is dropped with the runtime it runs on, once before it was ever polled and once in the middle of the gap, as a task that panics or is cancelled ends. Its entry goes with it each time, so the pane no longer reads as nudged and a press does not wait as busy for good.
+    #[spec("inbox/doorbell/044")]
+    #[test]
+    fn doorbell_044_a_nudge_task_that_ends_early_leaves_no_entry() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, _) = ledger_pane(&registry, "pane-nudge-aborted");
+        registry
+            .repaint_nudge_gap_ms
+            .store(60_000, Ordering::Relaxed);
+        // The width the pane's PTY has now, which the task's first step
+        // narrows: it tells whether the task was ever polled.
+        let width = || {
+            let inner = registry.inner.lock();
+            inner.agents[&id].master.get_size().unwrap().cols
+        };
+        let full = width();
+        for polled in [false, true] {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                registry.nudge_repaint(&id);
+                if polled {
+                    // The task runs to its gap's sleep.
+                    tokio::task::yield_now().await;
+                }
+            });
+            assert!(
+                registry.repaint_nudge_in_flight(&id),
+                "polled={polled}: the nudge is registered"
+            );
+            assert_eq!(
+                width(),
+                full - u16::from(polled),
+                "polled={polled}: whether the task has run"
+            );
+            drop(runtime);
+            assert!(
+                !registry.repaint_nudge_in_flight(&id),
+                "polled={polled}: the entry outlived its task"
+            );
+        }
+        registry.shutdown_all();
+    }
+
     /// Codex's start-up header for `version`, drawn the way Codex 0.164.0
     /// draws it: `OpenAI` at row 1, column 5.
     fn codex_header(version: &str) -> Vec<u8> {
@@ -34060,6 +34238,54 @@ mod spawn_tests {
             typed.starts_with(b"HUMAN\x15("),
             "{:?}",
             String::from_utf8_lossy(&typed)
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: The deck rings the model editor, and a repaint nudge starts after the ring's admission read and before its transaction begins (registered from the admission's last check). The ring ends with nothing written (layout) and no deck byte reaches the pane; once the nudge is over the next ring is typed and submitted.
+    #[spec("inbox/doorbell/044")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_044_a_nudge_started_after_the_ring_was_admitted_keeps_it_waiting() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-nudge-gap", OnEnter::Submit);
+        let started = Arc::new(AtomicBool::new(false));
+        let report = {
+            let (registry, id, started) = (
+                Arc::clone(&registry),
+                editor.id.clone(),
+                Arc::clone(&started),
+            );
+            editor
+                .ring_with(move || {
+                    // What `nudge_begin` registers, without its resize task.
+                    if !started.swap(true, Ordering::SeqCst) {
+                        registry
+                            .repaint_nudges
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), false);
+                    }
+                    async { true }
+                })
+                .await
+        };
+        assert!(started.load(Ordering::SeqCst), "the check ran");
+        assert_eq!(
+            report.outcome,
+            RingOutcome::Txn(Outcome::NothingWritten(NotTyped::Layout)),
+            "{report:?}"
+        );
+        assert!(
+            editor.typed().is_empty(),
+            "a deck byte reached the pane: {:?}",
+            String::from_utf8_lossy(&editor.typed())
+        );
+        registry.repaint_nudges.lock().unwrap().remove(&editor.id);
+        assert_eq!(
+            editor.ring().await.outcome,
+            RingOutcome::Txn(Outcome::Submitted),
+            "control"
         );
         registry.shutdown_all();
     }

@@ -205,17 +205,23 @@ pub fn scrub_detail(text: &str) -> String {
 /// counting it would clear a genuine block about a minute after it was
 /// reported. One with no type (an older Claude, Devin, OpenCode's `waiting`)
 /// keeps its meaning and counts.
+///
+/// A Claude Code `Compacting` does not count (issue #2937): Claude Code starts
+/// a compaction by itself while it sits at its prompt, so one starts on a
+/// blocked agent too, and the provider then refuses its summary request. One
+/// that works ends in a `SessionStart`, which counts; one inside a turn follows
+/// that turn's own prompt, which has counted already.
 pub fn is_work_evidence(event: &crate::event::AgentEvent) -> bool {
     use crate::event::EventType;
     let work_type = match event.event_type {
         EventType::ToolStart
         | EventType::ToolEnd
         | EventType::Thinking
-        | EventType::Compacting
         | EventType::SubagentStart
         | EventType::SubagentStop
         | EventType::PermissionRequest
         | EventType::SessionStart => true,
+        EventType::Compacting => event.agent_type != crate::event::AgentType::ClaudeCode,
         EventType::WaitingForInput => event
             .metadata
             .get(NOTIFICATION_TYPE_METADATA_KEY)

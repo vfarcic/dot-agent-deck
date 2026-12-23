@@ -195,12 +195,17 @@
     "overview": 18317
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "36d350024fa64c189d8100964a8c39e7030277f0b69d7ce6b74f751c84ecb44d",
+    "plan_replaced": 1
+  },
   "lines": [
     "Quoted UI phrases: Your conversation moved to the background; describe a task for a new session; Press Ctrl-C again to exit; /help; @file; ! shell mode."
   ],
   "release": "2.1.312",
   "sha256": "4f4178ce41d83e23341ebfbaecdbcf8ea6bf7baea0690025abe49eeec3a5d01d",
-  "trace_sha256": "36d350024fa64c189d8100964a8c39e7030277f0b69d7ce6b74f751c84ecb44d",
+  "trace_sha256": "35fcf28d255f26c7b0b9cb02abda2af3a16f841d05fb5a8e5ef796de1458a079",
   "theme": "dark",
   "recorder_sha256": "9519714c3c859ade4d1b89d74280ef7042dd50cd53337e1adeb6690968803dbc",
   "model": "haiku",

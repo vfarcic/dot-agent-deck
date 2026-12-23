@@ -432,3 +432,704 @@ fn doorbell_067_a_running_turns_hint_holds_the_ring_past_the_busy_bound() {
         }
     }
 }
+
+/// `/buddy` as Claude Code 2.1.353 draws it above the box for its first
+/// seconds, a colour for each letter (recorded at 145 columns, 2026-12-19).
+const BUDDY: [(char, [u8; 3]); 6] = [
+    ('/', [255, 107, 128]),
+    ('b', [215, 119, 87]),
+    ('u', [255, 193, 7]),
+    ('d', [78, 186, 101]),
+    ('d', [177, 185, 249]),
+    ('y', [175, 135, 255]),
+];
+
+/// The tip Claude Code 2.1.353 keeps above the box of an idle agent: its
+/// words in grey, the command it names in lavender (recorded with
+/// [`BUDDY`]). The command's word is another of the same length.
+const IDLE_TIP: [(&str, [u8; 3]); 2] = [
+    ("talk with Claude out loud · ", [168, 168, 168]),
+    ("/speak live", [177, 185, 249]),
+];
+
+/// `cells` drawn on `row` of `grid` from column `start`, the row cleared.
+fn draw_coloured(grid: &mut Grid, row: u16, start: usize, cells: &[(char, [u8; 3])]) {
+    let text: String = cells.iter().map(|(ch, _)| *ch).collect();
+    draw(grid, row, start, &text, &blank());
+    for (i, (_, [r, g, b])) in cells.iter().enumerate() {
+        grid.cells[row as usize][start + i].fg = vt100::Color::Rgb(*r, *g, *b);
+    }
+}
+
+/// Scenario: Take four recorded Claude releases' empty boxes and draw above them the two coloured notices Claude Code 2.1.353 shows there, its start-up `/buddy` hint and the tip an idle agent keeps: the box reads empty and ready under each. With the user's text in the box it never reads empty, whichever notice is above it, and a notice with a list row above it, a column gap, a background, or a bold or inverse letter, or drawn at a list's indent, is still refused.
+#[spec("inbox/doorbell/068")]
+#[test]
+fn doorbell_068_a_coloured_notice_leaves_an_empty_box_empty_and_no_other() {
+    let buddy = BUDDY.to_vec();
+    let tip: Vec<(char, [u8; 3])> = IDLE_TIP
+        .iter()
+        .flat_map(|(text, colour)| text.chars().map(|ch| (ch, *colour)))
+        .collect();
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312", "2.1.317", "2.1.318"] {
+        // At 80 columns the tip would start left of the midpoint, and it was
+        // not recorded there.
+        for (size, notices) in [
+            ("24x80", vec![("the /buddy hint", &buddy)]),
+            (
+                "40x120",
+                vec![("the /buddy hint", &buddy), ("the idle tip", &tip)],
+            ),
+            (
+                "50x200",
+                vec![("the /buddy hint", &buddy), ("the idle tip", &tip)],
+            ),
+        ] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let empty = frame(&stem, "empty");
+            let slash = frame(&stem, "slash");
+            let list_row = slash.cells[upper_rule(&slash) as usize - 1].clone();
+            let upper = upper_rule(&empty);
+            let (notice_row, box_row) = (upper - 1, upper + 1);
+            assert_eq!(empty.row_extent(notice_row - 1), 0, "{stem}: a blank row");
+            for (name, cells) in notices {
+                let start = usize::from(empty.cols) - 2 - cells.len();
+                let mut shown = empty.clone();
+                draw_coloured(&mut shown, notice_row, start, cells);
+                let mut check = |case: &str, expected: bool, grid: &Grid| {
+                    let read = CLAUDE_PROFILE.empty_and_ready(grid);
+                    if read != expected {
+                        wrong.push(format!(
+                            "Claude {release} {size} {name}{case}: reads empty={read}, expected {expected}"
+                        ));
+                    }
+                };
+                check(" over an empty box", true, &shown);
+
+                for text in ["x", "the user is still writing this", "/buddy"] {
+                    let mut g = shown.clone();
+                    let width = usize::from(g.cols);
+                    for cell in &mut g.cells[box_row as usize][2..width] {
+                        *cell = blank();
+                    }
+                    for (i, ch) in text.chars().enumerate() {
+                        if ch != ' ' {
+                            g.cells[box_row as usize][2 + i].text = ch.to_string();
+                        }
+                    }
+                    g.cursor = (box_row, 2 + text.len() as u16);
+                    let read = (CLAUDE_PROFILE.composer)(&g).expect("the main composer");
+                    assert_eq!(read.text, text, "{stem} {name}: the box's own text");
+                    check(&format!(" over the user's {text:?}"), false, &g);
+                }
+
+                let mut g = shown.clone();
+                g.cells[notice_row as usize - 1] = list_row.clone();
+                check(" under a list row", false, &g);
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, 4, cells);
+                check(" at the list indent", false, &g);
+                let mut g = empty.clone();
+                let mut gapped = cells.clone();
+                let at = cells.len() - 4;
+                gapped.splice(at..at, [(' ', [0; 3]), (' ', [0; 3])]);
+                draw_coloured(&mut g, notice_row, start - 2, &gapped);
+                check(" with a column gap", false, &g);
+                for (case, change) in [
+                    (
+                        " with a background",
+                        (|c: &mut GridCell| c.bg = vt100::Color::Idx(237)) as fn(&mut GridCell),
+                    ),
+                    (" with a bold letter", |c| c.bold = true),
+                    (" with an inverse letter", |c| c.inverse = true),
+                ] {
+                    let mut g = shown.clone();
+                    change(&mut g.cells[notice_row as usize][start + 1]);
+                    check(case, false, &g);
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a coloured notice must leave an empty box empty, and only an empty one:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Take four recorded Claude releases' empty boxes at 120 and 200 columns and draw above them notices whose colour changes at another place than where a command begins, or that stand elsewhere than the recorded ones: a word that isn't a command in a second colour, the colour changing back after the command, a lone or numbered slash, one of two words coloured per letter, and the notice one cell off the edge or one long word starting in the left half. Each is refused, and the recorded tip with another command is accepted, also right under the transcript's last line.
+#[spec("inbox/doorbell/068")]
+#[test]
+fn doorbell_068_a_notice_changes_colour_only_where_a_command_begins() {
+    const GREY: [u8; 3] = [168, 168, 168];
+    const LAVENDER: [u8; 3] = [177, 185, 249];
+    let runs = |parts: &[(&str, [u8; 3])]| -> Vec<(char, [u8; 3])> {
+        parts
+            .iter()
+            .flat_map(|(text, colour)| text.chars().map(|ch| (ch, *colour)))
+            .collect()
+    };
+    let recorded = runs(&[("plan first · ", GREY), ("/plan", LAVENDER)]);
+    let shapes = [
+        ("a command", true, recorded.clone()),
+        (
+            "a second colour on an ordinary word",
+            false,
+            runs(&[("talk with Claude ", GREY), ("out loud", LAVENDER)]),
+        ),
+        (
+            "a second colour inside the command",
+            false,
+            runs(&[("try /pl", GREY), ("an", LAVENDER)]),
+        ),
+        (
+            "the colour changing back after the command",
+            false,
+            runs(&[("try ", GREY), ("/plan", LAVENDER), (" first", GREY)]),
+        ),
+        (
+            "a slash inside a word",
+            false,
+            runs(&[("src", GREY), ("/plan", LAVENDER)]),
+        ),
+        (
+            "a lone slash",
+            false,
+            runs(&[("type ", GREY), ("/ now", LAVENDER)]),
+        ),
+        (
+            "a slash before a number",
+            false,
+            runs(&[("3 ", GREY), ("/4", LAVENDER)]),
+        ),
+        (
+            "a command coloured per letter among other words",
+            false,
+            runs(&[
+                ("try ", GREY),
+                ("/", LAVENDER),
+                ("b", GREY),
+                ("u", LAVENDER),
+            ]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312", "2.1.317", "2.1.318"] {
+        for size in ["40x120", "50x200"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let empty = frame(&stem, "empty");
+            let notice_row = upper_rule(&empty) - 1;
+            let edge = usize::from(empty.cols) - 2;
+            let mut check = |case: &str, expected: bool, grid: &Grid| {
+                let read = CLAUDE_PROFILE.empty_and_ready(grid);
+                if read != expected {
+                    wrong.push(format!(
+                        "Claude {release} {size} {case}: reads empty={read}, expected {expected}"
+                    ));
+                }
+            };
+            for (case, expected, cells) in &shapes {
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, edge - cells.len(), cells);
+                check(case, *expected, &g);
+            }
+            for (case, start) in [
+                (
+                    "one cell short of the notice's column",
+                    edge - recorded.len() - 1,
+                ),
+                (
+                    "one cell past the notice's column",
+                    edge - recorded.len() + 1,
+                ),
+            ] {
+                let mut g = empty.clone();
+                draw_coloured(&mut g, notice_row, start, &recorded);
+                check(case, false, &g);
+            }
+            let long = "w".repeat(usize::from(empty.cols) / 2);
+            let left = runs(&[(&long, GREY), (" ", GREY), ("/plan", LAVENDER)]);
+            let mut g = empty.clone();
+            draw_coloured(&mut g, notice_row, edge - left.len(), &left);
+            check("starting in the left half", false, &g);
+            // Once the transcript fills the screen its last line stands there
+            // (`doorbell_069_the_recorded_idle_tip_…`).
+            let mut g = empty.clone();
+            draw_coloured(&mut g, notice_row, edge - recorded.len(), &recorded);
+            draw(&mut g, notice_row - 1, 0, "● Done.", &blank());
+            check("right under the transcript's last line", true, &g);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a coloured notice is told by where its colour changes and where it stands:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The recorded launches of Claude Code 2.1.353 whose idle tip was drawn
+/// (`tests/fixtures/claude-inbox/idle-notices/`), and the widths each was
+/// resized to with the tip over its empty box. They were also recorded at 60
+/// columns, under the profile's `min_cols`, where no box is read as empty.
+const IDLE_TIPS: [(&str, &[u16]); 3] = [
+    ("claude-2.1.353-idle-tip-24x80", &[]),
+    (
+        "claude-2.1.353-idle-tip-30x100",
+        &[80, 81, 82, 100, 120, 145],
+    ),
+    (
+        "claude-2.1.353-idle-tip-40x120",
+        &[80, 81, 82, 100, 120, 145],
+    ),
+];
+
+/// A recorded launch: its bytes and its index.
+struct IdleTip {
+    stem: &'static str,
+    bytes: Vec<u8>,
+    index: serde_json::Value,
+}
+
+impl IdleTip {
+    fn read(stem: &'static str) -> Self {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude-inbox/idle-notices");
+        Self {
+            stem,
+            bytes: std::fs::read(base.join(format!("{stem}.bin"))).expect("fixture bytes"),
+            index: serde_json::from_slice(
+                &std::fs::read(base.join(format!("{stem}.json"))).expect("index"),
+            )
+            .expect("index json"),
+        }
+    }
+
+    /// The screen at `point`, each resize applied at its place.
+    fn at(&self, point: &str) -> Grid {
+        let size =
+            |v: &serde_json::Value| std::num::NonZeroU16::new(v.as_u64().unwrap() as u16).unwrap();
+        let end = self.index["points"][point]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{}: no point {point}", self.stem))
+            as usize;
+        let mut parser =
+            vt100::Parser::new(size(&self.index["rows"]), size(&self.index["cols"]), 0);
+        let mut from = 0;
+        for edge in self.index["edges"].as_array().unwrap() {
+            let at = edge["off"].as_u64().unwrap() as usize;
+            if at >= end {
+                break;
+            }
+            parser.process(&self.bytes[from..at]);
+            parser
+                .screen_mut()
+                .set_size(size(&edge["rows"]), size(&edge["cols"]));
+            from = at;
+        }
+        parser.process(&self.bytes[from..end]);
+        Grid::of(parser.screen(), end as u64)
+    }
+}
+
+/// Scenario: Replay three real launches of Claude Code 2.1.353, idle after one answer that filled the screen, at 80 to 145 columns. Under the tip it draws above its empty box the box reads empty, whether the tip starts left or right of the middle and whether the transcript's last line or a blank row is above it. With a letter in the box, or with the slash list open, it never reads empty.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_the_recorded_idle_tip_leaves_an_empty_box_empty_at_every_width() {
+    let mut wrong = Vec::new();
+    for (stem, widths) in IDLE_TIPS {
+        let launch = IdleTip::read(stem);
+        let mut check = |case: String, expected: bool, grid: &Grid| {
+            let read = CLAUDE_PROFILE.empty_and_ready(grid);
+            if read != expected {
+                wrong.push(format!(
+                    "{stem} {case}: reads empty={read}, expected {expected}"
+                ));
+            }
+        };
+        let mut tips = vec!["idle-00".to_string()];
+        for width in widths {
+            tips.push(format!("tip-{width}"));
+            tips.push(format!("after-{width}"));
+        }
+        for point in tips {
+            let grid = launch.at(&point);
+            let notice_row = upper_rule(&grid) - 1;
+            let row = &grid.cells[notice_row as usize];
+            let first = row.iter().position(|c| !c.blank()).expect("the tip");
+            assert!(
+                grid.text_from(notice_row, 0)
+                    .contains("talk with Claude out loud")
+                    && row.iter().rposition(|c| !c.blank()) == Some(usize::from(grid.cols) - 3),
+                "{stem} {point}: the recorded tip ends two cells short of the edge"
+            );
+            assert_eq!(
+                (CLAUDE_PROFILE.composer)(&grid)
+                    .expect("the main composer")
+                    .text,
+                "",
+                "{stem} {point}: nothing is in the box"
+            );
+            check(
+                format!("{point}, the tip from column {first} of {}", grid.cols),
+                true,
+                &grid,
+            );
+            let mut g = grid.clone();
+            g.cells[notice_row as usize - 1] = vec![blank(); usize::from(g.cols)];
+            check(format!("{point}, a blank row above the tip"), true, &g);
+
+            // What must stay refused, from the same screen.
+            let mut g = grid.clone();
+            g.cells[notice_row as usize].remove(first - 1);
+            g.cells[notice_row as usize].push(blank());
+            check(format!("{point}, the tip one cell further left"), false, &g);
+            let mut g = grid.clone();
+            let second = row[first + 1..]
+                .iter()
+                .position(|c| !c.blank() && c.fg != row[first].fg)
+                .expect("the command's colour")
+                + first
+                + 1;
+            g.cells[notice_row as usize][second - 6].fg = row[second].fg;
+            check(
+                format!("{point}, a second colour on an ordinary word"),
+                false,
+                &g,
+            );
+            for (case, change) in [
+                (
+                    "a background",
+                    (|c: &mut GridCell| c.bg = vt100::Color::Idx(237)) as fn(&mut GridCell),
+                ),
+                ("an inverse letter", |c| c.inverse = true),
+                ("a bold letter", |c| c.bold = true),
+            ] {
+                let mut g = grid.clone();
+                change(&mut g.cells[notice_row as usize][first]);
+                check(format!("{point}, the tip with {case}"), false, &g);
+            }
+            // The transcript's own text there, a command in a second colour,
+            // starts at its indent and ends where it ends.
+            let mut g = grid.clone();
+            let said: Vec<GridCell> = row[first..].to_vec();
+            g.cells[notice_row as usize] = vec![blank(); usize::from(g.cols)];
+            g.cells[notice_row as usize][2..2 + said.len()].clone_from_slice(&said);
+            check(
+                format!("{point}, the same words at the transcript's indent"),
+                false,
+                &g,
+            );
+        }
+        let shown: &[u16] = if widths.is_empty() { &[80] } else { widths };
+        for width in shown {
+            let grid = launch.at(&format!("draft-{width}"));
+            assert_eq!(
+                (CLAUDE_PROFILE.composer)(&grid)
+                    .expect("the main composer")
+                    .text,
+                "x",
+                "{stem} draft-{width}: the user's letter is in the box"
+            );
+            check(
+                format!("draft-{width}, a letter under the tip"),
+                false,
+                &grid,
+            );
+            let tip = launch.at(&if widths.is_empty() {
+                "idle-00".to_string()
+            } else {
+                format!("tip-{width}")
+            });
+            let notice_row = usize::from(upper_rule(&tip)) - 1;
+            for list in ["list", "rows"] {
+                let grid = launch.at(&format!("{list}-{width}"));
+                check(format!("{list}-{width}, the slash list"), false, &grid);
+                // The list's own last rows above the tip.
+                let under = usize::from(upper_rule(&grid));
+                let mut g = tip.clone();
+                g.cells[notice_row - 1] = grid.cells[under - 1].clone();
+                check(
+                    format!("tip-{width} right under the last row of {list}-{width}"),
+                    false,
+                    &g,
+                );
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the tip of an idle Claude Code must leave its empty box empty, and only then:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Replay the recorded launches with the whole slash list open at 80 and 81 columns, where the list's last row is the rest of a description, in one colour in the right half as a notice is. The screen never reads ready, so the deck sends no check while the list is open, also with that entry selected.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_the_end_of_an_open_list_is_not_a_notice() {
+    let mut wrong = Vec::new();
+    for (stem, width) in [
+        ("claude-2.1.353-idle-tip-24x80", 80),
+        ("claude-2.1.353-idle-tip-30x100", 80),
+        ("claude-2.1.353-idle-tip-30x100", 81),
+        ("claude-2.1.353-idle-tip-40x120", 80),
+        ("claude-2.1.353-idle-tip-40x120", 81),
+    ] {
+        let point = format!("rows-{width}");
+        let grid = IdleTip::read(stem).at(&point);
+        let end = usize::from(upper_rule(&grid)) - 1;
+        let first = grid.cells[end].iter().position(|c| !c.blank()).unwrap();
+        assert!(
+            first >= width / 2 && grid.text_from(end as u16 - 1, 0).starts_with("    /"),
+            "{stem} {point}: the list ends in the rest of a description in the right half"
+        );
+        // Moving the selection to the entry draws `❯ ` before its name.
+        let mut selected = grid.clone();
+        selected.cells[end - 1][2].text = "❯".into();
+        for (case, grid) in [("as recorded", grid), ("its entry selected", selected)] {
+            if (CLAUDE_PROFILE.ready)(&grid) {
+                wrong.push(format!("{stem} {point}, {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "an open list must not read ready:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The recorded starts of Claude Code 2.1.355 that drew two hints above the
+/// empty box, `/snow to turn off` over `/buddy`, each with the width it was
+/// launched at (`tests/fixtures/claude-inbox/idle-notices/`).
+const START_HINTS: [(&str, u16); 3] = [
+    ("claude-2.1.355-start-hints-24x80", 80),
+    ("claude-2.1.355-start-hints-30x100", 100),
+    ("claude-2.1.355-start-hints-40x120", 120),
+];
+
+/// Scenario: Replay three real starts of Claude Code 2.1.355, at 80, 100 and 120 columns. Its box is empty and reads empty under the `/buddy` hint, and still does once `/snow to turn off` appears on the row above that hint, also with a snowflake right above the two.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_two_start_hints_leave_an_empty_box_empty() {
+    let mut wrong = Vec::new();
+    for (stem, _) in START_HINTS {
+        let launch = IdleTip::read(stem);
+        let both = launch.at("start-01");
+        let hint = upper_rule(&both) - 1;
+        for (row, text) in [(hint - 1, "/snow to turn off"), (hint, "/buddy")] {
+            assert_eq!(
+                both.text_from(row, 0).lines().next().unwrap().trim(),
+                text,
+                "{stem} start-01: the recorded hints stand right above the box"
+            );
+        }
+        // The animation's flakes fall down to the row above the hints: a `*`
+        // was recorded there at 80 columns, a few cells right of the middle.
+        let mut flake = both.clone();
+        draw(
+            &mut flake,
+            hint - 2,
+            usize::from(both.cols) / 2 + 3,
+            "*",
+            &blank(),
+        );
+        for (case, grid) in [
+            ("start-00, /buddy alone", launch.at("start-00")),
+            ("start-01, /snow over /buddy", both),
+            ("start-01, a snowflake over the two", flake),
+        ] {
+            assert!(
+                (CLAUDE_PROFILE.composer)(&grid)
+                    .expect("the main composer")
+                    .text
+                    .starts_with("Try \""),
+                "{stem} {case}: the box holds only Claude's own suggestion"
+            );
+            if !CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem} {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code's start-up hints must leave its empty box empty; not read empty:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Replay the same three launches with a letter in the box and with the slash list open, filtered to one entry and whole. The box never reads empty, and neither does a start-up screen whose `/buddy` hint stands right under the end of that list, or under a row at the list's own indent.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_a_list_above_the_box_is_no_start_hint() {
+    let mut wrong = Vec::new();
+    for (stem, width) in START_HINTS {
+        let launch = IdleTip::read(stem);
+        let both = launch.at("start-01");
+        let hint = usize::from(upper_rule(&both)) - 1;
+        let mut cases = vec![(
+            format!("draft-{width}, a letter in the box"),
+            launch.at(&format!("draft-{width}")),
+        )];
+        for list in ["list", "rows"] {
+            let point = format!("{list}-{width}");
+            let grid = launch.at(&point);
+            // The list's last two rows: at 80 columns the whole list ends in
+            // the rest of a description, and the row above has its name.
+            let end = usize::from(upper_rule(&grid));
+            assert!(
+                (end - 2..end).any(|r| {
+                    let text = grid.text_from(r as u16, 0);
+                    text.starts_with("    /") || text.starts_with("  ❯ /")
+                }),
+                "{stem} {point}: the slash list stands right above the box"
+            );
+            let mut under = both.clone();
+            under.cells[hint - 2..hint].clone_from_slice(&grid.cells[end - 2..end]);
+            cases.push((format!("{point}, the slash list"), grid));
+            cases.push((format!("start-01, /buddy right under {point}"), under));
+        }
+        let mut indented = both.clone();
+        draw(
+            &mut indented,
+            hint as u16 - 1,
+            4,
+            "/snow to turn off",
+            &blank(),
+        );
+        cases.push(("start-01, /snow at the list's indent".into(), indented));
+        for (case, grid) in cases {
+            if CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem} {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "text in the box or a list above it must not read as an empty box; read empty:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Replay the three 2.1.355 starts with their two hints, and draw a slash-list entry (`/deep-research` at the list's indent) on the row above `/snow to turn off`, as if that row were the rest of the entry's description. The box does not read empty; with only a snowflake there, of any shape the recordings show (`*`, `✻`, `⠂`, `⠈`, `⠐`, `⠁`), it does; with another shape (`✦`) or a letter there it does not.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_a_hint_under_a_list_entry_is_no_start_hint() {
+    let mut wrong = Vec::new();
+    for (stem, _) in START_HINTS {
+        let both = IdleTip::read(stem).at("start-01");
+        let over = upper_rule(&both) - 3;
+        let flake = usize::from(both.cols) / 2 + 3;
+        for (text, column, expected) in [
+            ("/deep-research", 4, false),
+            ("*", flake, true),
+            ("✻", flake, true),
+            ("⠂", flake, true),
+            ("⠈ ✻", flake, true),
+            ("⠐", flake, true),
+            ("⠁", flake, true),
+            ("✦", flake, false),
+            ("x", flake, false),
+        ] {
+            let mut grid = both.clone();
+            draw(&mut grid, over, column, text, &blank());
+            let read = CLAUDE_PROFILE.empty_and_ready(&grid);
+            if read != expected {
+                wrong.push(format!(
+                    "{stem} with {text:?} above the hints: reads empty={read}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: Replay the three 2.1.355 starts with their two hints and redraw `/snow to turn off` three ways a start-up hint is not drawn: one cell further right, with its last word in a second colour, and lengthened so that it starts left of the middle. The box does not read empty under any of them.
+#[spec("inbox/doorbell/069")]
+#[test]
+fn doorbell_069_a_near_miss_of_the_second_hint_is_no_start_hint() {
+    let mut wrong = Vec::new();
+    for (stem, _) in START_HINTS {
+        let both = IdleTip::read(stem).at("start-01");
+        let row = upper_rule(&both) - 2;
+        let cols = usize::from(both.cols);
+        let hint = "/snow to turn off";
+        let at = cols - 2 - hint.chars().count();
+        let mut shifted = both.clone();
+        draw(&mut shifted, row, at + 1, hint, &blank());
+        let mut coloured = both.clone();
+        draw(&mut coloured, row, at, hint, &blank());
+        for cell in &mut coloured.cells[usize::from(row)][at + 14..at + 17] {
+            cell.fg = vt100::Color::Rgb(255, 107, 128);
+        }
+        let mut long = hint.to_string();
+        while long.chars().count() < cols / 2 {
+            long.push_str(" now");
+        }
+        let mut left = both.clone();
+        draw(
+            &mut left,
+            row,
+            cols - 2 - long.chars().count(),
+            &long,
+            &blank(),
+        );
+        for (case, grid) in [
+            ("one cell further right", shifted),
+            ("its last word in a second colour", coloured),
+            ("starting left of the middle", left),
+        ] {
+            if CLAUDE_PROFILE.empty_and_ready(&grid) {
+                wrong.push(format!("{stem}, /snow {case}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a row that is not the start-up hint must not let the box read empty:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: Take the long one-colour notices recorded at 80 and 120 columns, which start in the left half, and draw above them the transcript's last line from column 0, as a conversation that fills the screen does. The empty box reads empty. With an entry of the recorded slash list above, or text at the transcript's indent, it doesn't.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_long_notice_stands_under_a_full_screens_last_line() {
+    let mut wrong = Vec::new();
+    for release in ["2.1.310", "2.1.312"] {
+        for size in ["24x80", "40x120"] {
+            let stem = format!("claude-{release}-menus-{size}");
+            let real = frame(&stem, "transcript-quotation");
+            let over = upper_rule(&real) - 2;
+            let slash = frame(&stem, "slash");
+            let list = upper_rule(&slash);
+            let mut cases = vec![];
+            for (text, start, expected) in [
+                ("✻ Worked for 3s · done 5:12 AM", 0, true),
+                ("the last line of an answer", 2, false),
+            ] {
+                let mut g = real.clone();
+                draw(&mut g, over, start, text, &blank());
+                cases.push((text.to_string(), expected, g));
+            }
+            for row in list - 3..list {
+                let mut g = real.clone();
+                g.cells[usize::from(over)] = slash.cells[usize::from(row)].clone();
+                cases.push((format!("list row {:?}", slash.text_from(row, 0)), false, g));
+            }
+            for (case, expected, grid) in cases {
+                let read = CLAUDE_PROFILE.empty_and_ready(&grid);
+                if read != expected {
+                    wrong.push(format!(
+                        "{stem} under {case}: reads empty={read}, expected {expected}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a long notice is told by what stands above it:\n{}",
+        wrong.join("\n")
+    );
+}

@@ -962,6 +962,7 @@ pub(super) fn probe_ended(
         ProbeEnd::WriteFailed => {
             disarm();
             gate.open_if_empty();
+            input.note_probe_refused(CHECK_WRITE_FAILED);
             if ask != ProbeAsk::Lapse {
                 input.probe_failed(Instant::now());
             }
@@ -975,6 +976,15 @@ pub(super) fn probe_ended(
                 ?refusal,
                 "probe refused at the writer"
             );
+            input.note_probe_refused(match refusal {
+                // The screen passed when the probe was scheduled.
+                ProbeRefusal::Admission(crate::composer_probe::admission::Refusal::Surface) => {
+                    "the agent drew as the check was about to be written"
+                }
+                ProbeRefusal::Admission(refusal) => refusal.words(),
+                ProbeRefusal::Retired => "the agent has ended",
+                ProbeRefusal::TakenBack => "a key was typed as the check was about to be written",
+            });
             if ask != ProbeAsk::Lapse {
                 let now = Instant::now();
                 match refusal {
@@ -982,7 +992,7 @@ pub(super) fn probe_ended(
                     ProbeRefusal::Admission(
                         crate::composer_probe::admission::Refusal::Estimate(until),
                     ) => input.probe_estimate(now, until),
-                    _ if writer_refusal_counts(refusal) => input.probe_failed(now),
+                    _ if writer_refusal_counts(refusal) => input.probe_refused(now),
                     _ => input.probe_moved(now),
                 }
             }
@@ -1007,7 +1017,9 @@ pub(super) fn probe_ended(
 /// (`Schedule::estimate`, #2129): a few quick resizes chain Codex's
 /// cursor-query waits, the refresh nudge's edges move the estimate while the
 /// attempt waits for it, and the full backoff step that refusal cost delayed
-/// the check by 30 s. Every other refusal counts, as before. A
+/// the check by 30 s. Every other refusal counts, as before, but for a check
+/// made early because the screen came back, which counts for none of them
+/// (`Schedule::refused`, PRD #2737). A
 /// lapse retry's refusal counts nothing here: its asker decides.
 #[cfg(target_os = "linux")]
 pub(super) fn scheduling_refused(
@@ -1019,13 +1031,7 @@ pub(super) fn scheduling_refused(
     if ask == ProbeAsk::Lapse {
         return;
     }
-    match refusal {
-        crate::composer_probe::admission::Refusal::Surface => input.probe_surface(now),
-        crate::composer_probe::admission::Refusal::Estimate(until) => {
-            input.probe_estimate(now, until);
-        }
-        _ => input.probe_failed(now),
-    }
+    input.probe_scheduling_refused(refusal, now);
 }
 
 /// Whether a probe the writer refused at its arm section counts as a failed
@@ -1070,6 +1076,10 @@ pub(crate) const SIGNAL_KEY_REFUSED: &str = "signal-key-refused";
 /// Why a probe whose byte the PTY didn't take is refused.
 #[cfg(target_os = "linux")]
 pub(super) const PROBE_WRITE_FAILED: &str = "the probe's write failed";
+
+/// [`PROBE_WRITE_FAILED`] as a press held by it says it in the log.
+#[cfg(target_os = "linux")]
+const CHECK_WRITE_FAILED: &str = "the check couldn't be written to the pane";
 
 /// PRD #1666 part 3 (Q35-20): an installed generation's release driver. It
 /// ends when the generation retires.
@@ -1330,6 +1340,12 @@ impl AgentPtyRegistry {
                 ?widths,
                 "probe refused when scheduled"
             );
+            input.note_probe_refused(
+                (refusal == crate::composer_probe::admission::Refusal::Surface)
+                    .then(|| surface_hold(h.agent.as_ref(), frame.as_ref()))
+                    .flatten()
+                    .unwrap_or(refusal.words()),
+            );
             // Issue #2385: a lone ESC still settling is no failed check:
             // the next one is due when it has stood alone long enough.
             match (refusal, w.lone_escape_settles_at()) {
@@ -1346,8 +1362,9 @@ impl AgentPtyRegistry {
         let (number, job) = match input.segment_open_probe(status.held_ops > 0, now) {
             Ok(opened) => opened,
             Err(refusal) => {
+                input.note_probe_refused("the check couldn't be opened");
                 if ask != ProbeAsk::Lapse {
-                    input.probe_failed(now);
+                    input.probe_refused(now);
                 }
                 return ProbeOutcome::Refused(format!("{refusal:?}"));
             }
@@ -1465,17 +1482,39 @@ fn surface_shows_composer(
     agent: Option<&AgentType>,
     frame: Option<&crate::doorbell_screen::Grid>,
 ) -> bool {
-    let (Some(profile), Some(grid)) = (crate::doorbell_screen::profile_for_agent(agent), frame)
-    else {
-        return false;
+    surface_hold(agent, frame).is_none()
+}
+
+/// What keeps the screen from showing the main composer
+/// ([`surface_shows_composer`]), in fixed words for the log, nothing of the
+/// screen in them; `None` when it shows it.
+#[cfg(target_os = "linux")]
+fn surface_hold(
+    agent: Option<&AgentType>,
+    frame: Option<&crate::doorbell_screen::Grid>,
+) -> Option<&'static str> {
+    let Some(profile) = crate::doorbell_screen::profile_for_agent(agent) else {
+        return Some("the deck doesn't know this agent's screen");
     };
-    if grid.cols < profile.min_cols || (profile.dialog)(grid).is_some() || !(profile.ready)(grid) {
-        return false;
+    let Some(grid) = frame else {
+        return Some("the deck's copy of the screen isn't certain");
+    };
+    if grid.cols < profile.min_cols {
+        return Some("the pane is too narrow");
     }
-    match agent {
+    if (profile.dialog)(grid).is_some() {
+        return Some("a dialog is open");
+    }
+    if !(profile.ready)(grid) {
+        return Some(
+            "the input box isn't shown, or a list, notice or warning around it may take keys",
+        );
+    }
+    let shown = match agent {
         Some(AgentType::Codex) => profile.placeholder_empty(grid),
         _ => (profile.composer)(grid).is_some(),
-    }
+    };
+    (!shown).then_some("the input box doesn't show as empty")
 }
 
 /// What the doorbell tick does for an `Armable` generation whose box was
@@ -1602,6 +1641,19 @@ impl AgentPtyRegistry {
         input.is_some_and(|input| input.has_segments() && input.probe_failing())
     }
 
+    /// Why the last check the deck tried on generation `agent_id`'s box was
+    /// refused, in fixed words; `None` when it wasn't, or with no segments.
+    pub(crate) fn composer_probe_refused_why(&self, agent_id: &str) -> Option<&'static str> {
+        let input = {
+            let inner = self.inner.lock();
+            inner
+                .agents
+                .get(agent_id)
+                .map(|agent| Arc::clone(agent.bus.input()))
+        };
+        input.and_then(|input| input.probe_refused_why())
+    }
+
     /// The revcxact review's MEDIUM-2: generation `agent_id`'s pane width
     /// now and every width it has had, `None` with no such agent.
     pub(crate) fn evidence_widths(&self, agent_id: &str) -> Option<(u16, Vec<u16>)> {
@@ -1694,14 +1746,29 @@ impl AgentPtyRegistry {
                 return false;
             }
             let status = h.gate.gate.status();
-            let decision = if typed_check {
-                let shown = h.bus.clean_frame().and_then(|grid| {
-                    crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), &grid)
-                });
-                typed_check_probe(input, shown.as_ref(), status, Instant::now())
-            } else {
-                tick_probe(input, status, Instant::now())
+            let decide = || {
+                if typed_check {
+                    let shown = h.bus.clean_frame().and_then(|grid| {
+                        crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), &grid)
+                    });
+                    typed_check_probe(input, shown.as_ref(), status, Instant::now())
+                } else {
+                    tick_probe(input, status, Instant::now())
+                }
             };
+            let mut decision = decide();
+            // PRD #2737: while the schedule waits because the screen didn't
+            // show the box, the check is asked as soon as it does, a bounded
+            // number of times a wait (`Schedule::screen_returned`).
+            let now = Instant::now();
+            if decision == TickProbe::NotDue
+                && (typed_check || input.touched())
+                && input.probe_waits_for_screen(now)
+                && surface_shows_composer(h.agent.as_ref(), h.bus.clean_frame().as_ref())
+            {
+                input.probe_screen_returned(now);
+                decision = decide();
+            }
             let ask = match decision {
                 TickProbe::Outstanding => return true,
                 TickProbe::NotDue => return false,

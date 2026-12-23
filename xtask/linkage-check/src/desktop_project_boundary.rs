@@ -169,6 +169,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // file at all, names no FORBIDDEN_SYMBOL or project-state literal, and
     // contains no `std::env::current_dir` — all zero for it.
     "authoring_seeds",
+    // PRD #2662 M9d, argued rather than added quietly. Add a deck's first step
+    // turns Start the agent off for a command that carries an option letting
+    // the cluster setup agent run commands without asking, before the daemon
+    // is asked, in the daemon's own words (`in_start`, `refusal`), so both read
+    // the command with one implementation. They can still answer differently
+    // for Devin, whose mode the daemon also reads from its own environment,
+    // which the app's need not match; the daemon's refusal is the one that
+    // holds. Checked against this rule's lines: the module reads a command
+    // string, an environment it is handed and one variable of its process's
+    // environment, reads no file, resolves no project, names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "blanket_approval",
     "build_id",
     // Issue #2399 (PR #2491 scope extension, PRD #2374 decision 2026-11-24),
     // argued rather than added quietly, on `agent_cards`' terms above. The
@@ -197,6 +210,19 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "cluster_link",
+    // PRD #2662 M9d, argued rather than added quietly. Set it up by hand runs
+    // on this computer, as the TUI's does: the desktop reads the shared form,
+    // tools, install and readiness (`cluster_setup`) and the check's report
+    // (`cluster_deck_cli`'s `Report` and `check::run`) so both clients check
+    // and install through one implementation in the same words (CLAUDE.md
+    // rules 18 and 22). They run `kubectl` and `helm` with the user's
+    // kubeconfig and write the deck's values file and `cluster-decks.toml`
+    // entry in the USER config, never a project's. Checked against this
+    // rule's lines: neither module resolves a project, names a
+    // FORBIDDEN_SYMBOL or project-state literal, or contains
+    // `std::env::current_dir` — all zero for both.
+    "cluster_deck_cli",
+    "cluster_setup",
     "config",
     "daemon_attach",
     "daemon_client",

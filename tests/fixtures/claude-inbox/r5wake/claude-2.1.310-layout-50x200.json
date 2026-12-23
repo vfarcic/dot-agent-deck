@@ -282,5 +282,10 @@
 "cols": 200
 }
 ],
+"sanitization": {
+"description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+"original_trace_sha256": "38dee82477e02831c2e07da5726ee76ad749f0b39a8f89b57afebb06b1789790",
+"plan_replaced": 31
+},
 "lines": []
 }

@@ -324,11 +324,28 @@ pub struct Contexts {
     pub current: Option<String>,
 }
 
+/// Refuse a kubeconfig path or a context that a cluster command would refuse
+/// (a control character, a value that looks like a credential) before either
+/// goes into kubectl's arguments. The refusal names the field, never the
+/// value.
+pub fn refuse_target(kubeconfig: Option<&Path>, context: Option<&str>) -> Result<(), String> {
+    if let Some(path) = kubeconfig {
+        checked(&path.to_string_lossy(), |_| Ok(()))
+            .map_err(|why| format!("{}: {why}", Field::Kubeconfig.label()))?;
+    }
+    if let Some(context) = context {
+        checked(context, |_| Ok(())).map_err(|why| format!("{}: {why}", Field::Cluster.label()))?;
+    }
+    Ok(())
+}
+
 /// The contexts of `kubeconfig` (kubectl's own default when none), read with
-/// `kubectl config`, which reaches no cluster. A name that a cluster command
-/// would refuse (a control character, a token) is left out, so the Cluster
-/// field offers only names it can use.
+/// `kubectl config`, which reaches no cluster. A kubeconfig path the form
+/// would refuse is refused first ([`refuse_target`]), so kubectl never runs
+/// with it. A name that a cluster command would refuse (a control character,
+/// a token) is left out, so the Cluster field offers only names it can use.
 pub fn contexts(kubeconfig: Option<&Path>) -> Result<Contexts, String> {
+    refuse_target(kubeconfig, None)?;
     let kubectl =
         crate::cluster_deck_cli::Kubectl::new(kubeconfig.map(Path::to_path_buf), String::new());
     let usable = |name: &str| !name.is_empty() && checked(name, |_| Ok(())).is_ok();
@@ -501,6 +518,23 @@ mod tests {
         let fields: Vec<Field> = refused.iter().map(|r| r.field).collect();
         assert_eq!(fields, vec![Field::Cluster, Field::Namespace, Field::Name]);
         assert!(refused[2].message.contains("name"), "{refused:?}");
+    }
+
+    /// A kubeconfig path that a cluster command would refuse (a pasted key,
+    /// a control character) stops the contexts lookup before kubectl is
+    /// started with it, and the refusal names the field, not the value.
+    #[test]
+    fn the_contexts_lookup_refuses_a_kubeconfig_before_running_kubectl() {
+        let token = "ghp_Fk7x2m9q4wFk7x2m9q4wFk7x2m9q4wFk7x2m9q";
+        for path in [
+            format!("/home/u/{token}"),
+            "/home/u/a\u{1b}[2Jb".to_string(),
+        ] {
+            let why = contexts(Some(Path::new(&path))).unwrap_err();
+            assert!(why.starts_with("Kubeconfig: "), "{why}");
+            assert!(!why.contains(token), "{why}");
+            assert!(!why.contains('\u{1b}'), "{why:?}");
+        }
     }
 
     #[test]

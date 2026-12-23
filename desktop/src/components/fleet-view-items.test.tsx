@@ -158,8 +158,14 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(field).toHaveValue("A half-written instruction");
     expect(updated).toBe(article);
     expect(updated.querySelector(".fleet-dock")).toBe(dock);
-    expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
-    expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    // PRD #2737: a later page is merged into the same frame by its bridge (desktop/fleet-view/048), not loaded, so the frame and its document stay.
+    if (kind === "revision") {
+      expect(updated.querySelector(".fleet-surface")).toBe(surface);
+      expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).not.toContain("Release train updated");
+    } else {
+      expect(updated.querySelector(".fleet-surface")).not.toBe(surface);
+      expect(updated.querySelector("iframe")!.getAttribute("srcdoc")).toContain("Release train updated");
+    }
     // The frame prepares exact hover text even though jsdom does not execute srcdoc scripts.
     const page = new DOMParser().parseFromString(updated.querySelector("iframe")!.getAttribute("srcdoc")!, "text/html");
     expect(page.querySelector("#hold")!.getAttribute("title")).toBe(HTML_PROMPT);
@@ -843,8 +849,8 @@ describe("desktop/fleet-view — a page's section links scroll only the dashboar
 describe("desktop/fleet-view — a long page prompt is read whole before a press (PR #2759 review)", () => {
   const LONG = Array.from({ length: 25 }, (_, line) => `Line ${line + 1} of a long instruction — keep café and \`main\`.`).join("\n");
 
-  function pagePreview() {
-    const runtime = fleetRuntime(htmlPageViews());
+  function pagePreview(views = htmlPageViews()) {
+    const runtime = fleetRuntime(views);
     render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     const iframe = screen.getByTestId(`fleet-view-dispatcher-${PANE}`).querySelector("iframe")!;
@@ -960,14 +966,16 @@ describe("desktop/fleet-view — a long page prompt is read whole before a press
 
   /// Scenario: a page button's prompt is 4001 characters, one more than a press may send, and another's is exactly 4000 characters of emoji. The preview shows the longer prompt whole, with no ellipsis; pressing it sends nothing and the dock says why; the 4000-character prompt is sent.
   it("desktop/fleet-view/047: a prompt just over the press limit is shown whole and refused before it is sent", async () => {
-    const page = pagePreview();
     const over = `${"a".repeat(3999)}bc`;
+    const exact = "😀".repeat(4000);
+    const views = htmlPageViews();
+    views.dispatchers[0].view!.messages = messagesWith([{ id: "page", component: "HtmlPage", html: `<button id="long" data-fleet-prompt="${over}">Long</button><button data-fleet-prompt="${exact}">Emoji</button>` }]);
+    const page = pagePreview(views);
     page.hover(over);
     expect(page.preview()!.querySelector(".fleet-delivery-text")!.textContent, "the preview holds the whole prompt, never an ellipsis").toBe(over);
     await page.press(over);
     expect(page.runtime.sendFleetControl, "the daemon refuses a press over the limit, so the frame sends nothing").not.toHaveBeenCalled();
     expect(screen.getByTestId("fleet-view-page-refused-page")).toHaveTextContent("longer than 4000 characters");
-    const exact = "😀".repeat(4000);
     await page.press(exact);
     expect(screen.queryByTestId("fleet-view-page-refused-page"), "a new press clears the refusal").toBeNull();
     expect(page.runtime.sendFleetControl).toHaveBeenCalledTimes(1);

@@ -1,0 +1,141 @@
+{
+  "whereTitle": "Where should the new deck run?",
+  "whereSsh": "Another machine (SSH)",
+  "whereCluster": "Kubernetes cluster (Substrate)",
+  "byHand": "Set it up by hand",
+  "settingsTitle": "Add a deck in a Kubernetes cluster",
+  "foundTitle": "Decks already in this cluster that your kubeconfig can reach",
+  "add": "Add",
+  "check": "Check",
+  "openNow": "Open it now",
+  "changeInstallSettings": "Change install settings",
+  "askAnAgent": "Ask an agent",
+  "setupCommand": "dot-agent-deck remote setup --cluster",
+  "elsewhere": "The agent that adds a deck in a cluster runs on your own computer, where your kubeconfig is, and this view is attached to a deck elsewhere. Run this in a terminal on your computer: dot-agent-deck remote setup --cluster",
+  "clusterAgentExplains": "The agent asks which cluster, where, which credentials and what size, then runs the deck's commands; its brief has it ask you before each one that writes.",
+  "sshAgentExplains": "The agent asks for the machine's address, the user and a name, installs the deck there and adds it here.",
+  "sshSetupCommand": "dot-agent-deck remote setup",
+  "sshElsewhere": "The agent that adds a deck on another machine runs on your own computer, where your ssh keys are, and this view is attached to a deck elsewhere. Run this in a terminal on your computer: dot-agent-deck remote setup",
+  "noAgentInstalled": "No supported agent is installed on this computer. Install one (dot-agent-deck docs installation), choose Other to type the command that starts yours, or set it up by hand.",
+  "setupAgentUnplaced": "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, gives the agent settings or a server to work through, with an option or a variable, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows",
+  "notShownCredential": "(hidden: it looks like a credential)",
+  "advanced": "Advanced",
+  "alreadyHere": "It is already on this computer as {name}.",
+  "notADeck": "Its labels are not a deck's name and id, so it cannot be added.",
+  "foundSearching": "… searching",
+  "foundChoose": "choose a cluster to search it",
+  "foundNone": "none",
+  "showCommandLead": "Before it shows the command, this writes:",
+  "showCommandTail": "The deck is not installed yet: you run the command it shows, or commit the values file where your GitOps tool reads it.",
+  "confirmWrite": "Write them and show the command",
+  "shownLead": "The namespace, the deck's keys and its values file are ready. Install the deck with this command, or commit the values file where your GitOps tool reads it:",
+  "shownValuesFile": "Values file: {path}",
+  "shownAdd": "Once it runs, add it on this computer:",
+  "shownOwner": "and give a Substrate owner the commands this prints:",
+  "added": "{name} is on this computer: dot-agent-deck connect {name} opens it.",
+  "checkingReadiness": "Checking whether it is ready…",
+  "checkedAgain": "Checked again every {seconds} seconds.",
+  "installing": "Installing…",
+  "installSettingsLead": "The agents' default size is saved to the deck at once, for agents started afterwards. The other settings were set when the deck was installed and change only with the deck's install.",
+  "agentSize": "Agent size",
+  "askAgentElsewhere": "Run this in a terminal on your own computer, then tell the agent the deck and the size, such as \"give team-deck's agents 16Gi\":",
+  "askAgentHere": "Start the agent that adds a deck in a cluster on this computer, then tell it the deck and the size, such as \"give team-deck's agents 16Gi\".",
+  "waitingForOwner": "Waiting for the Substrate owner's step",
+  "fields": [
+    {
+      "field": "kubeconfig",
+      "label": "Kubeconfig",
+      "placeholder": "kubectl's default: KUBECONFIG, else ~/.kube/config",
+      "advanced": false
+    },
+    {
+      "field": "cluster",
+      "label": "Cluster",
+      "placeholder": "a context of the kubeconfig",
+      "advanced": false
+    },
+    {
+      "field": "namespace",
+      "label": "Namespace",
+      "placeholder": "created if it is missing",
+      "advanced": false
+    },
+    {
+      "field": "name",
+      "label": "Deck name",
+      "placeholder": "such as team-deck",
+      "advanced": false
+    },
+    {
+      "field": "cpu",
+      "label": "Agent CPU",
+      "placeholder": "such as 2",
+      "advanced": false
+    },
+    {
+      "field": "memory",
+      "label": "Agent memory",
+      "placeholder": "such as 8Gi",
+      "advanced": false
+    },
+    {
+      "field": "storage_class",
+      "label": "Storage class",
+      "placeholder": "the cluster's default",
+      "advanced": true
+    },
+    {
+      "field": "credentials",
+      "label": "Credentials",
+      "placeholder": "none",
+      "advanced": true
+    }
+  ],
+  "steps": [
+    {
+      "step": "check",
+      "label": "Check the cluster"
+    },
+    {
+      "step": "prepare",
+      "label": "Prepare the namespace, the deck's keys and its values file"
+    },
+    {
+      "step": "helm",
+      "label": "Install the chart with helm"
+    },
+    {
+      "step": "start",
+      "label": "Wait for the deck to start"
+    },
+    {
+      "step": "add",
+      "label": "Add the deck on this computer"
+    }
+  ],
+  "buttons": [
+    {
+      "button": "install",
+      "label": "Install"
+    },
+    {
+      "button": "install_anyway",
+      "label": "Install anyway"
+    },
+    {
+      "button": "show_command",
+      "label": "Prepare and show the command"
+    },
+    {
+      "button": "show_command_anyway",
+      "label": "Prepare and show the command anyway"
+    }
+  ],
+  "credentialPurposes": [
+    "anthropic",
+    "claude-subscription",
+    "openai",
+    "git:github.com"
+  ],
+  "defaultNamespace": "dot-agent-deck"
+}

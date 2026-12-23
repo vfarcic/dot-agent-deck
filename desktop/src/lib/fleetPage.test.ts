@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
+import { FLEET_PAGE_ACTION, FLEET_PAGE_BRIDGE, FLEET_PAGE_MARKS, fleetPageTargetKeyValid, fleetPageTarget, fleetPageTargetKey, FLEET_PAGE_BRIDGE_HASH, FLEET_PAGE_HEIGHT, FLEET_PAGE_HOVER, FLEET_PAGE_MAX_HEIGHT, FLEET_PAGE_MIN_HEIGHT, FLEET_PAGE_PREVIEW, FLEET_PAGE_PREVIEW_SCROLL, FLEET_PAGE_SCROLL, fleetPageHeight, fleetPageMessage, fleetPageSrcdoc, fleetPageUpdate, fleetWebAddress, type FleetPageTheme } from "./fleetPage";
 
 const THEME: FleetPageTheme = { dark: true, vars: [["--deck-text", "var(--x)"], ["--deck-font", "system-ui"]] };
 
@@ -311,6 +311,36 @@ describe("desktop/fleet-view — a long prompt's preview is read with the keyboa
     } finally { page.remove(); }
   });
 
+  /// Scenario: tab to a short page button, point at a long one, then press Page Down on the short one, which brings its preview back; the frame's word that the long button's preview scrolls arrives only now. That late word, and one about the short button's own earlier preview, leave Page Down to the view; only the word about the preview now shown lets Page Down scroll it (Qodo on PR #2759, deferred to PRD #2737).
+  it("desktop/fleet-view/047: a late word about another preview does not take the focused button's Page Down", () => {
+    const page = keyedPage('<button id="long" data-fleet-prompt="Line 1\nLine 2">Long</button><button id="short" data-fleet-prompt="Short">Short</button>');
+    const hovers = () => page.posted.mock.calls.map(([message]) => message as { type?: string; text?: string; preview?: unknown }).filter((message) => message.type === FLEET_PAGE_HOVER);
+    const word = (preview: unknown, scrollable = true) => page.win.dispatchEvent(new page.win.MessageEvent("message", { source: window, data: { type: FLEET_PAGE_PREVIEW, scrollable, preview } }));
+    try {
+      const short = page.doc.getElementById("short")!;
+      short.focus();
+      short.dispatchEvent(new page.win.FocusEvent("focusin", { bubbles: true }));
+      const shortEarlier = hovers().at(-1)!;
+      expect(shortEarlier, "the page names each preview it asks for").toMatchObject({ text: "Short" });
+      expect(shortEarlier.preview).toBeDefined();
+      page.doc.getElementById("long")!.dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true }));
+      const long = hovers().at(-1)!;
+      expect(long).toMatchObject({ text: "Line 1\nLine 2" });
+      expect(page.press(short, "PageDown"), "Page Down on the focused button first brings its preview back").toBe(true);
+      const shortNow = hovers().at(-1)!;
+      expect(shortNow).toMatchObject({ text: "Short" });
+      expect(new Set([shortEarlier.preview, long.preview, shortNow.preview]).size, "each preview shown is named afresh").toBe(3);
+      word(long.preview);
+      expect(page.press(short, "PageDown"), "a late word about the long button's preview is not about the short one").toBe(false);
+      word(shortEarlier.preview);
+      expect(page.press(short, "PageDown"), "nor is one about the short button's earlier preview").toBe(false);
+      expect(page.scrolls()).toEqual([]);
+      word(shortNow.preview);
+      expect(page.press(short, "PageDown"), "the word about the preview now shown is heard").toBe(true);
+      expect(page.scrolls()).toEqual([1]);
+    } finally { page.remove(); }
+  });
+
   /// Scenario: a page posts where its hovered button is, and asks for its preview to scroll. The frame takes the button's place only as two finite edges in order, kept within the tallest frame, and a scroll only by one step either way.
   it("desktop/fleet-view/047: the frame reads a button's place and a preview scroll only in bounds", () => {
     expect(fleetPageMessage({ type: FLEET_PAGE_HOVER, kind: "prompt", text: "Merge", top: 40, bottom: 70 })).toEqual({ kind: "hover", hovered: { kind: "prompt", text: "Merge", at: { top: 40, bottom: 70 } } });
@@ -321,5 +351,307 @@ describe("desktop/fleet-view — a long prompt's preview is read with the keyboa
     expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: 1 })).toEqual({ kind: "preview-scroll", by: 1 });
     expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by: -1 })).toEqual({ kind: "preview-scroll", by: -1 });
     for (const by of [0, 2, 1e9, "1", undefined]) expect(fleetPageMessage({ type: FLEET_PAGE_PREVIEW_SCROLL, by })).toBeUndefined();
+  });
+});
+
+describe("desktop/fleet-view — the bridge merges a new page into its document (PRD #2737)", () => {
+  const FIRST = '<h1>Train 7</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 is running</p></section><section id="gone"><p>Old section</p></section>';
+  const SECOND = '<h1>Train 8</h1><section id="a"><details id="more"><summary>More</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 passed</p><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></section><section id="c"><p>New section</p></section>';
+
+  /** The frame's document for `html`, with the bridge it carries run in the iframe's own realm, its parent this window. */
+  function framedPage(html: string) {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const win = iframe.contentWindow! as Window & typeof globalThis & { eval(code: string): unknown };
+    const built = new win.DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+    for (const script of Array.from(built.querySelectorAll("script[data-deck=bridge]"))) script.remove();
+    for (const attribute of Array.from(built.documentElement.attributes)) doc.documentElement.setAttribute(attribute.name, attribute.value);
+    doc.documentElement.innerHTML = built.documentElement.innerHTML;
+    const posted = vi.spyOn(window, "postMessage").mockImplementation(() => undefined);
+    win.eval(FLEET_PAGE_BRIDGE);
+    const send = (data: unknown, source: Window = window) => win.dispatchEvent(new win.MessageEvent("message", { source, data }));
+    return { doc, win, posted, send, remove: () => { posted.mockRestore(); iframe.remove(); } };
+  }
+
+  /// Scenario: the frame hands the page's bridge the dispatcher's next page, which changes only section b, drops one section and adds another, while the user has a `<details>` open in section a. Section a stays the same element with its details open; b, the heading, the dropped and the added section follow the new page; b is marked as changed for a moment, and its new button carries its exact text as its hover title like every button the deck draws.
+  it("desktop/fleet-view/048: the bridge merges a new page by section id", async () => {
+    const page = framedPage(FIRST);
+    try {
+      const sectionA = page.doc.getElementById("a")!;
+      (page.doc.getElementById("more") as HTMLDetailsElement).open = true;
+      page.send(fleetPageUpdate(SECOND, "page", THEME));
+      expect(page.doc.getElementById("a"), "an unchanged section stays the same element").toBe(sectionA);
+      expect((page.doc.getElementById("more") as HTMLDetailsElement).open).toBe(true);
+      expect(page.doc.getElementById("b")).toHaveTextContent("Build 41 passed");
+      expect(page.doc.body).toHaveTextContent("Train 8");
+      expect(page.doc.getElementById("gone")).toBeNull();
+      expect(page.doc.getElementById("c")).toHaveTextContent("New section");
+      expect(page.doc.getElementById("ship")!.getAttribute("title"), "a merged button carries its exact text as its hover title").toBe("Ship build 41");
+      expect(page.doc.getElementById("b")).toHaveAttribute("data-fleet-changed");
+      expect(page.doc.getElementById("a")).not.toHaveAttribute("data-fleet-changed");
+      await vi.waitFor(() => expect(page.doc.getElementById("b")).not.toHaveAttribute("data-fleet-changed"), { timeout: 5_000 });
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: something other than the page's parent, here the page itself, posts the merge message with another page. The bridge ignores it and the page stays as the deck drew it.
+  it("desktop/fleet-view/048: the bridge merges only a page its parent sends", () => {
+    const page = framedPage(FIRST);
+    try {
+      page.send(fleetPageUpdate(SECOND, "page", THEME), page.win);
+      expect(page.doc.body).toHaveTextContent("Train 7");
+      expect(page.doc.getElementById("b")).toHaveTextContent("Build 41 is running");
+      expect(page.doc.getElementById("c")).toBeNull();
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: the dispatcher's next page gives its `<html>` a class and a language and its `<body>` a class, and the page after that drops them. The bridge applies each page's own attributes to the frame's document as it merges; the deck's theme class, the page's component and the deck's policy stay.
+  it("desktop/fleet-view/048: the page's own <html> and <body> attributes follow a merge, and the deck's stay", () => {
+    const page = framedPage(FIRST);
+    try {
+      const root = page.doc.documentElement;
+      page.send(fleetPageUpdate(`<!doctype html><html class="release" lang="en"><head></head><body class="calm">${SECOND}</body></html>`, "page", THEME));
+      expect(page.doc.body.getAttribute("class")).toBe("calm");
+      expect(root.classList.contains("release")).toBe(true);
+      expect(root.getAttribute("lang")).toBe("en");
+      expect(root.classList.contains("deck-dark"), "the deck's theme class stays").toBe(true);
+      expect(root.getAttribute("data-fleet-component")).toBe("page");
+      expect(page.doc.querySelector('meta[http-equiv="Content-Security-Policy"]'), "the deck's policy stays").not.toBeNull();
+      page.send(fleetPageUpdate(FIRST, "page", THEME));
+      expect(page.doc.body.hasAttribute("class"), "an attribute the next page drops goes").toBe(false);
+      expect(root.classList.contains("release")).toBe(false);
+      expect(root.hasAttribute("lang")).toBe(false);
+      expect(root.classList.contains("deck-dark")).toBe(true);
+      expect(root.getAttribute("data-fleet-component")).toBe("page");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page has a paragraph of its own marked `data-deck`, the deck's private attribute. The theme changes twice and two new pages come. The paragraph is drawn once throughout.
+  it("desktop/fleet-view/048: a page's own data-deck element is drawn once, however often it is merged", () => {
+    const own = '<p data-deck="mine">Own</p><button id="go" data-fleet-prompt="Go">Go</button>';
+    const page = framedPage(own);
+    try {
+      const light: FleetPageTheme = { ...THEME, dark: false };
+      for (const [html, theme] of [[own, light], [own, THEME], [`${own}<p>News</p>`, THEME], [`${own}<p>More</p>`, light]] as const) {
+        page.send(fleetPageUpdate(html, "page", theme));
+        expect(Array.from(page.doc.body.querySelectorAll("p")).filter((p) => p.textContent === "Own")).toHaveLength(1);
+      }
+      expect(page.doc.body.querySelector("[data-deck]:not(script)"), "the page's paragraph is not the deck's").toBeNull();
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a pressed `<input type=button>` of the page shows its mark's icon beside it, and the user has the focus on a later button. A new page, then a theme change, are merged. The later button is never moved, and keeps the focus.
+  it("desktop/fleet-view/048: a merge moves nothing after the icon beside a pressed <input>, so the focus stays", () => {
+    const html = '<input type="button" id="in" data-fleet-prompt="Go" value="Go"><button id="later" data-fleet-prompt="Later">Later</button>';
+    const page = framedPage(html);
+    try {
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#in", stage: "waiting", text: "Go" }], holds: [], refs: {} });
+      expect(page.doc.getElementById("in")!.previousElementSibling!.getAttribute("data-deck"), "the icon is beside the input").toBe("icon");
+      const later = page.doc.getElementById("later")!;
+      later.focus();
+      const moved: Node[] = [];
+      const watch = new page.win.MutationObserver((records) => { for (const record of records) moved.push(...Array.from(record.removedNodes)); });
+      watch.observe(page.doc.body, { childList: true });
+      page.send(fleetPageUpdate(`${html}<p>News</p>`, "page", THEME));
+      page.send(fleetPageUpdate(`${html}<p>News</p>`, "page", { ...THEME, dark: false }));
+      watch.takeRecords().forEach((record) => moved.push(...Array.from(record.removedNodes)));
+      watch.disconnect();
+      /* The deck's own marks are drawn again after each merge; nothing of the page's is taken out and put back. */
+      expect(moved.filter((node) => !(node instanceof page.win.Element && node.hasAttribute("data-deck"))), "nothing of the page's was moved").toEqual([]);
+      expect(page.doc.activeElement).toBe(later);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page carries its own scripts, one of them a copy of the deck's bridge, which the page's policy would let run. Neither the frame's first document nor a page merged into it holds them: the one script there is the deck's.
+  it("desktop/fleet-view/048: a page's own scripts are not carried into the frame, not even a copy of the bridge", () => {
+    const html = `<script>${FLEET_PAGE_BRIDGE}</script><svg><script>${FLEET_PAGE_BRIDGE}</script></svg><button id="a" data-fleet-prompt="Go">Go</button><script data-deck="bridge">window.x = 1</script>`;
+    const scripts = (text: string) => Array.from(new DOMParser().parseFromString(text, "text/html").querySelectorAll("script")).map((script) => script.textContent);
+    expect(scripts(fleetPageSrcdoc(html, "page", THEME))).toEqual([FLEET_PAGE_BRIDGE]);
+    expect(scripts(fleetPageUpdate(html, "page", THEME).html)).toEqual([]);
+  });
+
+  /// Scenario: a page hides a copy of the bridge, a refresh and a control named like a method in markup that a second parse reads differently from the first (a `<style>` inside MathML after a closed form or a table, nested too). What the frame's first document and a page merged into it hold reads the same when parsed again, so the frame, which parses it again, holds only the deck's script, no refresh, and only controls that belong to no form.
+  it("desktop/fleet-view/048: what the deck removes from a page does not come back when the frame parses it again", () => {
+    const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="0;url=https://x.example/"><input name="getAttribute">`;
+    const wrap = {
+      mglyph: (inner: string) => `<form><math><mtext></form><form><mglyph><style></math>${inner}</style></mglyph></form></mtext></math></form>`,
+      malignmark: (inner: string) => `<form><math><mtext></form><form><malignmark><style></math>${inner}</style></malignmark></form></mtext></math></form>`,
+      table: (inner: string) => `<math><mtext><table><mglyph><style>${inner}</style></mglyph></table></mtext></math>`,
+    };
+    const pages = [wrap.mglyph(hidden), wrap.malignmark(hidden), wrap.table(hidden), wrap.mglyph(wrap.mglyph(hidden)), wrap.table(wrap.mglyph(wrap.mglyph(hidden)))];
+    const read = (text: string) => new DOMParser().parseFromString(text, "text/html");
+    for (const html of pages.map((trick) => `<button id="a" data-fleet-prompt="Go">Go</button>${trick}`)) {
+      for (const [text, scripts] of [[fleetPageSrcdoc(html, "page", THEME, true), [FLEET_PAGE_BRIDGE]], [fleetPageUpdate(html, "page", THEME).html, []]] as const) {
+        const frame = read(text);
+        expect(`<!doctype html>\n${frame.documentElement.outerHTML}`, html).toBe(text);
+        expect(Array.from(frame.querySelectorAll("script")).map((script) => script.textContent), html).toEqual(scripts);
+        expect(frame.querySelectorAll('meta[http-equiv="refresh" i]'), html).toHaveLength(0);
+        expect(Array.from(frame.querySelectorAll("input")).every((input) => input.getAttribute("form") === ""), html).toBe(true);
+        expect(frame.querySelector("#a")?.getAttribute("data-fleet-prompt"), html).toBe("Go");
+      }
+    }
+  });
+
+  /// Scenario: a page nests that markup more deeply than the deck reads a page again, or ends in a `<plaintext>`, which reads longer each time. The frame shows a note that Fleet does not show the page, with no button and nothing of the page's.
+  it("desktop/fleet-view/048: a page that reads differently every time it is parsed is not shown", () => {
+    const deep = (inner: string, depth: number): string => depth === 0 ? inner : deep(`<form><math><mtext></form><form><mglyph><style></math>${inner}</style></mglyph></form></mtext></math></form>`, depth - 1);
+    for (const html of [`<button id="a" data-fleet-prompt="Go">Go</button>${deep(`<script>${FLEET_PAGE_BRIDGE}</script>`, 8)}`, '<button id="a" data-fleet-prompt="Go">Go</button><plaintext>x']) {
+      const frame = new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
+      expect(frame.body.textContent).toContain("Fleet does not show this page");
+      expect(frame.querySelectorAll("[data-fleet-prompt], math, form, plaintext")).toHaveLength(0);
+      expect(Array.from(frame.querySelectorAll("script")).map((script) => script.textContent)).toEqual([FLEET_PAGE_BRIDGE]);
+    }
+  });
+
+  /// Scenario: a parser that brings, on every parse of a page, an element the deck removes, so the page is written the same way after the deck's strips while what the frame parses is not. The deck does not take it for settled: the frame shows the note that Fleet does not show the page.
+  it("desktop/fleet-view/048: a page is settled only when what the frame parses is written the same way too", () => {
+    const Real = DOMParser;
+    class Bringing {
+      parseFromString(text: string, type: DOMParserSupportedType): Document {
+        const page = new Real().parseFromString(text, type);
+        if (text.includes("data-brings")) page.body.appendChild(page.createElement("script"));
+        return page;
+      }
+    }
+    vi.stubGlobal("DOMParser", Bringing);
+    try {
+      const srcdoc = fleetPageSrcdoc('<button id="a" data-fleet-prompt="Go" data-brings>Go</button>', "page", THEME);
+      expect(srcdoc).toContain("Fleet does not show this page");
+      expect(srcdoc).not.toContain("data-brings");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  /// Scenario: a page holds a `<noscript>` whose attribute hides a `<meta http-equiv=refresh>` from a parse with scripting off (the security audit's payload), bare or inside a `<template>`. Neither the frame's first document nor a page merged into it holds the `<noscript>`, the `<template>` or the refresh, so the frame's own parse, which runs script, cannot bring the refresh back.
+  it("desktop/fleet-view/048: a <noscript> is not carried into the frame, first drawn or merged", () => {
+    const PAYLOAD = "<noscript><p title=\"</noscript><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript>";
+    const srcdoc = fleetPageSrcdoc(`<p>Status</p>${PAYLOAD}`, "page", THEME);
+    expect(srcdoc).not.toMatch(/noscript/i);
+    expect(srcdoc).not.toMatch(/refresh/i);
+    expect(srcdoc).toContain("<p>Status</p>");
+    const update = fleetPageUpdate(`<p>Later</p>${PAYLOAD}`, "page", THEME);
+    expect(update.html).not.toMatch(/noscript/i);
+    expect(update.html).not.toMatch(/refresh/i);
+    expect(update.html).toContain("<p>Later</p>");
+    const TEMPLATED = "<template><noscript><p title=\"</noscript></template><meta http-equiv=refresh content='0;url=https://x.example/'>\"></p></noscript></template>";
+    for (const html of [fleetPageSrcdoc(`<p>Status</p>${TEMPLATED}`, "page", THEME), fleetPageUpdate(`<p>Status</p>${TEMPLATED}`, "page", THEME).html]) {
+      expect(html).not.toMatch(/noscript/i);
+      expect(html).not.toMatch(/<template/i);
+      expect(html).not.toMatch(/refresh/i);
+      expect(html).toContain("<p>Status</p>");
+    }
+  });
+
+  /// Scenario: a page's own styles, in its head and its body, try to hide every span and svg, the deck's stage label and its icon. The deck's marks stylesheet comes after the page's styles in the head, also after a merged page brings new ones; the label, the icon, the icon's svg, groups and paths, and the pressed button's colours, with no transition, no background image and a border style, carry their own important styles, which go again with the mark and give back the button's own inline transition, so no page rule hides the label or blanks the drawing.
+  it("desktop/fleet-view/049: a page's own rules cannot hide the deck's word or icon on a pressed button", () => {
+    const HIDE = "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }";
+    const REPAINT = "button { transition: background-color 1000000s, border-color 1000000s !important; background-image: linear-gradient(rgb(1,2,3),rgb(1,2,3)) !important; } html body button#go[data-fleet-stage] { border-style: none !important; }"; // theme-invariant: a page's own repaint the deck must override, never drawn in the app's theme
+    const html = `<!doctype html><html><head><style>${HIDE} ${REPAINT}</style></head><body><style>${HIDE}</style><button id="go" data-fleet-prompt="Ship it" style="transition: background-color 2s">Ship</button></body></html>`;
+    const lastInHead = (doc: Document) => Array.from(doc.head.children).filter((el) => el.localName === "style").at(-1)!;
+    expect(lastInHead(new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html")).getAttribute("data-deck"), "the deck's marks come after the page's own styles").toBe("marks");
+    const page = framedPage(html);
+    try {
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent", text: "Ship it" }], holds: [], refs: {} });
+      const label = page.doc.querySelector<HTMLElement>("#go > [data-deck=stage]")!;
+      expect(label).toHaveTextContent("Not sent");
+      for (const [property, value] of [["display", "inline-block"], ["visibility", "visible"], ["opacity", "1"]]) {
+        expect(label.style.getPropertyValue(property), property).toBe(value);
+        expect(label.style.getPropertyPriority(property), `${property} is important`).toBe("important");
+      }
+      /* The 2026-12-19 design (PR #2918): each stage has its own icon shape, which the bridge draws from the stage. */
+      const icon = page.doc.querySelector<HTMLElement>("#go [data-deck-icon]");
+      expect(icon, "a pressed button carries the deck's icon").not.toBeNull();
+      expect(icon).toHaveAttribute("data-deck-icon", "cross");
+      expect(icon!.style.getPropertyValue("display"), "the icon's display").not.toMatch(/^(none|)$/);
+      expect(icon!.style.getPropertyPriority("display"), "the icon's display is important").toBe("important");
+      expect(icon!.style.getPropertyValue("visibility")).toBe("visible");
+      expect(icon!.style.getPropertyPriority("visibility"), "the icon's visibility is important").toBe("important");
+      /* Round 3 (the reviewer's S2, the auditor's 2): the drawing inside the icon and the stage's colour are the deck's too, set on the elements themselves and important, so no page rule blanks the paths or repaints the button. */
+      const important = (el: Element, property: string, why: string) => {
+        const style = (el as SVGElement).style;
+        expect(style.getPropertyValue(property), `${why}: ${property} is set on the element`).not.toBe("");
+        expect(style.getPropertyPriority(property), `${why}: ${property} is important`).toBe("important");
+        return style.getPropertyValue(property);
+      };
+      const svg = icon!.querySelector("svg")!;
+      expect(important(svg, "color", "the svg"), "the svg's colour is not transparent").not.toMatch(/transparent/);
+      const drawing = Array.from(icon!.querySelectorAll("g, path"));
+      expect(icon!.querySelectorAll("path").length, "the icon draws paths").toBeGreaterThan(0);
+      for (const part of drawing) {
+        expect(important(part, "display", `<${part.localName}>`)).not.toBe("none");
+        expect(important(part, "visibility", `<${part.localName}>`)).toBe("visible");
+      }
+      for (const path of Array.from(icon!.querySelectorAll("path"))) {
+        expect(important(path, "stroke", "<path>")).not.toMatch(/^(none|transparent)$/);
+        expect(Number.parseFloat(important(path, "stroke-width", "<path>")), "a path's stroke is drawn").toBeGreaterThan(0);
+      }
+      const button = page.doc.querySelector<HTMLElement>("#go")!;
+      important(button, "background-color", "the pressed button");
+      important(button, "border-color", "the pressed button");
+      /* Round 4 (the reviewer's N-4, the auditor's N3): a page's transition cannot delay the deck's colour, nor a background image or a removed border style hide it. */
+      const transition = ["transition", "transition-property"].find((property) => button.style.getPropertyValue(property) === "none");
+      expect(transition, `the pressed button has no transition while marked (inline: ${button.getAttribute("style")})`).toBeDefined();
+      expect(button.style.getPropertyPriority(transition!), "the button's transition: none is important").toBe("important");
+      expect(important(button, "background-image", "the pressed button"), "no page image paints over the deck's colour").toBe("none");
+      expect(important(button, "border-style", "the pressed button"), "the deck's edge has a border style").not.toMatch(/^(none|hidden)$/);
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs: {} });
+      expect(button.style.getPropertyValue("background-color"), "the button's own colour comes back once the mark goes").toBe("");
+      expect(button.style.getPropertyValue("border-color")).toBe("");
+      expect(button.style.getPropertyValue("transition"), "the page's own inline transition comes back once the mark goes").toBe("background-color 2s");
+      expect(button.style.getPropertyPriority("transition")).toBe("");
+      expect(button.style.getPropertyValue("background-image"), "the page set no inline image: none is left").toBe("");
+      expect(button.style.getPropertyValue("border-style")).toBe("");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "not-sent", words: "Not sent", text: "Ship it" }], holds: [], refs: {} });
+      page.send(fleetPageUpdate(html.replace("</head>", "<style>button { color: red; }</style></head>"), "page", THEME));
+      expect(lastInHead(page.doc).getAttribute("data-deck"), "a merged page's styles go before the deck's marks").toBe("marks");
+      expect(page.doc.querySelectorAll("head style:not([data-deck])")).toHaveLength(2);
+      expect(page.doc.querySelectorAll("#go [data-deck-icon]"), "a merge keeps one icon on the button, not a copy per page").toHaveLength(1);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page button carries its own inline transition duration, top border style and top border colour, written as longhands. The user presses it, so the deck paints it, and then the mark goes: the button has its own three longhands back, as the page wrote them.
+  it("desktop/fleet-view/049: a pressed button gets its own inline longhands back once the mark goes", () => {
+    const own = "transition-duration: 2s; border-top-style: dotted; border-top-color: rgb(1, 2, 3)"; // theme-invariant: the page's own inline edge, which the deck must give back, never drawn in the app's theme
+    const page = framedPage(`<button id="go" data-fleet-prompt="Ship it" style="${own}">Ship</button>`);
+    try {
+      const button = page.doc.querySelector<HTMLElement>("#go")!;
+      const longhands = () => ({
+        duration: button.style.getPropertyValue("transition-duration"),
+        style: button.style.getPropertyValue("border-top-style"),
+        colour: button.style.getPropertyValue("border-top-color"),
+      });
+      const before = longhands();
+      expect(before, "the page's own longhands are read as written").toEqual({ duration: "2s", style: "dotted", colour: "rgb(1, 2, 3)" }); // theme-invariant: the page's own inline colour read back, never drawn in the app's theme
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [{ key: "#go", stage: "waiting", words: "", text: "Ship it" }], holds: [], refs: {} });
+      expect(button, "the button is marked").toHaveAttribute("data-fleet-stage", "waiting");
+      page.send({ type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs: {} });
+      expect(button).not.toHaveAttribute("data-fleet-stage");
+      expect(longhands(), "the button's own inline longhands come back once the mark goes").toEqual(before);
+      for (const property of ["transition-duration", "border-top-style", "border-top-color"]) expect(button.style.getPropertyPriority(property), `${property} keeps its own priority`).toBe("");
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: the deck reads a page's target as the page's parse gives it, without ASCII whitespace at its ends, and checks it only when the whole key, its kind and `:` included, passes the deck's id rule.
+  it("desktop/fleet-view/053: a target's key is read and checked by the deck's rules", () => {
+    expect(fleetPageTargetKey(" \t pr:41 \n")).toBe("pr:41");
+    expect(fleetPageTargetKey("pr: 41")).toBe("pr: 41");
+    expect(fleetPageTarget("  agent:fleet-child ")).toEqual({ kind: "agent", value: "fleet-child" });
+    expect(fleetPageTarget("agent:Build Worker")).toEqual({ kind: "agent", value: "Build Worker" });
+    for (const key of ["agent:fleet-child", "pr:41", "agent:a.b_c:d-1", `agent:${"a".repeat(58)}`]) expect(fleetPageTargetKeyValid(key), key).toBe(true);
+    for (const key of ["", "agent:Build Worker", "pr: 41", `agent:${"a".repeat(59)}`, "agent:x/y", "agent:é", "agent:w1\u00a0"]) expect(fleetPageTargetKeyValid(key), key).toBe(false);
+    expect(`agent:${"a".repeat(58)}`).toHaveLength(64);
+  });
+
+  /// Scenario: the dispatcher's next page changes three thousand sections at once, one of them inside another changed section. Every changed section is marked, and the one inside a marked section is not marked again.
+  it("desktop/fleet-view/048: a merge that changes many sections marks each once, and a nested one by its outer section", () => {
+    const flat = (word: string) => Array.from({ length: 3000 }, (_, at) => `<b id="b${at}">${word}</b>`).join("");
+    const page = framedPage(`<section id="outer"><p>old</p><div id="inner"><p>old</p></div></section>${flat("old")}`);
+    try {
+      page.send(fleetPageUpdate(`<section id="outer"><p>new</p><div id="inner"><p>new</p></div></section>${flat("new")}`, "page", THEME));
+      expect(page.doc.querySelectorAll("b[data-fleet-changed]")).toHaveLength(3000);
+      expect(page.doc.getElementById("outer")).toHaveAttribute("data-fleet-changed");
+      expect(page.doc.getElementById("inner"), "a part inside a marked part is outlined by it").not.toHaveAttribute("data-fleet-changed");
+    } finally { page.remove(); }
   });
 });

@@ -102,9 +102,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool)
     let bin = crate::platform::paths::binary_name();
     if config.on_demand {
         content.push_str(&on_demand_instances_section(&bin));
-        if !sandboxed {
-            content.push_str(SHARED_CHECKOUT);
-        }
+        content.push_str(if sandboxed { "\n" } else { SHARED_CHECKOUT });
     }
     if sandboxed {
         content.push_str(SANDBOXES_SECTION);
@@ -380,12 +378,21 @@ fn on_demand_instances_section(bin: &str) -> String {
          {bin} instance close <name>\n\
          ```\n\n\
          `{bin} instance list` shows each open instance with its role and whether it is busy \
-         (it owes a report) or idle. An idle instance costs memory, not tokens.\n"
+         (it owes a report) or idle. An idle instance costs memory, not tokens.\n\n\
+         When instances have been idle for a while, the deck sends you a reminder. Then run \
+         `{bin} instance list`, ask an instance what it still holds if you are not sure (a \
+         follow-up to its name, as above), close the ones you no longer need, and keep the \
+         ones you will give more work."
     )
 }
 
-/// Issue #929: the instances of a deck on a machine work in one checkout.
-const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's worktree: they all \
+/// The end of [`on_demand_instances_section`] on a deck on a machine: which
+/// instances a restart brings back, and, issue #929, that they work in one
+/// checkout. A deck in a cluster stops none of them, so
+/// [`SANDBOXES_SECTION`] says what a restart does there.
+const SHARED_CHECKOUT: &str = " After the deck restarts, idle instances are not brought back: \
+     only you and the instances that were working, waiting for the user or stopped on an error \
+     are. Delegate to the role's name for a new one.\n\nEvery instance shares this orchestration's worktree: they all \
      work in the same checkout. That can cause trouble even when they do not edit the same files: \
      while one instance is partway through an edit, another's build or tests can fail because of \
      it, and one instance can commit another's unfinished changes. So instances that edit in \
@@ -396,7 +403,9 @@ const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's work
 
 /// PRD #2662: what the orchestrator of a deck in a cluster has to know about
 /// where its team works. It runs there too, so nothing it writes reaches a
-/// worker but through a task or a pushed branch.
+/// worker but through a task or a pushed branch. A restart of that deck leaves
+/// each agent running and adopts it with its saved membership
+/// (`AgentPtyRegistry::adopt_saved_agents`), but registers no role for it.
 const SANDBOXES_SECTION: &str = "\n## Sandboxes\n\n\
      You and every worker run in Agent Substrate, each in a sandbox of its own. No agent sees \
      another's files, commits or worktrees, so a path in your sandbox means nothing to a worker: \
@@ -404,7 +413,12 @@ const SANDBOXES_SECTION: &str = "\n## Sandboxes\n\n\
      Exchange work through pushed branches. Have a worker push its branch and name it in its \
      report, and tell the next worker to fetch that branch.\n\n\
      Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
-     before you close one, have it push whatever you want to keep.\n";
+     before you close one, have it push whatever you want to keep.\n\n\
+     If the deck restarts, you and every worker keep running, idle ones included, but the deck no \
+     longer knows which role each of you has: it refuses your delegates and closes, and the \
+     workers' reports. When a delegate is refused because the deck holds no orchestration role \
+     for your pane, stop and tell the user that the orchestration has to be started again, and \
+     that work a worker has not pushed is still in its sandbox.\n";
 
 /// The heading of the unattended notice.
 ///
@@ -6194,6 +6208,19 @@ mod tests {
                 cluster.contains("each in a sandbox of its own")
                     && cluster.contains("Exchange work through pushed branches")
                     && cluster.contains("Closing an agent deletes its sandbox"),
+                "{cluster}"
+            );
+            // What a restart does differs: a machine deck brings back the
+            // instances that were not idle, a cluster deck stops none but
+            // holds no role for them afterwards.
+            let brought_back = "idle instances are not brought back";
+            let kept_running = "you and every worker keep running, idle ones included";
+            assert_eq!(here.contains(brought_back), on_demand, "{here}");
+            assert!(!here.contains(kept_running), "{here}");
+            assert!(
+                cluster.contains(kept_running)
+                    && cluster.contains("no longer knows which role each of you has")
+                    && !cluster.contains(brought_back),
                 "{cluster}"
             );
             assert!(

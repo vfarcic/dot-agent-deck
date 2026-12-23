@@ -3,59 +3,21 @@
 use crate::common::TuiDeck;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::AttachRequest;
-use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot, UPDATED_VIEW_LINE};
-use dot_agent_deck::typed_delivery::{Route, TypedPressRequest, TypedPressResult};
-use serde_json::Value;
+use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot};
+use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest, TypedPressResult};
 
-/// Quoted prompt attributes, including either quote style an agent can use.
-pub fn html_prompt_texts(html: &str) -> Vec<String> {
-    let attribute = regex::Regex::new(r#"(?:^|\s)data-fleet-prompt\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
-        .expect("HTML prompt attribute pattern");
-    attribute
-        .captures_iter(html)
-        .filter_map(|capture| capture.get(1).or_else(|| capture.get(2)))
-        .map(|text| text.as_str().to_owned())
-        .collect()
-}
-
-/// Structured buttons and HTML prompts, as `(source_component_id, exact_text)`.
-/// The desktop names the HtmlPage component when pressing a control inside it.
-pub fn prompt_controls(messages: &Value) -> Vec<(String, String)> {
-    messages
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|message| message["updateComponents"]["components"].as_array())
-        .flatten()
-        .flat_map(|component| {
-            let Some(id) = component["id"].as_str() else {
-                return Vec::new();
-            };
-            let texts = match component["component"].as_str() {
-                Some("PromptButton") => component["text"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .into_iter()
-                    .collect(),
-                Some("HtmlPage") => component["html"]
-                    .as_str()
-                    .map(html_prompt_texts)
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            texts
-                .into_iter()
-                .map(|text| (id.to_owned(), text))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
+#[path = "fleet_view_lines.rs"]
+pub mod lines;
 
 /// Read what the user sees immediately before choosing a control. A dispatcher
 /// can resend its view while its pane settles, so the first composed snapshot
 /// is not necessarily the view the user presses in. Keep its revision, identity,
 /// component and text together; never update only a saved request's revision.
 pub fn current_view(deck: &TuiDeck, pane: &str) -> FleetViewSnapshot {
+    stored_view(deck, pane).expect("the composed view remains visible at press time")
+}
+
+fn stored_view(deck: &TuiDeck, pane: &str) -> Option<FleetViewSnapshot> {
     let response =
         crate::common::attach_request_on(deck.attach_socket_path(), &AttachRequest::ListFleetViews)
             .expect("read the Fleet view shown at press time");
@@ -67,7 +29,47 @@ pub fn current_view(deck: &TuiDeck, pane: &str) -> FleetViewSnapshot {
         .into_iter()
         .find(|entry| entry.dispatcher_pane_id == pane)
         .and_then(|entry| entry.view)
-        .expect("the composed view remains visible at press time")
+}
+
+/// The line the deck must add under `press`. A press goes by what was
+/// pressed: a button of a page, which names its `HtmlPage`, or any other
+/// control. A message goes by whether the dispatcher's view has a page.
+fn added_line(deck: &TuiDeck, press: &PressSource) -> &'static str {
+    let pages = |pane: &str| -> Vec<String> {
+        let messages = stored_view(deck, pane).map(|view| view.messages);
+        messages
+            .iter()
+            .filter_map(|messages| messages.as_array())
+            .flatten()
+            .filter_map(|message| message["updateComponents"]["components"].as_array())
+            .flatten()
+            .filter(|component| component["component"] == "HtmlPage")
+            .filter_map(|page| page["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    match press {
+        PressSource::FleetControl {
+            dispatcher_pane_id,
+            source_component_id,
+            ..
+        } => {
+            if pages(dispatcher_pane_id).contains(source_component_id) {
+                lines::PRESS_PAGE
+            } else {
+                lines::PRESS_WHOLE_VIEW
+            }
+        }
+        PressSource::FleetMessage {
+            dispatcher_pane_id, ..
+        } => {
+            if pages(dispatcher_pane_id).is_empty() {
+                lines::MESSAGE_WHOLE_VIEW
+            } else {
+                lines::MESSAGE_PAGE
+            }
+        }
+        PressSource::CardAction { .. } => panic!("a card action gets no Fleet line: {press:?}"),
+    }
 }
 
 pub fn press(
@@ -76,6 +78,8 @@ pub fn press(
     route: Route,
     shown: &str,
 ) -> TypedPressResult {
+    // Read before the press: the dispatcher can send a new view right after it.
+    let line = added_line(deck, &request.press);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -101,7 +105,7 @@ pub fn press(
     if route != Route::Inbox {
         assert_eq!(
             result.typed_text.as_deref(),
-            Some(format!("{shown}\n{UPDATED_VIEW_LINE}").as_str()),
+            Some(format!("{shown}\n{line}").as_str()),
             "the receipt must name the exact user turn, without inbox framing: {result:?}"
         );
     }
@@ -114,4 +118,59 @@ pub fn delivered(delivery: &FleetDelivery, id: &str, route: Route) -> bool {
         && delivery.state == "delivered"
         && receipt["route"] == serde_json::to_value(route).unwrap()
         && (route == Route::Inbox || receipt["typed_state"] == "delivered")
+}
+
+/// A button of an agent-designed page that sends text when it is pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageButton {
+    pub id: String,
+    /// What the user reads on the button.
+    pub label: String,
+    /// The `data-fleet-prompt` text, as a browser hands it over.
+    pub prompt: String,
+}
+
+/// The buttons of `html` carrying `data-fleet-prompt`, in page order. A page
+/// button is pressed through the id of the `HtmlPage` holding it, not its own.
+pub fn page_buttons(html: &str) -> Vec<PageButton> {
+    let html = regex::Regex::new(r"(?s)<!--.*?-->")
+        .expect("comment pattern")
+        .replace_all(html, "");
+    let button = regex::Regex::new(
+        r#"(?is)<button\b(?P<attributes>(?:[^>"']|"[^"]*"|'[^']*')*)>(?P<body>.*?)</button\s*>"#,
+    )
+    .expect("button pattern");
+    let tag = regex::Regex::new(r"(?s)<[^>]*>").expect("tag pattern");
+    button
+        .captures_iter(&html)
+        .filter_map(|found| {
+            let attributes = &found["attributes"];
+            let label = decode_entities(&tag.replace_all(&found["body"], " "));
+            Some(PageButton {
+                id: attribute(attributes, "id").unwrap_or_default(),
+                label: label.split_whitespace().collect::<Vec<_>>().join(" "),
+                prompt: attribute(attributes, "data-fleet-prompt")?,
+            })
+        })
+        .collect()
+}
+
+fn attribute(attributes: &str, name: &str) -> Option<String> {
+    let found = regex::Regex::new(&format!(
+        r#"(?is)(?:^|\s){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#
+    ))
+    .expect("attribute pattern")
+    .captures(attributes)?;
+    let value = found.get(1).or(found.get(2)).or(found.get(3))?;
+    Some(decode_entities(value.as_str()))
+}
+
+fn decode_entities(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }

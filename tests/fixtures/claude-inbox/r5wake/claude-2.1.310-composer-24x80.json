@@ -406,6 +406,12 @@
 "cols": 80
 }
 ],
+"sanitization": {
+"description": "The account plan label drawn after the model name, and the recording user's name in the home path of the hook error lines (drawn in pieces between cursor moves), each replaced by a label of the same byte length (devuser for the name), in the trace.",
+"original_trace_sha256": "eb1cd4e77bb1a454d4d37bebedf3844a9f9baebc682200749f5059544b87d3de",
+"plan_replaced": 1,
+"home_replaced": 45
+},
 "lines": [
 "(czobaf) dot-agent-deck: message m-6xubr7m2-3682da2bd8e36931 waiting, run: dot-agent-deck inbox fetch",
 "(itziat) dot-agent-deck: message m-p3twhfmh-896cf7460650a9bc waiting, run: dot-agent-deck inbox fetch",

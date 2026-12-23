@@ -109,7 +109,7 @@ function noteIsProblem(connection: ConnectionView): boolean {
  * storing one naming no row would put the app on the local deck under an
  * "Unknown deck" label.
  */
-function chooseDeckSelection(settings: DesktopSettingsState, token: string): string | undefined {
+export function chooseDeckSelection(settings: DesktopSettingsState, token: string): string | undefined {
   const section = settings.settings.endpoints;
   const next = deckChoices(section, settings.clusterDecks).find((choice) => choice.token === token);
   if (!next) return "That daemon is not in the Daemon selector any more.";

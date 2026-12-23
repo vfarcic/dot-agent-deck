@@ -59,6 +59,7 @@ import { useCardActionsEditor, type CardActionsDaemon } from "../hooks/useCardAc
 import { OverviewRowCard } from "./OverviewRowMenu";
 import { FleetDeckBody } from "./FleetView";
 import { useFleetView } from "../hooks/useFleetView";
+import { ClusterDeckReadiness } from "./ClusterSetup";
 
 /**
  * The honest subset of `AgentSession`: every field a daemon genuinely reports
@@ -2594,6 +2595,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               onOpenHost={() => void (overviewControls.showHostMetrics(deck.snapshot.connection.deckId || undefined))}
               onCloseHost={() => { if (deck.snapshot.connection.deckId !== undefined) closeHostMetrics(deck.snapshot.connection.deckId); }}
               interruptedBanner={interruptedBannerFor(deck)}
+              readiness={runtime.clusterSetup && deck.connected && deck.snapshot.connection.clusterDeck === true && deck.snapshot.connection.deckId ? <ClusterDeckReadiness api={runtime.clusterSetup} deckId={deck.snapshot.connection.deckId} /> : undefined}
               moreItems={deckMoreItems(deck)}
               move={deckMoveFor(deck)}
             />
@@ -2818,7 +2820,9 @@ function dropHalf(element: HTMLElement, clientY: number): "before" | "after" {
 /** The `dataTransfer` type a dragged daemon handle carries, so a drop of anything else is not taken for one. */
 const DECK_DRAG_TYPE = "application/x-dot-agent-deck-deck";
 
-function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
+function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, readiness, moreItems, move }: {
+  /** PRD #2662 M9d — a cluster deck's readiness lines, while it is not ready. */
+  readiness?: ReactNode;
   /** Issue #2801 — moving this daemon's section; absent while it is the only one. */
   move?: DeckMoveControls;
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
@@ -3054,6 +3058,9 @@ function DeckGroup({ deck, cardsBody, now, columns, filtering, fleetSize, overri
 
       {/* PRD #1790 stage 2: what a restart of this deck's daemon left behind. */}
       {deck.connected && interruptedBanner}
+
+      {/* PRD #2662 M9d: a cluster deck that is not ready yet says why. */}
+      {deck.connected && readiness}
 
       <div className="daemon-group-body">
         {cardsBody ?? <DaemonBody

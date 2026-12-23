@@ -129,11 +129,12 @@ pub fn owner_command(deck: &ClusterDeckEntry) -> String {
 }
 
 /// What a deck's section says while the owner's step is missing: who does it,
-/// and the command that prints it.
+/// and the command that prints it, escaped for display as the readiness lines
+/// are ([`owner_command`] is the command itself).
 pub fn owner_step_words(deck: &ClusterDeckEntry) -> String {
     format!(
         "A Substrate owner runs the commands this prints, then the deck checks again on its own: {}",
-        owner_command(deck)
+        escape_control_and_bidi(&owner_command(deck))
     )
 }
 
@@ -263,5 +264,21 @@ mod tests {
             owner_command(&deck),
             "dot-agent-deck cluster-deck owner-commands --kubeconfig '/home/u/my kube' --context kind-dot --namespace team-a --name team-deck"
         );
+    }
+
+    /// A context the registry accepted may still hold a direction mark; the
+    /// words a screen shows escape it, as the readiness lines are escaped.
+    #[test]
+    fn the_owner_s_words_escape_what_the_registry_holds() {
+        let deck = ClusterDeckEntry {
+            name: "team-deck".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: Some("/home/u/\u{202e}kube".into()),
+            context: "kind\u{202e}dot".into(),
+            namespace: "team-a".into(),
+        };
+        let words = owner_step_words(&deck);
+        assert!(!words.contains('\u{202e}'), "{words:?}");
+        assert!(words.contains("owner-commands"), "{words}");
     }
 }

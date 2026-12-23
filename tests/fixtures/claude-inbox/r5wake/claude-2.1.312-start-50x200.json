@@ -221,5 +221,10 @@
     "end": 2043
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "2bbc43638d147e3f9f96537f3f6c557b0cf7a8489bf688171e30b5f00d11881e",
+    "plan_replaced": 1
+  },
   "lines": []
 }

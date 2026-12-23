@@ -10,41 +10,64 @@ A DOT Deck (`dot-agent-deck`) installed in a Kubernetes cluster runs its AI codi
 
 ## Add a deck in a cluster
 
-DOT Deck can install a deck in a cluster for you, by an agent or by hand, and add it to this computer. Both need `kubectl` on this computer and run with your kubeconfig, so start them from a deck on this computer, not from one you reached in a cluster or over ssh. A TUI attached to another deck shows the command to run here instead: `dot-agent-deck remote setup --cluster`.
+DOT Deck can install a deck in a cluster for you, by an agent or by hand, and add it to this computer. Both need `kubectl` on this computer and run with your kubeconfig, so start them from a deck on this computer, not from one you reached in a cluster or over ssh. A TUI attached to another deck shows the command to run here instead: `dot-agent-deck remote setup --cluster`. The desktop app starts them on this computer's daemon; when its Dashboard shows only another daemon, **Add a deck** asks you to choose **This machine** or **All daemons** in the **Daemon** selector first.
 
 ### Let an agent add it
 
+- **Desktop app:** press **Add a deck** at the foot of the Dashboard, or choose it in the **Daemon** selector. Keep **Kubernetes cluster (Substrate)** selected, choose the agent and press **Start the agent**. The agent starts on this computer's daemon, in a new card named `add a deck`, in your home directory, and its pane opens once it is running. A daemon too old to start this agent says so, and **Set it up by hand** still works.
 - **TUI:** press `A` (**Add a deck**, the `add_deck` key in [Keyboard Shortcuts](keyboard-shortcuts.md)), keep **Kubernetes cluster (Substrate)** selected, choose the agent with `Left` / `Right`, and press `Enter`. The agent starts in a new card named `add a deck`, in your home directory.
 - **Terminal:** `dot-agent-deck remote setup --cluster` starts the same agent on the daemon running on this computer, and takes `--command` as [`remote setup`](remote-environments.md#let-an-agent-add-the-host) does.
 
 The agent asks which cluster and context, the namespace and name, which credentials the deck's agents need and their default size, and how you install things (the `helm` command, or a GitOps repository). It runs the check, `prepare`, the install, `verify` and `remote add --kubernetes`, and ends with the Substrate owner's step. Its instructions tell it to ask you before each command that changes the cluster, and to store a credential by piping it from your file or variable into `kubectl create secret`, which keeps the value out of command arguments, files and the conversation. Never paste a key into its pane.
 
-**It never starts with an option that lets it run commands without asking**, such as Claude Code's `--dangerously-skip-permissions`, Codex's `--yolo`, OpenCode's `--auto` or Devin's `dangerous` permission mode: such a start is refused and names the option, so the agent's own prompt shows you each command. Only the command's own options and Devin's `DEVIN_PERMISSION_MODE` are checked: a launcher such as `devbox run claude` that adds an option from its own configuration is not inspected. **Pi** never asks before it runs a command and has no setting that makes it ask, so with Pi the agent runs each command its brief names without stopping for you; choose another agent if you want to approve each one.
+**DOT Deck refuses to start the agent with these command-line options, which let it run commands without asking**, and the refusal names the option: Claude Code's `--dangerously-skip-permissions`, `--permission-mode bypassPermissions` or `auto`, and an `--allowedTools` that allows all of `Bash` (a scoped one such as `Bash(git status)` is fine), Codex's `--yolo`, `--full-auto`, `--approve-for-me`, `--sandbox danger-full-access` and an approval policy of `never` (`-a never`, `-anever`, `--ask-for-approval=never`, `-c approval_policy=never`), OpenCode's `--auto` or `--yolo`, Devin's `dangerous` (also `yolo` or `bypass`), `smart` or `autonomous` permission mode, from its option or from `DEVIN_PERMISSION_MODE`, and Antigravity's `--mode auto`. The desktop app turns **Start the agent** off for such a command, and for one that starts something other than an agent, before it asks, and says why.
 
-### Add a deck from the TUI
+**The start command must start an agent DOT Deck knows**: Claude Code (`claude`), OpenCode (`opencode`), Pi (`pi`), Codex (`codex`), Devin (`devin`) or Antigravity (`agy`), by that name or a path ending in it. Start it directly, or through a common launcher such as `sudo`, `env`, `nohup`, `devbox run`, `npx` or `sh -c`. Anything else is refused, such as a script of your own (`./start.sh`), because DOT Deck cannot tell what it starts.
 
-Press `A`, keep **Kubernetes cluster (Substrate)** selected and press `m` (**Set it up by hand**). The screen shows these fields, and whether it found `kubectl` and `helm` on this computer:
+**An option or a variable in the command that can make the launcher read a file is refused too**, because DOT Deck does not see what the file sets: for example `devbox run --env-file .env claude`, or `BASH_ENV=./setup.sh bash -c claude`.
+
+**So is an option that gives the agent settings or says where to load them from**, such as Claude Code's `--settings`, `--agent` or `--mcp-config`, or Codex's `--config` or `--profile`, and a variable that does the same, such as `CLAUDE_CONFIG_DIR=./other claude`. An option that connects the agent to a server or a cloud, such as `opencode --server`, is refused as well. An option that picks a model, a name or a prompt is fine.
+
+If your command is refused, type the agent's own command, such as `claude`, for this start. If the agent needs such a setting, put it in the agent's own settings file first. If the agent needs such a variable, set it outside the command, before you start DOT Deck's daemon.
+
+**It must be one plain command.** A command that runs more than one command (with `;`, `&&`, `||`, `|`, `&` or a second line), or whose words the shell fills in (a variable such as `$FLAGS`, a `$(…)` or backquoted substitution, a pattern such as `*`, or a redirection), is refused, because DOT Deck cannot tell what it starts. Put such characters inside single quotes when they are part of a prompt. On Windows the same rule applies, and because the command runs through `cmd`, `%`, `!`, `^` and `'` are refused as well; use double quotes there.
+
+The text you give an option such as Claude Code's `--append-system-prompt` or `--model` is read as that option's value, not as an option or a program. For Devin, the `DEVIN_PERMISSION_MODE` that counts is the one in effect when Devin starts: a value set in the command, or removed with `env -u`, wins over the one the agent would inherit.
+
+What is read is the command you start, including one wrapped in `sh -c` or `env`: a launcher such as `devbox run claude` that adds an option from its own configuration, a shell alias, or an agent's own settings file that allows commands, is not inspected. **Pi** has no option or setting that holds a command until you approve it: its brief asks it to check with you in the conversation first, but nothing in Pi enforces that, so choose another agent if you want each command held for your approval.
+
+### Set it up by hand
+
+Open **Add a deck**, keep **Kubernetes cluster (Substrate)** selected and choose **Set it up by hand**: press `m` in the TUI (after `A`), or the button or `m` in the desktop app. The screen, **Add a deck in a Kubernetes cluster**, shows these fields, and whether it found `kubectl` and `helm` on this computer, with their versions:
 
 | Field | Default |
 | --- | --- |
 | **Kubeconfig** | `kubectl`'s own (`KUBECONFIG`, then `~/.kube/config`) |
-| **Cluster** | the kubeconfig's current context; `Left` / `Right` choose another |
+| **Cluster** | the kubeconfig's current context; `Left` / `Right` in the TUI, or the list in the desktop app, choose another |
 | **Namespace** | `dot-agent-deck`, created if missing |
 | **Deck name** | none: 1 to 40 lowercase letters, digits or `-` |
 | **Agent CPU**, **Agent memory** | none; the check suggests a size that lets two agents share a worker |
 | **Advanced**: **Storage class**, **Credentials** | the cluster's default class; any number of credentials, each a purpose (`anthropic`, `claude-subscription`, `openai`, `git:<host>`) and its Secret |
 
-`Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps it, `Left` / `Right` change the cluster or a credential's purpose, `p` types a purpose such as `git:gitlab.example.com`, and `d` removes a credential. A value that looks like a key is refused and not shown.
+In the TUI, `Up` / `Down` choose a row, `Enter` edits it and `Enter` again keeps it, `Left` / `Right` change the cluster or a credential's purpose, `p` types a purpose such as `git:gitlab.example.com`, and `d` removes a credential. In the desktop app you type into the fields, open **Advanced** to see the storage class and the credentials, and use **Add a credential** and the bin beside a row; a purpose is typed or chosen from the list. In both, a value that looks like a key is refused and not shown: the desktop app's field empties and reads `(not shown: it looks like a credential)`. The desktop app masks what you type until DOT Deck has looked at it, and **Check** and **Install** wait for that.
+
+`a`, `c`, `i`, `o` and `m` do the same in both clients; in the desktop app a letter key works when the keyboard is not in a field.
 
 - `c` (**Check**) runs [the check](#check-a-cluster-before-you-install) and shows its lines in place.
-- `i` (**Install**) runs the check, `prepare`, `helm` and waits for the deck, each as a line of progress, then adds it to this computer. When the only problem is a Substrate version that cannot be read, the button reads **Install anyway**. Without `helm` 3.14 or later it reads **Show the command**: it prepares the namespace and the deck's keys and shows the `helm` command and the values file, to run yourself or commit where your GitOps tool reads it, then the `remote add` command. Without `kubectl` nothing can run, and the screen says how to install it.
-- `Tab` moves to **Decks already in this cluster that your kubeconfig can reach**, and `a` (**Add**) adds the selected one to this computer. `Shift+Tab` comes back.
+- `i` (**Install**) runs the check, `prepare`, `helm` and waits for the deck, each as a line of progress, then adds it to this computer. When the only problem is a Substrate version that cannot be read, the button reads **Install anyway**. Without `helm` 3.14 or later it reads **Prepare and show the command** (or **Prepare and show the command anyway**, for a Substrate version that cannot be read). It first lists what it writes: the namespace, created if missing and labelled so the deck can reach Substrate, in the cluster of the chosen context; the deck's two link Secrets in that namespace; and the values file on this computer. **Write them and show the command** (`Enter` in the TUI) writes them and shows the `helm` command and the values file, to run yourself or commit where your GitOps tool reads it, then the `remote add` command; **Back** (`Escape`) writes nothing. Without `kubectl` nothing can run, and the screen says how to install it.
+- **Decks already in this cluster that your kubeconfig can reach** lists the decks found, each with **Add**, which adds it to this computer. In the TUI, `Tab` moves to the list, `a` adds the selected one and `Shift+Tab` comes back.
 
-Once the deck is added, the screen shows whether it is ready, and checks again until it is: until a Substrate owner has run the commands `cluster-deck owner-commands` prints, it says **Waiting for the Substrate owner's step** and names the command. `o` (**Open it now**) closes this TUI and opens the new deck in its place, as `dot-agent-deck connect <name>` does. A TUI attached to a deck in a cluster that is not ready yet says so on its bottom line.
+`Escape` goes back a screen, and does nothing while the install runs.
+
+Once the deck is added, the screen shows whether it is ready, and checks again every 15 seconds until it is: until a Substrate owner has run the commands `cluster-deck owner-commands` prints, it says **Waiting for the Substrate owner's step** and names the command. `o` (**Open it now**) opens the new deck: the TUI closes and opens it in its place, as `dot-agent-deck connect <name>` does, and the desktop app moves its **Daemon** selector to it (within a few seconds of adding it the deck is listed there; until then the screen says to try again in a moment).
+
+A deck in a cluster that is not ready yet says so, and is checked again every minute until it is: on the TUI's bottom line when the TUI is attached to it, and in the desktop app on the deck's section of the Dashboard, with the lines that do not pass and the owner's command.
 
 ### Change install settings
 
-On a deck in a cluster, press `,` and `Enter` on a setting marked **set at install** to open **Change install settings**. It lists what the install fixed, and the agents' default size: `Enter` edits the CPU or the memory and `Enter` again saves it to the deck at once, for agents started afterwards. `a` (**Ask an agent**) shows the command that starts the agent on this computer, which changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` goes back. `c` (**Change credentials**) opens the deck's credentials list to change: see [Change a deck's credentials](#change-a-decks-credentials).
+Open **Change install settings** from a setting marked **set at install** in the deck's Substrate settings: in the TUI, press `,` and `Enter` on that setting; in the desktop app, open **Settings** → **Substrate** and press the button beside it. It lists what the install fixed, read-only, and the agents' default size under **Agent size**: edit the CPU or the memory (`Enter`, then `Enter` again in the TUI; **Edit**, then **Save** in the desktop app) and it is saved to the deck at once, for agents started afterwards.
+
+**Ask an agent** (`a` in the TUI) is for the rest, which changes only with the deck's install. The desktop app opens **Add a deck** on **Kubernetes cluster (Substrate)**, saying what to tell the agent, and starts it on this computer when you press **Start the agent**. The TUI shows the command that starts the same agent on this computer instead, `dot-agent-deck remote setup --cluster`: it is attached to the deck in the cluster and cannot start an agent on this computer. The agent changes a deck's size with `dot-agent-deck substrate set --deck <name>`. `Escape` or **Back** goes back. In the TUI, `c` (**Change credentials**) opens the deck's credentials list to change: see [Change a deck's credentials](#change-a-decks-credentials).
 
 ## Check a cluster before you install
 
@@ -111,7 +134,7 @@ The TUI opens on the deck in the cluster, with its agents, as it does on a deck 
 
 The **Daemon** selector lists every registered deck in a cluster after the ssh remotes, by its name; point at it to see its context and namespace, after `kubectl:`. Choose it to open it, or choose **All daemons** to see it beside your other decks. The app opens the connection when it needs it and keeps it open while the deck is shown.
 
-The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster keeps it running. The app's **Add a deck** adds decks reached over ssh; add a deck in a cluster from the TUI or a terminal ([Add a deck in a cluster](#add-a-deck-in-a-cluster)).
+The deck's menu offers no **Stop daemon** and no **Replace daemon**: its cluster keeps it running. The app's **Add a deck** adds a deck in a cluster as well as one reached over ssh ([Add a deck in a cluster](#add-a-deck-in-a-cluster)).
 
 ## Check an installed deck
 

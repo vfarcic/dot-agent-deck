@@ -709,11 +709,48 @@ fn save(form: &mut SubstrateForm, key: String, value: String) {
     });
 }
 
-/// `text` wrapped to `width`, the first line after `first` and the rest after
-/// `rest` (both counted in the width).
+/// `text` wrapped to `width` terminal cells, the first line after `first` and
+/// the rest after `rest` (both counted in the width). A word wider than that,
+/// such as a long path, is broken across lines instead of running past the
+/// border, between clusters (a character with the zero-width marks after it,
+/// such as an emoji's variation selector, and what a zero-width joiner joins),
+/// each measured as a whole. A line is wider than `width` only when the indent
+/// leaves less room than one of its clusters takes.
 pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<String> {
-    let room = width.saturating_sub(first.chars().count()).max(8);
-    wrap_words(text, room)
+    use unicode_width::UnicodeWidthStr as _;
+    // Measured in terminal cells, so a wide character counts two.
+    let room = width.saturating_sub(first.width().max(rest.width())).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let cells = word.width();
+        if used > 0 && used + 1 + cells <= room {
+            line.push(' ');
+            line.push_str(word);
+            used += 1 + cells;
+            continue;
+        }
+        if used > 0 {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        // A word wider than the room is broken, at least one cluster a
+        // line, rather than cut at the border.
+        for cluster in clusters(word) {
+            let cell = cluster.width();
+            if used > 0 && used + cell > room {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push_str(cluster);
+            used += cell;
+        }
+    }
+    if used > 0 || !line.is_empty() {
+        lines.push(line);
+    }
+    lines
         .into_iter()
         .enumerate()
         .map(|(i, line)| {
@@ -724,6 +761,28 @@ pub(super) fn wrapped(first: &str, rest: &str, text: &str, width: usize) -> Vec<
             }
         })
         .collect()
+}
+
+/// `word` split where a line may break: each part a character with the
+/// zero-width characters after it (variation selectors, combining marks, a
+/// zero-width joiner), and a character a joiner joins, kept with it.
+fn clusters(word: &str) -> Vec<&str> {
+    use unicode_width::UnicodeWidthChar as _;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut joined = false;
+    for (at, c) in word.char_indices() {
+        let zero = c == '\u{200d}' || c.width() == Some(0);
+        if at > start && !zero && !joined {
+            parts.push(&word[start..at]);
+            start = at;
+        }
+        joined = c == '\u{200d}';
+    }
+    if start < word.len() {
+        parts.push(&word[start..]);
+    }
+    parts
 }
 
 /// `text` cut to `width` columns, with an ellipsis when it was longer.
@@ -1038,9 +1097,7 @@ fn install_lines(
     for line in wrapped(
         "  ",
         "  ",
-        "The agents' default size is saved to the deck at once, for agents started afterwards. \
-         The other settings were set when the deck was installed and change only with the \
-         deck's install.",
+        crate::cluster_setup::words::INSTALL_SETTINGS_LEAD,
         width,
     ) {
         lines.push(Line::styled(line, text_dim()));
@@ -1082,7 +1139,7 @@ fn install_lines(
     }
     lines.push(Line::from(""));
     lines.push(Line::styled(
-        "  Agent size",
+        format!("  {}", crate::cluster_setup::words::AGENT_SIZE),
         text_primary().add_modifier(Modifier::BOLD),
     ));
     for i in form.size_rows() {
@@ -1127,8 +1184,7 @@ fn install_lines(
         for line in wrapped(
             "  ",
             "  ",
-            "Run this in a terminal on your own computer, then tell the agent the deck and the \
-             size, such as \"give team-deck's agents 16Gi\":",
+            crate::cluster_setup::words::ASK_AGENT_ELSEWHERE,
             width,
         ) {
             lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
@@ -1283,6 +1339,66 @@ pub(super) fn render_seeded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word wider than the room, such as a values file's path, is broken
+    /// across lines rather than running past the box's border, where the
+    /// screen would cut it off.
+    #[test]
+    fn a_word_wider_than_the_room_is_broken_not_cut() {
+        let path = format!("/home/dev/{},", "a".repeat(40));
+        let text = format!("the values file {path} which names the deck");
+        let lines = wrapped("  • ", "    ", &text, 24);
+        for line in &lines {
+            assert!(line.chars().count() <= 24, "{line:?} in {lines:?}");
+        }
+        let joined: String = lines
+            .iter()
+            .map(|line| line.trim_start_matches("  • ").trim_start())
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(joined.contains(&path), "{lines:?}");
+    }
+    /// A line is measured in terminal cells: wide characters (a CJK path,
+    /// say) count two, so no line is wider than the width asked for, even a
+    /// width narrower than the indent plus a few cells.
+    #[test]
+    fn lines_are_measured_in_terminal_cells() {
+        use unicode_width::UnicodeWidthStr as _;
+        let path = format!("/home/{}/kubeconfig", "設定".repeat(12));
+        let text = format!("the kubeconfig {path} names the cluster");
+        for width in [24, 10] {
+            let lines = wrapped("  • ", "    ", &text, width);
+            for line in &lines {
+                assert!(
+                    line.width() <= width,
+                    "{line:?} is {} cells in {lines:?}",
+                    line.width()
+                );
+            }
+            let joined: String = lines
+                .iter()
+                .map(|line| line.trim_start_matches("  • ").trim_start())
+                .collect::<Vec<_>>()
+                .join("");
+            assert!(joined.contains(&path), "{lines:?}");
+        }
+        // An emoji drawn wide by its variation selector, and one a joiner
+        // makes of several, are each one cluster of two cells.
+        for emoji in ["\u{2601}\u{fe0f}", "\u{1f469}\u{200d}\u{1f4bb}"] {
+            let word = emoji.repeat(5);
+            for width in [4, 5, 7] {
+                let lines = wrapped("", "", &word, width);
+                for line in &lines {
+                    assert!(
+                        line.width() <= width,
+                        "{line:?} is {} cells at width {width} in {lines:?}",
+                        line.width()
+                    );
+                }
+                assert_eq!(lines.concat(), word, "{lines:?}");
+            }
+        }
+    }
     use crate::substrate::cluster_deck::fixture::install;
     use crate::substrate::settings::{self, SubstrateSettings};
     use spec::spec;

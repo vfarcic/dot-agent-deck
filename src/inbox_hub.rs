@@ -3128,6 +3128,22 @@ impl InboxHub {
         panes
     }
 
+    /// Issue #2951: the panes holding a message whose delivery has not ended:
+    /// one of [`Self::panes_with_queued`], or one handed out or claimed whose
+    /// receipt is not confirmed, an uncertain one included.
+    pub fn panes_with_unsettled(&self) -> HashSet<String> {
+        let mut panes: HashSet<String> = self.panes_with_queued().into_iter().collect();
+        panes.extend(
+            self.lock()
+                .inbox
+                .all()
+                .iter()
+                .filter(|m| !m.state.is_terminal())
+                .filter_map(|m| m.recipient.as_ref().map(|r| r.pane_id.clone())),
+        );
+        panes
+    }
+
     /// PRD #1666 S4: the doorbell's view of `agent_id` in `pane_id` — its queued
     /// messages (only those this agent generation may take), its armed waiters
     /// and its announcement.

@@ -2,8 +2,8 @@
 //! runs, and in words a person can act on when it does not.
 //!
 //! Without `kubectl` nothing on the screen can run. Without `helm` 3.14 or
-//! later, **Install** becomes **Show the command**: the rest still runs, and
-//! the user runs the command, or commits it, themselves. A `kubectl` too far
+//! later, **Install** becomes **Prepare and show the command**: the rest
+//! still runs, and the user runs the command, or commits it, themselves. A `kubectl` too far
 //! behind the cluster is the check's to say, since only the cluster knows its
 //! own version ([`kubectl_skew`]).
 
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::cluster_deck_cli::outside_name;
 
 /// The oldest `helm` the install runs, the floor the design for adding a
-/// deck chose; an older one gets **Show the command**.
+/// deck chose; an older one gets **Prepare and show the command**.
 pub const HELM_AT_LEAST: (u64, u64) = (3, 14);
 
 /// How long a version question may take.
@@ -110,10 +110,10 @@ impl Tool {
             )),
             (Tool::Kubectl, ToolState::TooOld { .. }) => None,
             (Tool::Helm, ToolState::Missing) => Some(format!(
-                "helm was not found, so Install shows the command and the values file instead, to run or commit. To install from here, install helm {major}.{minor} or later (https://helm.sh/docs/intro/install/) and open this screen again."
+                "helm was not found, so the button prepares the cluster and shows the command and the values file instead, to run or commit. To install from here, install helm {major}.{minor} or later (https://helm.sh/docs/intro/install/) and open this screen again."
             )),
             (Tool::Helm, ToolState::TooOld { version }) => Some(format!(
-                "helm {version} is older than {major}.{minor}, so Install shows the command and the values file instead, to run or commit. To install from here, upgrade helm and open this screen again."
+                "helm {version} is older than {major}.{minor}, so the button prepares the cluster and shows the command and the values file instead, to run or commit. To install from here, upgrade helm and open this screen again."
             )),
         }
     }

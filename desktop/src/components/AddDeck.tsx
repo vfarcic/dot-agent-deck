@@ -1,38 +1,58 @@
 /**
- * Add a deck (issue #2663) — the Dashboard's way to add a deck on another
- * machine: it starts an agent, briefed by the deck, that installs the deck
- * there and registers it here, asking the user for what it needs as it goes.
+ * Add a deck (issue #2663, PRD #2662 M9d) — the Dashboard's way to add a
+ * deck: on another machine over SSH, or in a Kubernetes cluster with Agent
+ * Substrate. It opens on the TUI's first step, **Where should the new deck
+ * run?**, with the agent that installs it and, for a cluster, **Set it up by
+ * hand** (key `m`), which opens the settings screen (`ClusterSetup`) instead.
  *
  * The agent runs on THIS machine's daemon, in its home directory, where the
- * user's ssh keys, ssh config and network are. Which agent: the local daemon's
- * `default_command` when it has one; otherwise the one supported agent
- * installed here; with several, a short picker (one button per agent, plus
- * **Other…** for a typed command such as a launcher), which remembers the
- * choice and pre-selects it next time; with none, an explanation, the
- * installation docs and `dot-agent-deck remote add` as the manual route.
+ * user's ssh keys, kubeconfig and network are, briefed by the deck for the
+ * choice: `add-deck` for SSH, `add-cluster-deck` for a cluster, which is
+ * offered only when the daemon lists it. Which agent: the local daemon's
+ * `default_command` when it has one, pre-selected; otherwise the one
+ * supported agent installed here, or the one chosen last; with several, one
+ * button per agent, plus **Other…** for a typed command such as a launcher;
+ * with none, an explanation, the installation docs and the manual routes.
+ * Nothing starts until **Start the agent** is pressed. A start of the cluster
+ * agent with an option that would let it run commands without asking, or
+ * with a program that is no agent the deck knows, is greyed out before it is
+ * asked for, with the deck's reason, and the
+ * daemon's own refusal is shown if one comes.
  *
  * Once the daemon accepts a start, the dialog stays on it until the agent has
  * stayed up (`ADD_DECK_SETTLE_MS`) and then hands over to the agent's pane
  * (`onStarted`). A start the daemon refuses, or an agent that stops in that
- * window, returns the dialog to the picker with the reason, for another agent
- * or Other… (the maintainer's decision of 2026-12-07).
+ * window, returns the dialog to the first step with the reason, for another
+ * agent or Other… (the maintainer's decision of 2026-12-07).
  *
  * The Dashboard's **Add a deck** button and the Daemon selector's **Add a
- * deck…** entry open this. Editing a deck that is already added stays in
- * Settings → Daemons.
+ * deck…** entry open this, and so does **Ask an agent** on Change install
+ * settings, on the cluster choice. Editing a deck that is already added
+ * stays in Settings → Daemons.
  */
-import { Play, Server, X } from "lucide-react";
-import { createContext, useEffect, useRef, useState } from "react";
+import { Play, Server, Wrench, X } from "lucide-react";
+import { createContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { CLUSTER_SETUP_WORDS as WORDS, type AddedDeck } from "../lib/clusterSetup";
 import { fleetLists, NEW_AGENT_APPEAR_TIMEOUT_MS } from "../lib/newAgent";
 import type { DeckRuntimeState, NewAgentOption } from "../types";
+import { ClusterSetup } from "./ClusterSetup";
+
+/** Where the new deck runs: the first step's choice, the shared `Where`. */
+export type AddDeckWhere = "ssh" | "cluster";
+
+/**
+ * What a control that opens Add a deck may ask of it: the choice to open on,
+ * and a sentence to lead with (Change install settings' Ask an agent).
+ */
+export type AddDeckOpening = { where?: AddDeckWhere; intro?: string };
 
 /**
  * How a control opens Add a deck: the shell's opener, or `undefined` where no
  * shell is mounted (a component rendered on its own), where the controls that
  * open it are not offered.
  */
-export const AddDeckOpener = createContext<(() => void) | undefined>(undefined);
+export const AddDeckOpener = createContext<((opening?: AddDeckOpening) => void) | undefined>(undefined);
 
 /**
  * How long a started agent must stay listed before its pane opens (reported
@@ -53,8 +73,13 @@ const WATCH_TICK_MS = 100;
 /** Where the started agent is, as the shell opens its pane. */
 export type AddDeckStarted = { deckId: string; agentId: string; incarnation?: string };
 
-/** The authoring kind the deck briefs the agent with. */
+/** The authoring kind the deck briefs the SSH agent with. */
 export const ADD_DECK_KIND = "add-deck";
+/** The authoring kind the deck briefs the cluster agent with (PRD #2662 M9d). */
+export const ADD_CLUSTER_DECK_KIND = "add-cluster-deck";
+
+/** The kind each choice starts, the shared `Where::kind`. */
+const KIND_OF: Record<AddDeckWhere, string> = { ssh: ADD_DECK_KIND, cluster: ADD_CLUSTER_DECK_KIND };
 
 /**
  * The name the started agent's card carries, as New agent's `add a deck` chip
@@ -113,13 +138,15 @@ function messageOf(cause: unknown): string {
 type Phase =
   | { kind: "loading" }
   | { kind: "blocked"; message: string }
-  | { kind: "pick"; deckId: string; home: string; agents: NewAgentOption[]; installed: NewAgentOption[] }
+  /* The first step: where, and the agent. `kinds` are the authoring kinds
+     the daemon lists. */
+  | { kind: "pick"; deckId: string; home: string; agents: NewAgentOption[]; installed: NewAgentOption[]; configured?: string; kinds: readonly string[] }
   | { kind: "starting" }
   /* The daemon accepted the start: the dialog watches the deck's listing
      until the agent has stayed up for `settleMs`, then opens its pane. */
   | { kind: "waiting"; deckId: string; home: string; agentId: string; incarnation?: string; command: string; remember?: string; fallback: Phase };
 
-/** `other` is the typed command; anything else is an installed agent's id. */
+/** `default` is the daemon's configured command, `other` the typed one; anything else is an installed agent's id. */
 type Choice = string | undefined;
 
 /**
@@ -131,10 +158,24 @@ function localDeckId(runtime: Pick<DeckRuntimeState, "fleet">): string | undefin
   return runtime.fleet.find((deck) => (deck.connection.deckKind ?? "local") === "local")?.connection.deckId;
 }
 
+/** The label of the daemon's configured command: the agent it starts, or the command itself. */
+function configuredLabel(command: string, agents: readonly NewAgentOption[]): string {
+  const first = command.trim().split(/\s+/)[0] ?? command;
+  const base = first.split(/[\\/]/).at(-1) ?? first;
+  return agents.find((agent) => agent.defaultCommand?.trim() === command.trim() || agent.id === base)?.displayName ?? command;
+}
+
+/** Whether a key press went to a control that takes text. */
+function typing(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName));
+}
+
 export function AddDeckDialog({
   runtime,
   onClose,
   onStarted,
+  onOpenDeck,
+  opening,
   settleMs = ADD_DECK_SETTLE_MS,
   appearTimeoutMs = NEW_AGENT_APPEAR_TIMEOUT_MS,
 }: {
@@ -142,6 +183,10 @@ export function AddDeckDialog({
   onClose: () => void;
   /** Opens the started agent's pane, and closes the dialog. Absent, the dialog only closes. */
   onStarted?: (target: AddDeckStarted) => void;
+  /** Shows a deck Set it up by hand added (Open it now): answers why it could not, or nothing. */
+  onOpenDeck?: (deck: AddedDeck) => string | undefined;
+  /** The choice to open on, and a sentence to lead with. */
+  opening?: AddDeckOpening;
   settleMs?: number;
   appearTimeoutMs?: number;
 }) {
@@ -155,9 +200,14 @@ export function AddDeckDialog({
   /* Set synchronously by a start, so a second press of Start
      cannot slip in before the "starting" render. */
   const starting = useRef(false);
+  /* The shared first step's default is the cluster, as in the TUI. */
+  const [where, setWhere] = useState<AddDeckWhere>(opening?.where ?? "cluster");
+  const [byHand, setByHand] = useState(false);
   const [choice, setChoice] = useState<Choice>(undefined);
   const [otherCommand, setOtherCommand] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
+  /* Why the cluster agent would refuse the chosen command, asked before any start. */
+  const [blanket, setBlanket] = useState<{ command: string; refusal?: string } | undefined>(undefined);
   const mounted = useRef(true);
   /* Set in setup as well as cleared in cleanup: StrictMode's setup, cleanup,
      setup replay would otherwise leave it false for the dialog's whole life. */
@@ -166,13 +216,14 @@ export function AddDeckDialog({
     return () => { mounted.current = false; };
   }, []);
   const deckId = localDeckId(runtime);
+  const setupApi = runtime.clusterSetup;
 
-  const start = async (target: { deckId: string; home: string }, command: string, remember?: string, fallback?: Phase) => {
+  const start = async (target: { deckId: string; home: string }, command: string, kind: string, remember?: string) => {
     if (starting.current) return;
     starting.current = true;
     setError(undefined);
     const previous = phaseRef.current;
-    const refused = (message: string): Phase => fallback ?? (previous.kind === "pick" ? previous : { kind: "blocked", message });
+    const refused = (message: string): Phase => (previous.kind === "pick" ? previous : { kind: "blocked", message });
     setPhase({ kind: "starting" });
     try {
       const result = await runtime.runAction({
@@ -181,7 +232,7 @@ export function AddDeckDialog({
         command,
         cwd: target.home,
         displayName: ADD_DECK_AGENT_NAME,
-        authoringKind: ADD_DECK_KIND,
+        authoringKind: kind as "add-deck" | "add-cluster-deck",
       });
       if (result.ok === false) throw new Error(result.message ?? "The daemon did not start the agent.");
       if (!mounted.current) return;
@@ -288,8 +339,8 @@ export function AddDeckDialog({
     return () => window.clearInterval(timer);
   }, [phase, settleMs, appearTimeoutMs]);
 
-  /* Ask the local daemon once, as the dialog opens, and start at once when
-     nothing needs choosing. */
+  /* Ask the local daemon once, as the dialog opens. Nothing starts until
+     Start the agent is pressed: the first step asks where the deck runs. */
   useEffect(() => {
     let cancelled = false;
     const run = async () => {
@@ -315,32 +366,18 @@ export function AddDeckDialog({
           setPhase({ kind: "blocked", message: "This machine's daemon cannot say where its home directory is, so the agent cannot be started from here. Run `dot-agent-deck remote setup` in a terminal instead." });
           return;
         }
-        const target = { deckId, home: listing.path };
         const installed = (options.installedAgents ?? [])
           .map((id) => options.agents.find((agent) => agent.id === id))
           .filter((agent): agent is NewAgentOption => agent !== undefined && Boolean(agent.defaultCommand?.trim()));
-        /* Where every start made without asking lands when the daemon
-           refuses it: the picker, with the refusal, so the user can choose
-           another agent or Other… rather than retry the same command
-           (Greptile, PR #2676). */
-        const pick: Phase = { kind: "pick", ...target, agents: options.agents, installed };
-        /* Pre-selected before any start is tried, so the picker shows the
-           remembered installed agent however it opens: asked for, or as the
-           fallback of a refused start (auditor review R18). The choice is
-           rendered only by the picker, so a start that succeeds never shows
-           it. */
+        const configured = options.defaultCommand?.trim() || undefined;
+        /* Pre-selected, in the TUI's order: the configured command, then
+           the agent chosen last, then the one installed agent (auditor
+           review R18). */
         const remembered = rememberedAgent();
-        if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
-        const configured = options.defaultCommand?.trim();
-        if (configured) {
-          void start(target, configured, undefined, pick);
-          return;
-        }
-        if (installed.length === 1) {
-          void start(target, installed[0].defaultCommand!.trim(), undefined, pick);
-          return;
-        }
-        setPhase(pick);
+        if (configured) setChoice("default");
+        else if (remembered && installed.some((agent) => agent.id === remembered)) setChoice(remembered);
+        else if (installed.length === 1) setChoice(installed[0].id);
+        setPhase({ kind: "pick", deckId, home: listing.path, agents: options.agents, installed, ...(configured ? { configured } : {}), kinds: options.authoringKinds });
       } catch (cause) {
         if (!cancelled) setPhase({ kind: "blocked", message: messageOf(cause) });
       }
@@ -351,8 +388,12 @@ export function AddDeckDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const busy = phase.kind === "starting";
-  /* Closing waits while an agent is starting. */
+  /* Set it up by hand says while an install runs: a click outside must not
+     drop its progress while the install goes on. */
+  const [setupBusy, setSetupBusy] = useState(false);
+  useEffect(() => { if (!byHand) setSetupBusy(false); }, [byHand]);
+  const busy = phase.kind === "starting" || setupBusy;
+  /* Closing waits while an agent is starting or an install runs. */
   const dismiss = () => {
     if (!busy) onClose();
   };
@@ -370,106 +411,175 @@ export function AddDeckDialog({
 
   const picked = phase.kind === "pick" ? phase : undefined;
   const chosenAgent = picked?.installed.find((agent) => agent.id === choice);
-  const command = choice === "other" ? otherCommand.trim() : chosenAgent?.defaultCommand?.trim() ?? "";
-  const canStart = picked !== undefined && command.length > 0 && !busy;
+  const command = choice === "other" ? otherCommand.trim() : choice === "default" ? picked?.configured ?? "" : chosenAgent?.defaultCommand?.trim() ?? "";
+  const kind = KIND_OF[where];
+  /* The daemon lists the kinds it can brief; a daemon from before the cluster agent has no such kind. */
+  const kindListed = picked === undefined || picked.kinds.includes(kind);
+
+  /* Ask the deck whether the cluster agent would refuse the chosen command,
+     so Start is greyed out before the daemon is asked. */
+  useEffect(() => {
+    if (where !== "cluster" || !command || !setupApi) {
+      setBlanket(undefined);
+      return undefined;
+    }
+    let cancelled = false;
+    setBlanket({ command });
+    setupApi.blanketApproval(command).then(
+      (refusal) => { if (!cancelled) setBlanket({ command, ...(refusal ? { refusal } : {}) }); },
+      () => { if (!cancelled) setBlanket(undefined); },
+    );
+    return () => { cancelled = true; };
+  }, [where, command, setupApi]);
+  const blanketRefusal = where === "cluster" && blanket?.command === command ? blanket.refusal : undefined;
+  const blanketPending = where === "cluster" && setupApi !== undefined && command.length > 0 && blanket?.command !== command;
+
+  const canStart = picked !== undefined && command.length > 0 && !busy && kindListed && blanketRefusal === undefined && !blanketPending;
   const startChosen = () => {
     if (!picked || !canStart) return;
-    void start(picked, command, choice === "other" ? undefined : choice);
+    void start(picked, command, kind, choice === "other" || choice === "default" ? undefined : choice);
   };
+  const canByHand = where === "cluster" && setupApi !== undefined && !busy && phase.kind !== "waiting";
+  const openByHand = () => {
+    if (!canByHand) return;
+    setError(undefined);
+    setByHand(true);
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent) => {
+    /* Set it up by hand answers its own keys, Escape included. */
+    if (byHand) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      dismiss();
+      return;
+    }
+    if ( event.altKey || event.ctrlKey || event.metaKey || typing(event.target)) return;
+    if (event.key === "m" && canByHand) {
+      event.preventDefault();
+      openByHand();
+    }
+  };
+
+  const configuredOption = picked?.configured ? { id: "default", displayName: configuredLabel(picked.configured, picked.agents) } : undefined;
+  const choices = [...(configuredOption ? [configuredOption] : []), ...(picked?.installed ?? [])];
 
   return (
     <div className="dialog-backdrop" role="presentation" data-testid="add-deck-backdrop" onMouseDown={dismiss}>
       <section
         ref={ref}
         tabIndex={-1}
-        className="add-daemon-dialog add-deck-dialog"
+        className={`add-daemon-dialog add-deck-dialog${byHand ? " is-by-hand" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-deck-title"
         data-testid="add-deck-dialog"
         onMouseDown={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.stopPropagation();
-          dismiss();
-        }}
+        onKeyDown={onKeyDown}
       >
         <header>
           <Server size={16} aria-hidden="true" />
-          <h2 id="add-deck-title">Add a deck</h2>
+          <h2 id="add-deck-title">{byHand ? WORDS.settingsTitle : "Add a deck"}</h2>
         </header>
-        <p className="add-daemon-lead">
-          An agent on this machine installs the deck on another machine and adds it to this Dashboard. It asks you for the machine's address, the user to log in as and a name, and stops for anything only you can do: a password or <code>sudo</code> prompt is a command it gives you to run in your own terminal.
-        </p>
-        {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
-        {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
-        {phase.kind === "waiting" && <p className="add-deck-status" role="status" data-testid="add-deck-waiting">Starting the agent… <code>{phase.command}</code> in {phase.home}; its pane opens once it is running. Close leaves the agent running on the Dashboard.</p>}
-        {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
-        {picked && picked.installed.length === 0 && (
-          <div className="add-deck-none" data-testid="add-deck-none">
-            <p>No supported agent is installed on this machine.</p>
-            <p>
-              <a href={INSTALL_DOCS_URL} target="_blank" rel="noreferrer" onClick={openDocs}>Install an agent</a> (see the installation docs), choose <strong>Other…</strong> to type the command that starts yours, or add the deck by hand in a terminal with <code>dot-agent-deck remote add &lt;name&gt; &lt;user@host&gt;</code>.
-            </p>
-          </div>
-        )}
-        {picked && (
-          <div className="add-deck-picker" role="group" aria-label="Agent" data-testid="add-deck-picker">
-            {picked.installed.length > 0 && <p>Which agent should do it?</p>}
-            <div className="add-deck-choices">
-              {picked.installed.map((agent) => (
-                <button
-                  key={agent.id}
-                  type="button"
-                  className={`button secondary${choice === agent.id ? " selected" : ""}`}
-                  aria-pressed={choice === agent.id}
-                  data-testid={`add-deck-agent-${agent.id}`}
-                  onClick={() => setChoice(agent.id)}
-                >
-                  {agent.displayName}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`button secondary${choice === "other" ? " selected" : ""}`}
-                aria-pressed={choice === "other"}
-                data-testid="add-deck-other"
-                onClick={() => setChoice("other")}
-              >
-                Other…
-              </button>
-            </div>
-            {choice === "other" && (
-              <label className="add-deck-command">
-                <span>Command</span>
-                <input
-                  type="text"
-                  value={otherCommand}
-                  placeholder="devbox run claude"
-                  autoFocus
-                  data-testid="add-deck-command"
-                  onChange={(event) => setOtherCommand(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") startChosen();
-                  }}
-                />
-              </label>
+        {byHand && setupApi ? (
+          <ClusterSetup api={setupApi} onBack={() => setByHand(false)} onClose={onClose} onBusyChange={setSetupBusy} {...(onOpenDeck ? { onOpenDeck: (deck: AddedDeck) => { const problem = onOpenDeck(deck); if (!problem) onClose(); return problem; } } : {})} />
+        ) : (
+          <>
+            {opening?.intro && <p className="add-daemon-lead" data-testid="add-deck-intro">{opening.intro}</p>}
+            {phase.kind !== "starting" && phase.kind !== "waiting" && (
+              <fieldset className="add-deck-where" data-testid="add-deck-where">
+                <legend>{WORDS.whereTitle}</legend>
+                {(["ssh", "cluster"] as const).map((option) => (
+                  <label key={option} className="add-deck-where-choice">
+                    <input type="radio" name="add-deck-where" value={option} checked={where === option} data-testid={`add-deck-where-${option}`} onChange={() => { setWhere(option); setError(undefined); }} />
+                    <span>{option === "ssh" ? WORDS.whereSsh : WORDS.whereCluster}</span>
+                  </label>
+                ))}
+              </fieldset>
             )}
-          </div>
+            {phase.kind === "loading" && <p className="add-deck-status" role="status">Asking this machine's daemon which agents are installed…</p>}
+            {phase.kind === "starting" && <p className="add-deck-status" role="status">Starting the agent…</p>}
+            {phase.kind === "waiting" && <p className="add-deck-status" role="status" data-testid="add-deck-waiting">Starting the agent… <code>{phase.command}</code> in {phase.home}; its pane opens once it is running. Close leaves the agent running on the Dashboard.</p>}
+            {phase.kind === "blocked" && <p className="settings-error" role="alert" data-testid="add-deck-blocked">{phase.message}</p>}
+            {picked && picked.installed.length === 0 && !picked.configured && (
+              <div className="add-deck-none" data-testid="add-deck-none">
+                <p>No supported agent is installed on this machine.</p>
+                <p>
+                  <a href={INSTALL_DOCS_URL} target="_blank" rel="noreferrer" onClick={openDocs}>Install an agent</a> (see the installation docs), choose <strong>Other…</strong> to type the command that starts yours, {where === "cluster" ? <>or choose <strong>{WORDS.byHand}</strong>.</> : <>or add the deck by hand in a terminal with <code>dot-agent-deck remote add &lt;name&gt; &lt;user@host&gt;</code>.</>}
+                </p>
+              </div>
+            )}
+            {picked && (
+              <div className="add-deck-picker" role="group" aria-label="Agent" data-testid="add-deck-picker">
+                {choices.length > 0 && <p>Install with</p>}
+                <div className="add-deck-choices">
+                  {choices.map((agent) => (
+                    <button
+                      key={agent.id}
+                      type="button"
+                      className={`button secondary${choice === agent.id ? " selected" : ""}`}
+                      aria-pressed={choice === agent.id}
+                      data-testid={`add-deck-agent-${agent.id}`}
+                      onClick={() => setChoice(agent.id)}
+                    >
+                      {agent.displayName}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`button secondary${choice === "other" ? " selected" : ""}`}
+                    aria-pressed={choice === "other"}
+                    data-testid="add-deck-other"
+                    onClick={() => setChoice("other")}
+                  >
+                    Other…
+                  </button>
+                </div>
+                {choice === "other" && (
+                  <label className="add-deck-command">
+                    <span>Command</span>
+                    <input
+                      type="text"
+                      value={otherCommand}
+                      placeholder="devbox run claude"
+                      autoFocus
+                      data-testid="add-deck-command"
+                      onChange={(event) => setOtherCommand(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") startChosen();
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+            {phase.kind !== "starting" && phase.kind !== "waiting" && (
+              <p className="add-daemon-lead" data-testid="add-deck-explains">
+                {where === "cluster" ? WORDS.clusterAgentExplains : <>{WORDS.sshAgentExplains} It stops for anything only you can do: a password or <code>sudo</code> prompt is a command it gives you to run in your own terminal.</>}
+              </p>
+            )}
+            {picked && !kindListed && <p className="settings-error" role="alert" data-testid="add-deck-kind-missing">{where === "cluster" ? `This machine's daemon is too old to start the agent that adds a deck in a cluster. Upgrade the daemon (Upgrade on the Local daemon section of the Dashboard), or choose ${WORDS.byHand}.` : "This machine's daemon is too old to start the agent that adds a deck."}</p>}
+            {blanketRefusal && <p className="settings-error" role="alert" data-testid="add-deck-blanket">{`${blanketRefusal.charAt(0).toUpperCase()}${blanketRefusal.slice(1)}.`}</p>}
+            {error && phase.kind === "pick" && <p className="settings-error" role="alert" data-testid="add-deck-error">{error}</p>}
+            <div className="add-daemon-actions">
+              <button className="button secondary" data-testid="add-deck-cancel" disabled={busy} onClick={dismiss}>
+                {/* Once the daemon has accepted the start there is nothing left to
+                    cancel: the agent runs whether or not the dialog stays. */}
+                <X size={14} /> {phase.kind === "waiting" ? "Close" : "Cancel"}
+              </button>
+              {where === "cluster" && setupApi && phase.kind !== "waiting" && phase.kind !== "starting" && (
+                <button className="button secondary" data-testid="add-deck-by-hand" aria-keyshortcuts="m" disabled={!canByHand} onClick={openByHand}>
+                  <Wrench size={14} /> {WORDS.byHand}
+                </button>
+              )}
+              {picked && (
+                <button className="button primary" data-testid="add-deck-start" disabled={!canStart} onClick={startChosen}>
+                  <Play size={14} /> Start the agent
+                </button>
+              )}
+            </div>
+          </>
         )}
-        {error && phase.kind === "pick" && <p className="settings-error" role="alert" data-testid="add-deck-error">{error}</p>}
-        <div className="add-daemon-actions">
-          <button className="button secondary" data-testid="add-deck-cancel" disabled={busy} onClick={dismiss}>
-            {/* Once the daemon has accepted the start there is nothing left to
-                cancel: the agent runs whether or not the dialog stays. */}
-            <X size={14} /> {phase.kind === "waiting" ? "Close" : "Cancel"}
-          </button>
-          {picked && (
-            <button className="button primary" data-testid="add-deck-start" disabled={!canStart} onClick={startChosen}>
-              <Play size={14} /> Start
-            </button>
-          )}
-        </div>
       </section>
     </div>
   );

@@ -29,9 +29,21 @@
  *
  * Its controls: Edit, which opens a setting's value for typing in place, and
  * Test connection, which runs the check on the deck shown.
+ *
+ * PRD #2662 M9d: a setting the installation fixed offers **Change install
+ * settings**, the TUI's screen of the same name (Enter on such a row there):
+ * what the install fixed, read-only, then the agents' default size, edited
+ * in place and saved to the deck at once, and **Ask an agent**. This app can
+ * reach this computer's deck, so Ask an agent opens Add a deck on the cluster
+ * choice, which starts the setup agent there; where no shell is around the
+ * panel to open it, it shows the command to run on this computer instead, as
+ * the TUI (attached to the cluster deck, with no way to reach this computer's
+ * deck) always does.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Pencil, PlugZap } from "lucide-react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowLeft, Bot, Pencil, PlugZap, SlidersHorizontal } from "lucide-react";
+import { CLUSTER_SETUP_WORDS as WORDS } from "../lib/clusterSetup";
+import { AddDeckOpener } from "./AddDeck";
 import type { SettingsPanelProps } from "../lib/settingsContract";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SubstrateEntry, SubstrateReport, SubstrateSettingsView } from "../lib/substrate";
@@ -49,6 +61,9 @@ type Edit = { key: string; value: string; saving: boolean; refusal?: string };
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** The settings Change install settings edits: the agents' default size, which the install seeds and the deck keeps (`INSTALL_SIZES` in the TUI). */
+const INSTALL_SIZES = ["size.cpu", "size.memory"];
+
 export function SubstratePanel(_props: SettingsPanelProps) {
   const bridge = useSettingsBridge();
   const api = bridge?.substrate;
@@ -62,6 +77,15 @@ export function SubstratePanel(_props: SettingsPanelProps) {
   /** The last save the daemon did not confirm, in the TUI's words. */
   const [unconfirmed, setUnconfirmed] = useState<string | undefined>(undefined);
   const [check, setCheck] = useState<Check>({ state: "idle" });
+  /** PRD #2662 M9d: Change install settings is open, and whether Ask an agent was pressed there. */
+  const [installView, setInstallView] = useState(false);
+  const [askedAgent, setAskedAgent] = useState(false);
+  const openAddDeck = useContext(AddDeckOpener);
+  /* Ask an agent: Add a deck on the cluster where this window has it, or the command to run. */
+  const askAgent = () => {
+    if (openAddDeck) openAddDeck({ where: "cluster", intro: WORDS.askAgentHere });
+    else setAskedAgent(true);
+  };
   /** Counts the deck choices, so an answer for an earlier deck is dropped. */
   const generation = useRef(0);
   /** Counts the saves sent, so a save's answer changes only the edit that sent it. */
@@ -81,6 +105,8 @@ export function SubstratePanel(_props: SettingsPanelProps) {
     setSaved(undefined);
     setUnconfirmed(undefined);
     setCheck({ state: "idle" });
+    setInstallView(false);
+    setAskedAgent(false);
     viewRound.current = saveRound.current;
     api.settings(shownDeck).then(
       (reply) => {
@@ -224,7 +250,116 @@ export function SubstratePanel(_props: SettingsPanelProps) {
         </p>
       )}
 
-      {loaded.state === "ready" && (
+      {loaded.state === "ready" && installView && (
+        <div
+          className="substrate-install-settings"
+          data-testid="substrate-install-settings"
+          onKeyDown={(event) => {
+            /* `a` asks an agent, as in the TUI's Change install settings; a letter typed into a field is typing. */
+            if (event.key !== "a" || event.altKey || event.ctrlKey || event.metaKey || edit !== undefined) return;
+            const target = event.target;
+            if (target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))) return;
+            event.preventDefault();
+            askAgent();
+          }}
+        >
+          <h3>{WORDS.changeInstallSettings}</h3>
+          <p className="settings-hint">{WORDS.installSettingsLead}</p>
+          <table className="substrate-settings" data-testid="substrate-install-fixed">
+            <tbody>
+              {loaded.view.entries.filter((entry) => entry.source === "installed").map((entry) => (
+                <tr key={entry.key} data-testid={`substrate-install-row-${entry.key}`}>
+                  <th scope="row" title={entry.description}><code>{entry.key}</code></th>
+                  <td><span className="substrate-value is-muted">{entry.value ?? "—"}</span></td>
+                  <td><span className="substrate-source is-installed">{sourceWord(entry.source)}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h4>{WORDS.agentSize}</h4>
+          <table className="substrate-settings" data-testid="substrate-install-sizes">
+            <tbody>
+              {loaded.view.entries.filter((entry) => INSTALL_SIZES.includes(entry.key)).map((entry) => {
+                const editing = edit?.key === entry.key ? edit : undefined;
+                return (
+                  <tr key={entry.key} data-testid={`substrate-row-${entry.key}`} className={editing ? "is-editing" : undefined}>
+                    <th scope="row" title={entry.description}><code>{entry.key}</code></th>
+                    <td colSpan={editing ? 3 : undefined}>
+                      {editing ? (
+                        <form className="substrate-edit" onSubmit={(event) => { event.preventDefault(); save(); }}>
+                          <input
+                            className="settings-input"
+                            aria-label={`New value for ${entry.key}`}
+                            autoFocus
+                            value={editing.value}
+                            disabled={editing.saving}
+                            placeholder={entry.value}
+                            onChange={(event) => setEdit({ ...editing, value: event.target.value, refusal: undefined })}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                event.stopPropagation();
+                                if (!editing.saving) setEdit(undefined);
+                              }
+                            }}
+                          />
+                          <button type="submit" className="button primary" disabled={editing.saving}>{editing.saving ? "Saving…" : "Save"}</button>
+                          <button type="button" className="button secondary" disabled={editing.saving} onClick={() => setEdit(undefined)}>Cancel</button>
+                        </form>
+                      ) : (
+                        <span className={entry.source === "set" ? "substrate-value" : "substrate-value is-muted"}>{entry.value ?? "—"}</span>
+                      )}
+                      {editing?.refusal && (
+                        <p className="settings-error substrate-refusal" role="alert">
+                          <AlertTriangle size={13} />
+                          <span>{editing.refusal}</span>
+                        </p>
+                      )}
+                    </td>
+                    {!editing && <td><span className={`substrate-source is-${entry.source}`}>{sourceWord(entry.source)}</span></td>}
+                    {!editing && (
+                      <td>
+                        <button type="button" className="icon-button" aria-label={`Edit ${entry.key}`} disabled={edit !== undefined} onClick={() => beginEdit(entry)}>
+                          <Pencil size={13} />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {unconfirmed ? (
+            <p className="settings-error" role="alert" data-testid="substrate-unconfirmed">
+              <AlertTriangle size={13} />
+              <span>{unconfirmed}</span>
+            </p>
+          ) : (
+            saved && <p className="settings-hint" role="status">{saved}</p>
+          )}
+          {askedAgent && (
+            <div className="substrate-ask-agent" data-testid="substrate-ask-agent" role="status">
+              <p>{WORDS.askAgentElsewhere}</p>
+              <pre className="cluster-setup-command">{WORDS.setupCommand}</pre>
+            </div>
+          )}
+          <div className="substrate-check-head">
+            <button type="button" className="button secondary" data-testid="substrate-install-back" disabled={edit?.saving === true} onClick={() => { setEdit(undefined); setAskedAgent(false); setInstallView(false); }}>
+              <ArrowLeft size={13} aria-hidden="true" /> Back
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              data-testid="substrate-ask-agent-button"
+              disabled={edit !== undefined}
+              onClick={askAgent}
+            >
+              <Bot size={13} aria-hidden="true" /> {WORDS.askAnAgent}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loaded.state === "ready" && !installView && (
         <>
           <p className="settings-hint">
             Settings file: <code>{loaded.view.file}</code>
@@ -294,7 +429,19 @@ export function SubstratePanel(_props: SettingsPanelProps) {
                     {!editing && <td>{source}</td>}
                     {!editing && (
                       <td>
-                        {entry.source !== "installed" && (
+                        {entry.source === "installed" ? (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={`${WORDS.changeInstallSettings}: ${entry.key}`}
+                            title={WORDS.changeInstallSettings}
+                            data-testid={`substrate-change-install-${entry.key}`}
+                            disabled={edit !== undefined || check.state === "running"}
+                            onClick={() => { setSaved(undefined); setUnconfirmed(undefined); setAskedAgent(false); setInstallView(true); }}
+                          >
+                            <SlidersHorizontal size={13} />
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             className="icon-button"

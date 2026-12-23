@@ -1,0 +1,393 @@
+2.1.353 empty offset=1932 cursor=(47, 2)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                                                /buddy
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "fix lint errors"
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents
+
+row 46: "─" fg=Idx(7) bg=Default
+row 47: "❯" fg=Default bg=Default
+row 48: "─" fg=Idx(7) bg=Default
+
+2.1.353 slash offset=2593 cursor=(47, 3)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ❯ /update-config                    Change settings: hooks, permissions, environment variables
+    /deep-research                    [dynamic workflow] Deep research harness — fan-out web searches, fetch sources, adversarially verify claims, synthesize a cited report.
+    /claude-api                       Build and debug apps that use the Claude API
+    /code-review                      n free /ultrareview · Review the current diff or a PR for bugs
+    /workflow-authoring               Load the reference for writing Workflow tool scripts
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ /
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+
+row 46: "─" fg=Idx(7) bg=Default
+row 47: "❯" fg=Default bg=Default
+row 48: "─" fg=Idx(7) bg=Default
+
+2.1.353 at offset=3171 cursor=(47, 3)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    + attach-agent.sock
+    + hook.sock
+    + antigravity-notice-state.json
+    + .git/
+    + .star-prompt-state.json.lock
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ @
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+
+row 46: "─" fg=Idx(7) bg=Default
+row 47: "❯" fg=Default bg=Default
+row 48: "─" fg=Idx(7) bg=Default
+
+2.1.353 bang offset=4721 cursor=(47, 2)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                                                /buddy
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+! Try "fix lint errors"
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ! for shell mode
+
+row 46: "─" fg=Idx(5) bg=Default
+row 47: "!" fg=Idx(5) bg=Default
+row 48: "─" fg=Idx(5) bg=Default
+
+2.1.353 exit-warning offset=6144 cursor=(47, 2)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                                                /buddy
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "fix lint errors"
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ctrl+c again to exit
+
+row 46: "─" fg=Idx(7) bg=Default
+row 47: "❯" fg=Default bg=Default
+row 48: "─" fg=Idx(7) bg=Default
+
+2.1.353 transcript-quotation offset=21376 cursor=(47, 2)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 with medium effort · hidden label
+ ▝▝   ▝▝   /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+∷ UserPromptSubmit operation blocked by hook:
+  release measurement; no model turn
+
+  Original prompt: Quoted UI phrases: Your conversation moved to the background; Your session moved to the background; describe a task for a new session; Press Ctrl-C again to exit; ctrl+c
+  again to exit; /help; @file; ! shell mode.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                                                                                                                /buddy
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+
+row 46: "─" fg=Idx(7) bg=Default
+row 47: "❯" fg=Default bg=Default
+row 48: "─" fg=Idx(7) bg=Default
+
+2.1.353 overview offset=26546 cursor=(47, 2)
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  New sessions: Opus 5.5 · high effort · /work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ ▝▝   ▝▝   1 awaiting input
+
+  Your session moved to the background · enter to open · esc to return · ctrl+c twice to exit and end it
+
+  Needs input
+  Sessions that have a question or need your decision land here
+❯ ✻ current session  .tmpq2rjhJ                                                                                                                                                                       0s
+
+  Working
+  Sessions at work, even after you exit. New ones default to a git worktree
+
+  Completed
+  Finished sessions wait here for you to review
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  A different way to work with Claude: hand off a bigger task than you would chat through, and Claude organizes it in the sections above so you know when it needs you.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ describe a task for a new session
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode · enter to return · space to reply · ctrl+x to remove · ? for shortcuts
+
+row 9: "❯" fg=Idx(4) bg=Default
+row 46: "─" fg=Default bg=Default
+row 47: "❯" fg=Idx(8) bg=Default
+row 48: "─" fg=Default bg=Default
+

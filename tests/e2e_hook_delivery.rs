@@ -324,6 +324,106 @@ fn delivery_008_background_subagent_tool_call_does_not_flip_idle_card_to_working
     );
 }
 
+/// Scenario: Two Claude Code cards are Idle and Thinking when a compaction
+/// starts in each, through the real `hook --agent claude-code` CLI, and both
+/// read Compacting. Each compaction then fails the way Claude Code reports it, a
+/// `StopFailure` from the subagent writing the summary and nothing else: the
+/// agent that was at its prompt goes back to Idle, while the one in a turn stays
+/// Compacting until its next tool call reads Working and its `Stop` Idle
+/// (issue #2937).
+#[spec("hooks/delivery/010")]
+#[test]
+fn delivery_010_a_failed_compaction_at_the_prompt_returns_the_card_to_idle() {
+    const RESTING: &str = "rest2937";
+    const IN_TURN: &str = "turn2937";
+    let deck = TuiDeck::builder()
+        .with_pty_size(180, 40)
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let hook = |session: &str, event: &str, extra: serde_json::Value| {
+        let mut value = serde_json::json!({
+            "session_id": session,
+            "transcript_path": format!("/home/user/.claude/projects/wt/{session}.jsonl"),
+            "cwd": "/home/user/code/wt",
+            "hook_event_name": event,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        claude_hook_via_cli(&deck, &format!("pane-{session}"), &value);
+    };
+    let count = |grid: &str, status: &str| grid.matches(status).count();
+
+    for session in [RESTING, IN_TURN] {
+        hook(
+            session,
+            "SessionStart",
+            serde_json::json!({"source": "startup"}),
+        );
+        deck.wait_for_string(session);
+    }
+    hook(
+        IN_TURN,
+        "UserPromptSubmit",
+        serde_json::json!({"prompt": "carry on"}),
+    );
+    deck.wait_until_grid("one card Idle, one Thinking", |g| {
+        count(g, "Idle") == 1 && count(g, "Thinking") == 1
+    });
+
+    // The payloads Claude Code 2.1.357 sends when the summary request is
+    // refused (measured 2026-12-23): no `SessionStart` and no `PostCompact`
+    // follow, and the subagent never had a `SubagentStart`.
+    for session in [RESTING, IN_TURN] {
+        hook(
+            session,
+            "PreCompact",
+            serde_json::json!({"trigger": "auto", "custom_instructions": null}),
+        );
+    }
+    deck.wait_until_grid("both cards read Compacting", |g| {
+        count(g, "Compacting") == 2
+    });
+    for session in [RESTING, IN_TURN] {
+        hook(
+            session,
+            "StopFailure",
+            serde_json::json!({
+                "agent_id": "ab0bd367d8f2adf58",
+                "error": "rate_limit",
+                "last_assistant_message": "API Error: Request rejected (429)",
+            }),
+        );
+    }
+    let wait = common::load_scaled(std::time::Duration::from_secs(40));
+    assert!(
+        deck.wait_for_grid_predicate_within(wait, |g| {
+            count(g, "Idle") == 1 && count(g, "Compacting") == 1
+        }),
+        "the agent whose compaction failed at its prompt must go back to Idle, \
+         and only that one:\n{}",
+        deck.snapshot_grid()
+    );
+
+    hook(
+        IN_TURN,
+        "PreToolUse",
+        serde_json::json!({
+            "tool_name": "Bash", "tool_use_id": "toolu_1", "tool_input": {"command": "ls"}
+        }),
+    );
+    deck.wait_until_grid("the turn goes on: Working", |g| {
+        count(g, "Idle") == 1 && count(g, "Working") == 1
+    });
+    hook(
+        IN_TURN,
+        "Stop",
+        serde_json::json!({"stop_hook_active": false}),
+    );
+    deck.wait_until_grid("the turn ends: both Idle", |g| count(g, "Idle") == 2);
+}
+
 /// A stand-in for Claude Code's side of a permission dialog. It raises the
 /// payload files it is given, one per `ask <n>` line typed into its pane,
 /// through the real `hook` command, and on `no` ends that hook with `SIGTERM`
