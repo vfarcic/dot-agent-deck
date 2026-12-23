@@ -173,6 +173,10 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
   const [reopening, setReopening] = useState(false);
   /* Asked once per mount: the crate records the launch, and a second ask would only repeat the round trip. */
   const asked = useRef(false);
+  /* A list was dismissed, or the asked-for one opened: a launch answer that
+     arrives after that has no list left to show. A reopen that failed does
+     not count, since it showed nothing. */
+  const launchOutdated = useRef(false);
   useEffect(() => {
     if (asked.current || !launch) return;
     asked.current = true;
@@ -180,7 +184,7 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
       (answer) => {
         const { due: notes, problem } = launchFrom(answer);
         if (problem) report(problem);
-        if (notes) setDue(notes);
+        if (notes && !launchOutdated.current) setDue(notes);
         setLaunched(true);
       },
       /* A launch the crate could not answer shows nothing, and says why in the console rather than nowhere. */
@@ -196,6 +200,7 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
      dismisses it, as the TUI's does: the crate marks everything up to the
      running version seen, and never moves the mark back. */
   const dismiss = useCallback(() => {
+    launchOutdated.current = true;
     setDue(null);
     setOpen(null);
     setReopening(false);
@@ -213,6 +218,7 @@ export function useWhatsNew(runtime: WhatsNewRuntime, report: (message: string) 
        everything up to the running version, so the launch's list has nothing
        left to say once this one is open. */
     const show = (notes: WhatsNewNotes) => {
+      launchOutdated.current = true;
       setOpen(notes);
       setDue(null);
       setReopening(false);

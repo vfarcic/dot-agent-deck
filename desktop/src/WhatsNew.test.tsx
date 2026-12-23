@@ -656,6 +656,24 @@ describe("What's new in Settings", () => {
     }
   });
 
+  /** Scenario: the user presses Show what's new and dismisses the list before the startup check has answered. The startup check then answers a due list, and no What's new dialog comes up: the user has already dismissed everything it lists. The other startup prompts, which wait for that answer, still go on. */
+  it("does not reopen a dismissed list when the startup check answers late", async () => {
+    const launch = heldCall<WhatsNewLaunch>();
+    const whatsNewDismiss = vi.fn(async () => undefined);
+    const starPromptLaunch = vi.fn(async () => false);
+    render(<DeckShell runtime={runtimeOf({ whatsNewLaunch: launch.call, whatsNewNotes: vi.fn(async () => structuredClone(NOTES)), whatsNewDismiss, starPromptLaunch })} initialView={{ kind: "overview" }} />);
+    await waitFor(() => expect(launch.call).toHaveBeenCalled());
+    await reopenFromSettings();
+    await dismiss(await screen.findByTestId("whats-new-dialog"));
+    await waitFor(() => expect(screen.queryByTestId("whats-new-dialog")).toBeNull());
+    expect(starPromptLaunch).not.toHaveBeenCalled();
+    await act(async () => { launch.answer(due()); });
+    await waitFor(() => expect(starPromptLaunch).toHaveBeenCalledOnce());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.queryByTestId("whats-new-dialog")).toBeNull();
+    expect(whatsNewDismiss).toHaveBeenCalledOnce();
+  });
+
   /** Scenario: the startup list is due while Settings is open, so it waits; the user presses Show what's new there and the list, which the crate answers with the one still due, takes a moment to load. The startup list does not come up in that moment, and once the asked-for list loads, it is the one dialog on screen, with every release that is due, the older one's removal included; dismissing it leaves none. */
   it("shows one dialog when the user reopens while the startup list is due", async () => {
     const launch = heldCall<WhatsNewLaunch>();
