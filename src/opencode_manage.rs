@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 13;
+const PLUGIN_TEMPLATE_REVISION: u32 = 14;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -1418,13 +1418,23 @@ const V2_SUBCOMMANDS = new Set(["upgrade", "update", "uninstall", "acp", "api", 
 // first_positional).
 const V2_VALUE_FLAGS = new Set(["--server", "--session", "-s", "--prompt", "--log-level",
   "--completions", "--model", "-m", "--agent", "--replay-limit", "--port", "--hostname"]);
+// Short flags given together take the next word when the first of them that
+// takes a value is the last (`-cm`, not `-mc`; opencode_version's
+// takes_next_word).
+const v2TakesNextWord = (arg) => {
+  if (arg.includes("=")) return false;
+  if (arg.startsWith("--")) return V2_VALUE_FLAGS.has(arg);
+  const letters = [...arg.slice(1)];
+  const at = letters.findIndex((letter) => V2_VALUE_FLAGS.has(`-${letter}`));
+  return at !== -1 && at === letters.length - 1;
+};
 const v2FirstPositional = (args) => {
   for (let n = 0; n < args.length; n++) {
     const arg = args[n];
     if (typeof arg !== "string") return undefined;
     if (arg === "--") return args[n + 1];
     if (arg.startsWith("-") && arg.length > 1) {
-      if (!arg.includes("=") && V2_VALUE_FLAGS.has(arg)) n++;
+      if (v2TakesNextWord(arg)) n++;
       continue;
     }
     return arg;
@@ -10652,8 +10662,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            13,
-            "fdb2a982ce53d4cb18d6225b17d74ebbcc0ed43e02bc7af7bbd5277b6a311305",
+            14,
+            "de2e4d1be8123b30696e36df08a973482df8459a7d14a2733930a9446da4438a",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -11402,6 +11412,7 @@ await sleep(100);"#;
         for (args, reported) in [
             (r#""--log-level", "info", "mini""#, true),
             (r#""--auto", "mini""#, true),
+            (r#""-cm", "x/y", "mini""#, true),
             (r#""--session", "mini""#, false),
         ] {
             let Some((payloads, _)) = run_v2_driver_as(args, body) else {
@@ -11412,6 +11423,60 @@ await sleep(100);"#;
                 .filter(|p| p["event"] == "question.asked")
                 .count();
             assert_eq!(asked, usize::from(reported), "{args}: {payloads:#?}");
+        }
+    }
+
+    /// The plugin and the deck read a client's arguments the same way: the
+    /// plugin's own `v2FirstPositional`, run under Node, and
+    /// `opencode_version::first_positional` find the same word in each list.
+    #[test]
+    fn opencode_v2_the_plugin_and_the_deck_find_the_same_subcommand() {
+        let from = SERVER_V2_JS.find("const V2_VALUE_FLAGS").unwrap();
+        let to = SERVER_V2_JS
+            .find("// An OpenCode binary's file name")
+            .unwrap();
+        let cases: [(&[&str], Option<&str>); 18] = [
+            (&[], None),
+            (&["run", "x"], Some("run")),
+            (&["-m", "x", "run"], Some("run")),
+            (&["-cm", "x", "mini"], Some("mini")),
+            (&["-cs", "x", "mini"], Some("mini")),
+            (&["-mc", "x", "mini"], Some("x")),
+            (&["-c", "mini"], Some("mini")),
+            (&["-cm=x", "mini"], Some("mini")),
+            (&["-é", "mini"], Some("mini")),
+            (&["-ém", "x", "mini"], Some("mini")),
+            (&["-cm"], None),
+            (&["--model", "x", "mini"], Some("mini")),
+            (&["--model=x", "mini"], Some("mini")),
+            (&["--auto", "mini"], Some("mini")),
+            (&["--session", "mini"], None),
+            (&["-", "mini"], Some("-")),
+            (&["-cm", "x", "--", "mini"], Some("mini")),
+            (&["--"], None),
+        ];
+        for (args, found) in cases {
+            let deck = crate::opencode_version::first_positional(args).map(|at| args[at]);
+            assert_eq!(deck, found, "the deck: {args:?}");
+        }
+        let lists: Vec<&[&str]> = cases.iter().map(|(args, _)| *args).collect();
+        let script = format!(
+            "{}\nconsole.log(JSON.stringify({}.map((args) => v2FirstPositional(args) ?? null)));",
+            &SERVER_V2_JS[from..to],
+            serde_json::to_string(&lists).unwrap()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("parity.mjs");
+        std::fs::write(&file, script).unwrap();
+        let Ok(out) = std::process::Command::new("node").arg(&file).output() else {
+            eprintln!("SKIP: node is not available");
+            return;
+        };
+        assert!(out.status.success(), "{out:?}");
+        let plugin: Vec<Option<String>> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(plugin.len(), cases.len());
+        for ((args, found), plugin) in cases.iter().zip(&plugin) {
+            assert_eq!(plugin.as_deref(), *found, "the plugin: {args:?}");
         }
     }
 

@@ -526,7 +526,14 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
         };
         let program = program.as_str();
         let agent = if package {
-            agent_of_package(program)
+            // Windows finds an installed program by its name in any case.
+            agent_of_package(&if windows {
+                word.to_ascii_lowercase()
+            } else {
+                word.to_string()
+            })
+        } else if word.starts_with('@') {
+            None
         } else {
             crate::agent_registry::detect_from_basename(program)
         };
@@ -536,6 +543,11 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
                 None if env.gives_settings(&agent, windows) => Err(UNPLACED),
                 None => Ok((agent, env.mode)),
             };
+        }
+        // A scoped package (`@example/env`) is not the program its last part
+        // names.
+        if word.starts_with('@') {
+            return Err(UNPLACED);
         }
         // Before the launcher's own options: those reach what it starts.
         if env.can_have_a_file_read(program, windows) {
@@ -559,16 +571,49 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
     Err(UNPLACED)
 }
 
-/// The agent a package runner starts for the package `name`, the last part of
-/// the word it was given: without a version (`opencode-ai@latest`), and by the
-/// name OpenCode's package has. A program started directly has neither.
-fn agent_of_package(name: &str) -> Option<AgentType> {
-    let name = match name.rsplit_once('@') {
-        Some((package, _)) if !package.is_empty() => package,
-        _ => name,
+/// The npm packages the agents are published as, each checked against the npm
+/// registry on 2026-12-23. Antigravity has none there. Pi's former package,
+/// `@mariozechner/pi-coding-agent`, is deprecated and left out.
+const AGENT_PACKAGES: [(&str, AgentType); 6] = [
+    ("@anthropic-ai/claude-code", AgentType::ClaudeCode),
+    ("@openai/codex", AgentType::Codex),
+    // OpenCode 1.x and 2.x.
+    ("opencode-ai", AgentType::OpenCode),
+    ("@opencode/cli", AgentType::OpenCode),
+    ("@earendil-works/pi-coding-agent", AgentType::Pi),
+    ("devin", AgentType::Devin),
+];
+
+/// The agent a package runner starts, given `word`: one of
+/// [`AGENT_PACKAGES`], with a version or without, or an agent's own program
+/// name, which runs the installed program where the runner looks for one.
+fn agent_of_package(word: &str) -> Option<AgentType> {
+    let package = match word.rsplit_once('@') {
+        Some((package, version)) if !package.is_empty() => {
+            is_a_version(version).then_some(package)?
+        }
+        _ => word,
     };
-    crate::agent_registry::detect_from_basename(name)
-        .or((name == "opencode-ai").then_some(AgentType::OpenCode))
+    AGENT_PACKAGES
+        .iter()
+        .find(|(name, _)| *name == package)
+        .map(|(_, agent)| agent.clone())
+        .or_else(|| crate::agent_registry::detect_from_basename(word))
+}
+
+/// Whether `text`, after a package's `@`, is a version, a range or a tag. npm
+/// also takes another package there (`npm:other`), an address, a repository, a
+/// directory and an archive, and then runs that instead.
+fn is_a_version(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    !text.is_empty()
+        && !text.starts_with('.')
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+_^~*".contains(c))
+        && ![".tgz", ".tar", ".tar.gz"]
+            .iter()
+            .any(|archive| lower.ends_with(archive))
 }
 
 /// The script a shell's `args` run with `-c`: the first word after the
@@ -1840,7 +1885,7 @@ mod tests {
             ("exec -a x agy --mode auto", "--mode auto"),
             ("command codex --full-auto", "--full-auto"),
             ("pnpm dlx opencode-ai@latest --auto", "--auto"),
-            ("bunx opencode@1.2 --auto", "--auto"),
+            ("bunx @opencode/cli@2.2 --auto", "--auto"),
             ("npx @openai/codex@0.178 --yolo", "--yolo"),
         ] {
             assert_eq!(blanket_approval(command), Some(named), "{command}");
@@ -1919,40 +1964,119 @@ mod tests {
         );
     }
 
-    /// A package's version and OpenCode's package name are read behind a
-    /// package runner only: a program started directly is known by the
-    /// registry's own names.
+    const RUNNERS: [&str; 6] = ["npx", "npx -y", "pnpx", "bunx", "pnpm dlx", "yarn dlx"];
+
+    /// Each agent's npm package is that agent behind a package runner, with a
+    /// version or without, and its options are read as that agent's. Started
+    /// directly the same word is no program the deck knows.
     #[test]
     fn a_package_s_name_is_read_behind_a_package_runner_only() {
-        for name in ["claude@1.2.3", "opencode-ai", "opencode-ai@latest"] {
-            for command in [
-                name.to_string(),
-                format!("./bin/{name}"),
-                format!("env A=1 {name}"),
-                format!("nohup {name}"),
-                format!("devbox run {name}"),
-                format!("sh -c \"{name}\""),
-                // The package is the option's, and the word a program of it.
-                format!("npx -p some-package {name}"),
-                format!("pnpm dlx --package=some-package {name}"),
-                // Only the word right after the runner is its package.
-                format!("npx env {name}"),
-            ] {
-                assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
-                assert_eq!(
-                    in_start_for(&command, &[], true),
-                    Some(UNPLACED),
-                    "{command}"
-                );
-            }
-            for runner in ["npx", "npx -y", "pnpx", "bunx", "pnpm dlx", "yarn dlx"] {
-                let command = format!("{runner} {name}");
-                assert_eq!(blanket_approval(&command), None, "{command}");
-                assert_eq!(in_start_for(&command, &[], true), None, "{command}");
+        for (package, agent) in &AGENT_PACKAGES {
+            for version in ["", "@1.2.3", "@latest", "@~1.2", "@2.0.0-beta.1"] {
+                let name = format!("{package}{version}");
+                for runner in RUNNERS {
+                    let command = format!("{runner} {name}");
+                    assert_eq!(blanket_approval(&command), None, "{command}");
+                    assert_eq!(in_start_for(&command, &[], true), None, "{command}");
+                    let command = format!("{runner} {name} --dangerously-skip-permissions");
+                    assert_eq!(
+                        blanket_approval(&command),
+                        Some("--dangerously-skip-permissions"),
+                        "{command}"
+                    );
+                }
+                assert_eq!(agent_of_package(&name).as_ref(), Some(agent), "{name}");
+                // Devin's package has its program's name.
+                if name == "devin" {
+                    continue;
+                }
+                for command in [
+                    name.clone(),
+                    format!("env A=1 {name}"),
+                    format!("nohup {name}"),
+                    format!("devbox run {name}"),
+                    format!("sh -c \"{name}\""),
+                    // The package is the option's, and the word a program of it.
+                    format!("npx -p some-package {name}"),
+                    format!("pnpm dlx --package=some-package {name}"),
+                    // Only the word right after the runner is its package.
+                    format!("npx env {name}"),
+                ] {
+                    assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
+                    assert_eq!(
+                        in_start_for(&command, &[], true),
+                        Some(UNPLACED),
+                        "{command}"
+                    );
+                }
             }
         }
-        for command in ["claude", "npx claude", "npx -p some-package claude"] {
+        for command in ["./bin/opencode-ai", "./bin/claude@1.2.3"] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        // Each agent the deck knows has a package here, or none on npm.
+        for spec in ALL.iter().filter(|spec| !spec.detect_basenames.is_empty()) {
+            assert_eq!(
+                AGENT_PACKAGES.iter().any(|(_, a)| *a == spec.agent_type),
+                spec.agent_type != AgentType::Antigravity,
+                "{:?}",
+                spec.agent_type
+            );
+        }
+        for command in [
+            "claude",
+            "npx claude",
+            "bunx codex",
+            "npx -p some-package claude",
+            "npx -p @anthropic-ai/claude-code claude",
+        ] {
             assert_eq!(blanket_approval(command), None, "{command}");
+        }
+    }
+
+    /// A scoped package named after a launcher or a shell is neither.
+    #[test]
+    fn a_scoped_package_is_not_the_program_its_last_part_names() {
+        for command in [
+            "npx @example/env claude",
+            "npx @example/sh -c claude",
+            "@example/nohup claude",
+            "@example/claude",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+    }
+
+    /// A package that is no agent's is refused, whatever its last part, and so
+    /// is a version that names something else to run.
+    #[test]
+    fn a_package_that_is_no_agent_s_is_refused() {
+        for name in [
+            "@example/some-tool",
+            "@example/claude",
+            "@example/claude@1.2.3",
+            "@example/claude-code",
+            "@anthropic-ai/other",
+            "claude-code",
+            // npm's `claude` and `codex` are other packages; without a version
+            // the word is the agent's own program.
+            "claude@1.2.3",
+            "codex@latest",
+            "./claude",
+            "@anthropic-ai/claude-code@",
+            "@anthropic-ai/claude-code@npm:some-package",
+            "@anthropic-ai/claude-code@npm:some-package@1.2.3",
+            "@anthropic-ai/claude-code@example/repository",
+            "@anthropic-ai/claude-code@https://example.com/p",
+            "@anthropic-ai/claude-code@file:some-directory",
+            "@anthropic-ai/claude-code@..",
+            "@anthropic-ai/claude-code@package.tgz",
+            "@anthropic-ai/claude-code@package.TAR.GZ",
+        ] {
+            for runner in RUNNERS {
+                let command = format!("{runner} {name}");
+                assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
+            }
         }
     }
 

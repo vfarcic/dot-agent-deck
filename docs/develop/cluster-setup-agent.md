@@ -13,7 +13,21 @@ The program must be an agent of `src/agent_registry.rs`, by the last part of its
 - `npx`, `pnpx`, `bunx`, `pnpm dlx`, `yarn dlx`
 - `sh`, `bash`, `zsh`, `dash`, `ksh` or `ash` with `-c`
 
-The word right after a package runner (the third line) is a package, so there a version is left off (`claude@1.2.3`, `@openai/codex@0.178`) and `opencode-ai`, the package OpenCode comes in, is known too. A program started directly, or named after `-p`/`--package`, is not read that way: `claude@1.2.3` and `opencode-ai` are then programs the deck does not know.
+The word right after a package runner (the third line) is a package. It must be one of the agents' own npm packages (`AGENT_PACKAGES`), with a version or tag (`@1.2.3`, `@latest`) or without:
+
+| Agent | Package |
+|---|---|
+| Claude Code | `@anthropic-ai/claude-code` |
+| Codex | `@openai/codex` |
+| OpenCode | `opencode-ai` (1.x), `@opencode/cli` (2.x) |
+| Pi | `@earendil-works/pi-coding-agent` |
+| Devin | `devin` |
+
+Each was looked up in the npm registry on 2026-12-23. Antigravity has no package there. Pi's former one, `@mariozechner/pi-coding-agent`, is deprecated and left out. What follows the package's `@` must be a version, a range or a tag: npm also takes another package there (`npm:other`), an address, a directory or an archive, and runs that instead.
+
+An agent's own program name is taken there too, without a version (`npx claude`), since `npx` runs the installed program of that name. Where none is installed, a runner downloads the npm package of that name, which for `claude`, `codex` and `pi` is not the agent's. That is the same limit as a file named after an agent that is something else. With a version it can only be that package, so `npx claude@1.2.3` is refused.
+
+A program started directly, or named after `-p`/`--package`, must have an agent's program name: `@openai/codex` and `opencode-ai` are then programs the deck does not know. A word that starts with `@` is never read as a path, so `npx @example/env claude` is not `env` starting Claude Code.
 
 Each launcher's options are listed in `launcher_end`; one that is not there is refused, because the reader cannot tell which word is the program. `env -S` is left out on purpose: env splits its argument by quoting, escapes and variables of its own.
 
