@@ -4551,7 +4551,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/compaction/001 — A compaction that began at the agent's prompt ends on time when no success is reported, and one inside a turn ends with the turn (issue #2937).
 - **Layer:** L1.
 - **Agent:** none (Claude Code hook payloads built by the hook CLI's own builder).
-- **Asserts:** a refused, an empty and a refused-after-a-failed-turn compaction are overdue after the grace and not before, and the daemon's report returns the card to Idle once; one with no report at all is overdue only at the limit; a background subagent's stop starts no grace; a successful compaction and one inside a turn (after a failed tool call too) are never overdue, the latter going on to Working and Idle; a Blocked card stays Blocked through a refused compaction and is lifted by a successful one.
+- **Asserts:** a refused, an empty and a refused-after-a-failed-turn compaction are overdue after the grace and not before, and the daemon's report returns the card to Idle once; one with no report at all is overdue only at the limit; a background subagent's stop starts no grace, even once its start has aged out of the card's journal; a successful compaction and one inside a turn (after a failed tool call too) are never overdue, the latter going on to Working and Idle; a Blocked card stays Blocked through a refused compaction and is lifted by a successful one.
 - **Does not assert:** the monitor's tick (`hooks/delivery/010`); Codex or OpenCode payloads.
 - **Platform coverage:** mac+linux+windows.
 

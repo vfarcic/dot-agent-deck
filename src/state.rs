@@ -1484,19 +1484,29 @@ fn is_at_rest(session: &SessionState) -> bool {
 
 /// Issue #2937: whether `event` can be the end of the subagent writing a Claude
 /// Code compaction's summary. Claude Code sends no `SubagentStart` for that one,
-/// so a subagent the card saw start is another.
-fn may_end_compaction_summary(session: &SessionState, event: &AgentEvent) -> bool {
+/// so a subagent whose start was seen is another: `running` holds the daemon's
+/// live ones ([`BackgroundTrack::subagents`]), and the journal, which forgets
+/// old starts, covers a card that has no such record.
+fn may_end_compaction_summary(
+    session: &SessionState,
+    event: &AgentEvent,
+    running: Option<&HashMap<String, i64>>,
+) -> bool {
     let id = |e: &AgentEvent| {
         e.metadata
             .get(crate::event::SUBAGENT_ID_METADATA_KEY)
             .cloned()
     };
+    let Some(stopped) = id(event) else {
+        return false;
+    };
     event.event_type == EventType::SubagentStop
         && session.agent_type == AgentType::ClaudeCode
+        && !running.is_some_and(|running| running.contains_key(&stopped))
         && !session
             .recent_events
             .iter()
-            .any(|e| e.event_type == EventType::SubagentStart && id(e) == id(event))
+            .any(|e| e.event_type == EventType::SubagentStart && id(e).as_ref() == Some(&stopped))
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -17283,6 +17293,14 @@ impl AppState {
             None => carries_aggregate,
         };
 
+        // Issue #2937: before the track below forgets the subagent this ends.
+        if session.resting_compaction.is_some()
+            && may_end_compaction_summary(session, &event, track.as_deref().map(|t| &t.subagents))
+            && let Some(compaction) = session.resting_compaction.as_mut()
+        {
+            compaction.summary_stopped = Some(std::time::Instant::now());
+        }
+
         let asserted_status =
             Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
 
@@ -17475,13 +17493,6 @@ impl AppState {
             }
             q
         });
-
-        if session.resting_compaction.is_some()
-            && may_end_compaction_summary(session, event)
-            && let Some(compaction) = session.resting_compaction.as_mut()
-        {
-            compaction.summary_stopped = Some(std::time::Instant::now());
-        }
 
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
@@ -28556,18 +28567,19 @@ mod tests {
         use serde_json::json;
         let grace = COMPACTION_SUMMARY_GRACE + std::time::Duration::from_secs(1);
         let limit = COMPACTION_MAX + std::time::Duration::from_secs(1);
+        let feed = |state: &mut AppState, name: &str, mut payload: serde_json::Value| {
+            payload["hook_event_name"] = name.into();
+            payload["session_id"] = "conversation".into();
+            let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
+            event.pane_id = Some("pane-c".into());
+            event.agent_id = Some("agent-c".into());
+            state.apply_event(event);
+        };
         let run = |hooks: &[(&str, serde_json::Value)]| {
             let mut state = AppState::default();
             state.register_pane("pane-c".into());
             for (name, extra) in hooks {
-                let mut payload = extra.clone();
-                payload["hook_event_name"] = (*name).into();
-                payload["session_id"] = "conversation".into();
-                let mut event =
-                    crate::hook::claude_event_from_payload(payload).expect("a known hook");
-                event.pane_id = Some("pane-c".into());
-                event.agent_id = Some("agent-c".into());
-                state.apply_event(event);
+                feed(&mut state, name, extra.clone());
             }
             state
         };
@@ -28666,6 +28678,33 @@ mod tests {
             other("SubagentStop"),
         ]);
         assert_eq!(overdue_after(&background, grace), 0);
+
+        // Nor is one whose start has aged out of the card's journal: the daemon
+        // still knows it runs. The summary's own stop then counts.
+        let mut state = AppState::default();
+        let _ownership = install_ownership(&mut state, StubOwnership::owning("pane-c", "agent-c"));
+        state.register_pane("pane-c".into());
+        let ls = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let mut hooks = vec![start.clone(), prompt.clone(), other("SubagentStart")];
+        hooks.extend(std::iter::repeat_n(
+            ("PreToolUse", ls),
+            MAX_RECENT_EVENTS + 5,
+        ));
+        hooks.extend([stop.clone(), compact.clone(), other("SubagentStop")]);
+        for (name, extra) in hooks {
+            feed(&mut state, name, extra);
+        }
+        assert!(
+            !state.sessions["conversation"]
+                .recent_events
+                .iter()
+                .any(|e| e.event_type == EventType::SubagentStart),
+            "premise: the start aged out"
+        );
+        assert_eq!(status(&state), SessionStatus::Compacting);
+        assert_eq!(overdue_after(&state, grace), 0);
+        feed(&mut state, failed.0, failed.1.clone());
+        assert_eq!(overdue_after(&state, grace), 1);
 
         // Success, and a compaction inside a turn, which ends with the turn.
         let done = run(&[
