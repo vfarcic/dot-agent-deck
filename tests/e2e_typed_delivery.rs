@@ -483,6 +483,13 @@ fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
         "the first resize's redraw is asked: {:#?}",
         decisions(&f)
     );
+    // The second resize comes once the nudge has put the width back: inside
+    // the nudge it would also change the width, which Claude redraws for
+    // without being asked.
+    assert!(
+        common::wait_until(WAIT, || f.log_text().contains("pane layout nudge restored")),
+        "the nudge puts the width back"
+    );
     fs::write(f.path("silent-resize"), "taller").unwrap();
     let reply = inbox::attach(
         &f.daemon,
