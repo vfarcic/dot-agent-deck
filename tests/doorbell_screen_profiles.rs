@@ -617,6 +617,52 @@ fn doorbell_036_a_recorded_placeholder_always_has_the_cursor_in_its_box() {
     }
 }
 
+/// Scenario: Replay Claude Code 2.1.356 at 24×80 taking the deck's line with a long path in it. Its input box wraps the path right after a `/`, and the deck must still read exactly its own line there; after the Enter the box is empty and the prompt is in the transcript on the background 2.1.356 paints it, which confirms the submission without a prompt hook.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_356_line_wrapped_after_a_slash_is_read_whole() {
+    let p = &CLAUDE_PROFILE;
+    let trace = renderer_start("claude-2.1.356-long-path-24x80");
+    let line = trace.lines[0].as_str();
+    let typed = trace.grid("typed");
+    let composer = (p.composer)(&typed).expect("the composer");
+    assert!(
+        typed.text_from(composer.prompt_row, 0).ends_with("run: /"),
+        "premise: the first row ends right after a slash"
+    );
+    assert_eq!(p.holds(&typed, line), Some(ComposerText::Exact));
+    assert!(!(p.transcript_user_line)(&typed, line));
+    let submitted = trace.grid("submitted");
+    assert!(p.empty_and_ready(&submitted));
+    assert!((p.transcript_user_line)(&submitted, line));
+}
+
+/// Scenario: Replay Claude Code 2.1.356 at 50×200 after fifteen prompts a hook blocked have filled the screen, so the hook's notice, indented two columns, ends right above the coloured `/buddy` hint over the emptied box. The deck must read the box as empty and ready there; with a suggestion list's entry drawn on that row instead, the selected one or another, it must not.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_356_hint_under_a_hook_notice_leaves_the_box_empty() {
+    let p = &CLAUDE_PROFILE;
+    let trace = renderer_start("claude-2.1.356-hint-under-hook-notice-50x200");
+    let end = trace.points["deleted-01"];
+    let grid = trace.grid_upto(end);
+    let hint = (p.composer)(&grid).expect("the composer").prompt_row - 2;
+    assert_eq!(grid.text_from(hint, 0).trim(), "/buddy", "premise");
+    assert!(
+        grid.text_from(hint - 1, 0)
+            .starts_with("  Original prompt: "),
+        "premise: the hook's notice is right above the hint"
+    );
+    assert!(p.empty_and_ready(&grid));
+    for entry in ["  ❯ /buddy-list  Show it", "    /buddy-list  Show it"] {
+        let mut parser = trace.parser_upto(end);
+        // One-based, so `hint` is the row above the hint.
+        parser.process(format!("\x1b7\x1b[{hint};1H\x1b[2K{entry}\x1b8").as_bytes());
+        let grid = Grid::of(parser.screen(), 1);
+        assert_eq!(grid.text_from(hint - 1, 0).trim_end(), entry, "premise");
+        assert!(!p.empty_and_ready(&grid), "{entry:?}");
+    }
+}
+
 /// Scenario: Draw the warning Claude Code shows under its empty box after a first Ctrl+C or Ctrl+D in the row and column it draws it: `ctrl+c again to exit` and `ctrl+d again to exit` as 2.1.353 writes them, `Press Ctrl-C again to exit` as earlier releases do. On both renderers' recorded screens the deck must not type while one shows, because a key acts on it; the ordinary status row in the same place changes nothing (PR #2918 audit, F2).
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -1405,13 +1451,13 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
     }
 }
 
-/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the six recorded releases must be named somewhere.
+/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the seven recorded releases must be named somewhere.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
     // The recorded releases' executables, the first four as the recorders
     // under `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 6] = [
+    const RECORDED: [(&str, &str); 7] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -1437,6 +1483,10 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.355",
             "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
+        ),
+        (
+            "2.1.356",
+            "556830751c7013615cc6a1effdffc6fa8b6f7e851ac618426c58cc319fff68bc",
         ),
     ];
     fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
