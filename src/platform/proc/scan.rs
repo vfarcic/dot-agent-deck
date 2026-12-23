@@ -498,6 +498,28 @@ impl CommandSessions {
             .map(|session| self.command_of(*session))
             .collect()
     }
+
+    /// These sessions without the ones that ended while `table` was sampled:
+    /// every process the table lists in the session had exited by the time its
+    /// command line was read, and `gone` says it is not running now either. An
+    /// agent's own helper of a few milliseconds, caught by one sample, would
+    /// otherwise read as a command until the next. A session with any other
+    /// process stays, and so does one whose command line only could not be
+    /// read.
+    pub fn without_ended(mut self, table: &[ProcessInfo], gone: impl Fn(i32) -> bool) -> Self {
+        self.sessions.retain(|session| {
+            let mut rows = table
+                .iter()
+                .filter(|row| row.session_id == *session)
+                .peekable();
+            rows.peek().is_none()
+                || rows.any(|row| row.command_line != CommandLine::Unavailable || !gone(row.pid))
+        });
+        let sessions = &self.sessions;
+        self.same_command
+            .retain(|inner, outer| sessions.contains(inner) && sessions.contains(outer));
+        self
+    }
 }
 
 impl From<HashSet<i32>> for CommandSessions {
@@ -1704,6 +1726,40 @@ mod tests {
         // a pane whose agent kind was never measured costs no argv read and is
         // still classified.
         assert_eq!(descendant_shell_activity(&table, 100, &[]), Some(true));
+    }
+
+    /// A command that exited between the two sampling phases is not running, in
+    /// a pane with no measured shapes too. One that still runs with an
+    /// unreadable command line counts, and so does a session with another
+    /// process in it.
+    #[test]
+    fn a_session_that_ended_during_the_sample_is_not_a_command() {
+        let mut table = vec![
+            row(100, 1, 100, "codex"),
+            row(200, 100, 200, "git status"),
+            row(300, 100, 300, "bash -c build"),
+            row(301, 300, 300, "cc"),
+        ];
+        table[1].command_line = CommandLine::Unavailable;
+        table[2].command_line = CommandLine::Unavailable;
+        table[3].command_line = CommandLine::NotSampled;
+        // A detached command has no terminal; a session leader that has one is
+        // a nested terminal, which the walk does not count.
+        for command in &mut table[1..] {
+            command.has_controlling_tty = false;
+        }
+        let sessions = || {
+            let mut sessions =
+                command_sessions_in_pane(&table, 100, &[], None, None, &HashSet::new())
+                    .expect("the agent is in the table");
+            assert_eq!(sessions.sessions, HashSet::from([200, 300]));
+            sessions.same_command.insert(300, 200);
+            sessions
+        };
+        let ended = sessions().without_ended(&table, |_| true);
+        assert_eq!(ended, CommandSessions::from(HashSet::from([300])));
+        let running = sessions().without_ended(&table, |_| false);
+        assert_eq!(running, sessions());
     }
 
     /// Issue #862 — `fill_command_lines` records the argv phase's answers on the

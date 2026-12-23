@@ -20998,7 +20998,8 @@ impl AgentPtyRegistry {
 
     /// The **classification half** of the snapshot: lock-free work over a table
     /// the caller already sampled, plus one executable lookup per Codex daemon
-    /// process ([`Self::classify_command_sessions_with`]) (PRD #386 Route A — one sample reused
+    /// process ([`Self::classify_command_sessions_with`]) and one existence check
+    /// per process whose command line could not be read (PRD #386 Route A — one sample reused
     /// for every pane, and every pane in a tick classified against one
     /// consistent sample).
     ///
@@ -21022,7 +21023,9 @@ impl AgentPtyRegistry {
     /// are one command in the count a card shows (issue #1757,
     /// [`crate::platform::proc::CommandSessions`]) — paired with the candidate
     /// (and so the spawn) it was classified for. A candidate the table cannot
-    /// answer for is dropped, never reported as zero.
+    /// answer for is dropped, never reported as zero. A session that ended
+    /// while the table was sampled is left out
+    /// ([`crate::platform::proc::CommandSessions::without_ended`]).
     pub fn classify_command_sessions<'c>(
         candidates: &'c [ShellActivityCandidate],
         table: &[crate::platform::proc::ProcessInfo],
@@ -21033,6 +21036,17 @@ impl AgentPtyRegistry {
         Self::classify_command_sessions_with(candidates, table, |pid| {
             crate::platform::proc::executable_of(u32::try_from(pid).ok()?)
         })
+        .into_iter()
+        .map(|(candidate, sessions)| {
+            let sessions = sessions.without_ended(table, |pid| {
+                u32::try_from(pid)
+                    .ok()
+                    .and_then(crate::platform::proc::process_start_of)
+                    .is_none()
+            });
+            (candidate, sessions)
+        })
+        .collect()
     }
 
     /// [`Self::classify_command_sessions`] with the executable of a process
