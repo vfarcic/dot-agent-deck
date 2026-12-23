@@ -11248,7 +11248,7 @@ fn trust_view_now(
 /// could not be read back, only that the write happened.
 #[derive(Debug)]
 enum RoleCommandsWritten {
-    View(crate::project_trust::ProjectTrustView),
+    View(Box<crate::project_trust::ProjectTrustView>),
     /// The file was replaced, but reading it back failed. The reply must not
     /// be a refusal: a client would tell the user nothing was saved.
     Unread,
@@ -11265,7 +11265,7 @@ fn role_commands_written(
     >,
 ) -> RoleCommandsWritten {
     match reread() {
-        Ok(view) => RoleCommandsWritten::View(view),
+        Ok(view) => RoleCommandsWritten::View(Box::new(view)),
         Err(e) => {
             warn!(
                 project = %dir.display(),
@@ -11290,7 +11290,7 @@ fn role_commands_reply(
 ) -> AttachResponse {
     match outcome {
         Ok(Ok(RoleCommandsWritten::Unread)) => AttachResponse::ok(),
-        Ok(Ok(RoleCommandsWritten::View(view))) => project_trust_reply(Ok(Ok(view))),
+        Ok(Ok(RoleCommandsWritten::View(view))) => project_trust_reply(Ok(Ok(*view))),
         Ok(Err(e)) => project_trust_reply(Ok(Err(e))),
         // The blocking write did not finish as a task (it panicked or was
         // cancelled), so whether the file was replaced is not known. Said

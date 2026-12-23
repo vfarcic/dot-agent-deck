@@ -608,14 +608,14 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### config-trust/prompt/002 — A changed role is marked `changed`, and Enter does not approve.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`).
 - **Agent:** stand-ins.
-- **Asserts:** after a one-character edit to an approved role's command, the prompt shows that role marked `changed` with its new command; Enter leaves the prompt open, spawns nothing, and the stored approval still reads `changed`.
+- **Asserts:** after a one-character edit to an approved role's command, the prompt shows that role marked `changed` with its new command and, after `f`, the `start` and `clear` flags; Enter leaves the prompt open, spawns nothing, and the stored approval still reads `changed`.
 - **Does not assert:** the no-prompt open of an approved, unchanged orchestration (every other orchestration test opens one under the harness pre-approval).
 - **Platform coverage:** mac+linux.
 
 ##### config-trust/prompt/003 — The trust prompt's layout: state, role marks, removed roles, the restore footer and scrolling under a fixed footer.
 - **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built by `TrustCheck::evaluate(..).view()` against an in-memory `ApprovalStore`.
 - **Agent:** none.
-- **Asserts:** a never-approved orchestration shows `Review project commands`, the project, `not approved before`, every role's command, description and prompt with no mark, and the footer `a approve and start · Esc cancel · ↑↓ scroll`; a changed one shows `changed since you approved it`, the edited role marked `changed`, the added one `new`, the untouched one unmarked and `Removed since you approved it: <role>`; the restore variant's footer is `a approve and restore`; a long prompt in a short terminal keeps the footer on screen and shows `(more below)`, `(more above and below)` and `(more above)` at the top, middle and end; a first role whose prompt runs to 70,000 lines either leaves a later role's command reachable at the end or offers no `a approve`. Five snapshots pin the layout.
+- **Asserts:** a never-approved orchestration shows `Review project commands`, the project, `not approved before`, every role's command, description and prompt with no mark, and the footer `a approve and start · Esc cancel · ↑↓ scroll`; a changed one, switched to the full text, shows `changed since you approved it`, the edited role marked `changed`, the added one `new`, the untouched one unmarked and `Removed since you approved it: <role>` with what it ran; the restore variant's footer is `a approve and restore`; a long prompt in a short terminal keeps the footer on screen and shows `(more below)`, `(more above and below)` and `(more above)` at the top, middle and end; a first role whose prompt runs to 70,000 lines either leaves a later role's command reachable at the end or offers no `a approve`. Five snapshots pin the layout.
 - **Does not assert:** keys, approving or the spawned binary (`config-trust/prompt/001`/`002`, the `ui.rs` `prompt_004`–`006` unit tests); escaping of hostile config text (`trust_prompt` unit tests); the desktop dialog.
 - **Platform coverage:** mac+linux+windows.
 
@@ -624,6 +624,20 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** stand-ins (`env TRUST_ROLE=<role> cat`, `sleep 600`).
 - **Asserts:** clicks on the prompt's title, on a role's description, on the deck left of the popup and on the dashboard's `[Quit Ctrl+C]` and `[New Agent Ctrl+N]` buttons behind it, and Enter, leave the prompt open, open no quit dialog and spawn nothing; a click on `a approve and start` starts both roles and `trust list` reads `current`; a click on `Esc cancel` closes the prompt, spawns nothing and stores nothing; the wheel over a review longer than the popup scrolls it to `(more above and below)`, to its last line and `(more above)`, and back to `(more below)`, without approving; on the restore prompt a click on `a approve and restore` restores the roles and `trust list` reads `current`.
 - **Does not assert:** that a click on the approve label before the prompt's first frame is refused (the `ui.rs` unit tests own that guard: the prompt opens on a daemon reply, so a PTY cannot order a click between its opening and its first frame); that a review the deck opened on its own ignores a click or a key for a moment, a double click on the one before it included (the `ui.rs` `held_reviews_*` and `request_tui_009` unit tests); clicking `Esc cancel` on the restore prompt; the desktop dialog.
+- **Platform coverage:** mac+linux.
+
+##### config-trust/prompt/005 — A review of changed text opens on what changed.
+- **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built as in `config-trust/prompt/003`.
+- **Agent:** none.
+- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
+- **Does not assert:** the comparison's rules (`trust_diff` unit tests); the `f` key (`config-trust/prompt/006`, the `ui.rs` `prompt_008` unit test); the desktop dialog (`desktop/src/lib/projectTrust.test.tsx`).
+- **Platform coverage:** mac+linux+windows.
+
+##### config-trust/prompt/006 — One changed line in a long approved prompt is on screen when the review opens, and `f` shows the full text.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`), the approval made by the real CLI, the approved text read back by the deck's own daemon.
+- **Agent:** stand-ins (`env TRUST_ROLE=<role> cat`).
+- **Asserts:** the review opens with `1 prompt changed, no commands changed` and the old and new line without scrolling; `f` shows the full text from its top, `f` again the change, and neither starts a role; `a` then starts both roles and `trust list` reads `current`.
+- **Does not assert:** a changed command, an added or removed role (`config-trust/prompt/005`); the desktop dialog.
 - **Platform coverage:** mac+linux.
 
 #### config-trust/restore
@@ -21018,7 +21032,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording dispatcher.
 - **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
-- **Does not assert:** the production 600-second default in wall-clock time.
+- **Does not assert:** the production 60-second default in wall-clock time.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/003 — An unanswered request is marked and publication clears the marker.
@@ -21046,7 +21060,21 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming fleet send --file and not fleet get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming fleet get, fleet send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates. For pages the deck accepts but holds no element a section update could replace (no id, an id two elements share, an element with an id never closed; `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole`), the open of the aged page asks for the whole page with fleet send --file and names neither fleet get nor --sections. When the page's first id is shared or never closed and a later `release-train` section is fine (`fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace`), the catch-up's advice for an unchanged page names `release-train`, not the first id.
-- **Does not assert:** the production 600-second default in wall-clock time, or an agent obeying the catch-up.
+- **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the catch-up.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/007 — An open tells the dispatcher which version the user sees and how old it is.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_007_an_open_names_the_version_on_screen_and_its_age`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3, two opens of an aged revision 2 send one request naming revision 2, when it was sent and its age as of the request; the listing keeps revision 2, its composed_at and the request's asked_at until revision 3 is stored, which clears asked_at.
+- **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the request.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/008 — A busy dispatcher holds one request, however often Fleet is opened.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_008_a_busy_dispatcher_is_not_asked_again_by_each_open`).
+- **Agent:** recording stand-in dispatcher that stays in a turn.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS=1, an open after the answer timeout answers asked false with the first asked_at and posts nothing while the first request is still queued in the inbox; Refresh posts one more.
+- **Does not assert:** a request the dispatcher took and never answered.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/typed

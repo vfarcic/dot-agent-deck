@@ -7,6 +7,7 @@ import {
   APPROVE_AND_START,
   CLEAR_FALSE,
   CLEAR_TRUE,
+  REQUEST_KEYS_ARM_MS,
   START_FALSE,
   START_TRUE,
   TRUST_INTRO,
@@ -16,6 +17,7 @@ import {
   type ProjectTrustRuntime,
   type ProjectTrustTarget,
   type ProjectTrustView,
+  type TrustChange,
 } from "./projectTrust";
 
 /**
@@ -198,5 +200,160 @@ describe("the review's intro sentence (issue #824)", () => {
     fireEvent.click(screen.getByText("open A"));
     expect(within(await dialog()).getByTestId("project-trust-intro")).toHaveTextContent(intro);
     fireEvent.click(within(await dialog()).getByRole("button", { name: "Cancel" }));
+  });
+});
+
+describe("a review of changed text (issue #2936)", () => {
+  const CHANGE: TrustChange = {
+    summary: "1 command changed, 1 role removed",
+    runs: true,
+    roles: [{
+      name: "coder",
+      index: 1,
+      change: "changed",
+      fields: [{
+        label: "command",
+        runs: true,
+        notes: ["this is what runs as you"],
+        rows: [
+          { kind: "removed", parts: [{ text: "claude --model ", changed: false }, { text: "sonnet", changed: true }] },
+          { kind: "added", parts: [{ text: "claude --model ", changed: false }, { text: "opus", changed: true }] },
+        ],
+      }],
+      same: ["start", "clear", "prompt"],
+    }],
+    removed: [{ name: "reviewer", command: "codex", start: false, clear: true }],
+    unchanged: ["orchestrator"],
+  };
+  const changedReview = (extra: Partial<Review> = {}) => reviewOf(TARGET_A, "aa", {
+    state: "changed",
+    roles: [
+      { name: "orchestrator", command: "claude", start: true, clear: false },
+      { name: "coder", change: "changed", command: "claude --model opus", start: false, clear: true, prompt: ["Write the code."] },
+    ],
+    removedRoles: ["reviewer"],
+    change: CHANGE,
+    ...extra,
+  });
+
+  async function openReview(review: Review, approve: ProjectTrustRuntime["approveProjectTrust"] = async () => ({ ...review, state: "approved" })) {
+    const runtime = runtimeWith(new Map([[TARGET_A.path, review]]), approve);
+    render(<Harness runtime={runtime} starts={[]} />);
+    fireEvent.click(screen.getByText("open A"));
+    return { runtime, shown: await dialog() };
+  }
+
+  /**
+   * Scenario: a role's command changed and another role is gone. The review
+   * opens on that: the summary, the old and new command marked `-` and `+`,
+   * what the removed role ran, and only the name of the role that did not
+   * change.
+   */
+  it("opens on what changed", async () => {
+    const { shown } = await openReview(changedReview());
+    expect(within(shown).getByTestId("project-trust-summary")).toHaveTextContent("1 command changed, 1 role removed");
+    expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(1);
+    const field = within(shown).getByTestId("project-trust-field-change");
+    expect(field).toHaveTextContent("command (this is what runs as you):");
+    expect(within(field).getAllByTestId("project-trust-diff-row").map((row) => row.textContent)).toEqual(["-claude --model sonnet", "+claude --model opus"]);
+    expect(within(shown).getByTestId("project-trust-removed")).toHaveTextContent("Removed since you approved it: reviewer");
+    expect(within(shown).getByTestId("project-trust-removed")).toHaveTextContent("command: codex");
+    expect(within(shown).getByTestId("project-trust-same")).toHaveTextContent("unchanged: start, clear, prompt");
+    expect(within(shown).getByTestId("project-trust-unchanged")).toHaveTextContent("Unchanged roles: orchestrator");
+    expect(shown).not.toHaveTextContent("Write the code.");
+  });
+
+  /**
+   * Scenario: the Full text button, and `f` as in the TUI, show every role's
+   * full text and then the changes again. A chord with `f` is not the key,
+   * and an approval carries the same digest from either.
+   */
+  it("switches to the full text and back with the button and with f", async () => {
+    const { runtime, shown } = await openReview(changedReview());
+    fireEvent.keyDown(shown, { key: "f", ctrlKey: true });
+    fireEvent.keyDown(shown, { key: "f", metaKey: true });
+    expect(within(shown).queryByRole("button", { name: "Full text" })).not.toBeNull();
+    fireEvent.click(within(shown).getByRole("button", { name: "Full text" }));
+    expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(2);
+    expect(shown).toHaveTextContent("Write the code.");
+    expect(within(shown).queryByTestId("project-trust-field-change")).toBeNull();
+    expect(within(shown).getByTestId("project-trust-removed")).toHaveTextContent("command: codex");
+    fireEvent.keyDown(shown, { key: "f" });
+    expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(1);
+    fireEvent.keyDown(shown, { key: "f" });
+    fireEvent.click(within(shown).getByRole("button", { name: APPROVE_AND_START }));
+    await waitFor(() => expect(runtime.approveProjectTrust).toHaveBeenCalledWith(TARGET_A, "aa"));
+  });
+
+  /**
+   * Scenario: a review the deck asked for opens on its own. A click on Full
+   * text and `f` do nothing until the user pauses for a moment, and each
+   * starts that moment again; after it the button switches the text.
+   */
+  it("does not switch the text of a review that opened on its own until the user pauses", () => {
+    vi.useFakeTimers();
+    try {
+      const view = changedReview() as ProjectTrustView;
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={vi.fn()} onCancel={vi.fn()} />);
+      const shown = screen.getByTestId("project-trust-dialog");
+      const button = () => within(shown).getByRole("button", { name: "Full text" });
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      const step = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+      step();
+      fireEvent.click(button(), { detail: 1 });
+      step();
+      fireEvent.keyDown(shown, { key: "f" });
+      step();
+      expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(1);
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      act(() => { vi.advanceTimersByTime(100); });
+      expect(button()).not.toHaveAttribute("aria-disabled");
+      fireEvent.click(button(), { detail: 1 });
+      expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** Scenario: only the roles' order moved. The review says so and shows both orders. */
+  it("says an order-only change", async () => {
+    const { shown } = await openReview(changedReview({
+      removedRoles: [],
+      change: { summary: "only the order of the roles changed", runs: false, roles: [], removed: [], order: { before: "a, b", after: "b, a" }, unchanged: ["b", "a"] },
+    }));
+    const order = within(shown).getByTestId("project-trust-order");
+    expect(order).toHaveTextContent("Order of the roles:");
+    expect(within(order).getAllByTestId("project-trust-diff-row").map((row) => row.textContent)).toEqual(["-a, b", "+b, a"]);
+  });
+
+  /** Scenario: a deck too old to send the approved text. The full text shows, with no summary, no button, and `f` doing nothing. */
+  it("falls back to the full text for an older deck", async () => {
+    const { shown } = await openReview(changedReview({ change: undefined }));
+    expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(2);
+    expect(within(shown).getByTestId("project-trust-removed")).toHaveTextContent("Removed since you approved it: reviewer");
+    expect(within(shown).queryByTestId("project-trust-summary")).toBeNull();
+    fireEvent.keyDown(shown, { key: "f" });
+    expect(within(shown).queryByRole("button", { name: "Full text" })).toBeNull();
+    expect(within(shown).getAllByTestId("project-trust-role")).toHaveLength(2);
+  });
+
+  /**
+   * Scenario: the full text is on screen when the config changes again under
+   * the approval. The new text opens on its own changes, not on the full text
+   * chosen for the text before it.
+   */
+  it("shows the changes of text that moved while the full text was open", async () => {
+    const states = new Map([[TARGET_A.path, changedReview()]]);
+    const runtime = runtimeWith(states, async () => {
+      states.set(TARGET_A.path, changedReview({ digest: "bb" }));
+      throw new Error("trust-text-changed: the text changed");
+    });
+    render(<Harness runtime={runtime} starts={[]} />);
+    fireEvent.click(screen.getByText("open A"));
+    const shown = await dialog();
+    fireEvent.click(within(shown).getByRole("button", { name: "Full text" }));
+    fireEvent.click(within(shown).getByRole("button", { name: APPROVE_AND_START }));
+    await waitFor(() => expect(within(shown).getByTestId("project-trust-notice")).toBeInTheDocument());
+    expect(within(shown).getAllByTestId("project-trust-field-change")).toHaveLength(1);
   });
 });

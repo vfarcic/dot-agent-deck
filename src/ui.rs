@@ -1992,6 +1992,11 @@ enum TrustPromptPurpose {
 struct TrustPromptState {
     /// The daemon's view: the text shown, and the digest an approval carries.
     view: crate::project_trust::ProjectTrustView,
+    /// Issue #2936: what changed in it since it was approved, when there is
+    /// an approval to compare with. Compared once, when it opens.
+    change: Option<crate::trust_diff::ReviewChange>,
+    /// Whether it shows the changes or the full text (`f` switches).
+    shown: crate::trust_prompt::Shown,
     /// How many body rows are scrolled off the top (clamped when drawn). A
     /// `usize`, so a body longer than 65,535 rows scrolls to its end.
     scroll: usize,
@@ -7288,6 +7293,9 @@ pub enum Action {
     /// PRD #1885: a click on the trust prompt's drawn `Esc cancel` label —
     /// close it as `Esc` does, approving and starting nothing.
     CancelTrustPrompt,
+    /// Issue #2936: a click on the trust prompt's drawn `f full text` or
+    /// `f changes only` label — switch, as `f` does.
+    ToggleTrustPromptText,
     /// PRD #1666 §6.4: open the deck-messages picker on the selected card.
     OpenInboxAttention,
     /// PRD #1666 §6.4: close it — Escape and its `[Close]` button.
@@ -9745,6 +9753,8 @@ fn open_trust_prompt(
     purpose: TrustPromptPurpose,
 ) {
     ui.trust_prompt = Some(TrustPromptState {
+        change: crate::trust_diff::ReviewChange::of(&view),
+        shown: crate::trust_prompt::Shown::default(),
         view,
         scroll: 0,
         max_scroll: 0,
@@ -9797,6 +9807,18 @@ fn cancel_trust_prompt(ui: &mut UiState) {
     ui.status_message = Some((message, std::time::Instant::now()));
 }
 
+/// Issue #2936: `f` in the trust prompt, or a click on its label, switches
+/// between what changed and the full text, from the top. A review with nothing
+/// to compare with shows the full text alone, so there it does nothing.
+fn toggle_trust_prompt_text(ui: &mut UiState) {
+    if let Some(prompt) = ui.trust_prompt.as_mut()
+        && prompt.change.is_some()
+    {
+        prompt.shown = prompt.shown.toggled();
+        prompt.scroll = 0;
+    }
+}
+
 /// PRD #1885: the wheel over the trust prompt's popup scrolls the review one
 /// row a notch, as `↑`/`↓` do; a wheel elsewhere, or before a frame has drawn
 /// the popup, does nothing.
@@ -9841,7 +9863,8 @@ fn trust_prompt_ignores_input(ui: &mut UiState) -> bool {
 }
 
 /// PRD #1885: the trust prompt's keys. `a` approves and starts (or restores);
-/// `Esc` cancels; `↑`/`↓`/`PgUp`/`PgDn` (and `Home`/`End`) scroll. Enter does
+/// `Esc` cancels; `f` switches between what changed and the full text (issue
+/// #2936); `↑`/`↓`/`PgUp`/`PgDn` (and `Home`/`End`) scroll. Enter does
 /// NOT approve: a key that confirms every other dialog must not approve
 /// commands by habit.
 fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
@@ -9858,6 +9881,7 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     match key.code {
         KeyCode::Char('a') if plain => return Action::ApproveProjectTrust,
+        KeyCode::Char('f') if plain => toggle_trust_prompt_text(ui),
         KeyCode::Esc => cancel_trust_prompt(ui),
         KeyCode::Up | KeyCode::Char('k') => prompt.scroll = prompt.scroll.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => {
@@ -10443,7 +10467,9 @@ fn drawn_width(text: &str) -> usize {
 /// occupies — `Span::styled_graphemes` for the segmentation and the
 /// control-character filter, and `CellWidth` for the width, which are the two
 /// halves of what `Span::render` does with the same span.
-fn drawn_clusters<'a>(span: &'a Span<'a>) -> impl Iterator<Item = (&'a str, usize)> + 'a {
+pub(crate) fn drawn_clusters<'a>(
+    span: &'a Span<'a>,
+) -> impl Iterator<Item = (&'a str, usize)> + 'a {
     use ratatui::buffer::CellWidth;
     span.styled_graphemes(Style::default())
         .map(|g| (g.symbol, usize::from(g.symbol.cell_width())))
@@ -15404,14 +15430,15 @@ fn dispatch_action(
                 ui.confirm_choices_drawn = None;
             }
         }
-        // A click on either of the trust prompt's labels comes straight here,
+        // A click on any of the trust prompt's labels comes straight here,
         // and one made too soon after the review opened was meant for what was
         // there before. A key that answers has already passed this check.
-        Action::CancelTrustPrompt | Action::ApproveProjectTrust
+        Action::CancelTrustPrompt | Action::ApproveProjectTrust | Action::ToggleTrustPromptText
             if trust_prompt_ignores_input(ui) => {}
         Action::CancelTrustPrompt => {
             cancel_trust_prompt(ui);
         }
+        Action::ToggleTrustPromptText => toggle_trust_prompt_text(ui),
         // PRD #1885: `a` in the trust prompt. The daemon approves exactly the
         // text the prompt showed (its digest), then what the prompt was shown
         // for goes through its own gate again — which opens it now that it is
@@ -25508,10 +25535,12 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         && let Some(prompt) = ui.trust_prompt.as_mut()
     {
         let action = prompt.action();
-        let layout = crate::trust_prompt::render_asked(
+        let layout = crate::trust_prompt::render(
             frame,
             area,
             &prompt.view,
+            prompt.change.as_ref(),
+            prompt.shown,
             prompt.asked_by(),
             action,
             prompt.scroll,
@@ -25533,6 +25562,11 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
                 Action::CancelTrustPrompt,
                 layout.cancel,
                 action.cancel_label(),
+            ),
+            (
+                Action::ToggleTrustPromptText,
+                layout.toggle,
+                prompt.shown.toggle_label(),
             ),
         ]
         .into_iter()
@@ -51158,6 +51192,9 @@ mod tests {
         for required in [
             "The deck may ask you for a fleet view",
             "its request says how",
+            // Issue #2953: no turn is spent on a view nobody has open.
+            "send one only when it asks",
+            "do not keep it current while nobody has it open",
         ] {
             assert!(
                 line.contains(required),
@@ -54324,6 +54361,46 @@ mod tests {
         }
     }
 
+    /// Scenario: Two saved orchestrations whose text changed wait for approval
+    /// at startup. The first is declined and the second opens on what changed.
+    /// `f` and a click on `f full text` made at once do nothing; after a pause
+    /// each switches the text shown, and approves nothing.
+    #[test]
+    fn held_reviews_004_the_text_switch_waits_as_the_answers_do() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let mut pc = TrustingPaneController::new(tmp.path(), &config);
+        let mut approved: Vec<crate::project_trust::ApprovedRole> =
+            pc.view.roles.iter().map(|r| r.text.clone()).collect();
+        approved[1].command = "the-approved-command".into();
+        pc.view.state = "changed".into();
+        pc.view.approved_roles = Some(approved);
+        let pc = Arc::new(pc);
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = two_held_reviews(&pc);
+        handle_trust_prompt_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        open_next_trust_restore(&mut ui);
+        let rows = draw_sized(&mut ui, 120, 40);
+        assert_eq!(held_review(&ui), Some("second"));
+        let (col, row) = find_in_rows(&rows, "f full text").expect("the drawn label");
+        let shown = |ui: &UiState| ui.trust_prompt.as_ref().expect("the second review").shown;
+        let f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
+
+        handle_trust_prompt_key(f, &mut ui);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes, "`f`");
+        let click = modal_click(&ui, (col + 2, row)).expect("a click target");
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes, "a click");
+
+        arm(&mut ui);
+        let click = modal_click(&ui, (col + 2, row)).expect("a click target");
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::FullText);
+        handle_trust_prompt_key(f, &mut ui);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes);
+        assert!(pc.approvals.lock().unwrap().is_empty());
+    }
+
     /// A review the user opened from the New Agent form, drawn, whose file
     /// changes while it is on screen: the daemon refuses the next approval as
     /// made for text that has changed.
@@ -55310,6 +55387,76 @@ mod tests {
             "a click on approve opens every role, as `a` does"
         );
         assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Issue #2936. Scenario: Open the review of an orchestration whose
+    /// command changed since it was approved. It opens on what changed; `f`
+    /// shows every role's full text and `f` again the changes, each from the
+    /// top, and a click on the drawn label does the same. Switching approves
+    /// nothing, and `a` in either still approves the digest of the full text.
+    /// A review of a never-approved orchestration ignores `f`.
+    #[test]
+    fn prompt_008_f_switches_between_the_changes_and_the_full_text() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let mut pc = TrustingPaneController::new(tmp.path(), &config);
+        let first = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut approved: Vec<crate::project_trust::ApprovedRole> =
+            pc.view.roles.iter().map(|r| r.text.clone()).collect();
+        approved[1].command = "the-approved-command".into();
+        pc.view.state = "changed".into();
+        pc.view.approved_roles = Some(approved);
+        let pc = Arc::new(pc);
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
+
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+        let changes = draw_sized(&mut ui, 120, 40);
+        let shown = changes.join("\n");
+        assert!(shown.contains("- the-approved-command"), "{shown}");
+        assert!(shown.contains("Changes: 1 command changed"), "{shown}");
+
+        ui.trust_prompt.as_mut().unwrap().scroll = 3;
+        assert!(matches!(
+            handle_trust_prompt_key(f, &mut ui),
+            Action::Continue
+        ));
+        assert_eq!(ui.trust_prompt.as_ref().unwrap().scroll, 0);
+        let full = draw_sized(&mut ui, 120, 40);
+        let shown = full.join("\n");
+        assert!(!shown.contains("the-approved-command"), "{shown}");
+        assert!(shown.contains("f changes only"), "{shown}");
+
+        let label = find_in_rows(&full, "f changes only").expect("the drawn label");
+        let click = modal_click(&ui, (label.0 + 2, label.1)).expect("a click target");
+        assert!(matches!(click, Action::ToggleTrustPromptText));
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(draw_sized(&mut ui, 120, 40), changes);
+        assert!(pc.approvals.lock().unwrap().is_empty());
+
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let approve = handle_trust_prompt_key(a, &mut ui);
+        dispatch_against(approve, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(*pc.approvals.lock().unwrap(), vec![pc.view.digest.clone()]);
+
+        let mut tm = TabManager::new(first.clone());
+        let mut ui = default_ui();
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            first.as_ref(),
+            &mut tm,
+        );
+        let before = draw_sized(&mut ui, 120, 40);
+        handle_trust_prompt_key(f, &mut ui);
+        assert_eq!(draw_sized(&mut ui, 120, 40), before);
     }
 
     /// Scenario: Open the trust prompt on a terminal too short for its whole

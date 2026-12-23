@@ -512,6 +512,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-switch",
+        description: "The desktop Dashboard's Table with the Table | Cards | Fleet switch beside it, before Fleet (experimental) is pressed (issue #2953).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-update-requested",
+        description: "Fleet just opened on a page three hours old: the last page stays on screen, and the deck's line above it says 3h ago and update requested with the time (issue #2953).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "fleet-view-page-hover",
         description: "The same page with Merge #412 under keyboard focus (the pointer shows the same): the dock under the page shows the exact prompt the button sends, before it is pressed (PRD #2737).",
         clients: &[Client::Desktop],
@@ -723,7 +733,12 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "project-trust",
-        description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent in both clients (PRD #1885).",
+        description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent on what changed, in both clients (PRD #1885, issue #2936).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "project-trust-full-text",
+        description: "The `project-trust` review switched to every role's full text: `f` in the TUI, Full text in the desktop app (issue #2936).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

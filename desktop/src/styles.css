@@ -1077,6 +1077,14 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-body code.trust-value { font-size: var(--text-base); white-space: pre-wrap; }
 .trust-body .trust-text { margin: 2px 0 0 12px; padding: 0; color: var(--ink); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .confirm-dialog.trust-dialog .trust-intro { margin: 8px 0; max-width: none; color: var(--ink); }
+.trust-body .trust-diff { margin: 2px 0 4px 12px; }
+.trust-body .trust-diff-row { display: flex; gap: 8px; padding: 0 6px; color: var(--ink); border-left: 2px solid transparent; }
+.trust-body .trust-diff-row.removed { background: var(--red-soft); border-left: 2px dashed var(--red); }
+.trust-body .trust-diff-row.added { background: var(--green-soft); border-left: 2px solid var(--green); }
+.trust-body .trust-diff-row.skipped { color: var(--muted); }
+.trust-body .trust-diff-marker { flex: none; width: 1ch; font-weight: 700; white-space: pre; user-select: none; }
+.trust-body .trust-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trust-body .trust-diff-text strong { text-decoration: underline; }
 .trust-body .trust-role { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }
 .confirm-dialog.trust-dialog .trust-notice, .confirm-dialog.trust-dialog .trust-error { margin: 0 auto 10px; max-width: none; }
 .confirm-dialog.trust-dialog .trust-error { color: var(--red); }

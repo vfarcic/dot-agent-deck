@@ -32,6 +32,7 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
+use dot_agent_deck::trust_diff::{ReviewChange, shown_name};
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::Serialize;
 use tauri::{State, Webview};
@@ -53,7 +54,7 @@ const DIGEST_MAX_CHARS: usize = 128;
 )]
 pub enum DesktopProjectTrust {
     /// The deck's view: approved, or what the dialog shows.
-    Review(DesktopProjectTrustView),
+    Review(Box<DesktopProjectTrustView>),
     /// The deck predates the trust requests. `reason` is the refusal the
     /// webview shows instead of starting anything.
     Unsupported { reason: String },
@@ -77,6 +78,10 @@ pub struct DesktopProjectTrustView {
     pub roles: Vec<DesktopTrustRole>,
     /// Roles the approval had that the orchestration no longer has.
     pub removed_roles: Vec<String>,
+    /// Issue #2936: what changed since the approval, when there is one to
+    /// compare with and the deck sent its text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<DesktopTrustChange>,
     /// The digest of exactly this text, which the approval carries back.
     pub digest: String,
     /// The config revision of the bytes this text was read from. A launch
@@ -85,6 +90,19 @@ pub struct DesktopProjectTrustView {
     /// one listed before the change. Absent from a deck that does not send it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_revision: Option<String>,
+}
+
+/// Issue #2936: what changed since the approval, compared by the crate module
+/// the TUI's prompt and `trust approve` show too, so the three say the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTrustChange {
+    /// The summary, the changed and new roles, the order and the unchanged
+    /// roles' names, escaped for display where they were compared.
+    #[serde(flatten)]
+    pub compared: ReviewChange,
+    /// The approved text of each role that is gone.
+    pub removed: Vec<DesktopTrustRole>,
 }
 
 /// One role as the dialog shows it.
@@ -124,10 +142,40 @@ fn escaped_lines(text: &str) -> Vec<String> {
     }
 }
 
-/// The deck's view, as the dialog shows it. Takes the fields by name rather
+/// A role's recorded text, as the dialog shows it, marked `$change`. By field
+/// name, for [`review_from_view`]'s reason.
+macro_rules! role_from_text {
+    ($text:expr, $change:expr) => {{
+        let text = $text;
+        DesktopTrustRole {
+            name: shown_name(&text.name),
+            change: $change,
+            command: escape_control_and_bidi(&text.command),
+            agent: text.agent.as_deref().map(escape_control_and_bidi),
+            start: text.start,
+            clear: text.clear,
+            description: text.description.as_deref().map(escaped_lines),
+            prompt: text.prompt_template.as_deref().map(escaped_lines),
+        }
+    }};
+}
+
+/// `compared`, with the removed roles' text as the dialog shows it.
+fn change_shown(compared: ReviewChange) -> DesktopTrustChange {
+    DesktopTrustChange {
+        removed: compared
+            .removed
+            .iter()
+            .map(|role| role_from_text!(role, None))
+            .collect(),
+        compared,
+    }
+}
+
+/// The deck's view, as the dialog shows it, with what changed in it. Takes the fields by name rather
 /// than the crate type, whose module is outside what the desktop may import.
 macro_rules! review_from_view {
-    ($view:expr) => {{
+    ($view:expr, $change:expr) => {{
         let view = $view;
         let config_dir =
             (view.config_dir != view.project).then(|| escape_control_and_bidi(&view.config_dir));
@@ -139,22 +187,14 @@ macro_rules! review_from_view {
             roles: view
                 .roles
                 .iter()
-                .map(|role| DesktopTrustRole {
-                    name: escape_control_and_bidi(&role.text.name),
-                    change: role.change.map(|change| change.word().to_string()),
-                    command: escape_control_and_bidi(&role.text.command),
-                    agent: role.text.agent.as_deref().map(escape_control_and_bidi),
-                    start: role.text.start,
-                    clear: role.text.clear,
-                    description: role.text.description.as_deref().map(escaped_lines),
-                    prompt: role.text.prompt_template.as_deref().map(escaped_lines),
-                })
+                .map(|role| role_from_text!(&role.text, role.change.map(|c| c.word().to_string())))
                 .collect(),
             removed_roles: view
                 .removed_roles
                 .iter()
-                .map(|name| escape_control_and_bidi(name))
+                .map(|name| shown_name(name))
                 .collect(),
+            change: $change,
             digest: view.digest.clone(),
             config_revision: view.config_revision.clone(),
         }
@@ -218,7 +258,10 @@ pub(crate) async fn project_trust_state_on(
     )
     .await?;
     Ok(match answer {
-        GatedQuery::Answered(view) => DesktopProjectTrust::Review(review_from_view!(&view)),
+        GatedQuery::Answered(view) => DesktopProjectTrust::Review(Box::new(review_from_view!(
+            &view,
+            ReviewChange::of(&view).map(change_shown)
+        ))),
         GatedQuery::Unsupported => DesktopProjectTrust::Unsupported {
             reason: older_deck_refusal(path, orchestration),
         },
@@ -249,7 +292,10 @@ pub(crate) async fn approve_project_trust_on(
     )
     .await?;
     Ok(match answer {
-        GatedQuery::Answered(view) => DesktopProjectTrust::Review(review_from_view!(&view)),
+        GatedQuery::Answered(view) => DesktopProjectTrust::Review(Box::new(review_from_view!(
+            &view,
+            ReviewChange::of(&view).map(change_shown)
+        ))),
         GatedQuery::Unsupported => DesktopProjectTrust::Unsupported {
             reason: older_deck_refusal(path, orchestration),
         },
@@ -365,6 +411,21 @@ mod tests {
             ("clear label", dot_agent_deck::trust_prompt::CLEAR_LABEL),
             ("clear = true", dot_agent_deck::trust_prompt::CLEAR_TRUE),
             ("clear = false", dot_agent_deck::trust_prompt::CLEAR_FALSE),
+            // Issue #2936: a review of changed text.
+            ("changes label", dot_agent_deck::trust_prompt::CHANGES_LABEL),
+            (
+                "removed label",
+                dot_agent_deck::trust_prompt::REMOVED_SINCE_APPROVAL,
+            ),
+            (
+                "unchanged label",
+                dot_agent_deck::trust_prompt::UNCHANGED_LABEL,
+            ),
+            (
+                "unchanged roles label",
+                dot_agent_deck::trust_prompt::UNCHANGED_ROLES_LABEL,
+            ),
+            ("order label", dot_agent_deck::trust_prompt::ORDER_LABEL),
             // Issue #2330: a review the deck asked for.
             ("request intro", dot_agent_deck::trust_prompt::REQUEST_INTRO),
             (
@@ -479,16 +540,82 @@ mod tests {
             digest: "ab".into(),
             config_revision: Some("fnv1a128-01".into()),
         };
-        let shown = review_from_view!(&view);
+        let shown = review_from_view!(&view, None);
         assert_eq!(shown.config_revision.as_deref(), Some("fnv1a128-01"));
         assert!(shown.roles[0].start && shown.roles[0].clear);
         assert!(!shown.roles[1].start && !shown.roles[1].clear);
         assert_eq!(shown.roles[1].change.as_deref(), Some("changed"));
-        let json = serde_json::to_value(DesktopProjectTrust::Review(shown)).unwrap();
+        let json = serde_json::to_value(DesktopProjectTrust::Review(Box::new(shown))).unwrap();
         assert_eq!(json["configRevision"], "fnv1a128-01");
         assert_eq!(json["roles"][1]["start"], false);
         assert_eq!(json["roles"][1]["clear"], false);
         assert_eq!(json["roles"][0]["start"], true);
+    }
+
+    /// Issue #2936. Scenario: the deck answers a review of changed text with
+    /// the text that was approved. The dialog's DTO carries the comparison the
+    /// TUI shows, in the names `projectTrust.ts` reads, and the removed role
+    /// with what it ran, escaped.
+    #[test]
+    fn the_review_carries_what_changed_since_the_approval() {
+        let view: dot_agent_deck::daemon_protocol::AttachResponse =
+            serde_json::from_value(serde_json::json!({
+                "ok": true,
+                "project_trust": {
+                    "project": "/srv/demo",
+                    "config_dir": "/srv/demo",
+                    "orchestration": "team",
+                    "state": "changed",
+                    "roles": [
+                        {"name": "coder", "command": "claude --model opus", "change": "changed"},
+                    ],
+                    "removed_roles": ["tester"],
+                    "approved_roles": [
+                        {"name": "coder", "command": "claude --model sonnet"},
+                        {"name": "tester", "command": "codex \u{1b}[2J"},
+                    ],
+                    "digest": "ab",
+                },
+            }))
+            .expect("a reply");
+        let view = view.project_trust.expect("a view");
+        let shown = review_from_view!(&view, ReviewChange::of(&view).map(change_shown));
+        let json = serde_json::to_value(DesktopProjectTrust::Review(Box::new(shown))).unwrap();
+        assert_eq!(
+            json["change"],
+            serde_json::json!({
+                "summary": "1 command changed, 1 role removed",
+                "runs": true,
+                "roles": [{
+                    "name": "coder",
+                    "index": 0,
+                    "change": "changed",
+                    "fields": [{
+                        "label": "command",
+                        "runs": true,
+                        "notes": ["this is what runs as you"],
+                        "rows": [
+                            {"kind": "removed", "parts": [
+                                {"text": "claude --model ", "changed": false},
+                                {"text": "sonnet", "changed": true},
+                            ]},
+                            {"kind": "added", "parts": [
+                                {"text": "claude --model ", "changed": false},
+                                {"text": "opus", "changed": true},
+                            ]},
+                        ],
+                    }],
+                    "same": ["start", "clear"],
+                }],
+                "removed": [{
+                    "name": "tester",
+                    "command": "codex \\u{1b}[2J",
+                    "start": false,
+                    "clear": false,
+                }],
+                "unchanged": [],
+            })
+        );
     }
 
     /// Escaped one line at a time, as the TUI draws them: an ESC and a bidi
