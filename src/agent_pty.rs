@@ -20998,8 +20998,9 @@ impl AgentPtyRegistry {
 
     /// The **classification half** of the snapshot: lock-free work over a table
     /// the caller already sampled, plus one executable lookup per Codex daemon
-    /// process ([`Self::classify_command_sessions_with`]) and one existence check
-    /// per process whose command line could not be read (PRD #386 Route A — one sample reused
+    /// process ([`Self::classify_command_sessions_with`]) and, for each session
+    /// found, a state read per listed process up to the first that still runs
+    /// ([`crate::platform::proc::probe_command`]) (PRD #386 Route A — one sample reused
     /// for every pane, and every pane in a tick classified against one
     /// consistent sample).
     ///
@@ -21023,8 +21024,8 @@ impl AgentPtyRegistry {
     /// are one command in the count a card shows (issue #1757,
     /// [`crate::platform::proc::CommandSessions`]) — paired with the candidate
     /// (and so the spawn) it was classified for. A candidate the table cannot
-    /// answer for is dropped, never reported as zero. A session that ended
-    /// while the table was sampled is left out
+    /// answer for is dropped, never reported as zero. A session that had
+    /// ended is left out
     /// ([`crate::platform::proc::CommandSessions::without_ended`]).
     pub fn classify_command_sessions<'c>(
         candidates: &'c [ShellActivityCandidate],
@@ -21039,10 +21040,10 @@ impl AgentPtyRegistry {
         .into_iter()
         .map(|(candidate, sessions)| {
             let sessions = sessions.without_ended(table, |pid| {
-                u32::try_from(pid)
-                    .ok()
-                    .and_then(crate::platform::proc::process_start_of)
-                    .is_none()
+                u32::try_from(pid).map_or(
+                    crate::platform::proc::ProcessProbe::Unknown,
+                    crate::platform::proc::probe_command,
+                )
             });
             (candidate, sessions)
         })
@@ -23950,6 +23951,87 @@ mod tests {
         assert!(!busy(Some(BIN)));
         assert!(busy(Some("/usr/bin/sleep")));
         assert!(busy(None));
+    }
+
+    /// PRD #2905: a session whose processes have all ended is not a command,
+    /// through the seam the monitor calls and with real
+    /// processes: one already reaped, one exited and not reaped yet (its command
+    /// line still reads), and that one with a reaped child in its session. A
+    /// live one, and an ended leader with a live child, still count.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_processes_ended_is_left_out_of_the_classification() {
+        use crate::platform::proc::{CommandLine, ProcessInfo};
+        use std::process::{Command, Stdio};
+        let mut live = Command::new("sleep").arg("600").spawn().unwrap();
+        let mut reaped = Command::new("true").spawn().unwrap();
+        reaped.wait().unwrap();
+        let mut zombie = Command::new("true").stdout(Stdio::null()).spawn().unwrap();
+        // SAFETY: this is our own child and `info` is writable. WNOWAIT waits
+        // for its exit and leaves it unreaped.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                zombie.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        let [live_pid, reaped_pid, zombie_pid] =
+            [&live, &reaped, &zombie].map(|child| child.id() as i32);
+        let root = std::process::id() as i32;
+        let row = |pid: i32, ppid: i32, session_id: i32, command_line: CommandLine| ProcessInfo {
+            pid,
+            ppid,
+            session_id,
+            has_controlling_tty: false,
+            session_leader: session_id == pid,
+            command_line,
+        };
+        let defunct = || CommandLine::Read("[true] <defunct>".into());
+        let candidate = ShellActivityCandidate {
+            pane_id: "p".into(),
+            agent_id: "a".into(),
+            shell_pid: root,
+            shapes: Vec::new(),
+            server: None,
+            wrapper: None,
+        };
+        let sessions = |commands: Vec<ProcessInfo>| {
+            let mut table = vec![row(root, 1, root, CommandLine::NotSampled)];
+            table.extend(commands);
+            let read = AgentPtyRegistry::classify_command_sessions(
+                std::slice::from_ref(&candidate),
+                &table,
+            );
+            let mut found: Vec<i32> = read[0].1.sessions.iter().copied().collect();
+            found.sort_unstable();
+            found
+        };
+        let beside_a_live_one = sessions(vec![
+            row(live_pid, root, live_pid, CommandLine::Unavailable),
+            row(reaped_pid, root, reaped_pid, CommandLine::Unavailable),
+        ]);
+        let unreaped = sessions(vec![row(zombie_pid, root, zombie_pid, defunct())]);
+        let reaped_since = sessions(vec![row(reaped_pid, root, reaped_pid, defunct())]);
+        let with_ended_child = sessions(vec![
+            row(zombie_pid, root, zombie_pid, defunct()),
+            row(reaped_pid, zombie_pid, zombie_pid, CommandLine::NotSampled),
+        ]);
+        let with_live_child = sessions(vec![
+            row(zombie_pid, root, zombie_pid, defunct()),
+            row(live_pid, zombie_pid, zombie_pid, CommandLine::NotSampled),
+        ]);
+        live.kill().unwrap();
+        live.wait().unwrap();
+        zombie.wait().unwrap();
+        assert_eq!(waited, 0, "wait for the child to exit without reaping it");
+        assert_eq!(beside_a_live_one, [live_pid]);
+        assert!(unreaped.is_empty(), "{unreaped:?}");
+        assert!(reaped_since.is_empty(), "{reaped_since:?}");
+        assert!(with_ended_child.is_empty(), "{with_ended_child:?}");
+        assert_eq!(with_live_child, [zombie_pid]);
     }
 
     #[test]

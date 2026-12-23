@@ -302,6 +302,18 @@ pub fn probe_process(pid: u32) -> ProcessProbe {
     }
 }
 
+/// [`probe_process`], with [`ProcessProbe::Exited`] answered on macOS as well,
+/// for the command scan ([`CommandSessions::without_ended`]). Kept apart from
+/// [`probe_process`], whose callers prove a stop and were built on macOS
+/// reading an unreaped process as still there.
+pub fn probe_command(pid: u32) -> ProcessProbe {
+    #[cfg(target_os = "macos")]
+    if unix::is_unreaped(pid) {
+        return ProcessProbe::Exited;
+    }
+    probe_process(pid)
+}
+
 /// [`probe_process`] with its two observations injected, for a test.
 pub fn probe_process_with(
     pid: u32,
