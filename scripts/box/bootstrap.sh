@@ -501,7 +501,7 @@ step "agents"
 # holding a newer 2.x is left alone, because dad-agent-update (below) moves it
 # to the latest 2.x release, and re-running this script must not
 # downgrade it. CI's lane 1 installs the pin exactly (scripts/install-pinned-opencode.sh).
-OPENCODE_2_VERSION=2.6.5
+OPENCODE_2_VERSION=2.6.6
 OPENCODE_2_DIR="$HOME/.local/share/dot-agent-deck/opencode-2"
 OPENCODE_2_BIN="$OPENCODE_2_DIR/node_modules/.bin/opencode"
 OC_BIN="$HOME/.opencode/bin/opencode"
