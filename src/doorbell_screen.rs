@@ -983,7 +983,7 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
         }
     }
     let start = (prompt_row, CLAUDE_INDENT);
-    let painted = claude_painted_cursor(grid, prompt_row..close);
+    let painted = claude_painted_cursor(grid, prompt_row, close);
     let at_start = grid.cursor == start || painted == Some(start);
     // Claude Code 2.1.353's light theme draws the placeholder in colour 240
     // and not dim (recorded 2026-12-20, `claude-2.1.353-menus-light-50x200`);
@@ -1011,17 +1011,29 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     })
 }
 
-/// Where Claude Code paints a cursor of its own in the box's rows `rows`,
-/// while it hides the terminal's: 2.1.353 did so in each settled state
-/// recorded in a Windows pane (PRD #2828). It is one blank cell in inverse
-/// video. `None` for anything else: the terminal's cursor is shown, another
-/// cell in the box is inverse too, or the one that is holds a character. No
-/// Claude Code recording made on a Unix PTY holds an inverse cell.
-fn claude_painted_cursor(grid: &Grid, rows: std::ops::Range<u16>) -> Option<(u16, u16)> {
-    if !grid.cursor_hidden {
+/// Where Claude Code paints a cursor of its own in the box, from `prompt_row`
+/// to the rule at `close`, while it hides the terminal's: 2.1.353 did so in
+/// each settled state recorded in a Windows pane (PRD #2828). It is one blank
+/// cell in inverse video. `None` for anything else: the terminal's cursor is
+/// shown, another cell in the box is inverse too, or the one that is holds a
+/// character. No Claude Code recording made on a Unix PTY holds an inverse
+/// cell.
+///
+/// `None` too when a shell has written under the box, which a killed Claude
+/// Code leaves on the screen with its cursor still hidden (PR #2945). Claude
+/// Code parks the terminal's cursor nowhere: it stays where the last draw
+/// ended, in the recordings in the status row, at the right edge of a row, or
+/// in the header. A shell's prompt after a line break leaves it below the
+/// status row and short of the right edge, which no recording does. A prompt
+/// with no line break before it, or written above the box, is not told from
+/// Claude Code's own drawing here.
+fn claude_painted_cursor(grid: &Grid, prompt_row: u16, close: u16) -> Option<(u16, u16)> {
+    let (row, col) = grid.cursor;
+    let under_the_status_row = row > close + 1 && col + 1 < grid.cols;
+    if !grid.cursor_hidden || under_the_status_row {
         return None;
     }
-    let mut inverse = rows.flat_map(|r| {
+    let mut inverse = (prompt_row..close).flat_map(|r| {
         let cells = grid.cells.get(r as usize).into_iter().flatten();
         (0u16..)
             .zip(cells)
@@ -1243,8 +1255,9 @@ fn claude_list_entry(cells: &[GridCell]) -> bool {
 /// 2026-12-20): where a word starting with `/` begins (the idle tip, its
 /// words grey and the command after them lavender), or at every letter when
 /// such a word is the whole notice (the start-up `/buddy`, a colour for each
-/// letter; two letters in one colour are refused). `None` for a change at any other place, the one back after the
-/// command's words included: none was recorded.
+/// letter; two letters next to each other in one colour are refused). `None`
+/// for a change at any other place, the one back after the command's words
+/// included: none was recorded.
 ///
 /// Only [`claude_clear_above_frame`] asks this, which judges where the
 /// notice stands.
@@ -2975,6 +2988,21 @@ mod painted_cursor_tests {
     fn a_painted_blank_is_no_cursor_while_the_terminals_is_shown() {
         assert!(!at_end(PAINTED, SHOWN));
         assert!(!at_end(&format!("hello there{PAINTED}"), SHOWN));
+    }
+
+    /// A status line of the user's own adds a row under the box, and a draw
+    /// that ends there leaves the terminal's cursor at its right edge.
+    #[test]
+    fn a_cursor_under_the_status_row_is_claudes_only_at_the_right_edge() {
+        let rule = "─".repeat(80);
+        let ready = |col: u16| {
+            let bytes = format!(
+                "{HIDDEN}\x1b[6;1H{rule}\x1b[7;1H❯\u{a0}{PAINTED}\x1b[8;1H{rule}\x1b[9;3Hmy status\x1b[10;3H? for shortcuts\x1b[10;{col}H"
+            );
+            CLAUDE_PROFILE.empty_and_ready(&Grid::parse(bytes.as_bytes(), 10, 80))
+        };
+        assert!(ready(80));
+        assert!(!ready(18), "where a shell's prompt would end");
     }
 
     #[test]

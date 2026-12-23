@@ -617,7 +617,64 @@ fn doorbell_036_a_box_left_by_an_ended_claude_is_not_empty() {
     );
 }
 
-/// Scenario: Read every recorded moment of every committed Claude Code and Codex capture, both Claude renderers included. Wherever the agent shows its own placeholder in a ready box with no dialog, the cursor stands at the start of that box, so the deck still reads the box as empty there; the one exception is a Codex moment recorded in the middle of a redraw.
+/// Scenario: Read what Windows passed on from real Claude Code 2.1.353 up to its empty box, which hides the terminal's cursor and paints its own, then have a shell write its prompt on the next line, as after a hard stop. The deck reads the box as empty and ready while Claude runs, and not once the shell's prompt is under it, though Claude's cursor is still painted there, because the shell would take the keys (PR #2945).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_box_left_by_an_ended_claude_in_a_windows_pane_is_not_empty() {
+    let p = &CLAUDE_PROFILE;
+    let folder =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-inbox/conpty");
+    // The recording, the size it starts at, and its size changes.
+    let mut runs = Vec::new();
+    for stem in [
+        "resize/claude-empty",
+        "resize/claude-half",
+        "resize/claude-turn",
+    ] {
+        let index = std::fs::read(folder.join(format!("{stem}.json"))).unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&index).unwrap();
+        let number = |value: &serde_json::Value| value.as_u64().unwrap() as usize;
+        let changes = index["changes"].as_array().unwrap().iter();
+        let changes: Vec<[usize; 3]> = changes.map(|c| [0, 1, 2].map(|i| number(&c[i]))).collect();
+        runs.push((
+            stem,
+            number(&index["rows"]),
+            number(&index["cols"]),
+            changes,
+        ));
+    }
+    for (stem, rows, cols, changes) in runs {
+        let bytes = std::fs::read(folder.join(format!("{stem}.bin"))).unwrap();
+        let ended = |after: &str| {
+            let size = |n: usize| std::num::NonZeroU16::new(n as u16).unwrap();
+            let mut parser = vt100::Parser::new(size(rows), size(cols), 0);
+            let mut from = 0;
+            for &[at, rows, cols] in &changes {
+                parser.process(&bytes[from..at]);
+                parser.screen_mut().set_size(size(rows), size(cols));
+                from = at;
+            }
+            parser.process(&bytes[from..]);
+            parser.process(after.as_bytes());
+            Grid::of(parser.screen(), 1)
+        };
+        let alive = ended("");
+        assert!(alive.cursor_hidden, "{stem}: the premise");
+        assert!(p.empty_and_ready(&alive), "{stem}: Claude's own box");
+        for prompt in [
+            "\r\n$ ",
+            "\r\nuser@host MINGW64 ~\r\n$ ",
+            "\r\n\r\nC:\\work>",
+        ] {
+            assert!(
+                !p.empty_and_ready(&ended(prompt)),
+                "{stem}: a shell takes the keys after {prompt:?}"
+            );
+        }
+    }
+}
+
+/// Scenario: Read the indexed moments of the committed Claude Code and Codex captures, both Claude renderers included, leaving out the ones recorded on Windows (the `conpty` folders). Wherever the agent shows its own placeholder in a ready box with no dialog, the cursor stands at the start of that box, so the deck still reads the box as empty there; the one exception is a Codex moment recorded in the middle of a redraw.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_a_recorded_placeholder_always_has_the_cursor_in_its_box() {

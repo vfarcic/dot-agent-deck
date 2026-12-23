@@ -2139,6 +2139,45 @@ fn doorbell_044_a_whole_redraw_filling_its_terminal_after_an_unfinished_one_is_r
     read_after_an_unfinished_redraw(CLEARS[1]);
 }
 
+/// Scenario: In a Windows pane that has just been resized, Claude Code begins a redraw, and Windows then repaints the old screen over it. Push the classic renderer's recorded redraw for that size, in each of the two ways it clears the terminal and with no further resize: the deck reads the empty box again, however the PTY reads cut it. A clear that leaves out a single row, or that erases one row alone, does not count, since the old screen can still show there.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_classic_redraw_after_a_windows_repaint_is_read() {
+    for (stem, screen, clear) in CLEARS {
+        let run = renderer_start(stem);
+        let all = changes(stem, &run);
+        let name = format!("{screen}-restored");
+        let whole = all.iter().find(|c| c.name == name).unwrap();
+        let (before, redraw) = at_the_clear(whole, clear);
+        let drawn = &redraw[clear(whole.rows).len()..];
+        for at_most in [usize::MAX, 1, 7] {
+            let what = format!("{stem}, pushes of at most {at_most}");
+            // One column narrower than before, so the repaint counts.
+            let repainted = || {
+                let mut state = just_resized(whole.rows, whole.cols);
+                let rows = vec!["the old screen\x1b[K"; whole.rows as usize].join("\r\n");
+                let bytes = format!("\x1b[2J\x1b[H\x1b[H{rows}\x1b[1;1H");
+                push_in(&mut state, bytes.as_bytes(), at_most);
+                assert!(!clean(&state), "{what}: the repaint");
+                state
+            };
+            for short in [
+                clear(whole.rows - 1),
+                "\x1b[H\x1b[2K\x1b[1B\x1b[H".to_string(),
+            ] {
+                never_clean(
+                    &mut repainted(),
+                    [before, short.as_bytes(), drawn].concat().chunks(at_most),
+                    &format!("{what}: {short:?}"),
+                );
+            }
+            let mut state = repainted();
+            push_in(&mut state, whole.bytes, at_most);
+            assert!(whole.read(&state), "{what}: {:?}", state.status());
+        }
+    }
+}
+
 /// Asserts that a whole recorded redraw is read after each of
 /// [`no_whole_redraws`].
 fn read_after_an_unfinished_redraw((stem, screen, clear): Clear) {

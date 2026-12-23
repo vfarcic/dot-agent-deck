@@ -325,6 +325,7 @@ pub struct EvidenceState {
     rows_changed: bool,
     /// While Dirty: the last bytes pushed, one fewer than the longest of the
     /// profile's markers, so a marker split across pushes is still found.
+    /// While `repainted`: the last bytes since the repaint, for the same.
     tail: Vec<u8>,
     /// ConPTY's repaints in the stream since the last edge.
     sweeps: SweepScanner,
@@ -557,11 +558,7 @@ impl EvidenceState {
                 // the one for the rows in force, so a redraw for another
                 // height is not it, nor is the rest of one that had begun
                 // before the edge.
-                let of_rows: Vec<Vec<u8>> = profile
-                    .rows_redraw_markers
-                    .iter()
-                    .map(|of| of(self.rows))
-                    .collect();
+                let of_rows = self.rows_markers(profile);
                 // While the pane's cursor is visible, ConPTY hides it before it
                 // draws, which lands inside the marker.
                 let hidden = matches!(profile.conpty, ConptyRedraw::Marker)
@@ -660,6 +657,31 @@ impl EvidenceState {
         }
     }
 
+    /// The profile's redraw markers that name the terminal's rows, for the
+    /// rows in force.
+    fn rows_markers(&self, profile: &ScreenProfile) -> Vec<Vec<u8>> {
+        profile
+            .rows_redraw_markers
+            .iter()
+            .map(|of| of(self.rows))
+            .collect()
+    }
+
+    /// Whether `byte`, read while `repainted`, ends one of `of_rows`, a marker
+    /// that erases every row in force. A home after fewer erased rows is not
+    /// one: the rows it left still show the old screen.
+    fn ends_rows_marker(&mut self, of_rows: &[Vec<u8>], byte: u8) -> bool {
+        let longest = of_rows.iter().map(Vec::len).max().unwrap_or(0);
+        self.tail.push(byte);
+        if of_rows.iter().any(|marker| self.tail.ends_with(marker)) {
+            return true;
+        }
+        if self.tail.len() >= 2 * longest {
+            self.tail.drain(..self.tail.len() - longest);
+        }
+        false
+    }
+
     /// Bytes after a redraw marker whose profile's marker ConPTY passes on
     /// ([`ConptyRedraw::Marker`]): a witness counts unless a ConPTY repaint
     /// has come since the marker and the last edge did not make the pane
@@ -674,6 +696,7 @@ impl EvidenceState {
         bytes: &[u8],
         limit: u64,
     ) -> Option<Transition> {
+        let of_rows = self.rows_markers(profile);
         let mut fed = 0;
         for (i, &byte) in bytes.iter().enumerate() {
             match self.sweeps.feed(byte) {
@@ -690,10 +713,15 @@ impl EvidenceState {
                             .unwrap_or(Some(clean));
                     }
                     self.repainted = true;
+                    self.tail.clear();
                 }
                 // The next marker: it clears the running parser's screen, and
                 // the modes in force stay with the parser.
                 Some(SweepEvent::Cleared) => self.repainted = false,
+                // So does one that erases the terminal row by row.
+                _ if self.repainted && self.ends_rows_marker(&of_rows, byte) => {
+                    self.repainted = false;
+                }
                 _ => {}
             }
         }

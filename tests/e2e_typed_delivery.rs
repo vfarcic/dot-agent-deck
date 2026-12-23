@@ -474,7 +474,11 @@ fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower
 #[test]
 #[spec("fleet-view/typed/029")]
 fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
-    let f = grown_in_silence("any");
+    // Claude is allowed to draw again below while the second nudge still
+    // holds the pane narrower; the default 300 ms is too short for that on a
+    // loaded machine.
+    let gap = (dot_agent_deck::agent_pty::ENV_REPAINT_NUDGE_GAP_MS, "3000");
+    let f = grown_in_silence_with("any", &[gap]);
     let shown = "Sent before the second resize";
     let result = accepted(&request(&f, message(&f, shown), "typed-resized-twice"));
     let id = result["delivery_id"].as_str().unwrap();

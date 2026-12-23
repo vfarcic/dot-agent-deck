@@ -4117,6 +4117,16 @@ mod tests {
         }
     }
 
+    /// Make `record`, one of [`launches_of`], prove that nothing of its agent
+    /// is left. Its pid and start time do on Unix; Windows takes a job that
+    /// ended.
+    fn names_an_ended_agent(record: &mut LaunchRecord) {
+        if cfg!(windows) {
+            let name = format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32));
+            record.job = Some(name);
+        }
+    }
+
     fn kinds(
         forecasts: &[ComesBack],
     ) -> Vec<(
@@ -5071,12 +5081,7 @@ mod tests {
             record.work = unit.clone();
             record.attempt = attempt;
             record.cwd = Some(folder.to_string_lossy().into_owned());
-            if cfg!(windows) {
-                // A job that ended, which is how a record proves there that
-                // nothing of the agent is left.
-                let name = format!(r"Global\dot-agent-deck-agent-{}", "0".repeat(32));
-                record.job = Some(name);
-            }
+            names_an_ended_agent(&mut record);
             crate::launch_records::write(state.path(), &record).unwrap();
         }
         old.flush();
@@ -5183,6 +5188,7 @@ mod tests {
             record.work = work;
             record.attempt = attempt.clone();
             record.cwd = Some(folder.to_string_lossy().into_owned());
+            names_an_ended_agent(&mut record);
             crate::launch_records::write(state.path(), &record).unwrap();
         }
         old.flush();
