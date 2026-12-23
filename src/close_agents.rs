@@ -2637,6 +2637,69 @@ mod tests {
         deck.shutdown().await;
     }
 
+    /// Scenario: A dispatched orchestration has reported done, and its worker,
+    /// idle at its prompt, starts a compaction whose summary is refused. A close
+    /// while the card still reads Compacting is refused as busy; after one pass
+    /// of the daemon's compaction monitor past the grace, the card and an
+    /// attached client's copy of it read Idle, and a close without `--force`
+    /// goes through (issue #2937).
+    #[spec("status/compaction/002")]
+    #[tokio::test]
+    async fn status_compaction_002_a_failed_compaction_does_not_leave_the_agent_busy() {
+        use crate::state::SessionStatus;
+        let (deck, dispatcher, _orch, worker) = deck_with_a_turn_just_ended().await;
+        let mut attached = deck.event_tx.subscribe();
+        let mut client = crate::state::AppState::default();
+        client.register_pane("o-coder".into());
+        client.apply_event(hook_frame("o-coder", &worker, "session_start"));
+        let mut stopped = hook_frame("o-coder", &worker, "subagent_stop");
+        stopped.metadata.insert(
+            crate::event::SUBAGENT_ID_METADATA_KEY.to_string(),
+            "ab0bd367d8f2adf58".to_string(),
+        );
+        for event in [hook_frame("o-coder", &worker, "compacting"), stopped] {
+            client.apply_event(event.clone());
+            deck.state.write().await.apply_event(event);
+        }
+        assert_eq!(
+            client.pane_status_of("o-coder"),
+            Some(SessionStatus::Compacting)
+        );
+
+        let claim = deck.claim("disp", &dispatcher);
+        let report = deck
+            .close(by_name("team-st"), Some(claim), false, false)
+            .await;
+        let target = &report.targets[0];
+        assert_eq!(target.reason, Some(CloseRefusalReason::Busy), "{target:?}");
+
+        crate::daemon::end_overdue_compactions(
+            &deck.registry,
+            &deck.state,
+            &deck.event_tx,
+            std::time::Instant::now() + crate::state::COMPACTION_SUMMARY_GRACE,
+        )
+        .await;
+        assert_eq!(
+            deck.state.read().await.pane_status_of("o-coder"),
+            Some(SessionStatus::Idle)
+        );
+        while let Ok(message) = attached.try_recv() {
+            if let crate::event::BroadcastMsg::Event(event) = message {
+                client.apply_event(event);
+            }
+        }
+        assert_eq!(client.pane_status_of("o-coder"), Some(SessionStatus::Idle));
+
+        let claim = deck.claim("disp", &dispatcher);
+        let report = deck
+            .close(by_name("team-st"), Some(claim), false, false)
+            .await;
+        let target = &report.targets[0];
+        assert_eq!(target.outcome, CloseOutcome::Closed, "{target:?}");
+        deck.shutdown().await;
+    }
+
     /// Scenario: A dispatched orchestration has reported done, but its worker
     /// keeps starting and ending short turns, so every time the close checks,
     /// a turn has just ended. The close stops waiting at its cap and refuses
