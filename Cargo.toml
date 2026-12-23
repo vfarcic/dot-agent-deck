@@ -279,7 +279,7 @@ windows-sys = { version = "0.101", features = [
 # PRD #164: the Task Scheduler's COM interface, which is what reports a task's
 # owner and permissions (`platform::task_scheduler`); `schtasks` does not, and
 # `windows-sys` has no COM methods.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Ole",
