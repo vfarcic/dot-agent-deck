@@ -126,10 +126,15 @@ pub fn refusal(option: &str) -> String {
 fn basename(token: &str) -> &str {
     let name = token.rsplit(['/', '\\']).next().unwrap_or(token);
     for suffix in [".exe", ".cmd", ".bat"] {
-        if name.len() > suffix.len()
-            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        // None when the split falls inside a character, so no suffix there.
+        if let Some((stem, end)) = name
+            .len()
+            .checked_sub(suffix.len())
+            .and_then(|at| name.split_at_checked(at))
+            && !stem.is_empty()
+            && end.eq_ignore_ascii_case(suffix)
         {
-            return &name[..name.len() - suffix.len()];
+            return stem;
         }
     }
     name
@@ -968,6 +973,18 @@ mod tests {
             words_for(r#"claude "say \"hi\"""#, true),
             Some(vec!["claude".into(), "say \"hi\"".into()])
         );
+    }
+
+    /// A program's name in any script is read without a panic: a suffix is
+    /// looked for only where the name splits between characters.
+    #[test]
+    fn a_program_name_outside_ascii_is_read() {
+        for name in ["éabc", "日本", "é", "x日"] {
+            assert_eq!(basename(name), name);
+            assert_eq!(blanket_approval(name), None, "{name}");
+        }
+        assert_eq!(basename("日本.exe"), "日本");
+        assert_eq!(basename(".exe"), ".exe");
     }
 
     /// Each agent's CLI reads an option in more than one spelling: joined
