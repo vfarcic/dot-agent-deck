@@ -1072,8 +1072,10 @@ pub struct ValidatedView {
     /// ([`crate::fleet_page_html::first_replaceable_section`]); `None` when
     /// there is none, and a press of a page's button, a message and a
     /// catch-up then ask for the whole view. Read when the view is
-    /// validated, so it describes this view and is never read under the
-    /// store's lock.
+    /// validated, so it describes this view. Validation runs before the
+    /// store's turn, so the scan stays out of the lock, except when the
+    /// catalog version moved meanwhile and `store` validates the view again
+    /// inside its turn.
     pub page_section: Option<String>,
     /// Every ChoicePicker and TextField, by the path it binds.
     pub inputs: BTreeMap<String, InputSpec>,

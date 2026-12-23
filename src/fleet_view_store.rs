@@ -3815,6 +3815,59 @@ mod tests {
         }
     }
 
+    /// PRD #2737: a section update the deck accepts never leaves the view
+    /// without an element a section update could replace: the section's
+    /// own id still names one element, which closes. Checked over fragments
+    /// whose shape a scan could read differently in the page than alone:
+    /// an element left open inside, a comment or raw text holding an end
+    /// tag, a void element with an id, upper case, and a trailing comment.
+    #[test]
+    fn an_accepted_section_update_leaves_a_replaceable_section() {
+        use crate::fleet_page_html::{IdIndex, first_replaceable_section, locate, sections};
+        let messages = serde_json::json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "fleet"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "root", "component": "Column", "children": ["page"]},
+                {"id": "page", "component": "HtmlPage", "html": "<h1>Top</h1><section id=\"train\">old</section><p>tail</p>"}
+            ]}}
+        ]);
+        let mut accepted = 0;
+        for fragment in [
+            "<section id=\"train\">new</section>",
+            "<section id=\"train\"><div>left open</section>",
+            "<section id=\"train\"><div id=\"inner\">left open</section>",
+            "<section id=\"train\">x<!-- </section> --></section>",
+            "<section id=\"train\"><textarea></section></textarea></section>",
+            "<section id=\"train\"><script>let s = \"</section>\";</script></section>",
+            "<section id=\"train\"><br id=\"line\"><img id=\"icon\"></section>",
+            "<SECTION ID=\"train\">UPPER</SECTION>",
+            "<section id=\"train\">x</section><!-- trailing",
+            "<section id=\"train\"><p id=\"train\">again</p></section>",
+            "<section id=\"train\"><script>let open = 1;</section>",
+        ] {
+            let Ok(update) = sections(fragment) else {
+                continue;
+            };
+            let Ok(merged) = merge_sections(&messages, &update) else {
+                continue;
+            };
+            accepted += 1;
+            let pages: Vec<IdIndex> = page_htmls(&merged).into_iter().map(IdIndex::of).collect();
+            assert!(
+                first_replaceable_section(&pages).is_some(),
+                "{fragment}: accepted, but the page has no section left: {merged}"
+            );
+            for section in &update {
+                assert!(
+                    locate(&pages, &section.id).is_ok(),
+                    "{fragment}: section `{}` cannot be replaced after it was accepted: {merged}",
+                    section.id
+                );
+            }
+        }
+        assert!(accepted >= 5, "only {accepted} fragments were accepted");
+    }
+
     /// PRD #2737: a section update replaces its element in whichever page
     /// holds it and leaves everything else as sent; an id that no page has,
     /// or that two pages share, is refused with the id named.

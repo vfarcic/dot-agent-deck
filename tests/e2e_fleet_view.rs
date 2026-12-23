@@ -2085,6 +2085,86 @@ fn typed_026_the_line_follows_the_page_each_publish_brings() {
     );
 }
 
+/// Scenario: A dispatcher publishes a page whose one replaceable element is its `train` section, then sends section updates that would leave no element a section update could replace: `train` with a second `train` inside, a section the page does not have, `train` left open by a script, and `train` sent twice. Each is refused and the page stays as it was; two updates that keep `train` (one with an element left open inside it) are accepted. Throughout, the listing's page_sections stays true, and a press of the page's button still asks for its section.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_a_section_update_never_leaves_a_page_without_a_section() {
+    const PAGE: &str = "<section id=\"train\"><h2>Train</h2><button data-fleet-prompt=\"Hold the release\">Hold</button></section>";
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-sections-stay");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    accepted(&test, &dispatcher, &html_view(PAGE), 1);
+    let mut wrong = Vec::new();
+    let mut revision = 1;
+    for (update, accept) in [
+        (
+            "<section id=\"train\"><p id=\"train\">again</p></section>",
+            false,
+        ),
+        ("<section id=\"other\">Other</section>", false),
+        (
+            "<section id=\"train\"><script>let open = 1;</section>",
+            false,
+        ),
+        (
+            "<section id=\"train\">One</section><section id=\"train\">Two</section>",
+            false,
+        ),
+        (
+            "<section id=\"train\"><h2>Train</h2><p>Working on it</p><button data-fleet-prompt=\"Hold the release\">Hold</button></section>",
+            true,
+        ),
+        (
+            "<section id=\"train\"><div id=\"note\">left open<button data-fleet-prompt=\"Hold the release\">Hold</button></section>",
+            true,
+        ),
+    ] {
+        let sent = send_sections(&test, &dispatcher, update);
+        if sent.status.success() != accept {
+            wrong.push(format!(
+                "{update}: expected accepted={accept}: {}",
+                describe(&sent)
+            ));
+        }
+        if accept {
+            revision += 1;
+        }
+        let view = entry(&test, &dispatcher)["view"].clone();
+        if view["revision"] != json!(revision) || view["page_sections"] != json!(true) {
+            wrong.push(format!(
+                "{update}: the listing has revision {} and page_sections {}, expected {revision} and true",
+                view["revision"], view["page_sections"]
+            ));
+        }
+    }
+    let view_id = view_id_of(&test, &dispatcher);
+    let before = ids(&test, &dispatcher);
+    let reply = inbox::attach(
+        &test.daemon,
+        json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
+            "revision":revision, "view_id":view_id, "source_component_id":"page",
+            "text":"Hold the release", "request_id":"sections-stay-press"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "one press: {added:?}");
+    let expected = format!("Hold the release\n{}", lines::PRESS_PAGE);
+    if message_body(&added[0]) != expected {
+        wrong.push(format!("the press holds {:?}", message_body(&added[0])));
+    }
+    assert!(
+        wrong.is_empty(),
+        "a section update must never leave the page without a section:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.
 #[test]
 #[spec("fleet-view/request/002")]
