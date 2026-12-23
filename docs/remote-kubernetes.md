@@ -26,7 +26,7 @@ The agent asks which cluster and context, the namespace and name, which credenti
 
 **An option or a variable in the command that can make the launcher read a file is refused too**, because DOT Deck does not see what the file sets: for example `devbox run --env-file .env claude`, or `BASH_ENV=./setup.sh bash -c claude`.
 
-**So is an option that gives the agent settings or says where to load them from**, such as Claude Code's `--settings`, `--agent` or `--mcp-config`, or Codex's `--config` or `--profile`. An option that picks a model, a name or a prompt is fine.
+**So is an option that gives the agent settings or says where to load them from**, such as Claude Code's `--settings`, `--agent` or `--mcp-config`, or Codex's `--config` or `--profile`, and a variable that does the same, such as `CLAUDE_CONFIG_DIR=./other claude`. An option that connects the agent to a server or a cloud, such as `opencode --server`, is refused as well. An option that picks a model, a name or a prompt is fine.
 
 If your command is refused, type the agent's own command, such as `claude`, for this start. If the agent needs such a setting, put it in the agent's own settings file first. If the agent needs such a variable, set it outside the command, before you start DOT Deck's daemon.
 

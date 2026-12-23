@@ -72,7 +72,48 @@ An option that gives the agent settings, or says which are loaded and from where
 | Antigravity 1.5.23 | `--settings` | settings, as JSON or a file |
 | | `--agent` | an agent definition; what one can set was not checked |
 
+An option that has the agent work through a server or in a cloud is refused by the same rule and with the same sentence: the settings that count are then that side's.
+
+| Agent, version | Option | Source |
+|---|---|---|
+| OpenCode 2.2.7 | `--server <url>` | `--help` |
+| OpenCode 1.x | `attach <url>`, a subcommand | its CLI page at v1.1.1 |
+| Codex 0.178 | `--remote <addr>`, `--cloud`, `--env <id>` | `--help` |
+| Claude Code 2.1.357 | `--cloud`, `--environment <id>` | `--help` |
+| Devin 3000.11 | `--cloud` | `--help` |
+| Antigravity 1.5.23 | `--remote-agent` | `--help` |
+
+`--remote-control` of Claude Code and Antigravity is allowed: the session stays on this computer, with its own settings. Claude Code's `--args-from-env` (not in its help) is refused too: it takes the agent's arguments from `CLAUDE_CODE_ARGS_FROM_ENV`.
+
 Options that pick a model, a prompt, a name or an output format are allowed. So are Pi's `--extension` and `--skill`: they load code and text rather than settings, and Pi asks before nothing in any case.
+
+### Variables that give the agent settings
+
+A variable the command sets that gives the agent settings, or says where it finds them, is refused before that agent (`gives_the_agent_settings`), unless it is removed again first, as in "Variables that lead to a file" above. The name alone decides. `DEVIN_PERMISSION_MODE` is the exception: its value is read. "Traced" means that the installed CLI looked for its settings under the directory the variable named, on 2026-12-23, on Linux.
+
+| Agent, version | Variable | Source |
+|---|---|---|
+| any | `HOME` | traced with all six |
+| any, on Windows | `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` | Devin's configuration page for `APPDATA`; the others not checked |
+| any | `LD_*`, `DYLD_*` | as for a launcher |
+| Claude Code 2.1.357 | `CLAUDE_CONFIG_DIR` | its environment variables page; traced |
+| | `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`, `CLAUDE_CODE_PLUGIN_SEED_DIR` | the same page: where plugins are loaded from |
+| | `CLAUDE_ENV_FILE` | the same page: a script run before each Bash command |
+| | `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` | the same page: removes a prompt |
+| | `CLAUDE_CODE_ARGS_FROM_ENV` | its program; tried with `--args-from-env` |
+| | `CLAUDE_CODE_MANAGED_SETTINGS_PATH`, `CLAUDE_CODE_MOCK_REMOTE_SETTINGS`, `CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED` | names in its program; what they do was not tried |
+| Codex 0.178 | `CODEX_HOME` | `--help` names it; traced |
+| | `CODEX_EXEC_SERVER_URL`, `CODEX_EXEC_SERVER_URLS` | names in its program, which calls the first the choice of what runs its commands; not tried |
+| OpenCode 2.2.7 | `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT` | its code; 1.x's CLI page names the first three |
+| | `OPENCODE_CONFIG_PROJECT_DISABLE`, `OPENCODE_DISABLE_PROJECT_CONFIG` | its code: leaves the project's settings out, and with them its rules |
+| | `OPENCODE_TEST_HOME`, `XDG_CONFIG_HOME` | its code |
+| OpenCode 1.x | `OPENCODE_PERMISSION` | its CLI page at v1.1.1; not in 2.2.7 |
+| Pi 1.10 | `PI_CODING_AGENT_DIR` | `--help`; traced |
+| | `PI_PACKAGE_DIR` | `--help`: Pi's own package, whose `package.json` can name another settings directory |
+| Pi 1.10, Codex 0.178 from npm | `NODE_OPTIONS` | tried: `--require ./file` runs in each |
+| Devin 3000.11 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | traced: its settings, and its plugins |
+
+Antigravity 1.5.23 has names such as `ANTIGRAVITY_GEMINI_DIR` and `ANTIGRAVITY_APP_DATA_DIR` in its program, but setting them did not move where it looked for its settings, so they are allowed. No other agent was found to take its permission mode from a variable, as Devin does. A variable that picks a model, a provider or a credential is allowed.
 
 ### Other spellings
 
@@ -89,5 +130,4 @@ Each parser was asked, with input it rejects, which forms it takes. None of the 
 
 - The environment the daemon runs in or a start is given, but for `DEVIN_PERMISSION_MODE`, and a launcher's own configuration, such as the `devbox.json` of the current directory.
 - A shell alias or function, and a file named after an agent that is something else, including one that `PATH=…` in the command leads to.
-- An agent's own settings and profile files, in the places it reads by itself, and a variable that moves them or holds settings, such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `OPENCODE_CONFIG_CONTENT`.
-- An option that connects the agent to a server with settings of its own: OpenCode's `--server` and Codex's `--remote`.
+- An agent's own settings and profile files, in the places it reads by itself.

@@ -37,7 +37,8 @@
 //! Antigravity 1.5.23 and Pi 1.10. Pi asks before nothing, so it has no such
 //! option to leave out; the user docs say so. An option that gives the agent
 //! settings, or says where they are loaded from, is refused
-//! ([`sets_or_loads_settings`]). What is not read: what a launcher adds out of sight from its own configuration (an
+//! ([`sets_or_loads_settings`]), and so is a variable the command sets that
+//! does ([`gives_the_agent_settings`]). What is not read: what a launcher adds out of sight from its own configuration (an
 //! option naming a file of settings is refused, and so is a variable the
 //! command sets that can lead to one, [`can_read_a_file_named_by`]; one the start or the
 //! deck's own environment sets is not looked at), a shell alias or function, a
@@ -63,8 +64,9 @@ pub(crate) const UNREADABLE: &str = "a command DOT Deck cannot read as one plain
 /// no program, an option of a launcher or a shell this module does not list,
 /// a shell that runs a file, or launchers or shell scripts nested past what
 /// is followed. [`refusal`] gives it its own sentence.
-/// So is an agent the deck knows, given an option that carries settings or
-/// says where they are loaded from ([`sets_or_loads_settings`]).
+/// So is an agent the deck knows, given settings the deck does not read, by an
+/// option ([`sets_or_loads_settings`]) or a variable
+/// ([`gives_the_agent_settings`]).
 pub(crate) const UNPLACED: &str = "a program DOT Deck does not know as an agent";
 
 /// The variable Devin reads its permission mode from.
@@ -151,11 +153,7 @@ const KEPT_BY_PURE: [&str; 3] = ["HOME", "PATH", "TERM"];
 /// before `dash` and `HOME` before `bash --noprofile --norc`. Where each name
 /// comes from is in `docs/develop/cluster-setup-agent.md`.
 fn can_read_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
-    let is_one_of = |names: &[&str]| {
-        names
-            .iter()
-            .any(|n| *n == name || (windows && n.eq_ignore_ascii_case(name)))
-    };
+    let is_one_of = |names: &[&str]| is_among(names, name, windows);
     // The package runners take any setting of theirs from a variable, so each
     // one is read by its prefix; npm's and pnpm's are read in any case.
     let is_a_setting = |prefixes: &[&str]| {
@@ -164,8 +162,7 @@ fn can_read_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
                 .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
         })
     };
-    // The system's loader reads these for any program.
-    if name.starts_with("LD_") || name.starts_with("DYLD_") {
+    if is_the_loaders(name) {
         return true;
     }
     match launcher {
@@ -190,6 +187,74 @@ fn can_read_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether `name` is one of `names`: on Windows a variable's name is the same
+/// in any case.
+fn is_among(names: &[&str], name: &str, windows: bool) -> bool {
+    names
+        .iter()
+        .any(|n| *n == name || (windows && n.eq_ignore_ascii_case(name)))
+}
+
+/// Whether the system's loader reads `name`, for any program.
+fn is_the_loaders(name: &str) -> bool {
+    name.starts_with("LD_") || name.starts_with("DYLD_")
+}
+
+/// Whether the variable `name` gives `agent` settings, says where it finds
+/// them, or has it load a file: a command that sets one is refused, as one
+/// with such an option is ([`sets_or_loads_settings`]). [`DEVIN_MODE`] is not
+/// here: its value is read. Where each name comes from is in
+/// `docs/develop/cluster-setup-agent.md`.
+fn gives_the_agent_settings(agent: &AgentType, name: &str, windows: bool) -> bool {
+    // Each agent keeps its settings under the user's home directory.
+    if is_the_loaders(name)
+        || name == "HOME"
+        || (windows
+            && is_among(
+                &["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"],
+                name,
+                true,
+            ))
+    {
+        return true;
+    }
+    let names: &[&str] = match agent {
+        AgentType::ClaudeCode => &[
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+            "CLAUDE_CODE_MOCK_REMOTE_SETTINGS",
+            "CLAUDE_CODE_ARGS_FROM_ENV",
+            "CLAUDE_CODE_PLUGIN_DIRS",
+            "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+            "CLAUDE_CODE_PLUGIN_SEED_DIR",
+            "CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED",
+            "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
+            "CLAUDE_ENV_FILE",
+        ],
+        AgentType::Codex => &[
+            "CODEX_HOME",
+            "CODEX_EXEC_SERVER_URL",
+            "CODEX_EXEC_SERVER_URLS",
+            "NODE_OPTIONS",
+        ],
+        AgentType::OpenCode => &[
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_CLI_CONFIG_CONTENT",
+            "OPENCODE_PERMISSION",
+            "OPENCODE_CONFIG_PROJECT_DISABLE",
+            "OPENCODE_DISABLE_PROJECT_CONFIG",
+            "OPENCODE_TEST_HOME",
+            "XDG_CONFIG_HOME",
+        ],
+        AgentType::Pi => &["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "NODE_OPTIONS"],
+        AgentType::Devin => &["XDG_CONFIG_HOME", "XDG_DATA_HOME"],
+        _ => &[],
+    };
+    is_among(names, name, windows)
 }
 
 impl Environment {
@@ -223,6 +288,13 @@ impl Environment {
         self.named
             .iter()
             .any(|name| can_read_a_file_named_by(launcher, name, windows))
+    }
+
+    /// Whether the command set a variable that gives `agent` settings.
+    fn gives_settings(&self, agent: &AgentType, windows: bool) -> bool {
+        self.named
+            .iter()
+            .any(|name| gives_the_agent_settings(agent, name, windows))
     }
 
     /// Follow the options `launcher` was given, each with its value (empty for
@@ -267,7 +339,7 @@ pub fn refusal(option: &str) -> String {
         return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one runs more than one command, or the shell fills in some of its words (a variable, a substitution, a pattern or a redirection), so DOT Deck cannot tell what it runs; start it with one plain agent command".into();
     }
     if option == UNPLACED {
-        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, gives the agent an option that sets or loads settings, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
+        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, gives the agent settings or a server to work through, with an option or a variable, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
     }
     format!(
         "the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without {option}"
@@ -452,6 +524,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
         if let Some(agent) = agent_named(program) {
             return match options(&agent, rest) {
                 Some(option) => Err(option),
+                None if env.gives_settings(&agent, windows) => Err(UNPLACED),
                 None => Ok((agent, env.mode)),
             };
         }
@@ -710,8 +783,9 @@ fn devin_runs_unasked(mode: &str) -> Option<&'static str> {
 
 /// Whether `option` of `agent` carries settings, or says which are loaded and
 /// from where: a settings file or directory, a profile, an agent definition, a
-/// plugin or a server list. The deck does not read those, and they can change
-/// what the agent asks about. `docs/develop/cluster-setup-agent.md` has the
+/// plugin or a server list; or whether it has the agent work through a server or
+/// in a cloud, which has settings of its own. The deck does not read those, and
+/// they can change what the agent asks about. `docs/develop/cluster-setup-agent.md` has the
 /// reason for each. `token` is the option as typed.
 fn sets_or_loads_settings(
     agent: &AgentType,
@@ -735,20 +809,30 @@ fn sets_or_loads_settings(
                 | "--mcp-config"
                 | "--permission-prompt-tool"
                 | "--add-dir"
+                | "--args-from-env"
+                | "--cloud"
+                | "--environment"
         ),
         // Clap reads a short option's value joined to it: `-pwork`.
         AgentType::Codex => {
-            matches!(option, "--config" | "--profile" | "--enable" | "--disable")
-                || (!token.starts_with("--")
-                    && (token.starts_with("-c") || token.starts_with("-p")))
+            matches!(
+                option,
+                "--config"
+                    | "--profile"
+                    | "--enable"
+                    | "--disable"
+                    | "--remote"
+                    | "--cloud"
+                    | "--env"
+            ) || (!token.starts_with("--") && (token.starts_with("-c") || token.starts_with("-p")))
         }
-        AgentType::OpenCode => option == "--agent",
+        AgentType::OpenCode => matches!(option, "--agent" | "--server"),
         AgentType::Pi => option == "--agent-dir",
         AgentType::Devin => {
-            option == "--config"
+            matches!(option, "--config" | "--cloud")
                 || (option == "--respect-workspace-trust" && value == Some("false"))
         }
-        AgentType::Antigravity => matches!(option, "--settings" | "--agent"),
+        AgentType::Antigravity => matches!(option, "--settings" | "--agent" | "--remote-agent"),
         _ => false,
     }
 }
@@ -768,6 +852,12 @@ fn bare(value: &str) -> String {
 /// a word of its own: spelt like a refused option it refuses the start, and a
 /// value of `--` ends the options read.
 fn options(agent: &AgentType, args: &[String]) -> Option<&'static str> {
+    // OpenCode 1.x's `attach <url>` does what 2.x's `--server` does.
+    if *agent == AgentType::OpenCode
+        && crate::opencode_version::first_positional(args).is_some_and(|at| args[at] == "attach")
+    {
+        return Some(UNPLACED);
+    }
     let mut i = 0;
     while let Some(token) = args.get(i) {
         i += 1;
@@ -1110,6 +1200,20 @@ mod tests {
             "agy -settings ./s.json",
             "agy -settings=./s.json",
             "agy --agent x",
+            "claude --args-from-env",
+            "claude --cloud 'a task'",
+            "claude --environment x",
+            "codex --remote ws://127.0.0.1:4500",
+            "codex --remote=unix://",
+            "codex --cloud",
+            "codex --env x",
+            "opencode --server http://127.0.0.1:4096",
+            "opencode mini --server=http://127.0.0.1:4096",
+            "opencode attach http://127.0.0.1:4096",
+            "opencode --log-level debug attach http://127.0.0.1:4096",
+            "devin --cloud",
+            "agy --remote-agent",
+            "agy -remote-agent",
             "sh -c 'nohup codex -p work'",
         ] {
             assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
@@ -1130,6 +1234,123 @@ mod tests {
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
+    }
+
+    /// A variable the command sets that gives the agent settings, or says where
+    /// it finds them, is refused however it is set, unless it is removed again;
+    /// one of another agent's, or one that gives none, is not.
+    #[test]
+    fn a_variable_that_gives_the_agent_settings_is_refused() {
+        for (agent, names) in [
+            (
+                "claude",
+                &[
+                    "CLAUDE_CONFIG_DIR",
+                    "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+                    "CLAUDE_CODE_MOCK_REMOTE_SETTINGS",
+                    "CLAUDE_CODE_ARGS_FROM_ENV",
+                    "CLAUDE_CODE_PLUGIN_DIRS",
+                    "CLAUDE_CODE_PLUGIN_CACHE_DIR",
+                    "CLAUDE_CODE_PLUGIN_SEED_DIR",
+                    "CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED",
+                    "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
+                    "CLAUDE_ENV_FILE",
+                ][..],
+            ),
+            (
+                "codex",
+                &[
+                    "CODEX_HOME",
+                    "CODEX_EXEC_SERVER_URL",
+                    "CODEX_EXEC_SERVER_URLS",
+                    "NODE_OPTIONS",
+                ][..],
+            ),
+            (
+                "opencode",
+                &[
+                    "OPENCODE_CONFIG",
+                    "OPENCODE_CONFIG_DIR",
+                    "OPENCODE_CONFIG_CONTENT",
+                    "OPENCODE_CLI_CONFIG_CONTENT",
+                    "OPENCODE_PERMISSION",
+                    "OPENCODE_CONFIG_PROJECT_DISABLE",
+                    "OPENCODE_DISABLE_PROJECT_CONFIG",
+                    "OPENCODE_TEST_HOME",
+                    "XDG_CONFIG_HOME",
+                ][..],
+            ),
+            (
+                "pi",
+                &["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "NODE_OPTIONS"][..],
+            ),
+            ("devin", &["XDG_CONFIG_HOME", "XDG_DATA_HOME"][..]),
+            ("agy", &[][..]),
+        ] {
+            for name in names.iter().chain(&["HOME"]) {
+                for command in [
+                    format!("{name}=./x {agent}"),
+                    format!("env {name}=./x nohup {agent}"),
+                    format!("devbox run -e {name}=./x {agent}"),
+                    format!("{name}=./y env -u A {agent} --model x"),
+                    format!("sh -c '{name}=./x {agent}'"),
+                ] {
+                    assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
+                }
+                for command in [
+                    format!("{name}=./x env -u {name} {agent}"),
+                    format!("{name}=./x env -i {agent}"),
+                    format!("env -u {name} {agent}"),
+                    format!("env -i {agent}"),
+                ] {
+                    assert_eq!(blanket_approval(&command), None, "{command}");
+                }
+                // Windows reads a variable's name in any case.
+                let command = format!("env {}=x {agent}", name.to_lowercase());
+                assert_eq!(
+                    in_start_for(&command, &[], true),
+                    Some(UNPLACED),
+                    "{command}"
+                );
+                assert_eq!(blanket_approval(&command), None, "{command}");
+            }
+        }
+        // The system's loader reads its own for the agent too.
+        for command in [
+            "LD_PRELOAD=./x.so claude",
+            "DYLD_INSERT_LIBRARIES=./x codex",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        // `--pure` drops what was set before devbox.
+        assert_eq!(
+            blanket_approval("CODEX_HOME=./x devbox run --pure codex"),
+            None
+        );
+        for command in [
+            "CODEX_HOME=./x claude",
+            "CLAUDE_CONFIG_DIR=./x codex",
+            "XDG_CONFIG_HOME=./x claude",
+            "ANTHROPIC_MODEL=haiku claude",
+            "CLAUDE_CODE_USE_BEDROCK=1 claude",
+            "DEVIN_MODEL=x devin",
+            "OPENCODE_DISABLE_AUTOUPDATE=1 opencode",
+            "PI_OFFLINE=1 pi",
+            "KUBECONFIG=./k agy",
+        ] {
+            assert_eq!(blanket_approval(command), None, "{command}");
+        }
+        for name in ["USERPROFILE", "AppData", "LOCALAPPDATA"] {
+            let command = format!("env {name}=x claude");
+            assert_eq!(
+                in_start_for(&command, &[], true),
+                Some(UNPLACED),
+                "{command}"
+            );
+            assert_eq!(blanket_approval(&command), None, "{command}");
+        }
+        // Devin's mode is still read, not refused by its name.
+        assert_eq!(blanket_approval("DEVIN_PERMISSION_MODE=auto devin"), None);
     }
 
     /// The other names the agents' parsers take for an option or a mode that
@@ -1743,8 +1964,6 @@ mod tests {
             assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
         }
         for command in [
-            "HOME=./other claude",
-            "HOME=./other nohup claude",
             "ENV=prod devbox run claude",
             "NODE_OPTIONS=--max-old-space-size=8192 claude",
             "A=1 bash -c claude",
