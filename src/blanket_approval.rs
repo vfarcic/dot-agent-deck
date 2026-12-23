@@ -504,9 +504,8 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
     // The shell takes assignments before a command, and so do some launchers
     // before the program they run; any other runs one as a program.
     let mut assignments = true;
-    // After a package runner the word is a package, unless `--package` named
-    // that already and the word is a program of it.
-    let mut package = false;
+    // After a package runner, the packages its `--package` options named.
+    let mut runner: Option<Vec<&str>> = None;
     for _ in 0..LAUNCHERS {
         while let Some(word) = words
             .get(at)
@@ -525,17 +524,21 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
             program.to_string()
         };
         let program = program.as_str();
-        let agent = if package {
-            // Windows finds an installed program by its name in any case.
-            agent_of_package(&if windows {
-                word.to_ascii_lowercase()
-            } else {
-                word.to_string()
-            })
-        } else if word.starts_with('@') {
-            None
-        } else {
-            crate::agent_registry::detect_from_basename(program)
+        let agent = match &runner {
+            Some(packages) => {
+                // Windows finds an installed program by its name in any case.
+                let word = if windows {
+                    word.to_ascii_lowercase()
+                } else {
+                    word.to_string()
+                };
+                // Anything else there is a package, a directory, a repository
+                // or an address, whose program is not in the command, even one
+                // whose last part names a launcher (`example/env`).
+                Some(agent_of_runner(packages, &word).ok_or(UNPLACED)?)
+            }
+            None if word.starts_with('@') => None,
+            None => crate::agent_registry::detect_from_basename(program),
         };
         if let Some(agent) = agent {
             return match options(&agent, rest) {
@@ -562,10 +565,13 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
         let (next, given) = launcher_end(program, rest).ok_or(UNPLACED)?;
         env.launched(program, &given, windows);
         assignments = matches!(program, "env" | "sudo" | "time");
-        package = matches!(program, "npx" | "pnpx" | "bunx" | "pnpm" | "yarn")
-            && !given
+        runner = matches!(program, "npx" | "pnpx" | "bunx" | "pnpm" | "yarn").then(|| {
+            given
                 .iter()
-                .any(|(option, _)| matches!(*option, "-p" | "--package"));
+                .filter(|(option, _)| matches!(*option, "-p" | "--package"))
+                .map(|(_, package)| *package)
+                .collect()
+        });
         at += 1 + next;
     }
     Err(UNPLACED)
@@ -584,21 +590,33 @@ const AGENT_PACKAGES: [(&str, AgentType); 6] = [
     ("devin", AgentType::Devin),
 ];
 
-/// The agent a package runner starts, given `word`: one of
-/// [`AGENT_PACKAGES`], with a version or without, or an agent's own program
-/// name, which runs the installed program where the runner looks for one.
-fn agent_of_package(word: &str) -> Option<AgentType> {
-    let package = match word.rsplit_once('@') {
-        Some((package, version)) if !package.is_empty() => {
-            is_a_version(version).then_some(package)?
-        }
-        _ => word,
+/// The agent a package runner starts, given `word` and the `packages` its
+/// `--package` options named: the installed program of an agent's own name, or,
+/// without that option, one of [`AGENT_PACKAGES`]. A package an option names
+/// can bring a program of any name, so each has to be one of those too.
+fn agent_of_runner(packages: &[&str], word: &str) -> Option<AgentType> {
+    if packages.is_empty()
+        && let Some(agent) = agent_of_package(word)
+    {
+        return Some(agent);
+    }
+    packages
+        .iter()
+        .all(|package| agent_of_package(package).is_some())
+        .then(|| crate::agent_registry::detect_from_basename(word))?
+}
+
+/// The agent published as `package`, one of [`AGENT_PACKAGES`], with a version
+/// or without.
+fn agent_of_package(package: &str) -> Option<AgentType> {
+    let name = match package.rsplit_once('@') {
+        Some((name, version)) if !name.is_empty() => is_a_version(version).then_some(name)?,
+        _ => package,
     };
     AGENT_PACKAGES
         .iter()
-        .find(|(name, _)| *name == package)
+        .find(|(known, _)| *known == name)
         .map(|(_, agent)| agent.clone())
-        .or_else(|| crate::agent_registry::detect_from_basename(word))
 }
 
 /// Whether `text`, after a package's `@`, is a version, a range or a tag. npm
@@ -1999,8 +2017,7 @@ mod tests {
                     // The package is the option's, and the word a program of it.
                     format!("npx -p some-package {name}"),
                     format!("pnpm dlx --package=some-package {name}"),
-                    // Only the word right after the runner is its package.
-                    format!("npx env {name}"),
+                    format!("npx -p @anthropic-ai/claude-code {name}"),
                 ] {
                     assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
                     assert_eq!(
@@ -2027,7 +2044,6 @@ mod tests {
             "claude",
             "npx claude",
             "bunx codex",
-            "npx -p some-package claude",
             "npx -p @anthropic-ai/claude-code claude",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
@@ -2072,6 +2088,31 @@ mod tests {
             "@anthropic-ai/claude-code@..",
             "@anthropic-ai/claude-code@package.tgz",
             "@anthropic-ai/claude-code@package.TAR.GZ",
+            // A repository, a directory, an archive and an address.
+            "example/env claude",
+            "example/claude",
+            "github:example/claude",
+            "github:example/env claude",
+            "git+https://example.com/claude.git",
+            "./env claude",
+            "../claude",
+            "/opt/claude",
+            "~/claude",
+            "./claude.tgz",
+            "https://example.com/claude.tgz",
+            "https://example.com/env claude",
+            // A launcher's or a shell's name is a package's there.
+            "env claude",
+            "nohup claude",
+            "npx claude",
+            "sh -c claude",
+            // A program can come from the package an option names.
+            "-p some-package claude",
+            "--package=some-package claude",
+            "-p ./claude claude",
+            "-p @anthropic-ai/claude-code -p some-package claude",
+            "-p @anthropic-ai/claude-code env claude",
+            "-p @anthropic-ai/claude-code ./claude",
         ] {
             for runner in RUNNERS {
                 let command = format!("{runner} {name}");
