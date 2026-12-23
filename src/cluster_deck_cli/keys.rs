@@ -150,8 +150,9 @@ const UNREACHABLE: [&str; 9] = [
 /// a piece of a key from other text; the words that are in it are this
 /// function's and the `target`'s, which [`super::field`] checked.
 pub fn refusal(code: Option<i32>, said: &str, target: &Target) -> String {
+    let target = target.shown();
     let ctx = shell_quote(&target.context);
-    let ns = &target.namespace;
+    let ns = shell_quote(&target.namespace);
     let check = format!("kubectl --context {ctx} get namespace {ns}");
     let cause = if said.contains("(Forbidden)") || said.contains(" is forbidden") {
         format!(

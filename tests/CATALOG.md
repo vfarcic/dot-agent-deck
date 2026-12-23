@@ -22782,7 +22782,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/055 — Changed credentials replace the pod and reach new agents.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
 - **Agent:** stand-ins; dummy Secrets only.
-- **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back, and an agent started afterwards clones with the new list.
+- **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back still reaching only the first host, and an agent started afterwards reaches both hosts with the dummy credential.
 - **Does not assert:** that each host receives its own value (`substrate/kind/045`).
 - **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
 
@@ -24081,6 +24081,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster or Substrate (`substrate/kind/048`), or a deck that has agents.
 - **Platform coverage:** unix only (lane 1 runs it on Linux).
 
+##### cluster/setup/095 — In an agent's pane the TUI removes, upgrades and changes nothing.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, with the caller's answer handed in).
+- **Agent:** none.
+- **Asserts:** with the caller an agent, confirming Remove deck, Upgrade and a changed credentials list each ends with the refusal the CLI gives an agent (`cluster/setup/087`), with no step shown.
+- **Does not assert:** how the caller is told (`manage::caller_is_agent`, shared with the CLI), or a TUI in a real agent's pane.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/096 — A warning the window cuts off cannot be confirmed.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, `TestBackend` at 40x10 and 80x24).
+- **Agent:** none.
+- **Asserts:** at 40x10 Remove deck, Upgrade and Apply say to make the window bigger, offer no button to go on, and Enter does nothing, before the first frame too; at 80x24 each shows its whole warning and its button.
+- **Does not assert:** a real terminal's resize, or the desktop app, which has none of the three.
+- **Platform coverage:** mac+linux.
+
 ## Desktop decks in clusters (PRD #2662)
 
 ##### desktop/cluster-setup/001 — The desktop's Add a deck asks where the deck runs and starts the cluster agent with its kind.
@@ -24142,6 +24156,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none; the cluster setup and Substrate fixtures.
 - **Asserts:** `a` with the keyboard on a found deck's Add adds that deck; in Change install settings, `a` opens Add a deck on the cluster with what to tell the agent; `a` typed into a field does neither.
 - **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/011 — The browser preview reads a package runner's command as the deck does.
+- **Layer:** desktop Vitest (`desktop/src/lib/clusterSetup.test.ts`), and a Rust unit in `src/blanket_approval.rs` that reads the same file.
+- **Agent:** none.
+- **Asserts:** for each case in `desktop/src/lib/cluster-setup-commands.json`, as macOS and Linux read it and as Windows does, the preview's reader accepts a command that starts an agent and refuses the others; the Rust unit gives the same answer for each and has the same packages.
+- **Does not assert:** commands outside the file, where the preview refuses some that the deck accepts.
+- **Platform coverage:** Node, and the Rust unit on each platform.
 
 ##### desktop/cluster-setup/009 — A list of what the command route writes that arrives during an install leaves the install alone.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with lists and an install the test holds.

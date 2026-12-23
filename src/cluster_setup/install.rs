@@ -198,9 +198,8 @@ pub fn unread_refusal(route: Route) -> String {
 /// in that namespace, and the values file on this computer.
 pub fn show_command_writes(form: &SetupForm, values_file: &Path) -> Vec<String> {
     use super::words::{WRITES_NAMESPACE, WRITES_SECRETS, WRITES_VALUES, fill};
-    let target = form.target();
-    let context = crate::untrusted_text::escape_control_and_bidi(&target.context);
-    let namespace = crate::untrusted_text::escape_control_and_bidi(&target.namespace);
+    let target = form.target().shown();
+    let (context, namespace) = (target.context, target.namespace);
     vec![
         fill(
             &fill(WRITES_NAMESPACE, "context", &context),
@@ -444,7 +443,8 @@ pub fn install(
             Step::Helm,
             StepUpdate::Done(format!(
                 "release {} installed in namespace {}",
-                target.name, target.namespace
+                target.shown().name,
+                target.shown().namespace
             )),
         ),
         Err(why) => return fail(&mut report, Step::Helm, why),
@@ -487,9 +487,8 @@ pub fn install(
             report(
                 Step::Add,
                 StepUpdate::Done(format!(
-                    "added as {}: dot-agent-deck connect {} opens it",
-                    crate::deck_list::shown_field(&entry.name),
-                    entry.name
+                    "added as {name}: dot-agent-deck connect {name} opens it",
+                    name = crate::deck_list::shown_field(&entry.name),
                 )),
             );
             Ok(Outcome::Added(entry))

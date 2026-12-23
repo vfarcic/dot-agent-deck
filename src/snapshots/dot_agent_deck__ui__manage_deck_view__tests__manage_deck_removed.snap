@@ -1,6 +1,6 @@
 ---
 source: src/ui_manage_deck.rs
-assertion_line: 1005
+assertion_line: 1186
 expression: text
 ---
 
@@ -10,8 +10,8 @@ expression: text
 
  ┌ Remove deck team-deck ─────────────────────────────────────────────────────────────────────────┐
  │✓ Check your access: installed by Helm                                                          │
- │✓ Delete the agents: The deck deleted its agents and templates (2 in all); its atespace is      │
- │empty.                                                                                          │
+ │✓ Delete the agents: The deck deleted its agents and templates (2 in all); nothing it made is   │
+ │left in its atespace.                                                                           │
  │✓ Uninstall the deck: release team-deck uninstalled                                             │
  │✓ Delete its keys and this entry: deleted its keys and this entry                               │
  │                                                                                                │

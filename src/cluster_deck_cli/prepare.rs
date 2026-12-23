@@ -131,11 +131,12 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
         why
     };
 
+    let shown = target.shown();
     prepared.id = match existing_deck_id(&target)? {
         Some(id) => {
             prepared.done.push(format!(
                 "Kept deck id {id}: namespace {} already has a deck named {}.",
-                target.namespace, target.name
+                shown.namespace, shown.name
             ));
             id
         }
@@ -161,7 +162,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
             .map_err(|e| failed(&prepared, "creating the namespace failed", e))?;
         prepared
             .done
-            .push(format!("Created namespace {}.", target.namespace));
+            .push(format!("Created namespace {}.", shown.namespace));
     }
     if !labelled {
         kubectl
@@ -178,7 +179,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
             .map_err(|e| failed(&prepared, "labelling the namespace failed", e))?;
         prepared.done.push(format!(
             "Labelled namespace {} {API_ACCESS_LABEL}=true, so the deck can reach Substrate's control API.",
-            target.namespace
+            shown.namespace
         ));
     }
 
@@ -232,7 +233,7 @@ pub fn run(options: &PrepareOptions) -> Result<Prepared, String> {
                 KubectlError::Failed(format!(
                     "{there} exists and {missing} does not, and new keys for one side would not match the other. Delete {there} (kubectl {} --namespace {} delete secret {there}) and run prepare again: the deck gets new keys.",
                     target.cluster_flags(),
-                    target.namespace
+                    shell_quote(&shown.namespace)
                 )),
             ));
         }

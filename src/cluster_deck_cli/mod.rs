@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use crate::deck_list::{HIDDEN_CREDENTIAL, hide_credentials};
 use crate::substrate::check::PieceState;
 use crate::substrate::repository::holds_credential;
 
@@ -108,29 +109,73 @@ impl Target {
         Kubectl::new(self.kubeconfig.clone(), self.context.clone())
     }
 
-    /// The options that point a shown command at this target's cluster:
-    /// always the context, and the kubeconfig when one was given.
-    pub fn cluster_flags(&self) -> String {
-        cluster_flags(self.kubeconfig.as_deref(), &self.context)
+    /// This target as text shows it, a printed command included: a part the
+    /// deck list hides is [`HIDDEN_CREDENTIAL`] here too, and control and
+    /// direction characters are escaped. For display only: what runs, and
+    /// what looks a deck up, takes the target itself.
+    pub fn shown(&self) -> Self {
+        let shown = |value: &str| {
+            if hide_credentials(value) == value {
+                crate::untrusted_text::escape_control_and_bidi(value)
+            } else {
+                HIDDEN_CREDENTIAL.to_string()
+            }
+        };
+        Self {
+            kubeconfig: self
+                .kubeconfig
+                .as_ref()
+                .map(|path| shown(&path.to_string_lossy()).into()),
+            context: shown(&self.context),
+            namespace: shown(&self.namespace),
+            name: shown(&self.name),
+        }
     }
 
-    /// The command that prints the Substrate owner's step for this deck.
+    /// What a person does with a shown command that hides a part of this
+    /// target; `None` when [`Self::shown`] hides none.
+    pub fn hidden_note(&self) -> Option<String> {
+        let shown = self.shown();
+        let hidden = [&shown.context, &shown.namespace, &shown.name]
+            .iter()
+            .any(|part| *part == HIDDEN_CREDENTIAL)
+            || shown.kubeconfig.as_deref() == Some(Path::new(HIDDEN_CREDENTIAL));
+        hidden.then(|| {
+            format!(
+                "Where a command says {HIDDEN_CREDENTIAL}, put in the value you saved for this deck."
+            )
+        })
+    }
+
+    /// The options that point a shown command at this target's cluster:
+    /// always the context, and the kubeconfig when one was given, each as
+    /// [`Self::shown`] has it.
+    pub fn cluster_flags(&self) -> String {
+        let shown = self.shown();
+        cluster_flags(shown.kubeconfig.as_deref(), &shown.context)
+    }
+
+    /// The command that prints the Substrate owner's step for this deck, as
+    /// it is shown ([`Self::shown`]).
     pub fn owner_command(&self) -> String {
+        let shown = self.shown();
         format!(
             "dot-agent-deck cluster-deck owner-commands {} --namespace {} --name {}",
             self.cluster_flags(),
-            self.namespace,
-            self.name
+            shell_quote(&shown.namespace),
+            shell_quote(&shown.name)
         )
     }
 
-    /// The command that registers this deck on this computer.
+    /// The command that registers this deck on this computer, as it is shown
+    /// ([`Self::shown`]).
     pub fn add_command(&self) -> String {
+        let shown = self.shown();
         format!(
             "dot-agent-deck remote add {} --kubernetes {} --namespace {}",
-            self.name,
+            shell_quote(&shown.name),
             self.cluster_flags(),
-            self.namespace
+            shell_quote(&shown.namespace)
         )
     }
 }
@@ -564,7 +609,7 @@ impl Report {
 /// withheld.
 pub fn outside_text(text: &str) -> String {
     if holds_credential(text) {
-        return "what it said is not shown, since it may hold a credential".into();
+        return HIDDEN_CREDENTIAL.into();
     }
     let escaped = crate::untrusted_text::escape_control_and_bidi(text);
     let mut kept: String = escaped.chars().take(REASON_LIMIT).collect();
@@ -654,7 +699,7 @@ pub fn deck_ids(target: &Target) -> Result<Vec<String>, KubectlError> {
     if let Some(bad) = ids.iter().find(|id| !is_deck_id(id)) {
         return Err(KubectlError::Failed(format!(
             "an object labelled as deck {} carries the id {}, which is not a deck id",
-            target.name,
+            target.shown().name,
             outside_name(bad)
         )));
     }
@@ -669,8 +714,8 @@ pub fn existing_deck_id(target: &Target) -> Result<Option<String>, String> {
         1 => Ok(ids.pop()),
         _ => Err(format!(
             "namespace {} holds more than one deck named {} (ids {}). Delete the objects of the ones you do not want (they carry the label {LABEL_ID}), then run this again.",
-            target.namespace,
-            target.name,
+            target.shown().namespace,
+            target.shown().name,
             ids.join(", ")
         )),
     }
@@ -821,10 +866,7 @@ mod tests {
             ] {
                 let text = format!("refused {before}{token}{after} and stopped");
                 let shown = outside_text(&text);
-                assert!(
-                    shown.contains("not shown") && !shown.contains("FAKE"),
-                    "{text:?}"
-                );
+                assert!(shown == HIDDEN_CREDENTIAL, "{text:?}");
             }
         }
         for plain in [

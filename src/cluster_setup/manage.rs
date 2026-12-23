@@ -510,6 +510,7 @@ pub fn remove(
 /// uninstalled. The commands need nothing in the cluster, so they still work
 /// once the deck is gone.
 fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -> String {
+    let shown = target.shown();
     let uninstall = match installed {
         // The release's name is the workload's annotation, which anyone who
         // may edit the workload writes: a command is printed only for one
@@ -524,7 +525,7 @@ fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -
         }
         InstalledBy::Helm { release } => format!(
             "helm {}",
-            uninstall_args(target, release)
+            uninstall_args(&shown, release)
                 .iter()
                 .map(|a| shell_quote(a))
                 .collect::<Vec<_>>()
@@ -537,8 +538,17 @@ fn by_hand(entry: &ClusterDeckEntry, target: &Target, installed: &InstalledBy) -
     };
     format!(
         "To remove it by hand, uninstall it:\n{uninstall}\nthen have a Substrate owner run these:\n{owner}",
+        uninstall = noted(target, uninstall),
         owner = owner::remove_commands(target, &entry.id, None),
     )
+}
+
+/// `command`, a shown one, then what to do with a part of `target` it hides.
+fn noted(target: &Target, command: String) -> String {
+    match target.hidden_note() {
+        Some(note) => format!("{command}\n{note}"),
+        None => command,
+    }
 }
 
 /// What `helm uninstall` is run with.
@@ -789,7 +799,7 @@ pub fn change(
                 1 => "1 credential".to_string(),
                 n => format!("{n} credentials"),
             },
-            owner = target.owner_command(),
+            owner = noted(&target, target.owner_command()),
         ),
     })
 }
@@ -820,7 +830,7 @@ fn field_conflict(said: &str, target: &Target, id: &str) -> Option<String> {
                 " For it, run: kubectl {} {verb} statefulset {} --namespace {} {key}-",
                 target.cluster_flags(),
                 workload_name(id),
-                shell_quote(&target.namespace),
+                shell_quote(&target.shown().namespace),
             )
         })
     };
@@ -832,7 +842,7 @@ fn field_conflict(said: &str, target: &Target, id: &str) -> Option<String> {
         None
     };
     if let Some(command) = command {
-        text.push_str(&command);
+        text.push_str(&noted(target, command));
     }
     Some(text)
 }
@@ -1083,6 +1093,43 @@ mod tests {
         assert!(
             !plain.contains("kubectl --"),
             "no command for a key that is not a name: {plain}"
+        );
+    }
+
+    /// The commands a person runs when the deck cannot be removed from here
+    /// hide what the deck list hides, and say to put in the saved value;
+    /// what `helm` is run with keeps it.
+    #[test]
+    fn the_commands_to_run_by_hand_hide_what_the_deck_list_hides() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let entry = ClusterDeckEntry {
+            name: format!("demo.{TOKEN}"),
+            id: "k7m2q4xa".into(),
+            kubeconfig: None,
+            context: format!("prod:{TOKEN}"),
+            namespace: "team-a".into(),
+        };
+        let target = target_of(&entry);
+        let release = "team-deck".to_string();
+        let text = by_hand(&entry, &target, &InstalledBy::Helm { release });
+        assert!(!text.contains("glpat-"), "{text}");
+        assert!(
+            text.contains("helm uninstall team-deck --kube-context '(hidden: it looks like a credential)' --namespace team-a"),
+            "{text}"
+        );
+        assert!(
+            text.contains("put in the value you saved for this deck"),
+            "{text}"
+        );
+        assert!(
+            uninstall_args(&target, "team-deck").contains(&entry.context),
+            "what runs keeps the context"
+        );
+        let conflict = "conflict with \"kubectl-label\" using apps/v1: .metadata.labels.app";
+        let text = field_conflict(conflict, &target, "k7m2q4xa").unwrap();
+        assert!(
+            !text.contains("glpat-") && text.contains("put in the value"),
+            "{text}"
         );
     }
 

@@ -9,7 +9,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cluster_deck_cli::Target;
 use crate::cluster_link::registry::ClusterDeckEntry;
 use crate::substrate::check::{PieceId, PieceState, SubstrateTestReport};
 use crate::untrusted_text::escape_control_and_bidi;
@@ -117,24 +116,23 @@ impl Readiness {
 }
 
 /// The command that prints the Substrate owner's step for `deck`, which the
-/// user runs, or hands to whoever owns Substrate.
+/// user runs, or hands to whoever owns Substrate, as it is shown
+/// ([`crate::cluster_deck_cli::Target::shown`]).
 pub fn owner_command(deck: &ClusterDeckEntry) -> String {
-    Target {
-        kubeconfig: deck.kubeconfig.clone(),
-        context: deck.context.clone(),
-        namespace: deck.namespace.clone(),
-        name: deck.name.clone(),
-    }
-    .owner_command()
+    super::manage::target_of(deck).owner_command()
 }
 
 /// What a deck's section says while the owner's step is missing: who does it,
-/// and the command that prints it, escaped for display as the readiness lines
-/// are ([`owner_command`] is the command itself).
+/// and the command that prints it ([`owner_command`]), last so it can be
+/// copied to its end.
 pub fn owner_step_words(deck: &ClusterDeckEntry) -> String {
+    let note = super::manage::target_of(deck)
+        .hidden_note()
+        .map(|note| format!(" ({})", note.trim_end_matches('.')))
+        .unwrap_or_default();
     format!(
-        "A Substrate owner runs the commands this prints, then the deck checks again on its own: {}",
-        escape_control_and_bidi(&owner_command(deck))
+        "A Substrate owner runs the commands this prints, then the deck checks again on its own{note}: {}",
+        owner_command(deck)
     )
 }
 
@@ -280,5 +278,26 @@ mod tests {
         let words = owner_step_words(&deck);
         assert!(!words.contains('\u{202e}'), "{words:?}");
         assert!(words.contains("owner-commands"), "{words}");
+        assert!(!words.contains("put in the value"), "{words}");
+    }
+
+    /// A name the deck list hides is hidden in the owner's words, which say
+    /// to put in the saved one.
+    #[test]
+    fn the_owner_s_words_hide_what_the_deck_list_hides() {
+        let deck = ClusterDeckEntry {
+            name: "demo.glpat-aaaaaaaaaaaaaaaaaaaa".into(),
+            id: "k7m2q4xa".into(),
+            kubeconfig: None,
+            context: "kind-dot".into(),
+            namespace: "team-a".into(),
+        };
+        let words = owner_step_words(&deck);
+        assert!(!words.contains("glpat-"), "{words}");
+        assert!(
+            words.contains("put in the value you saved for this deck")
+                && words.ends_with("--name '(hidden: it looks like a credential)'"),
+            "{words}"
+        );
     }
 }

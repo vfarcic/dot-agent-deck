@@ -418,13 +418,13 @@ export function ClusterSetup({
   };
 
   /* The added deck's readiness, asked again every `pollMs` until it is ready. */
-  const addedName = screen.kind === "added" ? screen.deck.name : undefined;
+  const addedSelection = screen.kind === "added" ? screen.deck.selection : undefined;
   useEffect(() => {
-    if (addedName === undefined) return undefined;
+    if (addedSelection === undefined) return undefined;
     let cancelled = false;
     let timer: number | undefined;
     const ask = () => {
-      api.readiness(addedName).then(
+      api.readiness(addedSelection).then(
         (answer) => {
           if (cancelled) return;
           setReadiness(answer);
@@ -439,7 +439,7 @@ export function ClusterSetup({
     };
     ask();
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [api, addedName, pollMs]);
+  }, [api, addedSelection, pollMs]);
 
   const openNow = () => {
     if (screen.kind !== "added" || !onOpenDeck) return;

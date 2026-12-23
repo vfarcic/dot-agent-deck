@@ -37,22 +37,35 @@ pub const CREDENTIAL_PROVIDER: &str = "k8s-credential-provider";
 pub fn run(target: Target) -> Result<String, String> {
     let target = target.validated()?;
     let id = existing_deck_id(&target)?.ok_or_else(|| {
+        let shown = target.shown();
         format!(
             "namespace {} has no deck named {}. Run `dot-agent-deck cluster-deck prepare {} --namespace {} --name {} …` first.",
-            target.namespace,
-            target.name,
+            shown.namespace,
+            shown.name,
             target.cluster_flags(),
-            target.namespace,
-            target.name
+            shown.namespace,
+            shown.name
         )
     })?;
     let installed = super::credentials::installed(&target, &id)?;
     Ok(commands(&target, &id, installed.as_ref()))
 }
 
+/// The comment line that says what to do with a hidden part of `target`, or
+/// nothing.
+fn hidden_line(target: &Target) -> String {
+    target
+        .hidden_note()
+        .map(|note| format!("# {note}\n"))
+        .unwrap_or_default()
+}
+
 /// The commands for deck `id` of `target`, installed with `credentials`;
-/// `None` when it is not installed yet.
+/// `None` when it is not installed yet. They are text to show: a part the
+/// deck list hides is hidden in them ([`Target::shown`]).
 pub fn commands(target: &Target, id: &str, credentials: Option<&CredentialList>) -> String {
+    let hidden = hidden_line(target);
+    let target = &target.shown();
     let flags = target.cluster_flags();
     let atespace = workload_name(id);
     let account = format!(
@@ -76,7 +89,7 @@ pub fn commands(target: &Target, id: &str, credentials: Option<&CredentialList>)
          # A Substrate owner runs these. Each can be run again safely, by one person at a time:\n\
          # two runs at once can both pass a guard, and step 3 then lists the deck's ID twice,\n\
          # which the router treats as once. If your Substrate identity is not the default\n\
-         # one, add --token-file <file> to each `kubectl ate`.\n\n",
+         # one, add --token-file <file> to each `kubectl ate`.\n{hidden}\n",
         name = target.name,
         ns = target.namespace,
         ctx = shell_quote(&target.context),
@@ -158,7 +171,10 @@ pub fn run_remove(target: Target) -> Result<String, String> {
 /// the atespace (which Substrate refuses while a sandbox or a template's
 /// snapshot is in it, so that proves none was left), and take back the rest.
 /// `credentials` names the Secrets' namespaces the grant lists, when known.
+/// Text to show, as [`commands`] is.
 pub fn remove_commands(target: &Target, id: &str, credentials: Option<&CredentialList>) -> String {
+    let hidden = hidden_line(target);
+    let target = &target.shown();
     let flags = target.cluster_flags();
     let atespace = workload_name(id);
     let spiffe = spiffe_id(&target.namespace, id);
@@ -168,7 +184,7 @@ pub fn remove_commands(target: &Target, id: &str, credentials: Option<&Credentia
     let mut text = format!(
         "# Undo the Substrate owner's step for deck {name} (id {id}) in namespace {ns}, on context {ctx}.\n\
          # A Substrate owner runs these. Until they run, a copied token of the deck's works until it\n\
-         # expires (an hour at most for the control API).\n\n",
+         # expires (an hour at most for the control API).\n{hidden}\n",
         name = target.name,
         ns = target.namespace,
         ctx = shell_quote(&target.context),
@@ -211,6 +227,39 @@ pub fn remove_commands(target: &Target, id: &str, credentials: Option<&Credentia
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the deck list hides is hidden in the owner's commands too, each
+    /// with a line saying to put in the saved value; the rest is as saved.
+    #[test]
+    fn a_part_that_looks_like_a_credential_is_hidden_in_the_commands() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let target = Target {
+            kubeconfig: Some(format!("/home/me/{TOKEN}/config").into()),
+            context: format!("prod:{TOKEN}"),
+            namespace: "team-a".into(),
+            name: format!("demo.{TOKEN}"),
+        };
+        for text in [
+            commands(&target, "k7m2q4xa", None),
+            remove_commands(&target, "k7m2q4xa", None),
+        ] {
+            assert!(!text.contains("glpat-"), "{text}");
+            assert!(
+                text.contains("--context '(hidden: it looks like a credential)'"),
+                "{text}"
+            );
+            assert_eq!(
+                text.matches("put in the value you saved for this deck")
+                    .count(),
+                1,
+                "{text}"
+            );
+            assert!(text.contains("in namespace team-a"), "{text}");
+        }
+        for text in [target.owner_command(), target.add_command()] {
+            assert!(!text.contains("glpat-"), "{text}");
+        }
+    }
 
     /// The removal's commands name the context and the deck's atespace, list
     /// what is left before the atespace is deleted, and take back the rest.

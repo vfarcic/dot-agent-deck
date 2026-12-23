@@ -2050,6 +2050,43 @@ mod tests {
         }
     }
 
+    /// The desktop's browser preview answers for a command with a small
+    /// reader of its own (`desktop/src/lib/clusterSetup.ts`). The packages it
+    /// knows and the cases it is tested with are one file, which this reads
+    /// too, so the two give one answer for each.
+    #[test]
+    fn the_desktop_preview_s_cases_have_the_same_answer_here() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/desktop/src/lib/cluster-setup-commands.json"
+        );
+        let cases: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the file is there"))
+                .unwrap();
+        let list = |value: &serde_json::Value| -> Vec<String> {
+            serde_json::from_value(value.clone()).expect("a list of text")
+        };
+        assert_eq!(
+            list(&cases["packages"]),
+            AGENT_PACKAGES.map(|(name, _)| name.to_string())
+        );
+        for (system, windows) in [("posix", false), ("windows", true)] {
+            for command in list(&cases[system]["starts"]) {
+                assert_eq!(
+                    in_start_for(&command, &[], windows),
+                    None,
+                    "{system}: {command}"
+                );
+            }
+            for command in list(&cases[system]["refused"]) {
+                assert!(
+                    in_start_for(&command, &[], windows).is_some(),
+                    "{system}: {command}"
+                );
+            }
+        }
+    }
+
     /// A scoped package named after a launcher or a shell is neither.
     #[test]
     fn a_scoped_package_is_not_the_program_its_last_part_names() {

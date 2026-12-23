@@ -391,7 +391,7 @@ describe("DeckShell", () => {
   /// Scenario: two connected decks on the Dashboard, one of them in a cluster and waiting for the Substrate owner's step (PRD #2662 M9d). Only the cluster deck's section says why it is not ready, with the owner's command, and its readiness is asked of that deck alone.
   it("desktop/cluster-setup/003: shows a cluster deck's readiness on its section of the Dashboard", async () => {
     const cluster = createFixtureSnapshot("connected");
-    cluster.connection = { ...cluster.connection, deckId: "cluster-k7m2q4xa", clusterDeck: true };
+    cluster.connection = { ...cluster.connection, deckId: "cluster:k7m2q4xa", clusterDeck: true };
     const local = createFixtureSnapshot("connected");
     const clusterSetup = fixtureClusterSetupApi({ deckReady: false });
     const asked = vi.spyOn(clusterSetup, "deckReadiness");
@@ -400,7 +400,7 @@ describe("DeckShell", () => {
     expect(readiness).toHaveTextContent("Waiting for the Substrate owner's step");
     expect(readiness).toHaveTextContent("owner-commands");
     expect(screen.getAllByTestId("cluster-deck-readiness")).toHaveLength(1);
-    expect(asked).toHaveBeenCalledWith("cluster-k7m2q4xa");
+    expect(asked).toHaveBeenCalledWith("cluster:k7m2q4xa");
     expect(asked).not.toHaveBeenCalledWith(local.connection.deckId);
   });
 

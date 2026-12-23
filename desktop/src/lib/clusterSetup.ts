@@ -13,6 +13,7 @@
  * deck's answer (`review`).
  */
 import { fixtureAgentRegistry } from "../data/fixture";
+import COMMANDS from "./cluster-setup-commands.json";
 import WORDS from "./cluster-setup-words.json";
 
 /** The shared words: labels, sentences and templates (`{name}`, `{path}`, `{seconds}`). */
@@ -125,7 +126,7 @@ export interface FoundList {
   unread?: string;
 }
 
-/** A deck now on this computer, and the Daemon selector's token for it. */
+/** A deck now on this computer: its name as it is shown, and what names it, the Daemon selector's token for it (`cluster:<deck id>`). */
 export interface AddedDeck {
   name: string;
   selection: string;
@@ -171,8 +172,8 @@ export interface ClusterSetupApi {
   /** What Prepare and show the command writes, and where, before it runs; rejects with the fields that stop it. */
   showCommandWrites(form: SetupForm): Promise<string[]>;
   install(form: SetupForm, button: InstallButtonKind, onProgress: (progress: InstallProgress) => void): Promise<Installed>;
-  /** The Added screen's: the deck registered under `name`, through its link. */
-  readiness(name: string): Promise<Readiness>;
+  /** The Added screen's: the registered deck `selection` names ({@link AddedDeck}), through its link. */
+  readiness(selection: string): Promise<Readiness>;
   /** A cluster deck's section's, from the connected deck itself. */
   deckReadiness(deckId: string): Promise<Readiness>;
   /** Why the setup agent would refuse `command`, before it is started; undefined when it would not. */
@@ -222,7 +223,7 @@ export function tauriClusterSetupApi(invoke: () => Promise<Invoke>): ClusterSetu
       channel.onmessage = onProgress;
       return call<Installed>("cluster_setup_install", { form, button, onProgress: channel });
     },
-    readiness: (name) => call<Readiness>("cluster_setup_readiness", { name }),
+    readiness: (selection) => call<Readiness>("cluster_setup_readiness", { selection }),
     deckReadiness: (deckId) => call<Readiness>("cluster_setup_deck_readiness", { deckId }),
     async blanketApproval(command) {
       return (await call<string | null>("cluster_setup_blanket_approval", { command })) ?? undefined;
@@ -238,16 +239,48 @@ const FIXTURE_FOUND: FoundDeck = { name: "review", namespace: "team-b", id: "r3v
 const FIXTURE_TOKEN = /(ghp_|github_pat_|sk-ant-|sk-proj-)[A-Za-z0-9_-]{20,}/;
 /** The fixture's stand-in for the blanket-approval check: some of the options that skip an agent's questions. */
 const FIXTURE_BLANKET = /(--dangerously-[a-z-]+|--yolo|--full-auto|bypassPermissions)/;
+/** Whether `name` is one of the agents' npm packages, with a version or a tag or without. */
+function isAgentPackage(name: string): boolean {
+  const at = name.lastIndexOf("@");
+  if (at <= 0) return COMMANDS.packages.includes(name);
+  const version = name.slice(at + 1);
+  return COMMANDS.packages.includes(name.slice(0, at)) && /^[\w+~^-][\w.+~^-]*$/.test(version) && !/\.(tgz|tar|tar\.gz)$/i.test(version);
+}
+
+/** Whether `words`, what follows a package runner, start an agent: its options, then an agent's package or program name, and nothing else. */
+function runnerStartsKnownAgent(words: string[], flags: string[], windows: boolean): boolean {
+  const named: string[] = [];
+  let at = 0;
+  for (; words[at]?.startsWith("-") && words[at].length > 1; at += 1) {
+    const option = words[at];
+    if (option === "--") { at += 1; break; }
+    if (flags.includes(option)) continue;
+    if (option === "-p" || option === "--package") named.push(words[(at += 1)] ?? "");
+    else if (option.startsWith("--package=")) named.push(option.slice("--package=".length));
+    else if (/^-p/.test(option)) named.push(option.slice(2));
+    else return false;
+  }
+  const word = windows ? words[at]?.toLowerCase() : words[at];
+  if (!word) return false;
+  return (named.length === 0 && isAgentPackage(word)) || (named.every(isAgentPackage) && fixtureAgentRegistry().some((agent) => agent.id === word));
+}
+
 /**
  * Whether the fixture reads `command` as starting an agent the deck knows, directly or behind a bare
- * `devbox run`, `env`, `nohup`, `exec`, `command`, `sudo` or `npx`. The real check follows more (a
- * launcher's options, a shell's `-c`, most `NAME=value` assignments); the fixture refuses those.
+ * `devbox run`, `env`, `nohup`, `exec`, `command` or `sudo`, or a package runner. The real check
+ * (`src/blanket_approval.rs`) follows more (a launcher's options, a shell's `-c`, quotes, most
+ * `NAME=value` assignments); the fixture refuses those. Behind a package runner the two agree on the
+ * cases in `cluster-setup-commands.json`, which a test on each side reads.
  */
-function fixtureStartsKnownAgent(command: string): boolean {
-  if (/(^|\s)[A-Za-z_]\w*=/.test(command)) return false;
-  const program = command.trim().replace(/^((devbox\s+run|env|nohup|exec|command|sudo|npx)\s+)*/, "").split(/\s+/)[0];
-  const name = program.split("/").pop();
-  return fixtureAgentRegistry().some((agent) => agent.id === name);
+export function fixtureStartsKnownAgent(command: string, windows = false): boolean {
+  if (/(^|\s)[A-Za-z_]\w*=/.test(command) || command.includes("*") || (windows && command.includes("^"))) return false;
+  const words = command.trim().replace(/^((devbox\s+run|env|nohup|exec|command|sudo)\s+)*/, "").split(/\s+/);
+  if (words[0].startsWith("@")) return false;
+  const file = words[0].split(/[\\/]/).pop()!.replace(/(.)\.(exe|cmd|bat)$/i, "$1");
+  const program = windows ? file.toLowerCase() : file;
+  if (["npx", "pnpx", "bunx"].includes(program)) return runnerStartsKnownAgent(words.slice(1), ["-y", "--yes", "--no", "-q", "--quiet"], windows);
+  if (["pnpm", "yarn"].includes(program)) return words[1] === "dlx" && runnerStartsKnownAgent(words.slice(2), ["--silent"], windows);
+  return fixtureAgentRegistry().some((agent) => agent.id === program);
 }
 const FIXTURE_DNS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
@@ -317,6 +350,13 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
     return { check, install, hidden };
   };
   let found: FoundDeck[] = [{ ...FIXTURE_FOUND }];
+  /** The decks added here, by what names them. */
+  const names = new Map<string, string>();
+  const added = (name: string, id: string): AddedDeck => {
+    const selection = `cluster:${id}`;
+    names.set(selection, name);
+    return { name, selection };
+  };
   return {
     async tools() {
       return {
@@ -356,7 +396,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       if (!deck) throw new Error("That deck is no longer in the cluster.");
       if (deck.here) throw new Error(fillWords(WORDS.alreadyHere, "name", deck.here));
       found = found.map((candidate) => (candidate.id === id ? { ...candidate, here: candidate.name } : candidate));
-      return { name: deck.name, selection: `cluster-${deck.id}` };
+      return added(deck.name, deck.id);
     },
     async install(form, button, onProgress) {
       const refusals = review(form).install;
@@ -389,9 +429,11 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       step("helm", `release ${name} installed in namespace ${form.namespace}`);
       step("start", "the deck's pod runs as the chart made it");
       step("add", `added as ${name}: dot-agent-deck connect ${name} opens it`);
-      return { outcome: "added", deck: { name, selection: "cluster-k7m2q4xa" } };
+      return { outcome: "added", deck: added(name, "k7m2q4xa") };
     },
-    async readiness(name) {
+    async readiness(selection) {
+      const name = names.get(selection);
+      if (name === undefined) throw new Error("That deck is not on this computer.");
       return options.addedReady ? ready : ownerWaiting(name);
     },
     async deckReadiness() {

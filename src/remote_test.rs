@@ -688,14 +688,20 @@ async fn test_cluster(
             namespace: deck.namespace.clone(),
             name: deck.name.clone(),
         };
+        let shown = target.shown();
+        use crate::cluster_deck_cli::shell_quote;
         (
             EndpointTestState::DeckNotAnswering,
             format!(
-                "kubectl reaches {}'s pod, but its daemon did not answer. See what its pod says with `dot-agent-deck cluster-deck verify {} --namespace {} --name {}`.",
+                "kubectl reaches {}'s pod, but its daemon did not answer. See what its pod says with `dot-agent-deck cluster-deck verify {} --namespace {} --name {}`.{}",
                 crate::deck_list::shown_field(&deck.name),
                 target.cluster_flags(),
-                target.namespace,
-                target.name
+                shell_quote(&shown.namespace),
+                shell_quote(&shown.name),
+                target
+                    .hidden_note()
+                    .map(|note| format!(" {note}"))
+                    .unwrap_or_default()
             ),
             Some(shown_text(&why, false)),
         )

@@ -29,6 +29,8 @@ An agent's own program name is taken without a version, since `npx` runs the ins
 
 With `-p`/`--package` the package is the option's value and the word after the options is a program, which can come from that package. So each package named that way must be in the table, and the word an agent's program name: `npx -p @anthropic-ai/claude-code claude`.
 
+The desktop's browser preview has no backend, so it answers with a small reader of its own (`desktop/src/lib/clusterSetup.ts`). The packages and the package-runner cases it must agree on are in `desktop/src/lib/cluster-setup-commands.json`, which a Rust test and a vitest both read. `-p=<package>` and a program name with a Windows ending behind a runner (`npx claude.cmd`) are refused by both.
+
 A program started directly must have an agent's program name too: `@openai/codex` and `opencode-ai` are then programs the deck does not know. A word that starts with `@` is never read as a path.
 
 Each launcher's options are listed in `launcher_end`; one that is not there is refused, because the reader cannot tell which word is the program. `env -S` is left out on purpose: env splits its argument by quoting, escapes and variables of its own.

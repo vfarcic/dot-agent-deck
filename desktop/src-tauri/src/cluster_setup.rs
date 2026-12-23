@@ -259,8 +259,8 @@ pub(crate) struct FoundList {
     pub unread: Option<String>,
 }
 
-/// A deck now on this computer: its name, and the id the Daemon selector
-/// names it by.
+/// A deck now on this computer: its name as it is shown, and the id the
+/// Daemon selector names it by, which is what looks it up.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AddedDeck {
@@ -270,7 +270,7 @@ pub(crate) struct AddedDeck {
 
 fn added(entry: &ClusterDeckEntry) -> AddedDeck {
     AddedDeck {
-        name: entry.name.clone(),
+        name: shown_field(&entry.name),
         selection: crate::cluster_decks::ClusterDeckId::of(entry)
             .as_str()
             .to_string(),
@@ -362,14 +362,20 @@ pub(crate) fn readiness_dto(
     }
 }
 
-/// The registered deck named `name`.
-fn registered(name: &str) -> Result<ClusterDeckEntry, String> {
-    ClusterDecksFile::load(&default_path())
+/// The registered deck `selection` names ([`AddedDeck`]).
+fn registered(selection: &str) -> Result<ClusterDeckEntry, String> {
+    let decks = ClusterDecksFile::load(&default_path())
         .map_err(|e| format!("the list of decks in clusters could not be read: {e}"))?
-        .decks
+        .decks;
+    selected(decks, selection).ok_or_else(|| "That deck is not on this computer.".to_string())
+}
+
+/// The one of `decks` that `selection` names.
+fn selected(decks: Vec<ClusterDeckEntry>, selection: &str) -> Option<ClusterDeckEntry> {
+    let id = crate::cluster_decks::ClusterDeckId::parse(selection)?;
+    decks
         .into_iter()
-        .find(|deck| deck.name == name)
-        .ok_or_else(|| format!("{} is not a deck on this computer", shown_field(name)))
+        .find(|deck| crate::cluster_decks::ClusterDeckId::of(deck) == id)
 }
 
 /// The words of a refusal of `form`'s fields, which never repeat a value.
@@ -572,10 +578,10 @@ pub async fn cluster_setup_install(
 #[tauri::command]
 pub async fn cluster_setup_readiness(
     webview: Webview,
-    name: String,
+    selection: String,
 ) -> Result<ReadinessDto, String> {
     crate::ensure_main_webview(&webview)?;
-    let entry = registered(&name)?;
+    let entry = registered(&selection)?;
     let readiness = readiness::check(&entry).await;
     Ok(readiness_dto(&readiness, Some(&entry)))
 }
@@ -753,6 +759,23 @@ mod tests {
         assert!(ready.ready && ready.lines.is_empty() && ready.owner.is_none());
         let unchecked = readiness_dto(&Readiness::Unchecked { why: "gone".into() }, None);
         assert!(!unchecked.checked);
+    }
+
+    /// An added deck's name is hidden from the webview when the deck list
+    /// hides it, and the deck is still found: by its id, not its name.
+    #[test]
+    fn an_added_deck_with_a_hidden_name_is_found_by_its_selection() {
+        let entry =
+            crate::cluster_decks::tests::deck("demo.glpat-aaaaaaaaaaaaaaaaaaaa", "abcdefgh");
+        let deck = added(&entry);
+        assert_eq!(deck.name, dot_agent_deck::deck_list::HIDDEN_CREDENTIAL);
+        assert_eq!(deck.selection, "cluster:abcdefgh");
+        let decks = vec![
+            crate::cluster_decks::tests::deck("review", "bcdefghi"),
+            entry.clone(),
+        ];
+        assert_eq!(selected(decks.clone(), &deck.selection), Some(entry));
+        assert_eq!(selected(decks, &deck.name), None);
     }
 
     #[test]

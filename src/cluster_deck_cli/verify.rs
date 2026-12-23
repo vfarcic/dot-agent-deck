@@ -62,17 +62,18 @@ pub fn run(target: &Target) -> Result<Report, String> {
 /// The id of the one deck of this name that is installed, and its line.
 fn installed(kubectl: &Kubectl, target: &Target) -> Result<(String, Line), Line> {
     let title = "Deck";
-    let (name, namespace) = (&target.name, &target.namespace);
+    let shown = target.shown();
+    let (name, namespace) = (&shown.name, &shown.namespace);
     let fail = |message: String| Line::new(PieceState::Fail, title, message);
-    let mut ids: Vec<String> = decks(kubectl, Some(namespace))
+    let mut ids: Vec<String> = decks(kubectl, Some(&target.namespace))
         .map_err(|e| {
             fail(format!(
                 "the decks in namespace {namespace} of context {} could not be read: {e}",
-                target.context
+                shown.context
             ))
         })?
         .into_iter()
-        .filter(|deck| &deck.name == name)
+        .filter(|deck| deck.name == target.name)
         .map(|deck| deck.id)
         .collect();
     match (ids.pop(), ids.is_empty()) {
@@ -94,7 +95,7 @@ fn installed(kubectl: &Kubectl, target: &Target) -> Result<(String, Line), Line>
         .remedy("Uninstall the ones you do not want, then run verify again")),
         (None, _) => Err(fail(format!(
             "no deck named {name} is installed in namespace {namespace} of context {}",
-            target.context
+            shown.context
         ))
         .remedy(
             "Run the helm command prepare printed, or let your GitOps tool apply the chart, then run verify again",

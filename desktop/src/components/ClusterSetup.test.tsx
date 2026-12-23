@@ -106,10 +106,22 @@ describe("Set it up by hand (PRD #2662 M9d)", () => {
     expect(status).toHaveTextContent("dot-agent-deck cluster-deck owner-commands --context kind-dot --namespace dot-agent-deck --name team-deck");
     await waitFor(() => expect(readiness.mock.calls.length).toBeGreaterThan(1));
     fireEvent.keyDown(screen.getByTestId("cluster-setup"), { key: "o" });
-    expect(onOpenDeck).toHaveBeenCalledWith({ name: "team-deck", selection: "cluster-k7m2q4xa" });
+    expect(onOpenDeck).toHaveBeenCalledWith({ name: "team-deck", selection: "cluster:k7m2q4xa" });
     onOpenDeck.mockReturnValueOnce("team-deck is not in the Daemon selector yet");
     fireEvent.click(screen.getByRole("button", { name: /Open it now/ }));
     expect(await screen.findByTestId("cluster-setup-message")).toHaveTextContent("not in the Daemon selector yet");
+  });
+
+  /// Scenario: Add a deck whose name looks like a credential, which the app sends hidden. The Added screen shows the hidden words, and the deck's readiness is asked by what names it, never by those words.
+  it("desktop/cluster-setup/002: an added deck's hidden name is shown hidden and never used to find it", async () => {
+    const api = fixtureClusterSetupApi();
+    api.addFound = async () => ({ name: WORDS.notShownCredential, selection: "cluster:r3v13wdk" });
+    api.readiness = vi.fn(async () => ({ ready: true, checked: true, headline: "Ready", lines: [] }));
+    open(api);
+    await ready();
+    fireEvent.click(screen.getByTestId("cluster-setup-add-r3v13wdk"));
+    expect(await screen.findByTestId("cluster-setup-added")).toHaveTextContent(`${WORDS.notShownCredential} is on this computer`);
+    await waitFor(() => expect(api.readiness).toHaveBeenCalledWith("cluster:r3v13wdk"));
   });
 
   /// Scenario: The install runs, and its steps are listed as they come, with Back off and Escape doing nothing until it ends.
@@ -367,14 +379,14 @@ describe("A cluster deck's readiness on its section (PRD #2662 M9d)", () => {
   /// Scenario: A cluster deck that is ready shows nothing on its section; one waiting for the Substrate owner shows why and the owner's command, and is asked again on its own until it is ready.
   it("desktop/cluster-setup/003: shows why a deck is not ready, asked again until it is", async () => {
     const quiet = fixtureClusterSetupApi();
-    const { unmount } = render(<ClusterDeckReadiness api={quiet} deckId="cluster-k7m2q4xa" pollMs={50} />);
+    const { unmount } = render(<ClusterDeckReadiness api={quiet} deckId="cluster:k7m2q4xa" pollMs={50} />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByTestId("cluster-deck-readiness")).toBeNull();
     unmount();
 
     const waiting = fixtureClusterSetupApi({ deckReady: false });
     const ask = vi.spyOn(waiting, "deckReadiness");
-    render(<ClusterDeckReadiness api={waiting} deckId="cluster-k7m2q4xa" pollMs={50} />);
+    render(<ClusterDeckReadiness api={waiting} deckId="cluster:k7m2q4xa" pollMs={50} />);
     const section = await screen.findByTestId("cluster-deck-readiness");
     expect(section).toHaveTextContent(WORDS.waitingForOwner);
     expect(section).toHaveTextContent("atespace deck-k7m2q4xa does not exist yet");
@@ -388,7 +400,7 @@ describe("A cluster deck's readiness on its section (PRD #2662 M9d)", () => {
 
   /// Scenario: A deck waiting for the Substrate owner says it is checked again every 60 seconds.
   it("desktop/cluster-setup/003: the section is checked again every minute", async () => {
-    render(<ClusterDeckReadiness api={fixtureClusterSetupApi({ deckReady: false })} deckId="cluster-k7m2q4xa" />);
+    render(<ClusterDeckReadiness api={fixtureClusterSetupApi({ deckReady: false })} deckId="cluster:k7m2q4xa" />);
     expect(await screen.findByTestId("cluster-deck-readiness")).toHaveTextContent("Checked again every 60 seconds.");
   });
 
@@ -396,7 +408,7 @@ describe("A cluster deck's readiness on its section (PRD #2662 M9d)", () => {
   it("desktop/cluster-setup/003: an unchecked deck shows nothing", async () => {
     const api = fixtureClusterSetupApi();
     api.deckReadiness = async () => ({ ready: false, checked: false, headline: "Not checked", lines: [] });
-    render(<ClusterDeckReadiness api={api} deckId="cluster-k7m2q4xa" />);
+    render(<ClusterDeckReadiness api={api} deckId="cluster:k7m2q4xa" />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByTestId("cluster-deck-readiness")).toBeNull();
   });

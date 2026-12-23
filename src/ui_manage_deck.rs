@@ -105,6 +105,13 @@ pub(super) struct ManageDeck {
     /// How many lines of scrolled text the last frame showed, and how many
     /// there were: what a page is, and how far down it goes.
     viewed: std::cell::Cell<(usize, usize)>,
+    /// Whether the last frame showed the whole of what is being confirmed:
+    /// nothing is confirmed before one did.
+    confirmable: std::cell::Cell<bool>,
+    /// Whether this TUI runs in an agent's pane, asked before anything runs
+    /// ([`manage::caller_is_agent`], or a test's answer). It can take
+    /// seconds, so it is asked off the UI thread.
+    caller_is_agent: fn() -> bool,
 }
 
 impl ManageDeck {
@@ -117,6 +124,8 @@ impl ManageDeck {
             rx: None,
             scroll: None,
             viewed: std::cell::Cell::new((0, 0)),
+            confirmable: std::cell::Cell::new(false),
+            caller_is_agent: manage::caller_is_agent,
         }
     }
 
@@ -147,6 +156,23 @@ impl ManageDeck {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || work(tx));
+    }
+
+    /// [`Self::spawn`] for what changes the deck: refused, as the CLI's
+    /// commands are, when an agent in a deck pane asks for it.
+    fn spawn_for_person(&mut self, work: impl FnOnce(mpsc::Sender<Message>) + Send + 'static) {
+        let caller_is_agent = self.caller_is_agent;
+        self.spawn(move |tx| {
+            if caller_is_agent() {
+                let _ = tx.send(Message::Finished {
+                    text: crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string(),
+                    ok: false,
+                    forgotten: false,
+                });
+                return;
+            }
+            work(tx);
+        });
     }
 }
 
@@ -356,6 +382,7 @@ pub(super) fn press(ui: &mut UiState, press: Press) -> Option<Action> {
             }
             None
         }
+        (Stage::Confirm, Press::Enter) if !deck.confirmable.get() => None,
         (Stage::Confirm, Press::Enter) => {
             deck.scroll = None;
             run(deck);
@@ -430,7 +457,10 @@ fn choose(deck: &mut ManageDeck, press: Press) {
             *row = row.saturating_sub(1);
         }
         Press::Apply => match list_of(rows) {
-            Ok(_) => deck.stage = Stage::Confirm,
+            Ok(_) => {
+                deck.stage = Stage::Confirm;
+                deck.confirmable.set(false);
+            }
             Err(why) => *refusal = Some(why),
         },
         _ => {}
@@ -448,14 +478,14 @@ fn run(deck: &mut ManageDeck) {
     deck.stage = Stage::Running;
     deck.lines.clear();
     match deck.kind.clone() {
-        Kind::Remove { entry, .. } => deck.spawn(move |tx| {
+        Kind::Remove { entry, .. } => deck.spawn_for_person(move |tx| {
             let remotes = crate::remote::default_remotes_path();
             let line = tx.clone();
             let outcome = manage::remove(
                 &manage::Programs::this_computer(),
                 &entry,
                 &remotes,
-                // The TUI is the person's client, as its settings screen is.
+                // An agent was refused before this.
                 &mut |entry| manage::ask_deck(entry, false),
                 &mut |p| {
                     let text = match &p.done {
@@ -481,7 +511,7 @@ fn run(deck: &mut ManageDeck) {
                 },
             });
         }),
-        Kind::Upgrade { entries } => deck.spawn(move |tx| {
+        Kind::Upgrade { entries } => deck.spawn_for_person(move |tx| {
             let mut text = Vec::new();
             let mut ok = true;
             for entry in entries {
@@ -513,7 +543,7 @@ fn run(deck: &mut ManageDeck) {
                 deck.stage = Stage::Choose;
                 return;
             };
-            deck.spawn(move |tx| {
+            deck.spawn_for_person(move |tx| {
                 let request = ChangeRequest {
                     entry,
                     change: Change::Credentials(list),
@@ -707,7 +737,10 @@ fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> 
             }
         }
         (Kind::Credentials { entry, rows, .. }, Stage::Confirm) => {
-            let listed: Vec<String> = rows.iter().map(|(p, s)| format!("{p} from {s}")).collect();
+            let listed: Vec<String> = rows
+                .iter()
+                .map(|(p, s)| format!("{} from {}", shown(p), shown(s)))
+                .collect();
             add(
                 &mut lines,
                 width,
@@ -747,7 +780,12 @@ fn body_lines(deck: &ManageDeck, width: usize, selected: &mut Option<usize>) -> 
     lines
 }
 
+/// What the overlay says at its top when the window is too small for the
+/// whole of a warning: nothing can be confirmed then.
+const TOO_SMALL: &str = "Make this window bigger: it cannot show the whole warning.";
+
 fn footer(deck: &ManageDeck) -> (&'static str, Vec<Button>) {
+    let confirmable = deck.confirmable.get();
     let b = |label: &str, key: &str, press: Press, enabled: bool| {
         Button::new(label, key, Action::ManageDeck(press), enabled)
     };
@@ -776,21 +814,21 @@ fn footer(deck: &ManageDeck) -> (&'static str, Vec<Button>) {
         (Kind::Remove { .. }, Stage::Confirm) => (
             "  Enter remove · Esc cancel",
             vec![
-                b(manage::REMOVE_DECK, "Enter", Press::Enter, true),
+                b(manage::REMOVE_DECK, "Enter", Press::Enter, confirmable),
                 b("Cancel", "Esc", Press::Back, true),
             ],
         ),
         (Kind::Upgrade { .. }, Stage::Confirm) => (
             "  Enter upgrade · Esc cancel",
             vec![
-                b(manage::UPGRADE, "Enter", Press::Enter, true),
+                b(manage::UPGRADE, "Enter", Press::Enter, confirmable),
                 b("Cancel", "Esc", Press::Back, true),
             ],
         ),
         (Kind::Credentials { .. }, Stage::Confirm) => (
             "  Enter apply · Esc back to the list",
             vec![
-                b(manage::APPLY, "Enter", Press::Enter, true),
+                b(manage::APPLY, "Enter", Press::Enter, confirmable),
                 b("Back", "Esc", Press::Back, true),
             ],
         ),
@@ -812,11 +850,12 @@ fn footer(deck: &ManageDeck) -> (&'static str, Vec<Button>) {
 pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(Action, Rect)> {
     let popup_width = POPUP_MAX_WIDTH.min(area.width.saturating_sub(2));
     let inner_width = usize::from(popup_width.saturating_sub(2));
+    let text_width = inner_width.saturating_sub(1);
     let Body {
-        pinned,
-        lines,
+        mut pinned,
+        mut lines,
         selected,
-    } = body(deck, inner_width.saturating_sub(1));
+    } = body(deck, text_width);
     let wanted = pinned.len() + lines.len().saturating_add(3 + 2);
     let popup_height = wanted.min(usize::from(area.height.saturating_sub(2))) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
@@ -832,7 +871,25 @@ pub(super) fn render(frame: &mut Frame, area: Rect, deck: &ManageDeck) -> Vec<(A
     let footer_height: u16 = 3.min(inner.height);
     let body_height = inner.height.saturating_sub(footer_height);
     // A warning stays in view above what scrolls, leaving at least a line
-    // for it.
+    // for it. One that does not fit whole is not confirmed: it scrolls, and
+    // what stays in view says to make the window bigger.
+    if deck.stage == Stage::Confirm {
+        let fits = pinned.len() < usize::from(body_height);
+        deck.confirmable.set(fits);
+        if !fits {
+            let mut warning = std::mem::take(&mut pinned);
+            add(
+                &mut pinned,
+                text_width,
+                TOO_SMALL,
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            );
+            warning.append(&mut lines);
+            lines = warning;
+        }
+    }
     let pinned_height = u16::try_from(pinned.len())
         .unwrap_or(u16::MAX)
         .min(body_height.saturating_sub(1));
@@ -1117,7 +1174,7 @@ mod tests {
         let deck = ui.manage_deck.as_mut().unwrap();
         deck.lines = vec![
             "✓ Check your access: installed by Helm".into(),
-            "✓ Delete the agents: The deck deleted its agents and templates (2 in all); its atespace is empty.".into(),
+            "✓ Delete the agents: The deck deleted its agents and templates (2 in all); nothing it made is left in its atespace.".into(),
             "✓ Uninstall the deck: release team-deck uninstalled".into(),
             "✓ Delete its keys and this entry: deleted its keys and this entry".into(),
         ];
@@ -1253,6 +1310,119 @@ mod tests {
             "{text}"
         );
         assert!(ui.manage_deck.is_some(), "scrolling closes nothing");
+    }
+
+    /// Scenario: The TUI runs inside an agent's pane. Confirm Remove deck,
+    /// Upgrade and a changed credentials list: each ends with the same
+    /// refusal the commands give an agent, and no step runs.
+    #[spec("cluster/setup/095")]
+    #[test]
+    fn setup_095_in_an_agent_s_pane_nothing_is_removed_upgraded_or_changed() {
+        // Names no cluster, should a refusal be missing.
+        let entry = ClusterDeckEntry {
+            kubeconfig: Some("/nonexistent/kubeconfig".into()),
+            ..entry()
+        };
+        for kind in [
+            Kind::Remove {
+                entry: entry.clone(),
+                agents: Some(1),
+            },
+            Kind::Upgrade {
+                entries: vec![entry.clone()],
+            },
+            Kind::Credentials {
+                entry: entry.clone(),
+                rows: vec![("anthropic".into(), "team-a/anthropic/api-key".into())],
+                row: 0,
+                editing: None,
+                refusal: None,
+            },
+        ] {
+            let mut ui = opened(kind, Stage::Confirm);
+            ui.manage_deck.as_mut().unwrap().caller_is_agent = || true;
+            drawn(&ui, 100, 24);
+            key(&mut ui, KeyCode::Enter);
+            let started = std::time::Instant::now();
+            while ui.manage_deck.as_ref().unwrap().stage == Stage::Running
+                && started.elapsed() < std::time::Duration::from_secs(30)
+            {
+                drain(&mut ui);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let deck = ui.manage_deck.as_ref().unwrap();
+            assert_eq!(
+                deck.result.as_deref(),
+                Some(crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT),
+                "{:?}",
+                deck.kind
+            );
+            assert_eq!(
+                deck.stage,
+                Stage::Done {
+                    ok: false,
+                    forgotten: false
+                }
+            );
+            assert!(deck.lines.is_empty(), "no step ran: {:?}", deck.lines);
+        }
+    }
+
+    /// Scenario: In a 40x10 terminal, open Remove deck, Upgrade and Apply.
+    /// The warning does not fit, so the popup says to make the window
+    /// bigger, its button is off and Enter does nothing. At 80x24 the same
+    /// popup shows the whole warning and its button works.
+    #[spec("cluster/setup/096")]
+    #[test]
+    fn setup_096_a_warning_the_window_cuts_off_cannot_be_confirmed() {
+        let confirm = |targets: &[(Action, Rect)]| {
+            targets
+                .iter()
+                .any(|(a, _)| matches!(a, Action::ManageDeck(Press::Enter)))
+        };
+        for (kind, end) in [
+            (
+                Kind::Remove {
+                    entry: entry(),
+                    agents: Some(4),
+                },
+                "Nothing is saved first.",
+            ),
+            (
+                Kind::Upgrade {
+                    entries: vec![entry()],
+                },
+                "upgrade it through that tool instead.",
+            ),
+            (
+                Kind::Credentials {
+                    entry: entry(),
+                    rows: Vec::new(),
+                    row: 0,
+                    editing: None,
+                    refusal: None,
+                },
+                "change it through that tool instead.",
+            ),
+        ] {
+            let mut ui = opened(kind, Stage::Confirm);
+            // Before any frame showed it, too.
+            key(&mut ui, KeyCode::Enter);
+            assert_eq!(ui.manage_deck.as_ref().unwrap().stage, Stage::Confirm);
+            let (text, targets) = drawn(&ui, 40, 10);
+            assert!(
+                flattened(&text).contains("Make this window bigger"),
+                "{text}"
+            );
+            assert!(!confirm(&targets), "{text}");
+            key(&mut ui, KeyCode::Enter);
+            assert_eq!(ui.manage_deck.as_ref().unwrap().stage, Stage::Confirm);
+            let (text, targets) = drawn(&ui, 80, 24);
+            assert!(flattened(&text).contains(end), "{text}");
+            assert!(!text.contains("Make this window bigger"), "{text}");
+            assert!(confirm(&targets), "{text}");
+            assert!(ui.manage_deck.as_ref().unwrap().confirmable.get());
+        }
     }
 
     /// A removal space that lists `actors` and deletes through the deck's

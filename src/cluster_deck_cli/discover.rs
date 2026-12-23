@@ -245,7 +245,11 @@ pub fn run(
                 } else {
                     String::new()
                 };
-                format!("    add it: {}{id}\n", target.add_command())
+                let note = target
+                    .hidden_note()
+                    .map(|note| format!("    {note}\n"))
+                    .unwrap_or_default();
+                format!("    add it: {}{id}\n{note}", target.add_command())
             }
         });
     }

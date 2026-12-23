@@ -676,7 +676,7 @@ const SHOWN_PATH_LIMIT: usize = 240;
 fn shown_path(endpoint: &Path) -> String {
     let text = endpoint.to_string_lossy();
     if crate::substrate::repository::holds_credential(&text) {
-        return "(not shown: it may hold a credential)".to_string();
+        return crate::deck_list::HIDDEN_CREDENTIAL.to_string();
     }
     let escaped = crate::untrusted_text::escape_control_and_bidi(&text);
     let mut shown: String = escaped.chars().take(SHOWN_PATH_LIMIT).collect();

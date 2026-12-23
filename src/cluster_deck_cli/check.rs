@@ -123,6 +123,14 @@ pub(super) fn credential_refused(why: String) -> String {
     format!("--credential: {why}. Nothing was run.")
 }
 
+/// What to do with a part a remedy's command hides, to go after the remedy.
+fn hint(target: &Target) -> String {
+    target
+        .hidden_note()
+        .map(|note| format!(". {}", note.trim_end_matches('.')))
+        .unwrap_or_default()
+}
+
 fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
     let title = "Cluster";
     match kubectl.json(&["version", "--output=json"]) {
@@ -130,7 +138,7 @@ fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
             let server = version["serverVersion"]["gitVersion"].as_str();
             let answers = format!(
                 "context {} answers, running Kubernetes {}",
-                target.context,
+                target.shown().context,
                 server.map_or("of an unknown version".into(), outside_name)
             );
             let client = version["clientVersion"]["gitVersion"].as_str();
@@ -147,11 +155,12 @@ fn cluster_line(kubectl: &Kubectl, target: &Target) -> Line {
         Err(e) => Line::new(
             PieceState::Fail,
             title,
-            format!("context {} gave no answer: {e}", target.context),
+            format!("context {} gave no answer: {e}", target.shown().context),
         )
         .remedy(format!(
-            "Check that kubectl {} version answers, signing in again if it asks for that",
-            target.cluster_flags()
+            "Check that kubectl {} version answers, signing in again if it asks for that{}",
+            target.cluster_flags(),
+            hint(target)
         )),
     }
 }
@@ -333,13 +342,14 @@ pub fn accept_substrate(kubectl: &Kubectl, allowed: bool) -> Result<(), String> 
 fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
     let title = "Permission to install";
     let namespace = target.namespace.as_str();
+    let shown_namespace = target.shown().namespace;
     let (exists, labelled) = match namespace_state(kubectl, namespace) {
         Ok(state) => state,
         Err(e) => {
             return Line::new(
                 PieceState::Fail,
                 title,
-                format!("namespace {namespace} could not be read: {e}"),
+                format!("namespace {shown_namespace} could not be read: {e}"),
             );
         }
     };
@@ -359,7 +369,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             "patch",
             &named,
             None,
-            format!("label namespace {namespace}"),
+            format!("label namespace {shown_namespace}"),
         ));
     }
     for (resource, shown) in [
@@ -372,7 +382,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
             "create",
             resource,
             inside,
-            format!("create {shown} in namespace {namespace}"),
+            format!("create {shown} in namespace {shown_namespace}"),
         ));
     }
     // At once: each question is one run of kubectl, and a sign-in plugin can
@@ -411,7 +421,7 @@ fn permission_line(kubectl: &Kubectl, target: &Target) -> Line {
         return Line::new(
             PieceState::Pass,
             title,
-            format!("you may create what the deck needs in namespace {namespace}"),
+            format!("you may create what the deck needs in namespace {shown_namespace}"),
         );
     }
     Line::new(
@@ -518,7 +528,8 @@ fn storage_line(kubectl: &Kubectl, chosen: Option<&str>) -> Line {
 
 fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
     let title = "Name";
-    let (name, namespace) = (&target.name, &target.namespace);
+    let shown = target.shown();
+    let (name, namespace) = (&shown.name, &shown.namespace);
     let failed = |e: KubectlError| {
         Line::new(
             PieceState::Fail,
@@ -526,12 +537,12 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             format!("the decks in namespace {namespace} could not be read: {e}"),
         )
     };
-    let installed = match decks(kubectl, Some(namespace)) {
+    let installed = match decks(kubectl, Some(&target.namespace)) {
         Ok(decks) => decks,
         Err(e) => return failed(e),
     };
     let (same, others): (Vec<&FoundDeck>, Vec<&FoundDeck>) =
-        installed.iter().partition(|deck| &deck.name == name);
+        installed.iter().partition(|deck| deck.name == target.name);
     if !same.is_empty() {
         let ids: Vec<String> = same.iter().map(|deck| outside_name(&deck.id)).collect();
         return Line::new(
@@ -543,8 +554,9 @@ fn name_line(kubectl: &Kubectl, target: &Target) -> Line {
             ),
         )
         .remedy(format!(
-            "Add that deck to this computer with {}, or choose another name",
-            target.add_command()
+            "Add that deck to this computer with {}, or choose another name{}",
+            target.add_command(),
+            hint(target)
         ));
     }
     let prepared = match deck_ids(target) {
