@@ -542,6 +542,11 @@ impl Command for PopKeyboardEnhancementFlags {
     }
 }
 
+/// dot-agent-deck patch (see VENDORED.md): the longest bracketed paste, in bytes of text, that is
+/// delivered as [`Event::Paste`]; a longer one is [`Event::PasteDropped`].
+#[cfg(feature = "bracketed-paste")]
+pub const MAX_PASTE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Represents an event.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "derive-more", derive(IsVariant))]
@@ -560,6 +565,11 @@ pub enum Event {
     /// enabled.
     #[cfg(feature = "bracketed-paste")]
     Paste(String),
+    /// dot-agent-deck patch (see VENDORED.md): a paste passed [`MAX_PASTE_BYTES`] before its end
+    /// came. Its text is dropped, as is what follows up to the end marker, and none of it arrives
+    /// as keys. Only the unix event source emits this.
+    #[cfg(feature = "bracketed-paste")]
+    PasteDropped,
     /// An resize event with new dimensions after resize (columns, rows).
     /// **Note** that resize events can occur in batches.
     Resize(u16, u16),

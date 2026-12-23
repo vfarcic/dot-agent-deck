@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Type-check the whole workspace — tests included — for x86_64-pc-windows-msvc
-# from a Linux host, so a Windows-only compile break is caught before CI's
-# `build-windows` job finds it. `cargo check` does not link, so no MSVC linker
-# is needed.
+# from a Linux host, then run the clippy command CI's `build-windows` job runs,
+# so a Windows-only compile break or lint is caught before that job finds it.
+# Neither `cargo check` nor `cargo clippy` links, so no MSVC linker is needed.
 #
 # See docs/develop/windows-cross-check.md for why each piece below is necessary
 # and for how to fix what this finds (per-item `#[cfg(unix)]` vs. a file-level
@@ -29,7 +29,7 @@
 # of break this script exists to catch from Linux in ~1 minute instead of ~9 on
 # a Windows runner.
 #
-# Run it with no arguments. Extra args pass through to `cargo check`, but
+# Run it with no arguments. Extra args pass through to both cargo commands, but
 # `--features e2e` is not a gate yet: no `tests/e2e_*.rs` carries a file-level
 # `#![cfg(unix)]` while the L2 helpers they call are per-item `#[cfg(unix)]`, so
 # it reports the L2 tier's standing Unix-only status as dozens of E0425s. CI's
@@ -38,11 +38,18 @@
 # Compiler WARNINGS matter as well as errors, in test targets too: CI sets
 # CARGO_BUILD_WARNINGS=deny for this script and for `build-windows`'s build and
 # test steps (issue #2850), so a Unix-only helper left unused on Windows fails
-# both. Run by hand, this prints warnings and still exits 0, because the default
-# `stable` toolchain can be newer than the one ci.yml pins and have lints CI does
-# not; set CARGO_BUILD_WARNINGS=deny to fail on them here too. Clippy lints in
-# test targets stay a Linux-only check: CI's Windows job runs
-# `cargo clippy -- -D warnings` without `--all-targets` (#407, #164).
+# both. Run by hand, only the clippy step below denies warnings, in the root
+# package's library and binaries; one in a test, an example or another workspace
+# package is printed and does not fail this, because the default `stable`
+# toolchain can be newer than the one ci.yml pins and have lints CI does not.
+# Set CARGO_BUILD_WARNINGS=deny to fail on those here too.
+#
+# Clippy runs in CI's form, `-- -D warnings` on the root package's library and
+# binaries, so its lints fail this script by hand as well as in CI. Clippy lints
+# in test targets stay a Linux-only check: CI's Windows job runs that command
+# without `--all-targets` (#407, #164). `clippy::needless_bool` is allowed here
+# and not in CI: a clippy newer than CI's pinned one reports it in code CI's
+# accepts.
 
 set -euo pipefail
 
@@ -59,6 +66,12 @@ fi
 if [[ ! -d "$TOOLCHAIN/lib/rustlib/$TARGET" ]]; then
     echo "error: $TOOLCHAIN has no rust-std for $TARGET" >&2
     echo "Run: rustup target add $TARGET" >&2
+    exit 1
+fi
+
+if ! "$TOOLCHAIN/bin/cargo-clippy" --version >/dev/null 2>&1; then
+    echo "error: $TOOLCHAIN has no clippy" >&2
+    echo "Run: rustup component add clippy --toolchain $(basename "$TOOLCHAIN")" >&2
     exit 1
 fi
 
@@ -81,8 +94,8 @@ fi
 # target's pre-generated bindings, untouched.
 #
 # The native libraries these shims produce are deliberately unusable. Nothing
-# but a non-linking `cargo check` may be run through them, which is why the
-# `cargo` invocation at the bottom hardcodes the subcommand.
+# but a non-linking `cargo check` or `cargo clippy` may be run through them,
+# which is why the invocations at the bottom hardcode the subcommand.
 SHIM_DIR="$(mktemp -d -t dad-win-check-shims.XXXXXX)"
 trap 'rm -rf "$SHIM_DIR"' EXIT
 
@@ -198,17 +211,26 @@ _cache_root="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
 TARGET_DIR="${WINDOWS_CROSS_CHECK_TARGET_DIR:-${_cache_root:-${TMPDIR:-/tmp}}/dot-agent-deck/win-check}"
 mkdir -p "$TARGET_DIR"
 
-echo "==> cargo check --workspace --tests --examples --target $TARGET (target-dir: $TARGET_DIR)"
 # The compiler and archiver overrides are per-target and their names are
 # computed, so they go through `env` — bash only recognises a literal
 # `name=value` as an assignment prefix, and would try to *execute* an expanded
 # one as a command. Being per-target is what makes them safe: a build script
-# compiling something for the *host* still gets the real toolchain.
-env \
-    "PATH=$SHIM_DIR:$PATH" \
-    "CC_${TARGET//-/_}=$CC_SHIM" \
-    "AR_${TARGET//-/_}=$AR_SHIM" \
-    WINDOWS_CROSS_CHECK_EMPTY_OBJ="$EMPTY_OBJ" \
-    RUSTC="$TOOLCHAIN/bin/rustc" \
-    CARGO_TARGET_DIR="$TARGET_DIR" \
-    "$TOOLCHAIN/bin/cargo" check --workspace --tests --examples --target "$TARGET" "$@"
+# compiling something for the *host* still gets the real toolchain. The
+# toolchain's own `bin` is on PATH because `cargo clippy` looks its driver up
+# there, and devbox's is another version.
+windows_cargo() {
+    env \
+        "PATH=$SHIM_DIR:$TOOLCHAIN/bin:$PATH" \
+        "CC_${TARGET//-/_}=$CC_SHIM" \
+        "AR_${TARGET//-/_}=$AR_SHIM" \
+        WINDOWS_CROSS_CHECK_EMPTY_OBJ="$EMPTY_OBJ" \
+        RUSTC="$TOOLCHAIN/bin/rustc" \
+        CARGO_TARGET_DIR="$TARGET_DIR" \
+        "$TOOLCHAIN/bin/cargo" "$@"
+}
+
+echo "==> cargo check --workspace --tests --examples --target $TARGET (target-dir: $TARGET_DIR)"
+windows_cargo check --workspace --tests --examples --target "$TARGET" "$@"
+
+echo "==> cargo clippy --target $TARGET -- -D warnings -A clippy::needless_bool"
+windows_cargo clippy --target "$TARGET" "$@" -- -D warnings -A clippy::needless_bool

@@ -447,7 +447,8 @@ opt-level = 3
 # crossterm 0.29.0 with its Unix event source fixed to handle a whole readiness
 # batch and to go back for input a read left behind: upstream stranded keys
 # typed right after a terminal resize, and the end of a burst longer than one
-# 1,024-byte read, until the next keystroke. Replaces the registry crate for
+# 1,024-byte read, until the next keystroke. It also bounds a bracketed paste
+# whose end has not come, which upstream buffers without a limit. Replaces the registry crate for
 # every dependent, ratatui's included. vendor/crossterm/VENDORED.md has the
 # change, why no release or feature avoids it, when to drop it, and what keeps
 # it applied and audited (`tests/vendored_crossterm.rs`,

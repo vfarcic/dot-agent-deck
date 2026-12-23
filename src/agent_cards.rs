@@ -5627,6 +5627,38 @@ mod tests {
         assert_eq!(other.group.kind, "standalone");
     }
 
+    /// PRD #2662 (rule 22): an agent's card carries the type and the status
+    /// `tests/fixtures/agent-status-words.json` gives each record, from which
+    /// the desktop picks the word its own test reads from the same file.
+    #[test]
+    fn a_card_carries_what_the_shared_status_words_say() {
+        let words: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/agent-status-words.json"))
+                .unwrap();
+        for case in words["cases"].as_array().unwrap() {
+            let mut agent = facts("1", "p1");
+            agent.record.agent_type = serde_json::from_value(case["agent_type"].clone()).unwrap();
+            if !case["status"].is_null() {
+                agent.record.live = Some(
+                    serde_json::from_value(
+                        serde_json::json!({"status": case["status"], "tool_count": 0}),
+                    )
+                    .unwrap(),
+                );
+            }
+            if case["start_failed"].as_bool().unwrap() {
+                agent.record.placement = Some(crate::agent_pty::PlacementView {
+                    link: crate::agent_pty::LinkView::StartFailed,
+                    ..Default::default()
+                });
+            }
+            let entries = project_all(&[agent], &HashMap::new(), &resolve(None), &[], "i");
+            let entry = serde_json::to_value(&entries[0]).unwrap();
+            assert_eq!(entry["agent_type"], case["agent_type"], "{}", case["name"]);
+            assert_eq!(entry["status"], case["card"], "{}", case["name"]);
+        }
+    }
+
     /// PRD #2662 M9a (rule 22): the card of an agent whose start failed for
     /// good reads `error`, as its listing and the TUI's card do, though the
     /// agent counts as exited; any other exited agent still reads `stopped`.

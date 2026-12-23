@@ -130,6 +130,15 @@ export function cardStatusLabel(status: string): string {
   return word ? statusWordLabel(word) : status.replace(/_/g, " ").trim() || "unknown";
 }
 
+/**
+ * The status a card shows: the daemon's, except that a pane whose command is no
+ * agent the deck knows reads `no_agent`, as its table row and the TUI's card
+ * do (CLAUDE.md rule 22). One that stopped or failed says that instead.
+ */
+export function cardEntryStatus(entry: Pick<AgentCardEntry, "agent_type" | "status">): string {
+  return entry.agent_type === null && entry.status !== "stopped" && entry.status !== "error" ? "no_agent" : entry.status;
+}
+
 /** The CSS status class of a deck-checked status: its word's, so the card shares the table's palette. */
 export function cardStatusClass(status: string): string {
   return `status-${cardStatusWord(status) ?? "unknown"}`;

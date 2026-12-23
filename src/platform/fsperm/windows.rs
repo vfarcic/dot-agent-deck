@@ -53,8 +53,9 @@ use windows_sys::Win32::Security::{
     SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
+    CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetDriveTypeW,
+    GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 
 use super::foreign_writer::{
@@ -690,6 +691,39 @@ fn open_itself(path: &Path, access: u32) -> io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Make `opts` open a link itself rather than what it points at, the
+/// counterpart of `O_NOFOLLOW`: the open succeeds, and the caller refuses the
+/// link by what it then reads of it. A folder opens too, so that it can be
+/// refused as one.
+pub(crate) fn set_open_without_following(opts: &mut std::fs::OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+}
+
+/// Refuse the open `file`, opened through [`set_open_without_following`],
+/// when it is a link or any other reparse point, or when someone besides the
+/// user, SYSTEM, Administrators and TrustedInstaller owns it or could change
+/// it. That others can read it is no reason to refuse it.
+///
+/// The counterpart of a Unix caller's `O_NOFOLLOW`, owner and write-bit
+/// checks. An elevated run of the deck leaves files the Administrators group
+/// owns, which is why that owner is accepted.
+pub(crate) fn refuse_untrusted_file(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+
+    let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return refused("it is a symlink or another reparse point".into());
+    }
+    let security = file_security(file.as_raw_handle() as HANDLE)?;
+    match foreign_writer(&security, Role::File, &current_user_sid()?) {
+        Some(foreign) => refused(foreign.describe("it", account_label)),
+        None => Ok(()),
+    }
+}
+
 /// `GetDriveTypeW`'s answer for a network drive.
 const DRIVE_REMOTE: u32 = 4;
 /// The volume flag for a file system that keeps permissions.
@@ -1110,7 +1144,7 @@ fn win32_error_to_result(rc: u32, what: &str) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use windows_sys::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
 
     use super::*;
@@ -1156,7 +1190,7 @@ mod tests {
     }
 
     /// `icacls <path> /grant *S-1-5-32-545:<rights>`, `BUILTIN\Users`.
-    fn grant_users(path: &Path, rights: &str) {
+    pub(crate) fn grant_users(path: &Path, rights: &str) {
         let path = path.to_str().expect("UTF-8 path");
         system_run(
             "icacls.exe",
@@ -1164,7 +1198,7 @@ mod tests {
         );
     }
 
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         let (link, target) = (link.to_str().unwrap(), target.to_str().unwrap());
         system_run("cmd.exe", &["/d", "/c", "mklink", "/J", link, target]);
     }

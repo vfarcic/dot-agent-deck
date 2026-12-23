@@ -1,0 +1,12 @@
+{
+  "_comment": "PRD #2662 (CLAUDE.md rule 22): the word each surface shows for an agent record, and what the status counts count it as. Read by the TUI's card and stats bar (src/ui.rs), the desktop's table row (desktop/src-tauri/src/dto.rs), the daemon's agent card (src/agent_cards.rs) and the desktop's words and counts (desktop/src/components/AgentOverview.test.tsx). `status` is the daemon's status, null when no hook has reported; `row` and `card` are the statuses the row and the card carry; `counted` is null when no count includes it.",
+  "cases": [
+    { "name": "a shell that reported nothing", "agent_type": null, "status": null, "start_failed": false, "row": "no_agent", "card": "unknown", "word": "no agent", "counted": null },
+    { "name": "a shell with an idle session", "agent_type": null, "status": "Idle", "start_failed": false, "row": "no_agent", "card": "idle", "word": "no agent", "counted": null },
+    { "name": "a shell a message could not be delivered to", "agent_type": null, "status": "Error", "start_failed": false, "row": "error", "card": "error", "word": "error", "counted": "error" },
+    { "name": "a start that failed, of no known agent", "agent_type": null, "status": null, "start_failed": true, "row": "error", "card": "error", "word": "error", "counted": "error" },
+    { "name": "an agent that has not reported", "agent_type": "claude_code", "status": null, "start_failed": false, "row": "idle", "card": "unknown", "word": "idle", "counted": "idle" },
+    { "name": "an agent at work", "agent_type": "claude_code", "status": "Working", "start_failed": false, "row": "working", "card": "working", "word": "working", "counted": "working" },
+    { "name": "an agent in error", "agent_type": "claude_code", "status": "Error", "start_failed": false, "row": "error", "card": "error", "word": "error", "counted": "error" }
+  ]
+}

@@ -1913,13 +1913,9 @@ const FIXTURE_UNRESOLVED_REFUSAL = "daemon returned error: unresolved: that path
  * with `idle`, as it does in the TUI: nothing asked the user anything.
  */
 const DAEMON_STATUS: Record<string, AgentStatus> = {
-  // `running` is what the Rust side emits for an agent with no hook state yet
-  // — `map_agent` falls back to it when `AgentRecord.live` is absent
-  // (`desktop/src-tauri/src/dto.rs`, pinned by
-  // `record_without_hook_state_is_still_running`). It is a documented member of
-  // `DesktopAgentDto["status"]`, and its absence here sent a live, hookless
-  // agent down the unknown-status fallthrough and labelled it "waiting".
-  running: "running",
+  // A pane whose command is no agent the deck knows, such as a shell. It is at
+  // rest as far as the deck can tell, and `statusWord` shows it as No agent.
+  no_agent: "idle",
   thinking: "running",
   working: "running",
   compacting: "running",

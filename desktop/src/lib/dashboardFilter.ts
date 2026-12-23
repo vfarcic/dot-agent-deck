@@ -122,8 +122,8 @@ const COLUMN_FILTER_STATUS: Partial<Record<AgentStatus, DashboardStatus>> = {
 
 /**
  * The filter status an agent's status word counts as. A word the filter offers
- * is itself, in any case; any other — `running` for an agent with no hook
- * state yet, `compacting`, `unknown`, a word a newer daemon adds — counts as
+ * is itself, in any case; any other — `no_agent` for a pane that runs none,
+ * `compacting`, `unknown`, a word a newer daemon adds — counts as
  * the status of the column the dashboard shows it in, so a filter never
  * leaves out an agent its column shows.
  */

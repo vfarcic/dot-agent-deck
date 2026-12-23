@@ -8,6 +8,8 @@ use crate::event::sys::Waker;
 use crate::event::{
     source::EventSource, sys::unix::parse::parse_event, timeout::PollTimeout, Event, InternalEvent,
 };
+#[cfg(feature = "bracketed-paste")]
+use crate::event::MAX_PASTE_BYTES;
 use crate::terminal::sys::file_descriptor::{tty_fd, FileDesc};
 
 // Tokens to identify file descriptor
@@ -20,6 +22,13 @@ const WAKE_TOKEN: Token = Token(2);
 // reading on macOS/Linux -> we don't need bigger buffer and 1k of bytes
 // is enough.
 const TTY_BUFFER_SIZE: usize = 1_024;
+
+// dot-agent-deck patch (see VENDORED.md): what opens and closes a bracketed
+// paste.
+#[cfg(feature = "bracketed-paste")]
+const PASTE_START: &[u8] = b"\x1b[200~";
+#[cfg(feature = "bracketed-paste")]
+const PASTE_END: &[u8] = b"\x1b[201~";
 
 pub(crate) struct UnixInternalEventSource {
     poll: Poll,
@@ -234,6 +243,10 @@ fn terminal_size() -> io::Result<(u16, u16)> {
 struct Parser {
     buffer: Vec<u8>,
     internal_events: VecDeque<InternalEvent>,
+    // dot-agent-deck patch (see VENDORED.md): set while the rest of a dropped
+    // paste is read past, to how many bytes of `PASTE_END` came last.
+    #[cfg(feature = "bracketed-paste")]
+    dropping_paste: Option<usize>,
 }
 
 impl Default for Parser {
@@ -256,6 +269,8 @@ impl Default for Parser {
             // method implementation, all events are consumed before the next TTY_BUFFER
             // is processed -> events pushed.
             internal_events: VecDeque::with_capacity(128),
+            #[cfg(feature = "bracketed-paste")]
+            dropping_paste: None,
         }
     }
 }
@@ -264,6 +279,13 @@ impl Parser {
     fn advance(&mut self, buffer: &[u8], more: bool) {
         for (idx, byte) in buffer.iter().enumerate() {
             let more = idx + 1 < buffer.len() || more;
+
+            #[cfg(feature = "bracketed-paste")]
+            if let Some(matched) = self.dropping_paste {
+                let matched = paste_end_matched(matched, *byte);
+                self.dropping_paste = (matched < PASTE_END.len()).then_some(matched);
+                continue;
+            }
 
             self.buffer.push(*byte);
 
@@ -275,6 +297,8 @@ impl Parser {
                 Ok(None) => {
                     // Event can't be parsed, because we don't have enough bytes for
                     // the current sequence. Keep the buffer and process next bytes.
+                    #[cfg(feature = "bracketed-paste")]
+                    self.drop_oversized_paste();
                 }
                 Err(_) => {
                     // Event can't be parsed (not enough parameters, parameter is not a number, ...).
@@ -283,6 +307,37 @@ impl Parser {
                 }
             }
         }
+    }
+
+    /// Drop the unfinished paste in the buffer once its text is longer than
+    /// [`MAX_PASTE_BYTES`], say so with one event, and read past what follows
+    /// up to its end. The start of an end marker is not text yet.
+    #[cfg(feature = "bracketed-paste")]
+    fn drop_oversized_paste(&mut self) {
+        let limit = PASTE_START.len() + MAX_PASTE_BYTES;
+        if self.buffer.len() <= limit || !self.buffer.starts_with(PASTE_START) {
+            return;
+        }
+        let tail = &self.buffer[self.buffer.len() - (PASTE_END.len() - 1)..];
+        let matched = tail.iter().fold(0, |n, byte| paste_end_matched(n, *byte));
+        if self.buffer.len() - matched <= limit {
+            return;
+        }
+        self.buffer = Vec::with_capacity(256);
+        self.dropping_paste = Some(matched);
+        self.internal_events
+            .push_back(InternalEvent::Event(Event::PasteDropped));
+    }
+}
+
+/// How many bytes of [`PASTE_END`] have come once `byte` follows `matched` of
+/// them. ESC is its first byte and no other, so a mismatch starts over.
+#[cfg(feature = "bracketed-paste")]
+fn paste_end_matched(matched: usize, byte: u8) -> usize {
+    if PASTE_END.get(matched) == Some(&byte) {
+        matched + 1
+    } else {
+        usize::from(byte == PASTE_END[0])
     }
 }
 
@@ -306,9 +361,11 @@ mod tests {
 
     use rustix::fd::OwnedFd;
 
-    use super::{EventSource, UnixInternalEventSource, TEST_TERMINAL_SIZE, TTY_BUFFER_SIZE};
+    use super::{
+        EventSource, Parser, UnixInternalEventSource, TEST_TERMINAL_SIZE, TTY_BUFFER_SIZE,
+    };
     use crate::{
-        event::{Event, InternalEvent, KeyCode, KeyEvent, KeyModifiers},
+        event::{Event, InternalEvent, KeyCode, KeyEvent, KeyModifiers, MAX_PASTE_BYTES},
         terminal::sys::file_descriptor::FileDesc,
     };
 
@@ -435,6 +492,80 @@ mod tests {
         w.write_all(b"\x1b[201~").unwrap();
         let paste = (0..16).find_map(|_| s.try_read(Some(Duration::from_millis(200))).ok()?);
         assert_eq!(paste, Some(InternalEvent::Event(Event::Paste(body))));
+    }
+
+    /// What the parser alone makes of `input`, given to it `size` bytes at a
+    /// time, with the most bytes it kept between two reads.
+    fn parsed(parser: &mut Parser, input: &[u8], size: usize) -> (Vec<InternalEvent>, usize) {
+        let (mut events, mut held) = (Vec::new(), 0);
+        for read in input.chunks(size) {
+            parser.advance(read, false);
+            events.extend(parser.by_ref());
+            held = held.max(parser.buffer.capacity());
+        }
+        (events, held)
+    }
+
+    fn paste_dropped() -> InternalEvent {
+        InternalEvent::Event(Event::PasteDropped)
+    }
+
+    /// A paste whose end never comes must not be kept without a limit: past
+    /// the limit it is dropped once, what follows is neither kept nor turned
+    /// into keys, and the memory it took is given back. Once the end does
+    /// come, wherever a read splits it, keys and pastes work again.
+    #[test]
+    fn a_paste_longer_than_the_limit_is_dropped_whole_and_its_tail_is_never_keys() {
+        let start = b"\x1b[200~";
+        for size in [TTY_BUFFER_SIZE, 7] {
+            let mut p = Parser::default();
+            assert_eq!(parsed(&mut p, start, size).0, []);
+            let (events, held) = parsed(&mut p, &vec![b'x'; MAX_PASTE_BYTES + 1], size);
+            assert_eq!(events, [paste_dropped()], "in reads of {size}");
+            assert!(held <= MAX_PASTE_BYTES * 2, "{held} bytes kept");
+            // Unterminated still: more text, an Enter, a Ctrl+C, a new start
+            // marker and an end cut short are all the dropped paste's.
+            let (events, held) = parsed(
+                &mut p,
+                b"rm -rf\r\x03\x1b[A\x1b[200~\x1b[201\x1b\x1b[20x",
+                size,
+            );
+            assert_eq!(events, []);
+            assert!(held <= TTY_BUFFER_SIZE, "{held} bytes kept after the drop");
+            let (events, _) = parsed(&mut p, &vec![b'y'; MAX_PASTE_BYTES * 2], size);
+            assert_eq!(events, [], "a dropped paste is told once");
+            // The end, one byte at a time, then a key and a paste.
+            assert_eq!(parsed(&mut p, b"\x1b\x1b[201~", 1).0, []);
+            let (events, _) = parsed(&mut p, b"a\x1b[200~ok\x1b[201~", size);
+            assert_eq!(
+                events,
+                [
+                    key('a').unwrap(),
+                    InternalEvent::Event(Event::Paste("ok".into()))
+                ],
+                "in reads of {size}"
+            );
+        }
+    }
+
+    /// The limit is on the text: the longest paste allowed arrives whole, and
+    /// one byte more does not arrive at all, whether or not its end came in
+    /// the same read.
+    #[test]
+    fn the_longest_paste_allowed_arrives_whole() {
+        for (len, dropped) in [(MAX_PASTE_BYTES, false), (MAX_PASTE_BYTES + 1, true)] {
+            let body = "x".repeat(len);
+            let mut p = Parser::default();
+            let input = format!("\x1b[200~{body}\x1b[201~a");
+            let (events, _) = parsed(&mut p, input.as_bytes(), TTY_BUFFER_SIZE);
+            let first = if dropped {
+                paste_dropped()
+            } else {
+                InternalEvent::Event(Event::Paste(body))
+            };
+            // Not `assert_eq!`: a failure would print megabytes.
+            assert!(events == [first, key('a').unwrap()], "{len} bytes of text");
+        }
     }
 
     /// Every case runs in one test, because a SIGWINCH reaches every live

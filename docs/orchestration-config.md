@@ -53,7 +53,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 
 ### Declaring the agent behind a launcher command
 
-The deck identifies the agent from the start of `command` (`claude --model opus`, `/usr/local/bin/codex`, `env FOO=1 codex`, `sh -c 'codex …'`), but cannot see what a launcher starts (`devbox run -- codex`, `mise exec -- codex`, `make codex`, `./run-codex.sh`). Such a role, unless it runs Claude Code, which identifies itself when it starts, shows a blank **CLI** column in the desktop app and **No agent** on its TUI card (a Codex role until its first task, an Antigravity role until its first prompt), and gets no doorbell until its integration identifies itself. `dot-agent-deck validate` warns about it. Declare the agent:
+The deck identifies the agent from the start of `command` (`claude --model opus`, `/usr/local/bin/codex`, `env FOO=1 codex`, `sh -c 'codex …'`), but cannot see what a launcher starts (`devbox run -- codex`, `mise exec -- codex`, `make codex`, `./run-codex.sh`). Such a role, unless it runs Claude Code, which identifies itself when it starts, shows **No agent** in both clients, with a blank **CLI** column in the desktop app's table (a Codex role until its first task, an Antigravity role until its first prompt), and gets no doorbell until its integration identifies itself. `dot-agent-deck validate` warns about it. Declare the agent:
 
 ```toml
 [[orchestrations.roles]]

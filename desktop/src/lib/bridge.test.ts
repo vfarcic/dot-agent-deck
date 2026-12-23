@@ -1146,19 +1146,16 @@ describe("TauriDeckBridge", () => {
 
   /**
    * A cross-layer pin, not a table lookup. `DesktopAgentDto["status"]` mirrors
-   * the Rust union, and `map_agent` emits `"running"` for an agent whose hook
-   * state has not arrived yet — `record_without_hook_state_is_still_running`
-   * in `desktop/src-tauri/src/dto.rs` pins exactly that. `DAEMON_STATUS` had no
-   * `running` key, so that agent fell through the unknown-status default and a
-   * live agent the daemon called running was labelled "waiting" on every screen
-   * that reads status. Every member of the union is asserted, so the next
-   * addition on the Rust side has to be answered here rather than silently
-   * absorbed by the fallthrough.
+   * the Rust union: `map_agent` (`desktop/src-tauri/src/dto.rs`) emits every
+   * member, among them `"no_agent"` for a pane whose command is no agent the
+   * deck knows. Every member of the union is asserted, so the next addition
+   * on the Rust side has to be answered here rather than silently absorbed by
+   * the unknown-status fallthrough.
    */
-  it("maps every status the desktop DTO declares, including the hookless `running`", async () => {
+  it("maps every status the desktop DTO declares, including `no_agent`", async () => {
     const { mapDesktopSnapshot } = await import("./bridge");
     const expected: Record<DesktopAgentDto["status"], string> = {
-      running: "running",
+      no_agent: "idle",
       thinking: "running",
       working: "running",
       compacting: "running",

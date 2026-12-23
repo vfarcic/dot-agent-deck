@@ -5511,11 +5511,15 @@ mod tunnel_tests {
         // The capture keeps 8 KiB (`STDERR_CAPTURE_CAP`), which ends eight
         // letters into the token.
         let flood = format!("{} {}", "x".repeat(8 * 1024 - 13), token.repeat(2));
+        // M9b recheck 3, finding B1: a tab inside the token ends no word.
+        let (first, rest) = token.split_at(20);
+        let split = format!("{} {first}\t{rest}", "x".repeat(8 * 1024 - 31));
         for said in [
             format!("ssh: Could not resolve hostname {token}: no such host"),
             format!("unix_listener: cannot bind to path /tmp/{token}: Address already in use"),
             format!("{token}: Host key verification failed."),
             flood,
+            split,
         ] {
             let temp = tempfile::tempdir().expect("tempdir");
             let (words, args) = (temp.path().join("said"), temp.path().join("args"));

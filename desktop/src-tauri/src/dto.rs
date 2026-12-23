@@ -2393,25 +2393,30 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
     // The wire identity, resolved with the same precedence the DAEMON uses to
     // resolve the binary name beside it (`AgentRecord::reported_agent_type`) —
     // which is what keeps the two from disagreeing about which agent this is.
-    let reported_type = live
-        .and_then(|snapshot| snapshot.agent_type.as_ref())
-        .or(record.agent_type.as_ref());
-    let agent_type = reported_type
+    let agent_type = record
+        .reported_agent_type()
         .map(agent_type_name)
         .unwrap_or("none")
         .to_string();
-    // PRD #2662 M9a (rule 22): an agent whose start failed for good never ran,
-    // so it reads `error`, as the TUI's card does, not the `running` an agent
-    // with no hook state yet falls back to.
+    // PRD #2662 (rule 22): the words the TUI's card shows. An agent whose start
+    // failed for good never ran, so it reads `error`; a pane whose command is no
+    // agent the deck knows reads `no_agent`, unless it is in Error
+    // (`state::reads_no_agent`, follow-ups F1); and an agent
+    // with no hook state, because it has not reported yet or its hooks are not
+    // installed, reads `idle`.
     let start_failed = record
         .placement
         .as_ref()
         .is_some_and(dot_agent_deck::agent_pty::PlacementView::is_over);
     let status = if start_failed {
         "error"
+    } else if dot_agent_deck::state::reads_no_agent(
+        record.reported_agent_type().unwrap_or(&AgentType::None),
+        live.map_or(&SessionStatus::Idle, |snapshot| &snapshot.status),
+    ) {
+        "no_agent"
     } else {
-        live.map(|snapshot| session_status_name(&snapshot.status))
-            .unwrap_or("running")
+        live.map_or("idle", |snapshot| session_status_name(&snapshot.status))
     }
     .to_string();
     let active_tool = live
@@ -5680,12 +5685,74 @@ mod tests {
         assert!(value.get("cliName").is_none());
     }
 
+    /// PRD #2662 (rule 22): an agent that has not reported yet, or never will
+    /// because its hooks are not installed, reads its type and `idle`, as the
+    /// TUI's card does. A pane whose command is no agent the deck knows reads
+    /// `no_agent`, the TUI's `No agent`, with or without hook state.
     #[test]
-    fn record_without_hook_state_is_still_running() {
+    fn a_record_without_a_report_reads_as_the_tui_card_does() {
+        let status = |agent_type: Option<AgentType>, live: bool| {
+            let mut record = fixture_record();
+            record.agent_type = agent_type;
+            if live {
+                record
+                    .live
+                    .as_mut()
+                    .expect("the fixture is live")
+                    .agent_type = None;
+            } else {
+                record.live = None;
+            }
+            let mapped = map_agent(record);
+            (mapped.agent_type, mapped.status)
+        };
+        let of = |agent_type: &str, status: &str| (agent_type.to_string(), status.to_string());
+        assert_eq!(
+            status(Some(AgentType::ClaudeCode), false),
+            of("claude_code", "idle")
+        );
+        assert_eq!(status(None, false), of("none", "no_agent"));
+        assert_eq!(status(Some(AgentType::None), false), of("none", "no_agent"));
+        assert_eq!(status(None, true), of("none", "no_agent"));
+    }
+
+    /// PRD #2662 (rule 22): the row carries the status
+    /// `tests/fixtures/agent-status-words.json` gives each record, an Error on
+    /// a pane that runs no known agent included, as the TUI's card, the agent
+    /// card and the counts do, which their own tests check against the file.
+    #[test]
+    fn a_row_carries_what_the_shared_status_words_say() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView};
+        let words: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/agent-status-words.json"
+        ))
+        .unwrap();
+        for case in words["cases"].as_array().unwrap() {
+            let mut record = fixture_record();
+            record.agent_type = serde_json::from_value(case["agent_type"].clone()).unwrap();
+            match serde_json::from_value(case["status"].clone()).unwrap() {
+                Some(status) => {
+                    let live = record.live.as_mut().expect("the fixture is live");
+                    live.status = status;
+                    live.agent_type = None;
+                }
+                None => record.live = None,
+            }
+            if case["start_failed"].as_bool().unwrap() {
+                record.placement = Some(PlacementView {
+                    link: LinkView::StartFailed,
+                    ..PlacementView::default()
+                });
+            }
+            assert_eq!(map_agent(record).status, case["row"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn a_record_without_hook_state_claims_nothing_the_daemon_did_not_say() {
         let mut record = fixture_record();
         record.live = None;
         let mapped = map_agent(record);
-        assert_eq!(mapped.status, "running");
         assert_eq!(mapped.tool_count, 0);
         assert!(mapped.active_tool.is_none());
         // PRD #745 M8: no live snapshot means no prompt and no lease to report.
@@ -5748,8 +5815,8 @@ mod tests {
 
     /// PRD #2662 M9a (rule 22): an agent whose start failed for good reads
     /// `error`, as the TUI's card does, with no hook state (it never ran) and
-    /// whatever a snapshot says; an agent with no hook state otherwise still
-    /// reads `running`.
+    /// whatever a snapshot says; an agent with no hook state otherwise reads
+    /// `idle`.
     #[test]
     fn record_whose_start_failed_reads_error() {
         use dot_agent_deck::agent_pty::{LinkView, PlacementView};
@@ -5767,7 +5834,7 @@ mod tests {
         };
         assert_eq!(placed(LinkView::StartFailed, false), "error");
         assert_eq!(placed(LinkView::StartFailed, true), "error");
-        assert_eq!(placed(LinkView::Connected, false), "running");
+        assert_eq!(placed(LinkView::Connected, false), "idle");
     }
 
     /// PRD #2662 M9b (rule 22): an agent that ended with its sandbox kept

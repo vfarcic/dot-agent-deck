@@ -19,10 +19,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
+import statusWords from "../../../tests/fixtures/agent-status-words.json";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
+import { cardEntryStatus, cardStatusLabel } from "../lib/agentCards";
+import { statusWord, statusWordLabel } from "../lib/statusWords";
 import { UNREPORTED } from "../types";
-import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
+import type { AgentSession, DaemonAgentStatus, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
 
 /**
  * The overview's central claim is that it mounts no terminal. Spying on the
@@ -3342,6 +3345,35 @@ describe("Waiting in the status counts (issue #1757)", () => {
       { status: "waiting", count: 2 },
       { status: "idle", count: 1 },
     ]);
+  });
+
+  /// Scenario: count a group holding an idle agent, one that has not reported yet (which reads Idle) and a pane that runs no agent the deck knows. The pane's row says `no agent` and no count includes it, as the TUI's stats bar counts none (CLAUDE.md rule 22).
+  it("leaves a pane that runs no agent out of the status counts", () => {
+    const of = (daemonStatus: DaemonAgentStatus) => ({ status: statusFromDaemon(daemonStatus), daemonStatus }) as unknown as OverviewAgent;
+    expect(countByStatus([of("idle"), of("idle"), of("no_agent")])).toEqual([{ status: "idle", count: 2 }]);
+    expect(statusWordLabel(statusWord(of("no_agent")))).toBe("no agent");
+  });
+
+  /// Scenario: read the status word of cards the daemon sent. A card whose pane runs no agent the deck knows reads `no agent`, as its table row does, whatever word its status carries; one whose agent has not reported yet reads `idle`; a stopped or failed one keeps its own word.
+  it("reads the card of a pane that runs no agent as no agent", () => {
+    const word = (agent_type: string | null, status: string) => cardStatusLabel(cardEntryStatus({ agent_type, status }));
+    expect(word(null, "unknown")).toBe("no agent");
+    expect(word(null, "idle")).toBe("no agent");
+    expect(word("claude_code", "unknown")).toBe("idle");
+    expect(word("claude_code", "working")).toBe("working");
+    expect(word(null, "stopped")).toBe("stopped");
+    expect(word(null, "error")).toBe("error");
+  });
+
+  /// Scenario: read each record of tests/fixtures/agent-status-words.json, whose row and card statuses the Rust tests hold the daemon and the app to. Its table row, its card and the status counts all say the word the TUI's card shows, so a shell a message could not be delivered to reads `error` on each and is counted there (CLAUDE.md rule 22).
+  it("reads one record alike in the table, the card and the counts", () => {
+    for (const { name, agent_type, row, card, word, counted } of statusWords.cases) {
+      const daemonStatus = row as DaemonAgentStatus;
+      const agent = { status: statusFromDaemon(daemonStatus), daemonStatus } as unknown as OverviewAgent;
+      expect(statusWordLabel(statusWord(agent)), name).toBe(word);
+      expect(cardStatusLabel(cardEntryStatus({ agent_type, status: card })), name).toBe(word);
+      expect(countByStatus([agent]), name).toEqual(counted === null ? [] : [{ status: counted, count: 1 }]);
+    }
   });
 });
 

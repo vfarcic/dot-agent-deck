@@ -2441,13 +2441,6 @@ pub struct AppState {
     /// and by each [`crate::event::BroadcastMsg::Placement`]; the card and the
     /// pane's top border show [`crate::agent_pty::PlacementView::badge`].
     pub pane_placements: HashMap<String, (String, crate::agent_pty::PlacementView)>,
-    /// PRD #2662 M9a: pane id → the agent type the New agent form's start
-    /// gave the daemon (`AgentType::from_command` of its command), which the
-    /// daemon's record carries and the desktop shows. The form's placeholder
-    /// card stays untyped until the agent's first hook, which a start that
-    /// failed for good never sends, so only that card reads this
-    /// ([`Self::start_failed_agent_type`]).
-    pub pane_start_agent_types: HashMap<String, AgentType>,
     /// Maps pane_id → [`OrchestrationIdentity`]. Lets the daemon's dispatch
     /// (`handle_delegate` / `handle_work_done`) scope target lookups to panes
     /// in the *same* orchestration tab when several tabs run in parallel
@@ -8726,10 +8719,37 @@ impl PaneInbox {
     }
 }
 
+/// PRD #2662 follow-ups F1 (rule 22): whether a pane reads `No agent` on
+/// the TUI's card, the desktop's row and card, and in both clients' counts:
+/// nothing told the deck which agent runs in it, and its status is not
+/// Error. A live Error reads Error whatever runs in the pane — a message the
+/// deck could not deliver to a shell says so on that pane's card — because
+/// hiding an error is worse than showing a status for a pane with no agent.
+pub fn reads_no_agent(agent_type: &AgentType, status: &SessionStatus) -> bool {
+    *agent_type == AgentType::None && *status != SessionStatus::Error
+}
+
 impl AppState {
+    /// The stats bar's counts over every session, by the type each reported.
+    /// The TUI counts what its cards show instead ([`Self::stats_of`]).
     pub fn aggregate_stats(&self) -> DashboardStats {
+        self.stats_of(self.sessions.values().map(|session| {
+            (
+                session,
+                !reads_no_agent(&session.agent_type, &session.status),
+            )
+        }))
+    }
+
+    /// The stats bar's counts over `cards`, each with whether it shows an
+    /// agent's status: a card that reads `No agent` ([`reads_no_agent`]) is
+    /// not counted.
+    pub fn stats_of<'a>(
+        &self,
+        cards: impl Iterator<Item = (&'a SessionState, bool)>,
+    ) -> DashboardStats {
         let mut stats = DashboardStats::default();
-        for session in self.sessions.values() {
+        for (session, is_agent) in cards {
             // PRD #2662 M9a (rule 22): a start that failed for good counts
             // under error, as its card reads and as the desktop counts it,
             // though no hook ever typed or stated it.
@@ -8742,7 +8762,7 @@ impl AppState {
                 stats.errors += 1;
                 continue;
             }
-            if session.agent_type == AgentType::None {
+            if !is_agent {
                 continue;
             }
             stats.active += 1;
@@ -10671,23 +10691,6 @@ impl AppState {
     pub fn pane_start_failed(&self, pane_id: &str) -> bool {
         self.pane_placement(pane_id)
             .is_some_and(crate::agent_pty::PlacementView::is_over)
-    }
-
-    /// PRD #2662 M9a: record the agent type the New agent form started
-    /// `pane_id` with ([`Self::pane_start_agent_types`]).
-    pub fn note_pane_start_agent_type(&mut self, pane_id: &str, agent_type: AgentType) {
-        self.pane_start_agent_types
-            .insert(pane_id.to_string(), agent_type);
-    }
-
-    /// PRD #2662 M9a: the agent type a card whose start failed for good
-    /// shows, the one its start was given, as the desktop shows it from the
-    /// daemon's record (CLAUDE.md rule 22). `None` for any other pane, whose
-    /// card waits for its agent's hooks as before.
-    pub fn start_failed_agent_type(&self, pane_id: &str) -> Option<&AgentType> {
-        self.pane_start_failed(pane_id)
-            .then(|| self.pane_start_agent_types.get(pane_id))
-            .flatten()
     }
 
     /// PRD #2662 M5a: the card line for the hosts `pane_id`'s agent's
@@ -12981,7 +12984,6 @@ impl AppState {
         self.orchestrator_pane_ids.remove(pane_id);
         // PRD #2662 M2: a pane reusing the id must not inherit the badge.
         self.pane_placements.remove(pane_id);
-        self.pane_start_agent_types.remove(pane_id);
         // PRD #211 (audit B1): a call record is its pane's generation's.
         self.antigravity_calls.remove(pane_id);
         // Issue #447 (Qodo, #1347): the waiting watch's history is about THIS

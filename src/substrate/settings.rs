@@ -266,6 +266,28 @@ pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
     ("glpat-", 26),
 ];
 
+/// The longest prefix in [`CREDENTIAL_TOKENS`]: as much of a text's start as
+/// [`is_credential_token_starting`] reads.
+pub(crate) const CREDENTIAL_PREFIX_MAX: usize = {
+    let (mut longest, mut at) = (0, 0);
+    while at < CREDENTIAL_TOKENS.len() {
+        if CREDENTIAL_TOKENS[at].0.len() > longest {
+            longest = CREDENTIAL_TOKENS[at].0.len();
+        }
+        at += 1;
+    }
+    longest
+};
+
+/// [`is_credential_token`] for a text known to hold only the letters, digits,
+/// `-` and `_` tokens are made of, from its length and its first characters:
+/// `start` need hold no more than [`CREDENTIAL_PREFIX_MAX`] of them.
+pub(crate) fn is_credential_token_starting(start: &[u8], len: usize) -> bool {
+    CREDENTIAL_TOKENS
+        .iter()
+        .any(|(prefix, min)| len >= *min && start.starts_with(prefix.as_bytes()))
+}
+
 /// Whether `text` is, as a whole, a token of a kind [`CREDENTIAL_TOKENS`]
 /// knows: it begins with one of its prefixes, is at least that prefix's
 /// minimum length, and holds only the letters, digits, `-` and `_` tokens are made of.

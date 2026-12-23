@@ -141,7 +141,7 @@ While you type in an agent's prompt, in the [desktop app](desktop/settings.md#ed
 
 `⌘` is the Windows key on Windows and Super on Linux. Your system may keep some of these chords (macOS switches Spaces on `Ctrl+←` / `Ctrl+→`; Windows and Linux desktops arrange windows on `⌘`+arrow), and on Linux the desktop app cannot see Super, so use `Home` and `End`. "Line" is the line the cursor is on. In OpenCode, word-right lands on the next word's start, and in OpenCode and Devin deleting the next word removes the space after it.
 
-Other `Home`/`End`/`Delete`/`Backspace` combinations go to the agent as pressed. Paste is your platform's: in the desktop app `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows, `Ctrl+Shift+V` on Linux; in the TUI, your terminal's paste key. Elsewhere `Ctrl+V` goes to the agent (Claude Code pastes an image with it).
+Other `Home`/`End`/`Delete`/`Backspace` combinations go to the agent as pressed. Paste is your platform's: in the desktop app `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows, `Ctrl+Shift+V` on Linux; in the TUI, your terminal's paste key. Elsewhere `Ctrl+V` goes to the agent (Claude Code pastes an image with it). On macOS and Linux, when your terminal marks pasted text as a paste (bracketed paste), the TUI drops one longer than 8 MiB and says so (`Paste dropped: it is longer than 8 MiB`): save the text to a file and give the agent its path.
 
 ### In the TUI: what your terminal passes on
 

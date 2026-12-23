@@ -1,0 +1,23 @@
+# Fixture for the stats bar's counts (PRD #2662): what the TUI counts must be
+# what the desktop counts. Every role is a stand-in, and the test writes the
+# two scripts before it opens the orchestration.
+#   - `orchestrator` is `cat`, no agent the deck knows, so it is not counted;
+#   - `worker` reports through the deck's hook as Claude Code does, then exits
+#     with code 7 once a marker file appears;
+#   - `quiet` is a script named `claude` that never reports, as Claude Code
+#     without the deck's hooks.
+[[orchestrations]]
+name = "demo-orch"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "cat"
+start = true
+
+[[orchestrations.roles]]
+name = "worker"
+command = "sh ./worker.sh"
+
+[[orchestrations.roles]]
+name = "quiet"
+command = "./claude"

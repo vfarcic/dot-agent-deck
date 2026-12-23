@@ -1823,10 +1823,13 @@ fn is_recognised_refusal(stderr: &str) -> bool {
 ///
 /// Capped at [`QUOTED_STDERR_CAP`] **characters before escaping**, the same
 /// order [`render`] uses for ssh's own complaint, so an escape that expands to
-/// several characters cannot smuggle bytes past the cap. Returns an empty
-/// string when there is nothing to quote; the caller words that case.
+/// several characters cannot smuggle bytes past the cap; and after a token in
+/// it is hidden ([`crate::deck_list::hide_credentials`]), which a cut token
+/// would no longer be. Returns an empty string when there is nothing to
+/// quote; the caller words that case.
 fn first_line_capped(text: &str) -> String {
-    text.lines()
+    crate::deck_list::hide_credentials(text)
+        .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(|line| line.chars().take(QUOTED_STDERR_CAP).collect())
@@ -3962,6 +3965,9 @@ remoteforward 1080 [socks]:0
     #[test]
     fn render_hides_a_token_a_check_quotes() {
         let token = format!("ghp_{}", "F".repeat(36));
+        // M9b recheck 3, finding B1: hidden before the quote is cut.
+        let quoted = first_line_capped(&format!("{} {token}", "x".repeat(185)));
+        assert!(!quoted.contains("FFFF"), "{quoted}");
         let mut inputs = healthy_inputs();
         inputs.ssh.forwards = vec![ResolvedForward::Remote {
             listen: "1080".to_string(),

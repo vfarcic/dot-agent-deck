@@ -9,15 +9,15 @@ import { statusFromDaemon } from "./bridge";
  * `src/ui.rs`, CLAUDE.md rule 22). Merging states for display is the daemon's
  * call, so a client never does it.
  *
- * `running` stays for an agent the daemon has no hook state for yet (the dto's
- * fallback); `queued`, `passed` and `stopped` are the desktop's own states,
- * which no daemon word names.
+ * `no_agent` is the TUI's No agent: the pane runs nothing the deck knows as an
+ * agent (`map_agent` in the crate's dto). `queued`, `passed` and `stopped` are
+ * the desktop's own states, which no daemon word names.
  */
-export type StatusWord = "thinking" | "working" | "compacting" | "running" | "needs_input" | "error" | "blocked" | "waiting" | "idle" | "queued" | "passed" | "stopped";
+export type StatusWord = "thinking" | "working" | "compacting" | "no_agent" | "needs_input" | "error" | "blocked" | "waiting" | "idle" | "queued" | "passed" | "stopped";
 
 /** The word for each daemon status: its own, except the two the TUI also renames (`waiting_for_input` reads Needs Input, `unknown` reads Idle). */
 const DAEMON_WORD: Record<DaemonAgentStatus, StatusWord> = {
-  running: "running",
+  no_agent: "no_agent",
   thinking: "thinking",
   working: "working",
   compacting: "compacting",
@@ -58,21 +58,22 @@ export function statusWord(agent: { status: AgentStatus; daemonStatus?: DaemonAg
 }
 
 /**
- * The words a status is shown as. Each is its own id except Needs input, whose
- * id cannot carry a space; the TUI's cards say Needs Input and Idle for the
- * same two states.
+ * The words a status is shown as. Each is its own id except Needs input and No
+ * agent, whose ids cannot carry a space; the TUI's cards say Needs Input and
+ * No agent for the same two states.
  */
 export function statusWordLabel(word: StatusWord): string {
-  return word === "needs_input" ? "needs input" : word;
+  return word.replace("_", " ");
 }
 
 /**
  * Statuses in the order an operator scans them: the working ones in the TUI
  * stats bar's order, then what needs attention, then Waiting (issue #1757: its
  * work is not done, but nothing needs the user), then Idle (issue #1676), then
- * the desktop's own states.
+ * the desktop's own states. `no_agent` is left out, so no count includes it:
+ * the TUI's stats bar counts agents, and a shell is none.
  */
-export const STATUS_WORD_ORDER: readonly StatusWord[] = ["working", "thinking", "compacting", "running", "needs_input", "error", "blocked", "waiting", "idle", "queued", "passed", "stopped"];
+export const STATUS_WORD_ORDER: readonly StatusWord[] = ["working", "thinking", "compacting", "needs_input", "error", "blocked", "waiting", "idle", "queued", "passed", "stopped"];
 
 /**
  * Issue #2418 — the word a card's status is shown as. A card carries the

@@ -819,7 +819,9 @@ impl Drop for TempFileGuard {
 /// is a byte-for-byte copy of a config that may hold an org id or an auth
 /// reference, so 0600 is the right answer on its merits (#360, #382). The mode
 /// is set on the temp, which the link shares an inode with, so a planted link
-/// at the name cannot choose it either (Greptile's P1 on PR #855).
+/// at the name cannot choose it either (Greptile's P1 on PR #855). On Windows
+/// the temp gets the protected owner-only DACL instead, which the hard link
+/// shares in the same way.
 ///
 /// The copy is published atomically, by a hard link from a fully written temp,
 /// so the name never holds a partial backup, and this function never unlinks
@@ -864,7 +866,7 @@ pub(crate) fn backup_malformed(dest: &Path, bytes: &[u8]) -> Backup {
     let Ok((mut file, tmp)) = create_temp(
         dir,
         &backup.file_name().unwrap_or_default().to_string_lossy(),
-        false,
+        true,
     ) else {
         return Backup::Failed;
     };
@@ -877,6 +879,10 @@ pub(crate) fn backup_malformed(dest: &Path, bytes: &[u8]) -> Backup {
             // none.
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        // As in `stage`: before the first byte, through the handle
+        // `create_temp` opened with the `WRITE_DAC` this needs.
+        #[cfg(windows)]
+        crate::platform::fsperm::set_file_owner_only(&file)?;
         file.write_all(bytes)?;
         file.sync_all()
     })();
@@ -5172,6 +5178,28 @@ mod tests {
             b"victim bytes",
             "the victim must still be untouched"
         );
+    }
+
+    /// The Windows half of `backup_malformed_creates_an_owner_only_file`: in a
+    /// folder every user may write, the copy is still the user's alone, as a
+    /// config may hold an org id or an auth reference.
+    #[cfg(windows)]
+    #[test]
+    fn backup_malformed_creates_an_owner_only_file_on_windows() {
+        use std::os::windows::io::AsRawHandle as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+        crate::platform::fsperm::grant_users(dir.path(), "(OI)(CI)(M)");
+        let dest = dir.path().join("settings.json");
+        let bytes = b"{ broken";
+        std::fs::write(&dest, bytes).unwrap();
+
+        let Backup::Preserved(backup) = backup_malformed(&dest, bytes) else {
+            panic!("the malformed config is copied aside");
+        };
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        let file = std::fs::File::open(&backup).unwrap();
+        crate::platform::fsperm::verify_dacl_owner_only(file.as_raw_handle().cast())
+            .expect("nobody else can read the copy");
     }
 
     /// A backup is a byte-for-byte copy of the config, so it must not be readable
