@@ -3728,7 +3728,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 ##### dashboard/status-message/008 — The startup hook install's note is on the status line, and a failure is kept for the exit report (PRD #91).
 - **Layer:** L1 (in-module `src/ui.rs` test: builds the note with `hooks_refresh::startup_note`, puts it on the `UiState` as `run_tui` does at start, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
-- **Asserts:** no note leaves the status line empty; an install that changed Claude Code's hooks reads ` COMMAND  Installed or repaired the deck's hooks for Claude Code.` and keeps nothing for exit; one that could not update them shows `Claude Code's hooks could not be updated: <reason>.` and keeps that line and the fix in `session_warnings`, which the TUI prints on exit.
+- **Asserts:** no note leaves the status line empty; an install that changed Claude Code's hooks reads ` COMMAND  Installed or repaired the deck's hooks for Claude Code.` and keeps nothing for exit; one that could not update them shows `Claude Code's hooks could not be updated: <reason>.` and keeps that line and the fix in `session_warnings`, which the TUI prints on exit; one that could not check Claude Code's version (issue #2946) shows that and keeps it there too.
 - **Does not assert:** that the real startup runs the install before the daemon (`hooks/install/021`); the exit flush itself (`flush_session_warnings` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
@@ -6520,6 +6520,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** as `hooks/install/028`.
 - **Asserts:** after the daemon started, `~/.claude/settings.json` is seeded with text that is not valid JSON; the scheduled Claude Code stand-in starts and sees that text unchanged, the file still holds it afterwards, and the deck's log has a line saying Claude Code's hooks could not be repaired before it started, and names the settings file.
 - **Does not assert:** the wording `hooks refresh` prints for the same file (`hooks/install/019`); a file the deck cannot read for permissions, which takes the same path.
+- **Platform coverage:** mac+linux.
+
+##### hooks/install/036 — A `claude --version` that gives no answer leaves the installed version-gated hooks and message waiters alone (issue #2946).
+- **Layer:** fast real-binary subprocess integration (`tests/scratch_binary_hook_install.rs`), the real `hooks refresh --json` and `hooks install` from a copy in an isolated HOME's `.local/bin`.
+- **Agent:** none; a stand-in `claude` on `PATH` answers after the deck's limit, exits non-zero, prints no version, or is absent.
+- **Asserts:** over a full set of hooks, each case leaves the settings byte for byte, exits zero, and says Claude Code's version could not be checked and which hooks were left as they were; over empty settings the refresh adds the ungated hooks, no `StopFailure`, `PermissionRequest`, `PostToolUseFailure` or waiter, and says they were not added.
+- **Does not assert:** that a real downgrade removes them (`hooks_manage::tests::an_unknown_version_keeps_gated_hooks_and_a_real_downgrade_removes_them`); the TUI's startup note (`hooks_refresh::tests::an_install_note_is_told_at_startup_and_by_a_refresh_that_stays_ok`); a real Claude Code being woken.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/035 — An Antigravity agent a headless daemon starts from a scheduled task starts with the deck's hook, even when `agy` was installed after the daemon started, keeping the user's own hooks byte for byte, and a hook that already names the deck is not rewritten (issue #1973, PRD #211).
@@ -16775,10 +16782,10 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** The exact minimum supported version or a real Claude wake.
 - **Platform coverage:** mac+linux.
 
-##### inbox/claude/002 — Old or unknown Claude removes stale native waiters while preserving user settings.
+##### inbox/claude/002 — An old Claude loses its native waiters, an unknown version keeps them, and user settings survive both.
 - **Layer:** Fast CLI (`tests/inbox_claude.rs`), isolated HOME and version stub.
 - **Agent:** none.
-- **Asserts:** 2.0.0 and an unparseable version keep status handlers, remove stale waiter entries and preserve co-located user hooks, model and permissions.
+- **Asserts:** 2.0.0 removes the waiter entries; an unparseable version keeps exactly one per event, consolidating duplicates, and `hooks install` says the version could not be checked (issue #2946). Both keep status handlers and preserve co-located user hooks, model and permissions.
 - **Does not assert:** The exact asyncRewake version floor or runtime hook behavior on an older real Claude.
 - **Platform coverage:** mac+linux.
 

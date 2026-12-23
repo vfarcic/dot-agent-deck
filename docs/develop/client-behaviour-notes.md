@@ -26,7 +26,7 @@ Design rationale and mechanism detail that used to sit in the published user pag
 - **Why only the tab is restored after a rebuild.** When agents are gone and panes are recreated from the snapshot, the panes are new, and matching a remembered focused pane against them could put the user in front of a different agent, which is worse than not restoring the position.
 - **Why cards get more compact instead of scrolling.** Scrolling through cards would defeat the point of a single dashboard, so density is chosen from the card count and the space available (`CardDensity` in `src/ui.rs`).
 - **Why `remote remove` does not clear the snapshot.** It is registry-only, so removing an unrelated remote never wipes the local workspace.
-- **Why the Claude Code `StopFailure` hook is version-gated.** Claude Code releases older than 2.1.78 that were tested ignore every hook in the settings file when that key is present (`STOP_FAILURE_MIN_CLAUDE_VERSION` in `src/hooks_manage.rs`).
+- **Why the Claude Code `StopFailure` hook is version-gated.** Claude Code releases older than 2.1.78 that were tested ignore every hook in the settings file when that key is present (`STOP_FAILURE_MIN_CLAUDE_VERSION` in `src/hooks_manage.rs`). An unknown version (`claude --version` timed out, failed or did not parse) adds no gated entry and removes none (`ClaudeHookGates::keeping_installed`, issue #2946): removing them took the inbox waiters out of a working install over one slow probe. The accepted cost is that a downgrade coinciding with a failed probe keeps keys the older release may reject until the next probe that answers.
 
 ## Keyboard and mouse (TUI)
 

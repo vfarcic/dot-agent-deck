@@ -43,7 +43,7 @@ const STOP_FAILURE_HOOK: &str = "StopFailure";
 /// `StopFailure` key was removed; 2.1.78, 2.1.79, 2.1.85, 2.1.100, 2.1.200 and
 /// 2.1.283 ran them with the key present. So the key is written only when the
 /// installed Claude Code is known to be at least this version, and an unknown
-/// version is treated as older.
+/// version gets none added ([`ClaudeHookGates::version_unknown`]).
 pub const STOP_FAILURE_MIN_CLAUDE_VERSION: (u64, u64, u64) = (2, 1, 78);
 
 /// Issue #1835: the hook Claude Code fires INSTEAD of `PostToolUse` when a tool
@@ -66,7 +66,8 @@ const POST_TOOL_USE_FAILURE_HOOK: &str = "PostToolUseFailure";
 /// and no `PostToolUse`) for the failed call. It equals
 /// [`STOP_FAILURE_MIN_CLAUDE_VERSION`], so the "an older release drops every
 /// hook given an unknown key" hazard (issue #714) is covered for the releases
-/// below it too. An unknown version is treated as older.
+/// below it too. An unknown version gets none added
+/// ([`ClaudeHookGates::version_unknown`]).
 pub const POST_TOOL_USE_FAILURE_MIN_CLAUDE_VERSION: (u64, u64, u64) = (2, 1, 78);
 
 /// PRD #1631: the hook Claude Code runs when it is about to ask the user for
@@ -87,7 +88,7 @@ pub const PERMISSION_REQUEST_HOOK: &str = "PermissionRequest";
 /// [`STOP_FAILURE_MIN_CLAUDE_VERSION`], so the "an older release drops every
 /// hook given an unknown key" hazard that gate guards against (issue #714) is
 /// covered here too without measuring the releases in between. An unknown
-/// version is treated as older.
+/// version gets none added ([`ClaudeHookGates::version_unknown`]).
 pub const PERMISSION_REQUEST_MIN_CLAUDE_VERSION: (u64, u64, u64) = (2, 1, 136);
 
 /// PRD #1631, issue #2075: the `timeout`, in seconds, the deck writes on its
@@ -123,6 +124,12 @@ pub struct ClaudeHookGates {
     /// Whether the deck's entries name the program and its `args` apart
     /// ([`EXEC_FORM_MIN_CLAUDE_VERSION`]), rather than as one shell command.
     pub exec_form: bool,
+    /// Issue #2946: `claude --version` gave no version, so the closed gates
+    /// above mean "not known", not "too old". An install then opens each gate
+    /// whose entry the settings already hold ([`Self::keeping_installed`]):
+    /// it adds no gated entry and takes none away. A closed gate without this
+    /// is a Claude Code known to be too old, whose gated entries are removed.
+    pub version_unknown: bool,
 }
 
 /// The first Claude Code release that reads a hook's `args` and starts
@@ -143,8 +150,9 @@ pub const EXEC_FORM_MIN_CLAUDE_VERSION: (u64, u64, u64) = (2, 1, 139);
 
 impl ClaudeHookGates {
     /// The gates for a Claude Code reporting `version`. `None` (unknown) opens
-    /// no gate on a hook or a waiter; on Windows it does get the exec form,
-    /// since the shell form fails there under Git Bash whatever the version.
+    /// no gate on a hook or a waiter, and says so in
+    /// [`Self::version_unknown`]; on Windows it does get the exec form, since
+    /// the shell form fails there under Git Bash whatever the version.
     pub fn for_version(version: Option<(u64, u64, u64)>) -> Self {
         Self {
             stop_failure: version.is_some_and(|v| v >= STOP_FAILURE_MIN_CLAUDE_VERSION),
@@ -154,7 +162,78 @@ impl ClaudeHookGates {
             async_rewake: version.is_some_and(|v| v >= CLAUDE_ASYNC_REWAKE_MIN),
             stop_failure_rewake: version.is_some_and(|v| v >= CLAUDE_STOP_FAILURE_REWAKE_MIN),
             exec_form: cfg!(windows) && version.is_none_or(|v| v >= EXEC_FORM_MIN_CLAUDE_VERSION),
+            version_unknown: version.is_none(),
         }
+    }
+
+    /// Issue #2946: these gates, with each one the deck already has an entry
+    /// for in `settings` opened when the version is unknown. Those entries were
+    /// written for a Claude Code that accepts them, and one slow
+    /// `claude --version` is no evidence that it was downgraded since; taking
+    /// the waiters out stops messages from waking the agent. The cost,
+    /// accepted: a downgrade that coincides with a failed check keeps keys the
+    /// older release may reject, until the next check that is answered.
+    ///
+    /// `settings` holds every entry as a command line
+    /// ([`read_exec_form_as_commands`]).
+    fn keeping_installed(self, settings: &Value) -> Self {
+        if !self.version_unknown {
+            return self;
+        }
+        let has = |hook_type: &str, ours: fn(&str) -> bool| {
+            settings["hooks"][hook_type]
+                .as_array()
+                .is_some_and(|rules| rule_command_strs(rules).into_iter().any(ours))
+        };
+        Self {
+            stop_failure: has(STOP_FAILURE_HOOK, command_is_ours),
+            permission_request: has(PERMISSION_REQUEST_HOOK, command_is_ours),
+            post_tool_use_failure: has(POST_TOOL_USE_FAILURE_HOOK, command_is_ours),
+            async_rewake: WAITER_HOOK_TYPES
+                .iter()
+                .any(|hook_type| has(hook_type, waiter_is_ours)),
+            stop_failure_rewake: has(STOP_FAILURE_HOOK, waiter_is_ours),
+            ..self
+        }
+    }
+
+    /// Issue #2946: what the user hears when the version is unknown: that the
+    /// check failed, which gated hooks were left as they were and which were
+    /// not added. `None` when the version is known. `self` is what the install
+    /// worked with, after [`Self::keeping_installed`].
+    fn unknown_version_note(self) -> Option<crate::hooks_refresh::InstallNote> {
+        if !self.version_unknown {
+            return None;
+        }
+        let (kept, missing): (Vec<_>, Vec<_>) = [
+            (self.stop_failure, STOP_FAILURE_HOOK),
+            (self.permission_request, PERMISSION_REQUEST_HOOK),
+            (self.post_tool_use_failure, POST_TOOL_USE_FAILURE_HOOK),
+            (self.async_rewake, "the message waiter"),
+        ]
+        .into_iter()
+        .partition(|(open, _)| *open);
+        let names = |gates: &[(bool, &str)]| {
+            let names: Vec<_> = gates.iter().map(|(_, name)| *name).collect();
+            names.join(", ")
+        };
+        let mut outcome = Vec::new();
+        if !kept.is_empty() {
+            outcome.push(format!("were left as they were ({})", names(&kept)));
+        }
+        if !missing.is_empty() {
+            outcome.push(format!("were not added ({})", names(&missing)));
+        }
+        Some(crate::hooks_refresh::InstallNote {
+            text: format!(
+                "Claude Code's version could not be checked: `claude --version` gave no version \
+                 within {} seconds. Hooks that need a newer Claude Code {}. Run `dot-agent-deck \
+                 hooks refresh` to check again.",
+                CLAUDE_VERSION_PROBE_TIMEOUT.as_secs(),
+                outcome.join("; others "),
+            ),
+            at_startup: !kept.is_empty(),
+        })
     }
 
     /// Only the `StopFailure` gate, as the pre-PRD-#1631 seams take it.
@@ -194,8 +273,9 @@ pub(crate) const CLAUDE_VERSION_PROBE_TIMEOUT: std::time::Duration =
 /// deliver. Earlier releases (2.1.294 and 2.1.295 sit beside it on the dev box)
 /// carry the `asyncRewake` key in their binaries, but no run checked how they
 /// treat it, and the `StopFailure` precedent above shows an unknown hook key
-/// can switch off every deck hook. So an older or unknown version gets no
-/// waiter, and the doorbell delivers to it instead. Lower this only with a
+/// can switch off every deck hook. So an older version gets no waiter and an
+/// unknown one none it did not have ([`ClaudeHookGates::version_unknown`]), and
+/// the doorbell delivers to it instead. Lower this only with a
 /// measurement. The waiter's `rewakeMessage` / `rewakeSummary` keys ride the
 /// same gate; they are `@internal` in Claude Code ([`WAITER_REWAKE_MESSAGE`]).
 pub const CLAUDE_ASYNC_REWAKE_MIN: (u64, u64, u64) = (2, 1, 296);
@@ -630,6 +710,7 @@ fn hook_types_all() -> Vec<&'static str> {
         async_rewake: true,
         stop_failure_rewake: true,
         exec_form: false,
+        version_unknown: false,
     })
 }
 
@@ -1213,6 +1294,9 @@ struct InstallOutcome {
     /// The binary the installed hook types name afterwards: `binary_path`,
     /// unless an automatic install kept another live durable install's entry.
     named: String,
+    /// The gates the install worked with: the ones it was given, after
+    /// [`ClaudeHookGates::keeping_installed`].
+    gates: ClaudeHookGates,
 }
 
 #[cfg(test)]
@@ -1259,6 +1343,7 @@ fn install_impl_in(
 ) -> InstallOutcome {
     let before = settings.clone();
     read_exec_form_as_commands(settings);
+    let gates = gates.keeping_installed(settings);
     let mut outcome = install_commands(settings, binary_path, gates, mode);
     write_exec_form(settings, |line| {
         (command_is_deck_install(line, binary_path) || waiter_is_deck_install(line, binary_path))
@@ -1486,6 +1571,7 @@ fn install_commands(
         skipped,
         repaired,
         named: KeptDeckEntry::named_binary(keeper.as_ref(), binary_path),
+        gates,
     }
 }
 
@@ -1794,11 +1880,17 @@ fn refresh_install_at(
     resolve: impl FnOnce() -> Result<String, String>,
     gates: impl FnOnce() -> ClaudeHookGates,
 ) -> crate::hooks_refresh::InstallAttempt {
-    let attempt = try_auto_install_to_gated(path, resolve, gates);
-    if let Err(e) = &attempt {
-        tracing::warn!("auto-install: {e}");
+    match try_auto_install_to_gated(path, resolve, gates) {
+        Ok(Some((_, note))) => crate::hooks_refresh::InstallAttempt::Ran {
+            failed: Vec::new(),
+            notes: note.into_iter().collect(),
+        },
+        Ok(None) => crate::hooks_refresh::InstallAttempt::Absent,
+        Err(e) => {
+            tracing::warn!("auto-install: {e}");
+            crate::hooks_refresh::InstallAttempt::of::<()>(Some(Err(e)))
+        }
     }
-    crate::hooks_refresh::InstallAttempt::of(attempt.transpose())
 }
 
 /// What Claude Code's hooks are pinned to now, read back from its settings
@@ -1873,19 +1965,30 @@ pub fn auto_install_to_gated(
     resolve: impl FnOnce() -> Result<String, String>,
     gates: impl FnOnce() -> ClaudeHookGates,
 ) -> Option<crate::hook_binary::HookPin> {
-    try_auto_install_to_gated(path, resolve, gates).unwrap_or_else(|e| {
-        tracing::warn!("auto-install: {e}");
-        None
-    })
+    match try_auto_install_to_gated(path, resolve, gates) {
+        Ok(installed) => installed.map(|(pin, _)| pin),
+        Err(e) => {
+            tracing::warn!("auto-install: {e}");
+            None
+        }
+    }
 }
 
 /// [`auto_install_to_gated`], returning why it wrote nothing rather than
-/// logging it: `Ok(None)` when Claude Code is not installed here.
+/// logging it: `Ok(None)` when Claude Code is not installed here. Beside the
+/// pin, what the user should hear about an unknown version, which is logged
+/// too (issue #2946).
 fn try_auto_install_to_gated(
     path: &Path,
     resolve: impl FnOnce() -> Result<String, String>,
     gates: impl FnOnce() -> ClaudeHookGates,
-) -> Result<Option<crate::hook_binary::HookPin>, String> {
+) -> Result<
+    Option<(
+        crate::hook_binary::HookPin,
+        Option<crate::hooks_refresh::InstallNote>,
+    )>,
+    String,
+> {
     // Only a directory confirmed missing means Claude Code is not installed:
     // one that cannot be inspected is a failure to report (PRD #1666 part 3),
     // and nothing is written either way.
@@ -1918,8 +2021,12 @@ fn try_auto_install_to_gated(
         config: path.to_path_buf(),
         binary: outcome.named.clone(),
     };
+    let note = outcome.gates.unknown_version_note();
+    if let Some(note) = &note {
+        tracing::warn!("auto-install: {}", note.text);
+    }
     if settings == before {
-        return Ok(Some(pin));
+        return Ok(Some((pin, note)));
     }
 
     write_settings(path, &settings)
@@ -1949,7 +2056,7 @@ fn try_auto_install_to_gated(
             outcome.installed.join(", ")
         );
     }
-    Ok(Some(pin))
+    Ok(Some((pin, note)))
 }
 
 /// `dot-agent-deck hooks install --agent claude-code` — the explicit, chatty
@@ -1985,7 +2092,10 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
 
     let before = settings.clone();
     let InstallOutcome {
-        installed, skipped, ..
+        installed,
+        skipped,
+        gates,
+        ..
     } = install_impl_gated(&mut settings, &binary_path, gates);
 
     // Equal settings are not rewritten (PRD #1487).
@@ -1999,13 +2109,24 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
     if !skipped.is_empty() {
         println!("Already installed (skipped): {}", skipped.join(", "));
     }
+    match gates.unknown_version_note() {
+        Some(note) => println!("Note: {}", note.text),
+        None => print_too_old_notes(gates, claude_version.as_deref().unwrap_or("nothing usable")),
+    }
+    println!("Settings file: {}", path.display());
+    Ok(())
+}
+
+/// What `hooks install` left out for a Claude Code that reported `version`,
+/// which is too old for it, and what the user goes without.
+fn print_too_old_notes(gates: ClaudeHookGates, version: &str) {
     if cfg!(windows) && !gates.exec_form {
         let (major, minor, patch) = EXEC_FORM_MIN_CLAUDE_VERSION;
         println!(
             "Note: `claude --version` reported {}. Before {major}.{minor}.{patch}, Claude Code on \
              Windows runs hooks in a shell that often cannot run the deck's, so its cards may show \
              no status. Run this again after updating Claude Code.",
-            claude_version.as_deref().unwrap_or("nothing usable")
+            version
         );
     }
     if !gates.async_rewake {
@@ -2016,7 +2137,7 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
              newer. Without it, deck messages reach a Claude Code agent through a one-line \
              notice typed into its pane instead of waking it directly. Run this again after \
              updating Claude Code.",
-            claude_version.as_deref().unwrap_or("nothing usable")
+            version
         );
     }
     if !gates.stop_failure {
@@ -2027,7 +2148,7 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
              release ignores every hook in the file when it is present). Without it, a Claude \
              Code agent whose provider quota runs out is not shown as Blocked. Run this again \
              after updating Claude Code.",
-            claude_version.as_deref().unwrap_or("nothing usable")
+            version
         );
     }
     if !gates.permission_request {
@@ -2037,7 +2158,7 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
              reported {}, and the deck installs it only for Claude Code {major}.{minor}.{patch} \
              or newer. Without it, a Claude Code agent's questions cannot be answered from the \
              desktop app. Run this again after updating Claude Code.",
-            claude_version.as_deref().unwrap_or("nothing usable")
+            version
         );
     }
     if !gates.post_tool_use_failure {
@@ -2048,11 +2169,9 @@ pub fn install_with(resolve: impl FnOnce() -> Result<String, String>) -> Result<
              or newer. Without it, a Claude Code tool call that fails stays on the agent's card \
              as its running tool until the agent's next step. Run this again after updating \
              Claude Code.",
-            claude_version.as_deref().unwrap_or("nothing usable")
+            version
         );
     }
-    println!("Settings file: {}", path.display());
-    Ok(())
 }
 
 /// `dot-agent-deck hooks uninstall --agent claude-code`. Returns `Err` on a
@@ -2177,7 +2296,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, b"{ not json").unwrap();
         match refresh_install_at(&path, resolve, ClaudeHookGates::default) {
-            InstallAttempt::Ran { failed } => assert_eq!(failed.len(), 1, "{failed:?}"),
+            InstallAttempt::Ran { failed, .. } => assert_eq!(failed.len(), 1, "{failed:?}"),
             other => panic!("malformed settings must fail: {other:?}"),
         }
         assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
@@ -2189,12 +2308,16 @@ mod tests {
                 ClaudeHookGates::default
             ),
             InstallAttempt::Ran {
-                failed: vec!["no durable path".into()]
+                failed: vec!["no durable path".into()],
+                notes: Vec::new(),
             }
         );
         assert_eq!(
             refresh_install_at(&path, resolve, ClaudeHookGates::default),
-            InstallAttempt::Ran { failed: Vec::new() }
+            InstallAttempt::Ran {
+                failed: Vec::new(),
+                notes: Vec::new(),
+            }
         );
         assert!(path.exists());
     }
@@ -2613,6 +2736,7 @@ mod tests {
                 async_rewake: false,
                 stop_failure_rewake: false,
                 exec_form: false,
+                version_unknown: false,
             }
         );
         assert_eq!(
@@ -2624,12 +2748,14 @@ mod tests {
                 async_rewake: false,
                 stop_failure_rewake: false,
                 exec_form: false,
+                version_unknown: false,
             }
         );
         assert_eq!(
             ClaudeHookGates::for_version(None),
             ClaudeHookGates {
                 exec_form: cfg!(windows),
+                version_unknown: true,
                 ..ClaudeHookGates::default()
             }
         );
@@ -2715,6 +2841,7 @@ mod tests {
             async_rewake: true,
             stop_failure_rewake: true,
             exec_form: false,
+            version_unknown: false,
         };
         let old = crate::test_paths::abs("/opt/old/dot-agent-deck");
         let new = crate::test_paths::abs("/opt/new/dot-agent-deck");
@@ -2927,6 +3054,7 @@ mod tests {
             async_rewake: true,
             stop_failure_rewake: true,
             exec_form: false,
+            version_unknown: false,
         };
         let binary = crate::test_paths::abs("/opt/deck/dot-agent-deck");
         let status = hook_command(&binary);
@@ -3033,6 +3161,85 @@ mod tests {
         let removed = uninstall_impl(&mut settings);
         assert!(removed.hook_types.contains(&STOP_FAILURE_HOOK));
         assert!(settings["hooks"].get(STOP_FAILURE_HOOK).is_none());
+    }
+
+    /// Issue #2946: with the full set of hooks installed, a refresh whose
+    /// version check got no answer changes nothing and says so; one told
+    /// Claude Code was really downgraded takes the gated entries out, with no
+    /// such note. An unknown version keeps what is there one gate at a time:
+    /// it adds nothing beside a lone gated hook, and still moves a kept one to
+    /// the installing binary.
+    #[test]
+    fn an_unknown_version_keeps_gated_hooks_and_a_real_downgrade_removes_them() {
+        use crate::hooks_refresh::InstallAttempt;
+        let dir = crate::test_temp::tempdir().expect("settings tempdir");
+        let path = dir.path().join("settings.json");
+        let binary = crate::test_paths::abs("/opt/deck/dot-agent-deck");
+        install_to_with_gates(
+            &path,
+            &binary,
+            ClaudeHookGates::for_version(Some((2, 1, 353))),
+        )
+        .unwrap();
+        let full = std::fs::read(&path).unwrap();
+        let refresh = |version| match refresh_install_at(
+            &path,
+            || Ok(binary.clone()),
+            || ClaudeHookGates::for_version(version),
+        ) {
+            InstallAttempt::Ran { failed, notes } => {
+                assert_eq!(failed, Vec::<String>::new());
+                notes
+            }
+            InstallAttempt::Absent => panic!("Claude Code is installed"),
+        };
+
+        let notes = refresh(None);
+        assert_eq!(std::fs::read(&path).unwrap(), full);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].at_startup);
+        assert_eq!(
+            notes[0].text,
+            "Claude Code's version could not be checked: `claude --version` gave no version \
+             within 2 seconds. Hooks that need a newer Claude Code were left as they were \
+             (StopFailure, PermissionRequest, PostToolUseFailure, the message waiter). Run \
+             `dot-agent-deck hooks refresh` to check again."
+        );
+
+        assert_eq!(refresh(Some((2, 1, 77))), Vec::new());
+        let text = std::fs::read_to_string(&path).unwrap();
+        for gone in [
+            STOP_FAILURE_HOOK,
+            PERMISSION_REQUEST_HOOK,
+            POST_TOOL_USE_FAILURE_HOOK,
+            WAITER_COMMAND_SUFFIX,
+        ] {
+            assert!(!text.contains(gone), "{gone} survived a downgrade: {text}");
+        }
+
+        let notes = refresh(None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "none added");
+        assert!(notes[0].text.contains("were not added (StopFailure"));
+        assert!(!notes[0].at_startup, "nothing was left to tell of");
+
+        let old = crate::test_paths::abs("/opt/old/dot-agent-deck");
+        let mut settings = serde_json::json!({});
+        install_impl(&mut settings, &old, true);
+        let outcome = install_impl_gated(&mut settings, &binary, command_line_gates(None));
+        assert_eq!(
+            settings["hooks"][STOP_FAILURE_HOOK][0]["hooks"],
+            serde_json::json!([{"type": "command", "command": hook_command(&binary)}])
+        );
+        assert!(settings["hooks"].get(PERMISSION_REQUEST_HOOK).is_none());
+        assert!(settings["hooks"].get(POST_TOOL_USE_FAILURE_HOOK).is_none());
+        assert!(!settings.to_string().contains(WAITER_COMMAND_SUFFIX));
+        let note = outcome.gates.unknown_version_note().expect("a note").text;
+        assert!(
+            note.contains(
+                "were left as they were (StopFailure); others were not added (PermissionRequest"
+            ),
+            "{note}"
+        );
     }
 
     /// Issue #537 item 4.6: what an install reports. `hooks install` prints

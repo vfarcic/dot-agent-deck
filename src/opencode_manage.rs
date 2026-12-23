@@ -4563,7 +4563,10 @@ pub fn refresh_install() -> crate::hooks_refresh::InstallAttempt {
     if found {
         failed.extend(auto_install_reporting().1);
     }
-    crate::hooks_refresh::InstallAttempt::Ran { failed }
+    crate::hooks_refresh::InstallAttempt::Ran {
+        failed,
+        notes: Vec::new(),
+    }
 }
 
 /// PRD #1666 §11: [`auto_install`], run as an OpenCode generation starts and
