@@ -1526,64 +1526,86 @@ impl Telemetry {
             .probes
             .shutdown(budget.min(PROBE_SHUTDOWN_BUDGET))
             .await;
-        let (ack, ended) = oneshot::channel();
-        let mut last = None;
-        if exporting.commands.send(Command::Shutdown { ack }).is_ok() {
-            match tokio::time::timeout_at(cutoff, ended).await {
-                Ok(spans) => last = spans.ok(),
-                Err(_) => {
-                    tracing::warn!(
-                        "telemetry: open runs could not be ended in time; spans dropped"
-                    );
-                }
-            }
+        /// What a shutdown that ran out of time was doing.
+        enum Doing {
+            EndingRuns,
+            Queueing,
+            Flushing,
         }
-        let (finished, mut reading) = match last {
-            Some(LastSpans { finished, reading }) => (finished, Some(reading)),
-            None => (Vec::new(), None),
-        };
+        let mut doing = Doing::EndingRuns;
+        let (ack, mut ended) = oneshot::channel();
+        // Refused only once the ingest task is gone, which drops `ack`.
+        let _ = exporting.commands.send(Command::Shutdown { ack });
         // Awaited, not tried: a queue still full of what a slow backend left
         // is drained by the exporter while the budget lasts.
         let queue = &exporting.shared.queue;
-        let mut unqueued = finished.len();
-        let mut flush_queued = false;
+        let mut unqueued = 0;
         let flushed = tokio::time::timeout_at(deadline, async {
-            for span in finished {
-                queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
-                unqueued -= 1;
-            }
-            while let Some(read) = &mut reading {
-                match tokio::time::timeout_at(cutoff, read.recv()).await {
-                    Ok(Some(span)) => {
-                        unqueued += 1;
-                        queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
-                        unqueued -= 1;
-                    }
-                    Ok(None) => break,
-                    Err(_) => {
-                        tracing::warn!(
-                            "telemetry: the usage of ended runs could not be read in time; \
-                             their spans are dropped"
-                        );
-                        break;
+            let mut read_until = cutoff;
+            let last = match tokio::time::timeout_at(cutoff, &mut ended).await {
+                Ok(last) => last,
+                // The ingest task is behind and has not ended the runs yet.
+                // What is queued is sent now, while there is time, and what
+                // it still ends before the deadline in a flush after that.
+                Err(_) => {
+                    doing = Doing::Queueing;
+                    let flushed = queue_flush(queue, deadline).await?;
+                    doing = Doing::Flushing;
+                    flushed.await.ok()?;
+                    doing = Doing::EndingRuns;
+                    let last = (&mut ended).await;
+                    let now = Instant::now();
+                    read_until = now + deadline.saturating_duration_since(now) / 2;
+                    last
+                }
+            };
+            doing = Doing::Queueing;
+            if let Ok(LastSpans {
+                finished,
+                mut reading,
+            }) = last
+            {
+                unqueued = finished.len();
+                for span in finished {
+                    queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
+                    unqueued -= 1;
+                }
+                loop {
+                    match tokio::time::timeout_at(read_until, reading.recv()).await {
+                        Ok(Some(span)) => {
+                            unqueued += 1;
+                            queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
+                            unqueued -= 1;
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            tracing::warn!(
+                                "telemetry: the usage of ended runs could not be read in time; \
+                                 their spans are dropped"
+                            );
+                            break;
+                        }
                     }
                 }
             }
-            let (ack, flushed) = oneshot::channel();
-            queue.send(ExportMsg::Flush { ack, deadline }).await.ok()?;
-            flush_queued = true;
+            let flushed = queue_flush(queue, deadline).await?;
+            doing = Doing::Flushing;
             flushed.await.ok()
         })
         .await;
         if !matches!(flushed, Ok(Some(()))) {
-            if !flush_queued {
-                tracing::warn!(
+            match doing {
+                Doing::EndingRuns => {
+                    tracing::warn!("telemetry: open runs could not be ended in time; spans dropped")
+                }
+                Doing::Queueing => tracing::warn!(
                     spans = unqueued,
                     "telemetry: the export queue stayed full at shutdown; the final runs and \
                      the flush were dropped"
-                );
-            } else {
-                tracing::warn!("telemetry: the final flush did not finish in time; spans dropped");
+                ),
+                Doing::Flushing => tracing::warn!(
+                    "telemetry: the final flush did not finish in time; spans dropped"
+                ),
             }
         }
         if let Some(ingest) = exporting
@@ -2848,6 +2870,17 @@ impl Sender {
             _ => otlp::decode_partial_success_protobuf(&body),
         }
     }
+}
+
+/// Queue a flush of what is queued before it, waiting for room; the receiver
+/// resolves once it is done. `None` when the exporter is gone.
+async fn queue_flush(
+    queue: &mpsc::Sender<ExportMsg>,
+    deadline: Instant,
+) -> Option<oneshot::Receiver<()>> {
+    let (ack, flushed) = oneshot::channel();
+    queue.send(ExportMsg::Flush { ack, deadline }).await.ok()?;
+    Some(flushed)
 }
 
 /// At most `max` bytes of `response`'s body; what could not be read is left
@@ -6375,6 +6408,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Qodo on PR #2960: the ingest task is behind and ends the runs after
+    /// the shutdown stopped waiting to flush, but before its deadline. What
+    /// was queued is flushed meanwhile, and the spans ended late in a flush
+    /// after them. On a paused clock, so the delay lands between the two.
+    #[tokio::test(start_paused = true)]
+    async fn spans_ended_late_in_the_shutdown_are_still_flushed() {
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
+        let (tx, events) = broadcast::channel(16);
+        telemetry.subscribe(events);
+        begin(&telemetry, generation("p1", "a1"), &[]);
+        tx.send(of("p1", "a1", EventType::SessionStart)).unwrap();
+        tx.send(of("p1", "a1", EventType::ToolStart)).unwrap();
+        telemetry.settled().await;
+        let resume = hold_ingest(&telemetry, "p1").await;
+        let shutting = tokio::spawn({
+            let telemetry = Arc::clone(&telemetry);
+            async move { telemetry.shutdown(Duration::from_secs(3)).await }
+        });
+        // Past the cutoff at 2 s, before the deadline at 3 s.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            resume.send(()).unwrap();
+        });
+        // What each flush sent.
+        let mut flushes = Vec::new();
+        let mut queued = Vec::new();
+        tokio::pin!(shutting);
+        loop {
+            tokio::select! {
+                biased;
+                msg = rx.recv() => match msg.expect("the telemetry handle is alive") {
+                    ExportMsg::Span(span) => queued.push(*span),
+                    ExportMsg::Flush { ack, .. } => {
+                        flushes.push(std::mem::take(&mut queued));
+                        let _ = ack.send(());
+                    }
+                },
+                done = &mut shutting => {
+                    done.unwrap();
+                    break;
+                }
+            }
+        }
+        assert_eq!(flushes.len(), 2, "{flushes:?}");
+        let working = AttrValue::Str("working".into());
+        assert!(!statuses(&flushes[0]).contains(&working), "{flushes:?}");
+        assert!(statuses(&flushes[1]).contains(&working), "{flushes:?}");
+        assert!(
+            flushes[1].iter().any(|s| s.name == SPAN_AGENT_RUN
+                && attr(s, AttrKey::EndReason) == Some(&AttrValue::Str("daemon_shutdown".into()))),
+            "{flushes:?}"
+        );
     }
 
     /// With nothing to send, the shutdown returns at once, whatever its
