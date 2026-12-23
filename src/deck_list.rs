@@ -176,11 +176,7 @@ fn holds_credential(text: &str) -> bool {
 /// before it is cut, and text already cut loses its cut word first
 /// ([`drop_cut_word`]).
 pub fn hide_credentials(text: &str) -> String {
-    use crate::substrate::settings::is_credential_token;
-    let in_token = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    // What may split a token and still let it be read; a line break ends one.
-    let unseen =
-        |c: char| c != '\n' && (c.is_control() || crate::untrusted_text::is_bidi_format_char(c));
+    use crate::substrate::settings::is_credential_token_starting;
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
@@ -190,12 +186,7 @@ pub fn hide_credentials(text: &str) -> String {
         let (words, after) = rest.split_at(run);
         // A token may begin after any character that splits it, as a column
         // begins after a tab (PRD #2662 M9b recheck 3, B1).
-        let mut begins = std::iter::once(0).chain(
-            words
-                .match_indices(unseen)
-                .map(|(at, split)| at + split.len()),
-        );
-        match begins.find(|at| is_credential_token(&words[*at..].replace(unseen, ""))) {
+        match split_token_begin(words, is_credential_token_starting) {
             Some(at) => {
                 shown.push_str(&words[..at]);
                 shown.push_str(HIDDEN_CREDENTIAL);
@@ -214,6 +205,52 @@ pub fn hide_credentials(text: &str) -> String {
     shown
 }
 
+/// A character a token is made of.
+fn in_token(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// A character that may split a token and still let it be read: a control or
+/// bidi character a display drops or escapes. A line break ends a token.
+fn unseen(c: char) -> bool {
+    c != '\n' && (c.is_control() || crate::untrusted_text::is_bidi_format_char(c))
+}
+
+/// Where in `words`, a run of characters a token is made of ([`in_token`])
+/// and characters that may split one ([`unseen`]), the first token begins
+/// that runs, without its splitting characters, to the run's end; `None`
+/// when none does. A token may begin at the run's first such character and
+/// after each splitting one. `is_token` is
+/// [`crate::substrate::settings::is_credential_token_starting`]: it is given
+/// the length a token beginning there would have and at most
+/// [`crate::substrate::settings::CREDENTIAL_PREFIX_MAX`] of its first
+/// characters, so the search reads each character of `words` once and then
+/// that many per place a token may begin (PRD #2662 M9b review, B4).
+fn split_token_begin(words: &str, mut is_token: impl FnMut(&[u8], usize) -> bool) -> Option<usize> {
+    use crate::substrate::settings::CREDENTIAL_PREFIX_MAX;
+    // The run without its splitting characters, which are all that is not
+    // ASCII in it, and where in `words` each place a token may begin is.
+    let mut joined = Vec::with_capacity(words.len());
+    let mut begins = Vec::new();
+    let mut split = true;
+    for (at, c) in words.char_indices() {
+        if unseen(c) {
+            split = true;
+            continue;
+        }
+        debug_assert!(in_token(c), "{c:?} is in no run");
+        if split {
+            begins.push((at, joined.len()));
+            split = false;
+        }
+        joined.push(c as u8);
+    }
+    begins.into_iter().find_map(|(at, from)| {
+        let rest = &joined[from..];
+        is_token(&rest[..rest.len().min(CREDENTIAL_PREFIX_MAX)], rest.len()).then_some(at)
+    })
+}
+
 /// PRD #2662 M9b recheck 2, A2: `text`, which another program wrote, as a
 /// client shows it: without control and bidi characters
 /// ([`crate::untrusted_text::strip_control_and_bidi`]) and without a token
@@ -222,7 +259,8 @@ pub fn hide_credentials(text: &str) -> String {
 /// Shown on one line (`keep_newlines` false), each line break is a space: a
 /// line break ends a token ([`hide_credentials`]), and a capture may be cut
 /// at one ([`ends_word`]), so lines stay apart as words, and the stripping
-/// joins no part of a token to the line before it.
+/// joins no part of a token to the line before it. So a token a line break
+/// splits is not hidden: each piece is shown as it is, with a space between.
 pub fn shown_text(text: &str, keep_newlines: bool) -> String {
     let hidden = hide_credentials(text);
     let hidden = if keep_newlines {
@@ -1684,6 +1722,48 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662 M9b review, B4: the search for a split token reads at most
+    /// the longest token prefix per place a token may begin, so a long run
+    /// with no token, split thousands of times, costs work in proportion to
+    /// its length; a token split as often is still found.
+    #[test]
+    fn a_long_run_split_many_times_is_searched_in_bounded_steps() {
+        use crate::substrate::settings::{CREDENTIAL_PREFIX_MAX, is_credential_token_starting};
+        let split_token = format!("ghp_{}", "F\t".repeat(36));
+        for (words, found) in [
+            ("ab\t".repeat(20_000), None),
+            (format!("a{}", "\t".repeat(60_000)), None),
+            // As much as `remote test`'s proxy capture keeps (64 KiB).
+            (format!("{}x", "\t".repeat(60_000)), None),
+            ("\u{202e}x".repeat(20_000), None),
+            (
+                format!("{}{split_token}", "ab\t".repeat(20_000)),
+                Some(60_000),
+            ),
+        ] {
+            let (mut asked, mut read) = (0usize, 0usize);
+            let begin = split_token_begin(&words, |start, len| {
+                asked += 1;
+                read += start.len();
+                is_credential_token_starting(start, len)
+            });
+            assert_eq!(begin, found);
+            assert!(
+                asked <= words.len(),
+                "asked {asked} times of {}",
+                words.len()
+            );
+            assert!(
+                read <= CREDENTIAL_PREFIX_MAX * asked,
+                "read {read} bytes in {asked} questions"
+            );
+            assert_eq!(
+                hide_credentials(&words).len() < words.len(),
+                found.is_some()
+            );
+        }
+    }
 
     /// PRD #2662 M9b recheck 3, finding B1: a token a control or bidi
     /// character splits is hidden though such a character also joins it to
