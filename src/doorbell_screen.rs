@@ -1032,11 +1032,11 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         return !above.is_some_and(|above| claude_list_entry(above));
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
-    // Where the text of the row above starts: `Some(None)` when it is blank.
     let indented_above = above.is_some_and(|above| {
         above.iter().position(|c| !c.blank()) == Some(usize::from(CLAUDE_INDENT))
             && above[usize::from(CLAUDE_INDENT)].text != "❯"
     });
+    // Where the text of the row above starts: `Some(None)` when it is blank.
     let above = above.map(|above| above.iter().position(|c| !c.blank()));
     let alone = above == Some(None);
     let no_list_above = alone || above == Some(Some(0));
@@ -1231,7 +1231,9 @@ const CLAUDE_USER_BG: [vt100::Color; 3] = [
 
 /// A user message in Claude Code's transcript: `❯` at column 0 on a row
 /// painted a [`CLAUDE_USER_BG`] background, its text from column 2 with
-/// continuation rows on the same background.
+/// continuation rows on the same background, each joined with a space: the
+/// transcript wraps at spaces, not after a `/` as the composer does (2.1.356,
+/// `claude-2.1.356-long-path-24x80`).
 fn claude_transcript_user_line(grid: &Grid, line: &str) -> bool {
     (0..grid.rows).any(|r| {
         let Some(user_bg) = grid
