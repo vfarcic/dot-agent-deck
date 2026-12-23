@@ -6526,7 +6526,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** fast real-binary subprocess integration (`tests/scratch_binary_hook_install.rs`), the real `hooks refresh --json` and `hooks install` from a copy in an isolated HOME's `.local/bin`.
 - **Agent:** none; a stand-in `claude` on `PATH` answers after the deck's limit, exits non-zero, prints no version, or is absent.
 - **Asserts:** over a full set of hooks, each case leaves the settings byte for byte, exits zero, and says Claude Code's version could not be checked and which hooks were left as they were; over empty settings the refresh adds the ungated hooks, no `StopFailure`, `PermissionRequest`, `PostToolUseFailure` or waiter, and says they were not added.
-- **Does not assert:** that a real downgrade removes them (`hooks_manage::tests::an_unknown_version_keeps_gated_hooks_and_a_real_downgrade_removes_them`); the TUI's startup note (`hooks_refresh::tests::an_install_note_is_told_at_startup_and_by_a_refresh_that_stays_ok`); a real Claude Code being woken.
+- **Does not assert:** that a real downgrade removes them (`hooks_manage::tests::an_unknown_version_keeps_gated_hooks_and_a_real_downgrade_removes_them`); the TUI's startup note (`hooks/install/037`); a real Claude Code being woken.
+- **Platform coverage:** mac+linux.
+
+##### hooks/install/037 — The TUI says at startup, and again on exit, that it could not check Claude Code's version (issue #2946).
+- **Layer:** L2 PTY e2e (`tests/e2e_hook_binary_path.rs`), the isolated HOME of `hooks/install/021` seeded with the full set of deck hooks.
+- **Agent:** none; a stand-in `claude` on `PATH` whose `--version` outlasts the deck's limit.
+- **Asserts:** the status line shows `Claude Code's version could not be checked`; the settings are left byte for byte; after Quit the terminal holds the note, saying the hooks were left as they were.
+- **Does not assert:** the other unanswered cases (`hooks/install/036`); the desktop app, which shows no startup hook note (documented gap).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/035 — An Antigravity agent a headless daemon starts from a scheduled task starts with the deck's hook, even when `agy` was installed after the daemon started, keeping the user's own hooks byte for byte, and a hook that already names the deck is not rewritten (issue #1973, PRD #211).

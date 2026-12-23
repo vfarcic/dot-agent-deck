@@ -174,25 +174,30 @@ impl ClaudeHookGates {
     /// accepted: a downgrade that coincides with a failed check keeps keys the
     /// older release may reject, until the next check that is answered.
     ///
+    /// The waiter gates say here that some event has one; which events keep
+    /// theirs is decided event by event ([`install_commands`]).
+    ///
     /// `settings` holds every entry as a command line
     /// ([`read_exec_form_as_commands`]).
-    fn keeping_installed(self, settings: &Value) -> Self {
+    fn keeping_installed(self, settings: &Value, binary_path: &str) -> Self {
         if !self.version_unknown {
             return self;
         }
-        let has = |hook_type: &str, ours: fn(&str) -> bool| {
+        let status = |cmd: &str| command_is_deck_install(cmd, binary_path);
+        let waiter = |cmd: &str| waiter_is_deck_install(cmd, binary_path);
+        let has = |hook_type: &str, ours: &dyn Fn(&str) -> bool| {
             settings["hooks"][hook_type]
                 .as_array()
                 .is_some_and(|rules| rule_command_strs(rules).into_iter().any(ours))
         };
         Self {
-            stop_failure: has(STOP_FAILURE_HOOK, command_is_ours),
-            permission_request: has(PERMISSION_REQUEST_HOOK, command_is_ours),
-            post_tool_use_failure: has(POST_TOOL_USE_FAILURE_HOOK, command_is_ours),
+            stop_failure: has(STOP_FAILURE_HOOK, &status),
+            permission_request: has(PERMISSION_REQUEST_HOOK, &status),
+            post_tool_use_failure: has(POST_TOOL_USE_FAILURE_HOOK, &status),
             async_rewake: WAITER_HOOK_TYPES
                 .iter()
-                .any(|hook_type| has(hook_type, waiter_is_ours)),
-            stop_failure_rewake: has(STOP_FAILURE_HOOK, waiter_is_ours),
+                .any(|hook_type| has(hook_type, &waiter)),
+            stop_failure_rewake: has(STOP_FAILURE_HOOK, &waiter),
             ..self
         }
     }
@@ -1343,7 +1348,7 @@ fn install_impl_in(
 ) -> InstallOutcome {
     let before = settings.clone();
     read_exec_form_as_commands(settings);
-    let gates = gates.keeping_installed(settings);
+    let gates = gates.keeping_installed(settings, binary_path);
     let mut outcome = install_commands(settings, binary_path, gates, mode);
     write_exec_form(settings, |line| {
         (command_is_deck_install(line, binary_path) || waiter_is_deck_install(line, binary_path))
@@ -1387,10 +1392,18 @@ fn install_commands(
     // command it keeps under every type it does install. The cost, accepted:
     // two coexisting deck builds whose type lists differ remove each other's
     // rules for the types only one installs, until that one installs again.
+    //
+    // A gated type is not stale when the version is unknown (issue #2946):
+    // whatever the deck has there stays.
     let mut repaired = 0usize;
     let all_keys: Vec<String> = hooks_obj.keys().cloned().collect();
+    let left_alone = if gates.version_unknown {
+        hook_types_all()
+    } else {
+        hook_types.clone()
+    };
     for key in all_keys {
-        if !hook_types.contains(&key.as_str()) {
+        if !left_alone.contains(&key.as_str()) {
             if let Some(arr) = hooks_obj.get_mut(&key).and_then(|v| v.as_array_mut()) {
                 repaired += strip_deck_commands(arr, command_is_ours);
             }
@@ -1433,9 +1446,15 @@ fn install_commands(
     for &hook_type in &hook_types {
         let rules = ensure_hook_array(hooks_obj, hook_type);
         let before = rules.clone();
-        let waiter_here = gates.async_rewake
-            && WAITER_HOOK_TYPES.contains(&hook_type)
-            && (hook_type != STOP_FAILURE_HOOK || gates.stop_failure_rewake);
+        let waiter_here = if gates.version_unknown {
+            rule_command_strs(rules)
+                .into_iter()
+                .any(|cmd| waiter_is_deck_install(cmd, binary_path))
+        } else {
+            gates.async_rewake
+                && WAITER_HOOK_TYPES.contains(&hook_type)
+                && (hook_type != STOP_FAILURE_HOOK || gates.stop_failure_rewake)
+        };
         let deck_commands_before = rule_command_strs(rules)
             .into_iter()
             .filter(|cmd| deck_owned(cmd))
@@ -1550,7 +1569,7 @@ fn install_commands(
                     }
                 }
             }
-        } else {
+        } else if !gates.version_unknown {
             strip_deck_commands(rules, waiter_is_ours);
         }
 
@@ -3175,17 +3194,14 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("settings tempdir");
         let path = dir.path().join("settings.json");
         let binary = crate::test_paths::abs("/opt/deck/dot-agent-deck");
-        install_to_with_gates(
-            &path,
-            &binary,
-            ClaudeHookGates::for_version(Some((2, 1, 353))),
-        )
-        .unwrap();
+        // One form throughout: on Windows the form follows the version too, and
+        // this test is about which entries are there.
+        install_to_with_gates(&path, &binary, command_line_gates(Some((2, 1, 353)))).unwrap();
         let full = std::fs::read(&path).unwrap();
         let refresh = |version| match refresh_install_at(
             &path,
             || Ok(binary.clone()),
-            || ClaudeHookGates::for_version(version),
+            || command_line_gates(version),
         ) {
             InstallAttempt::Ran { failed, notes } => {
                 assert_eq!(failed, Vec::<String>::new());
@@ -3240,6 +3256,47 @@ mod tests {
             ),
             "{note}"
         );
+    }
+
+    /// Issue #2946: with the version unknown, each event keeps its own waiter
+    /// and gets none it did not have, a `StopFailure` left with only a waiter
+    /// gets no status handler beside it, and another program's name for the
+    /// deck in a gated hook is neither removed nor doubled.
+    #[test]
+    fn an_unknown_version_keeps_and_adds_nothing_event_by_event() {
+        let binary = crate::test_paths::abs("/opt/deck/dot-agent-deck");
+        let status = hook_command(&binary);
+        let waiter = waiter_command_for(&status);
+        let commands = |settings: &Value, event: &str| -> Vec<String> {
+            settings["hooks"][event]
+                .as_array()
+                .map(|rules| {
+                    rule_command_strs(rules)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let one = |command: &str| serde_json::json!([{"hooks": [{"type": "command", "command": command}]}]);
+        for (with, without) in [("SessionStart", "Stop"), ("Stop", "SessionStart")] {
+            let mut settings = serde_json::json!({"hooks": {
+                with: [{"hooks": [
+                    {"type": "command", "command": status},
+                    waiter_handler(&waiter),
+                ]}],
+                without: one(&status),
+                STOP_FAILURE_HOOK: [{"hooks": [waiter_handler(&waiter)]}],
+                PERMISSION_REQUEST_HOOK: one("/opt/x/other-deck hook --agent claude-code"),
+            }});
+            let before = settings.clone();
+            install_impl_gated(&mut settings, &binary, command_line_gates(None));
+            assert_eq!(commands(&settings, with), [status.clone(), waiter.clone()]);
+            assert_eq!(commands(&settings, without), std::slice::from_ref(&status));
+            for event in [STOP_FAILURE_HOOK, PERMISSION_REQUEST_HOOK] {
+                assert_eq!(settings["hooks"][event], before["hooks"][event], "{event}");
+            }
+        }
     }
 
     /// Issue #537 item 4.6: what an install reports. `hooks install` prints
