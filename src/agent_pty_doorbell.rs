@@ -117,6 +117,96 @@ pub(crate) struct Typing {
     pub(crate) release: Option<String>,
 }
 
+/// A terminal's own reports (focus, a query's reply, the mouse), handed to
+/// the ring that holds their pane's writer. A ring waits up to
+/// [`txn::LATE_ECHO_MAX`] for an agent that has not drawn its line, and such
+/// a report is no person typing: it should neither end that wait nor wait it
+/// out, and a query's reply may be what the agent is waiting for.
+#[derive(Default)]
+pub(crate) struct ReportLane(Mutex<Lane>);
+
+#[derive(Default)]
+struct Lane {
+    open: bool,
+    offers: std::collections::VecDeque<(Box<UserFrame>, oneshot::Sender<ReportAnswer>)>,
+}
+
+/// What a ring did with an offered report.
+pub(crate) enum ReportAnswer {
+    /// Handed to the PTY writer, which answers the receiver.
+    Submitted(ReportWrite),
+    /// The pane's fence holds it, ticket and all.
+    Held,
+    /// Not written here: the frame back, for the usual way.
+    NotTaken(Box<UserFrame>),
+}
+
+/// A submitted report's write.
+pub(crate) struct ReportWrite(pub(super) oneshot::Receiver<PtyJobDone>);
+
+/// How [`AgentPtyRegistry::write_during_ring`] left a frame.
+pub(crate) enum DuringRing {
+    Written(std::io::Result<()>),
+    Held,
+    NotTaken(Box<UserFrame>),
+}
+
+impl ReportLane {
+    /// Take reports until the returned guard is dropped.
+    fn open(&self) -> OpenLane<'_> {
+        self.0.lock().unwrap().open = true;
+        OpenLane(self)
+    }
+
+    /// `frame`, for the ring that holds the writer; back when none does.
+    fn offer(
+        &self,
+        frame: Box<UserFrame>,
+    ) -> Result<oneshot::Receiver<ReportAnswer>, Box<UserFrame>> {
+        let mut lane = self.0.lock().unwrap();
+        if !lane.open {
+            return Err(frame);
+        }
+        let (tx, rx) = oneshot::channel();
+        lane.offers.push_back((frame, tx));
+        Ok(rx)
+    }
+}
+
+/// A ring's hold of its [`ReportLane`]. Dropping it, when the ring ends in
+/// any way, gives back what was not written.
+struct OpenLane<'a>(&'a ReportLane);
+
+impl OpenLane<'_> {
+    /// Write what was offered through `writer`; whether anything was.
+    fn serve(&self, writer: &PaneWriter, pane: &str) -> bool {
+        let offers = std::mem::take(&mut self.0.0.lock().unwrap().offers);
+        let mut wrote = false;
+        for (frame, answer) in offers {
+            let done = writer.accept_report(frame);
+            if !matches!(done, ReportAnswer::NotTaken(_)) {
+                wrote = true;
+                writer.note_user_input(pane);
+            }
+            let _ = answer.send(done);
+        }
+        wrote
+    }
+}
+
+impl Drop for OpenLane<'_> {
+    fn drop(&mut self) {
+        let offers = {
+            let mut lane = self.0.0.lock().unwrap();
+            lane.open = false;
+            std::mem::take(&mut lane.offers)
+        };
+        for (frame, answer) in offers {
+            let _ = answer.send(ReportAnswer::NotTaken(frame));
+        }
+    }
+}
+
 /// One step that writes, while it waits for its evidence of the input mode. A
 /// step has its own, so that no other step's wait counts for it.
 #[derive(Debug, Default)]
@@ -471,6 +561,42 @@ async fn mode_for_step(generation: &Generation, deadline: Instant) -> bool {
 }
 
 impl AgentPtyRegistry {
+    /// Write `frame` now when it is a terminal's own report and a ring holds
+    /// `agent_id`'s writer ([`ReportLane`]); any other frame, and one no ring
+    /// takes, comes back for the usual way.
+    pub(crate) async fn write_during_ring(&self, agent_id: &str, frame: UserFrame) -> DuringRing {
+        let frame = Box::new(frame);
+        let handles = {
+            let inner = self.inner.lock();
+            inner
+                .agents
+                .get(agent_id)
+                .map(|agent| (Arc::clone(&agent.bus), Arc::clone(&agent.doorbell)))
+        };
+        let Some((bus, doorbell)) = handles else {
+            return DuringRing::NotTaken(frame);
+        };
+        if !bus.input().would_exempt(frame.bytes()) {
+            return DuringRing::NotTaken(frame);
+        }
+        let answer = match doorbell.reports.offer(frame) {
+            Ok(answer) => answer,
+            Err(frame) => return DuringRing::NotTaken(frame),
+        };
+        let gone = || DuringRing::Written(Err(PtyWriterThread::gone()));
+        match answer.await {
+            Ok(ReportAnswer::Submitted(write)) => match write.0.await {
+                Ok(done) => DuringRing::Written(done.result),
+                Err(_) => gone(),
+            },
+            Ok(ReportAnswer::Held) => DuringRing::Held,
+            Ok(ReportAnswer::NotTaken(frame)) => DuringRing::NotTaken(frame),
+            // The lane answers every offer it takes; this is its lock
+            // poisoned.
+            Err(_) => gone(),
+        }
+    }
+
     /// `agent_id`'s handles, when it still holds `pane_id`.
     pub(crate) fn doorbell_generation(&self, pane_id: &str, agent_id: &str) -> Option<Generation> {
         let inner = self.inner.lock();
@@ -1197,6 +1323,7 @@ impl AgentPtyRegistry {
         let mut mode_was_usable = true;
         let mut mode_step = ModeStep::default();
         let mut next: Option<txn::Event> = None;
+        let reports = generation.doorbell.reports.open();
         let outcome = loop {
             let (wake, released) = self.ring_step(
                 &mut txn,
@@ -1316,6 +1443,13 @@ impl AgentPtyRegistry {
                     pending.push_back(txn::Event::AdmissionLost);
                 }
             }
+            if job.is_none()
+                && pending.is_empty()
+                && txn.takes_reports()
+                && reports.serve(&guard, &pane)
+            {
+                txn.report_written(Instant::now());
+            }
             let frame = generation
                 .bus
                 .state
@@ -1325,6 +1459,7 @@ impl AgentPtyRegistry {
             pending.push_back(frame.map_or(txn::Event::Tick, txn::Event::Frame));
             next = pending.pop_front();
         };
+        drop(reports);
         if !matches!(outcome, txn::Outcome::NothingWritten(_)) {
             generation.doorbell.ring_wrote(txn.gap_withdrew());
         }

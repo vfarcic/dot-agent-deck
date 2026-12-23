@@ -11968,6 +11968,20 @@ async fn handle_attach_stream(
                     if waiter.is_none() {
                         crate::doorbell::record_for_test(&format!("human-arrived {pane_id}"));
                     }
+                    // A ring can hold the writer for a minute while an agent
+                    // has not drawn its line yet. A terminal's own report
+                    // (focus, a query's reply, the mouse) is handed to it, so
+                    // it is written meanwhile and does not end that wait; the
+                    // ring checks the generation again. Keys, and a report
+                    // with no such ring, go the usual way below.
+                    if waiter.is_none() {
+                        match registry.write_during_ring(&id, frame).await {
+                            crate::agent_pty::DuringRing::Written(Ok(()))
+                            | crate::agent_pty::DuringRing::Held => continue 'frames,
+                            crate::agent_pty::DuringRing::Written(Err(_)) => break 'frames,
+                            crate::agent_pty::DuringRing::NotTaken(back) => frame = *back,
+                        }
+                    }
                     let w = writer.lock().await;
                     // PRD #20 R20-006 (finding #7): RE-VALIDATE under the held writer,
                     // immediately before writing. A close/respawn (registry removal),

@@ -22,10 +22,16 @@
 //!
 //! Two counters are read by the doorbell's admission. The **watermark** moves
 //! with every ticket admitted, so a watermark unchanged since admission means
-//! no human operation arrived at all. The **job mark** moves when a ticket's
+//! no human operation arrived at all, but for the reports below. The **job mark** moves when a ticket's
 //! ownership moves into a job, in the same hold of the ledger as the job is
 //! queued, so a job mark unchanged since admission means no human byte was
 //! queued for the PTY. The deck's own writes take no ticket and move neither.
+//!
+//! One kind of ticket leaves both as they were: a terminal's own report that
+//! types nothing (focus, a query's reply, the mouse), written by a ring while
+//! it waits for the agent ([`TicketGuard::typed_nothing`]). The watermark
+//! moves back for it and its job does not move the job mark, so the ring
+//! still reads "nothing was typed".
 //!
 //! The ledger belongs to one generation (agent id). When the generation is
 //! retired its ledger is closed: what was outstanding leaves the outstanding
@@ -124,6 +130,7 @@ impl IngressLedger {
             ledger: Arc::clone(self),
             ticket,
             armed: true,
+            typed_nothing: false,
         }
     }
 
@@ -211,6 +218,7 @@ impl IngressLedger {
         ticket: u64,
         armed: &AtomicU8,
         prior: Option<&AtomicUsize>,
+        typed_nothing: bool,
         enqueue: impl FnOnce() -> Option<T>,
     ) -> Option<T> {
         let mut inner = self.inner.lock().unwrap();
@@ -229,7 +237,7 @@ impl IngressLedger {
             armed.store(REPORTED, Ordering::SeqCst);
         }
         if armed_now {
-            inner.job_mark += 1;
+            inner.job_mark += u64::from(!typed_nothing);
             inner.unreported.insert(ticket);
             if let Some(job) = inner.outstanding.get_mut(&ticket) {
                 *job = true;
@@ -282,11 +290,20 @@ pub struct TicketGuard {
     ledger: Arc<IngressLedger>,
     ticket: u64,
     armed: bool,
+    typed_nothing: bool,
 }
 
 impl TicketGuard {
     pub fn ticket(&self) -> u64 {
         self.ticket
+    }
+
+    /// The operation is a terminal's own report, which types nothing: take it
+    /// out of the watermark, and let its job leave the job mark alone.
+    pub(crate) fn typed_nothing(&mut self) {
+        if !std::mem::replace(&mut self.typed_nothing, true) {
+            self.ledger.inner.lock().unwrap().watermark -= 1;
+        }
     }
 
     /// The operation was refused.
@@ -346,7 +363,13 @@ impl TicketGuard {
             armed: Arc::clone(&armed),
             prior: prior.clone(),
         };
-        ledger.queue_with(ticket, &armed, prior.as_deref(), move || enqueue(job))
+        ledger.queue_with(
+            ticket,
+            &armed,
+            prior.as_deref(),
+            self.typed_nothing,
+            move || enqueue(job),
+        )
     }
 }
 
@@ -500,6 +523,23 @@ mod tests {
         {
             park();
         }
+    }
+
+    #[test]
+    fn a_report_that_types_nothing_leaves_both_counters() {
+        let ledger = IngressLedger::new();
+        let key = ledger.admit();
+        let before = ledger.marks();
+        let mut report = ledger.admit();
+        assert_eq!(ledger.marks().watermark, before.watermark + 1);
+        report.typed_nothing();
+        report.typed_nothing();
+        let job = report.into_job(Some).expect("queued");
+        assert_eq!(ledger.marks().outstanding, before.outstanding + 1);
+        job.settle_written(3, 3, None);
+        assert_eq!(ledger.marks(), before, "taken out once");
+        let _job = key.into_job(Some).expect("queued");
+        assert_eq!(ledger.marks().job_mark, before.job_mark + 1);
     }
 
     /// Scenario: Queue a ticket's job where the queue refuses it, drop a job's ticket unrun, and settle a ticket after its ledger was closed. The refused queueing settles the ticket as failed without moving the job mark, the unrun job's ticket settles as failed, and a late settlement in a closed ledger leaves nothing outstanding.

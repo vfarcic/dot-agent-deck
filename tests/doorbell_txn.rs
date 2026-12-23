@@ -12,9 +12,9 @@ use dot_agent_deck::composer_probe::planner::Boundary;
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{
     Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, ECHO_WAIT, Event,
-    Frame, Job, JobClaim, LATE_ECHO_MAX, Latch, LatchCell, NotTyped, Outcome, Publisher,
-    Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS,
-    TXN_MAX, Txn, admit, hook_evidence, pick_token, project, ring_entry, seam_until,
+    Frame, Job, JobClaim, LATE_ECHO_MAX, LATE_WITHDRAW_MAX, Latch, LatchCell, NotTyped, Outcome,
+    Publisher, Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET,
+    TOKEN_DRAWS, TXN_MAX, Txn, admit, hook_evidence, pick_token, project, ring_entry, seam_until,
 };
 use dot_agent_deck::inbox::MessageId;
 use spec::spec;
@@ -591,7 +591,7 @@ fn doorbell_037_a_stale_screen_with_a_draft_in_front_gets_no_enter() {
 /// Scenario: The agent draws the line in two frames, a prefix and then the rest. The deck keeps waiting through the prefix and presses Enter only on the whole line. An agent that never draws the line gets no Enter, and the deck deletes what it typed; an empty box is no proof that the agent read any of it, so the attempt stays unresolved.
 #[spec("inbox/doorbell/037")]
 #[test]
-fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_sends_nothing() {
+fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_gets_deletes_and_no_enter() {
     let mut world = World::new();
     world.before_job.push((
         0,
@@ -773,6 +773,94 @@ fn doorbell_037_a_late_echo_that_never_finishes_is_taken_back() {
         assert_eq!(world.composer, "", "the box is empty again");
         assert!(!world.cell.load().suspended());
     }
+}
+
+/// Scenario: An agent draws the start of the deck's line and then nothing more, not even after the deck's deletes, and nobody types. The deck gives the box 15 seconds to show empty again rather than another minute, so the pane is free again well before two minutes, with the line and its deletes in it and no Enter.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_line_taken_back_in_vain_frees_the_pane_soon() {
+    let mut world = World::new();
+    world
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    let start = world.now;
+    let (outcome, line) = run(&mut world);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(world.pane, vec![line, deletes]);
+    let held = world.released_at.unwrap() - start;
+    assert!(
+        held > LATE_ECHO_MAX && held <= LATE_ECHO_MAX + LATE_WITHDRAW_MAX + TXN_MAX * 2,
+        "{held:?}"
+    );
+}
+
+/// Scenario: An agent shows only the start of the deck's line, with the cursor away from the end of it, for longer than the deck waits for a late echo. The deck deletes nothing while the cursor is elsewhere, since the deletes would remove other characters. Once the cursor is after the text again it takes the line back; if it never is, the attempt ends unresolved with nothing deleted.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_part_drawn_line_is_deleted_only_with_the_cursor_after_it() {
+    let back_at = LATE_ECHO_MAX + Duration::from_secs(4);
+    for comes_back in [true, false] {
+        let mut world = World::new();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some("(".to_string());
+                w.cursor_at_end = false;
+                if comes_back {
+                    w.at.push((back_at, Box::new(|w| w.cursor_at_end = true)));
+                }
+            }),
+        ));
+        world.before_job.push((1, Box::new(|w| w.stale = None)));
+        let (outcome, line) = run(&mut world);
+        if comes_back {
+            assert_eq!(outcome, Ok(Outcome::Withdrawn));
+            let deletes = format!("<DEL×{}>", line.chars().count());
+            assert_eq!(world.pane, vec![line, deletes]);
+            assert!(world.job_at[1] >= back_at, "{:?}", world.job_at);
+        } else {
+            assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+            assert_eq!(world.pane, vec![line], "nothing deleted");
+        }
+    }
+}
+
+/// Scenario: An agent shows only the start of the deck's line when bytes a person typed reach the pane's writer. The deck deletes nothing, since the deletes could take the person's text, and the attempt ends unresolved with no Enter.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_part_drawn_line_is_left_once_a_persons_bytes_were_written() {
+    let mut world = World::new();
+    world
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    world.at.push((
+        Duration::from_secs(5),
+        Box::new(|w| {
+            w.watermark += 1;
+            w.job_mark += 1;
+        }),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+    assert_eq!(world.pane, vec![line], "nothing deleted, no Enter");
+}
+
+/// Scenario: The agent takes the message while its screen still shows nothing of the deck's line, and draws the line six seconds after it was typed. The deck waits for the line instead of giving up on it, then deletes it: the attempt is Withdrawn, no Enter is pressed, and the doorbell is not suspended.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_message_taken_before_a_late_echo_is_withdrawn() {
+    let mut world = World::new();
+    draws_late(&mut world, 0, Duration::from_secs(6));
+    world.at.push((
+        Duration::from_secs(1),
+        Box::new(|w| w.events.push_back(Event::AdmissionLost)),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Withdrawn));
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(world.pane, vec![line, deletes]);
+    assert!(!world.cell.load().suspended());
 }
 
 /// Scenario: An agent draws the deck's line only 6 s after it was typed and acts on the Enter 4 s after that. The deck does not delete the line behind an Enter the agent has not read yet: the pane gets the line and one Enter, and the attempt is Submitted.

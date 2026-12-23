@@ -6209,9 +6209,9 @@ impl UserFrame {
 pub(crate) type FrameWaiter = crate::composer_probe::gate::Waiter<UserFrame>;
 
 /// What [`PaneWriter::accept`] did with a frame.
-pub(crate) enum Accepted {
+pub(crate) enum Accepted<W = std::io::Result<()>> {
     /// Written now, as before the fence existed: the PTY's outcome.
-    Written(std::io::Result<()>),
+    Written(W),
     /// The fence holds it, or it carried no byte and settled.
     Held,
     /// No room while the fence holds input: the frame back, and its place.
@@ -6502,6 +6502,58 @@ impl PaneWriter {
     /// frame written now at its enqueue, for a held one as it is held, and
     /// for a passing reply not at all (it is exempt).
     pub(crate) async fn accept(&self, frame: UserFrame, waiter: Option<FrameWaiter>) -> Accepted {
+        match self.accept_at_gate(frame, waiter) {
+            Accepted::Written((frame, acceptance, _)) => Accepted::Written(
+                self.write_user_accepted(&frame.bytes, frame.ticket, acceptance)
+                    .await,
+            ),
+            Accepted::Held => Accepted::Held,
+            Accepted::Full(frame, waiter) => Accepted::Full(frame, waiter),
+            Accepted::Retired(frame) => Accepted::Retired(frame),
+        }
+    }
+
+    /// [`Self::accept`] for a terminal's own report, offered while a ring
+    /// holds this writer ([`ReportLane`]): written now, its outcome sent to
+    /// the returned receiver, with no await here. It leaves the ledger's
+    /// counters as they were, since it types nothing. A frame that is not an
+    /// exempt report, or that the gate has no room for, comes back.
+    pub(crate) fn accept_report(&self, frame: Box<UserFrame>) -> ReportAnswer {
+        if !self.pty.input.would_exempt(&frame.bytes) {
+            return ReportAnswer::NotTaken(frame);
+        }
+        match self.accept_at_gate(*frame, None) {
+            Accepted::Written((mut frame, acceptance, exempt)) => {
+                if exempt && let Some(ticket) = frame.ticket.as_mut() {
+                    ticket.typed_nothing();
+                }
+                let (tx, rx) = oneshot::channel();
+                // With the writer thread gone the sender is dropped, which
+                // the receiver reads as a failed write.
+                let _ = self.pty.submit_job(
+                    PtyOp::WriteAll(frame.bytes, ByteSource::User, true),
+                    PtyReply::Async(tx),
+                    frame.ticket,
+                    Arc::default(),
+                    acceptance,
+                    None,
+                );
+                ReportAnswer::Submitted(ReportWrite(rx))
+            }
+            Accepted::Held => ReportAnswer::Held,
+            Accepted::Full(frame, _) | Accepted::Retired(frame) => {
+                ReportAnswer::NotTaken(Box::new(frame))
+            }
+        }
+    }
+
+    /// The gate's decision for a frame, and the frame back when it is to be
+    /// written now: how it was accepted, and whether as an exempt report.
+    fn accept_at_gate(
+        &self,
+        frame: UserFrame,
+        waiter: Option<FrameWaiter>,
+    ) -> Accepted<(UserFrame, Acceptance, bool)> {
         use crate::composer_probe::epoch::{Plan, Writer};
         use crate::composer_probe::gate::Admission;
         let input = &self.pty.input;
@@ -6544,24 +6596,20 @@ impl PaneWriter {
                         input.held_accepted();
                         Accepted::Held
                     }
-                    None => Accepted::Written(
-                        self.write_user_accepted(
-                            &frame.bytes,
-                            frame.ticket,
-                            Acceptance::Planned(planned.natives),
-                        )
-                        .await,
-                    ),
+                    None => {
+                        let exempt = matches!(
+                            planned.enqueued,
+                            crate::composer_probe::epoch::Enqueued::Exempt(_)
+                        );
+                        Accepted::Written((frame, Acceptance::Planned(planned.natives), exempt))
+                    }
                 }
             }
             Admission::PassAhead(frame) => {
                 // Accepted already, so the seam a test parks at sits between
                 // that decision and the job reaching the writer.
                 input.accepted_parks();
-                Accepted::Written(
-                    self.write_user_accepted(&frame.bytes, frame.ticket, Acceptance::PassedAhead)
-                        .await,
-                )
+                Accepted::Written((frame, Acceptance::PassedAhead, true))
             }
             Admission::Held => {
                 // R-U2-03: a released segment's driver may now have bytes
@@ -9203,6 +9251,8 @@ mod segment_driver;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_pty_release_oracle_tests.rs"]
 mod release_oracle_tests;
+pub(crate) use doorbell_ring::{DuringRing, ReportLane};
+use doorbell_ring::{ReportAnswer, ReportWrite};
 pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen, press_paste};
 pub use segment_driver::watch_input_held;
 #[cfg(feature = "e2e")]
@@ -14265,6 +14315,13 @@ impl AgentPtyRegistry {
                 frame.refuse("not the pane's generation");
                 return Err("not the pane's generation");
             };
+            if waiter.is_none() {
+                match self.write_during_ring(agent_id, frame).await {
+                    DuringRing::Written(result) => return result.map_err(|_| "the write failed"),
+                    DuringRing::Held => return Ok(()),
+                    DuringRing::NotTaken(back) => frame = *back,
+                }
+            }
             let w = target.writer.lock().await;
             if !self
                 .writer_target_for_pane(pane_id)
@@ -34000,6 +34057,74 @@ mod spawn_tests {
         let typed = String::from_utf8(editor.typed()).unwrap();
         assert!(!typed.contains('\r'), "{typed:?}");
         assert!(typed.ends_with(" inbox fetchx"), "{typed:?}");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: The model editor asked for focus reports, takes the deck's line and draws none of it. Four seconds later the user's terminal reports a focus change: it reaches the pane at once, although the ring holds the writer, and four seconds after it the ring still waits for the line. A key the user types then ends the wait within three seconds, as without the report.
+    #[spec("inbox/doorbell/037")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_037_a_focus_report_during_a_late_echo_does_not_end_the_wait() {
+        use crate::doorbell_txn::TXN_MAX;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-late-focus", OnEnter::Submit);
+        editor.bus.push(b"\x1b[?1004h".to_vec());
+        editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        let ring = {
+            let registry = Arc::clone(&registry);
+            let (pane, id) = (editor.pane.clone(), editor.id.clone());
+            tokio::spawn(async move {
+                registry
+                    .ring_doorbell(
+                        &pane,
+                        &id,
+                        crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                        true,
+                        || async { true },
+                    )
+                    .await
+            })
+        };
+        typed_until(&editor, line_in).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!ring.is_finished(), "the ring waits for the late echo");
+        let ledger = registry.ingress_ledger(&editor.id).unwrap();
+        let before = ledger.marks();
+        let reported = Instant::now();
+        registry
+            .write_user_bytes(&editor.pane, &editor.id, b"\x1b[I")
+            .await
+            .unwrap();
+        let waited = reported.elapsed();
+        assert!(
+            waited < Duration::from_secs(1),
+            "the report waited {waited:?}"
+        );
+        typed_until(&editor, |typed| typed.ends_with(b"\x1b[I")).await;
+        assert_eq!(ledger.marks(), before, "a report is no typing");
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!ring.is_finished(), "the ring still waits after the report");
+        assert!(!registry.doorbell_suspended(&editor.id));
+        let pressed = Instant::now();
+        registry
+            .write_user_bytes(&editor.pane, &editor.id, b"x")
+            .await
+            .unwrap();
+        let waited = pressed.elapsed();
+        assert!(
+            waited < TXN_MAX + Duration::from_secs(1),
+            "the key waited {waited:?}"
+        );
+        let report = ring.await.unwrap();
+        assert!(
+            matches!(
+                report.outcome,
+                RingOutcome::Txn(crate::doorbell_txn::Outcome::Unresolved(_))
+            ),
+            "{report:?}"
+        );
+        let typed = String::from_utf8(editor.typed()).unwrap();
+        assert!(!typed.contains('\r'), "{typed:?}");
+        assert!(typed.ends_with(" inbox fetch\x1b[Ix"), "{typed:?}");
         registry.shutdown_all();
     }
 

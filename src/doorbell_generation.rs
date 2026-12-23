@@ -80,6 +80,8 @@ pub struct GenerationDoorbell {
     /// the next one may not: a second misrendered echo in a row stays
     /// suspended rather than withdrawing and ringing again.
     gap_withdrawn: AtomicBool,
+    /// Where a terminal's reports reach a ring that holds the writer.
+    pub(crate) reports: crate::agent_pty::ReportLane,
     /// The e2e build's stand-in editor's executable and the stand-in profile
     /// selected for this generation, when one was.
     #[cfg(feature = "e2e")]
@@ -123,6 +125,7 @@ impl GenerationDoorbell {
             unwrapped_anchor: OnceLock::new(),
             first_admitted: AtomicBool::new(false),
             gap_withdrawn: AtomicBool::new(false),
+            reports: crate::agent_pty::ReportLane::default(),
             #[cfg(feature = "e2e")]
             standin: None,
             on_moved: OnceLock::new(),

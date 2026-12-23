@@ -1153,6 +1153,15 @@ fn solicited_whole(state: &State, whole: Option<Report>) -> bool {
     )
 }
 
+/// `whole`, an op that is one whole report, when it is exempt: the agent
+/// enabled the mode that sends it, or asked the query it answers.
+fn exempt_report(state: &State, whole: Option<Report>) -> Option<Report> {
+    whole.filter(|&report| {
+        state.modes.enabled(report)
+            || QueryKind::exempt_reply(report).is_some_and(|k| state.ledger.exempts(k))
+    })
+}
+
 /// [`GenerationInput::enqueue_planned`] under a hold the caller already has;
 /// `plan` `None` plans nothing.
 fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Plan>) -> Planned {
@@ -1161,10 +1170,7 @@ fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Pla
         Writer::Human => whole_report(&state.framing, bytes),
         _ => None,
     };
-    let exempt = whole.filter(|&report| {
-        state.modes.enabled(report)
-            || QueryKind::exempt_reply(report).is_some_and(|k| state.ledger.exempts(k))
-    });
+    let exempt = exempt_report(state, whole);
     // A person's keys are the planner's; the deck's own bytes open no
     // segment and are never native.
     let person = writer == Writer::Human;
@@ -1538,6 +1544,14 @@ impl GenerationInput {
     /// epoch unless it is an exempt report.
     pub fn enqueue(&self, writer: Writer, bytes: &[u8]) -> Enqueued {
         enqueue_locked(&mut self.state.lock_recovering(), writer, bytes)
+    }
+
+    /// Whether `bytes` from a person would be an exempt report as things
+    /// stand ([`Enqueued::Exempt`]). Changes nothing; what counts is the
+    /// answer at its acceptance.
+    pub fn would_exempt(&self, bytes: &[u8]) -> bool {
+        let state = self.state.lock_recovering();
+        exempt_report(&state, whole_report(&state.framing, bytes)).is_some()
     }
 
     /// [`Self::enqueue`], with the planner's decision for the op's Ctrl+G

@@ -32,8 +32,9 @@ use crate::inbox::MessageId;
 
 /// How long a ring may hold the writer (plan §2.3, Q3′), and how long a
 /// person's key can wait behind one. A ring whose agent has not drawn the
-/// line yet holds it longer, up to [`LATE_ECHO_MAX`] and this again, but
-/// only while no person's input arrived since admission
+/// line yet holds it longer, up to [`LATE_ECHO_MAX`] and this again, and
+/// taking back a line drawn in part can add [`LATE_WITHDRAW_MAX`] and this,
+/// but only while no person's input arrived since admission
 /// ([`Txn::hold_longer`]).
 pub const TXN_MAX: Duration = Duration::from_secs(3);
 /// How long the echo proof waits (Q3) on a composer that shows something
@@ -47,6 +48,12 @@ pub const ECHO_WAIT: Duration = Duration::from_millis(1500);
 /// little over twice that: it ends the wait for an agent that lost the keys,
 /// and no person waits for it.
 pub const LATE_ECHO_MAX: Duration = Duration::from_secs(60);
+/// How long an agent that drew only part of the line gets to show the box
+/// empty again once the deck starts taking the line back, while nobody waits.
+/// Shorter than [`LATE_ECHO_MAX`], since the ring has held the writer for
+/// that long already, and over three times the longest stall recorded between
+/// two pieces of a late echo.
+pub const LATE_WITHDRAW_MAX: Duration = Duration::from_secs(15);
 /// How long the echo proof waits on a screen with no composer the deck can
 /// read: an agent stopped part-way through a redraw, or a screen the deck does
 /// not know. A recorded Codex on a loaded machine stopped there for 1.6 s
@@ -1183,6 +1190,8 @@ pub struct Txn<'c> {
     /// The composer has shown none of the line since that withdrawal began,
     /// so an empty one does not say the deletes were read.
     part_unseen: bool,
+    /// When the caller last wrote a terminal report ([`Self::takes_reports`]).
+    report_at: Option<Instant>,
     /// PRD #211: the agent's served delete pacing — at most this many
     /// deletes per write, this long apart ([`Self::pace_deletes`]); `None`
     /// sends a withdrawal's deletes in one job.
@@ -1308,6 +1317,7 @@ pub fn admit<'c>(
         gap: false,
         part: false,
         part_unseen: false,
+        report_at: None,
         delete_pace: None,
         clear: None,
         presses: None,
@@ -1469,6 +1479,30 @@ impl<'c> Txn<'c> {
         self.phase
     }
 
+    /// Whether the caller may write a terminal's own report (focus, a query's
+    /// reply, the mouse) now: the transaction waits for the agent and has no
+    /// job with the writer. Not between a seam's wait and its job, which act
+    /// on the screen as it was read.
+    pub fn takes_reports(&self) -> bool {
+        self.wrote
+            && self.job == Owned::Idle
+            && matches!(
+                self.phase,
+                Phase::HeadEcho
+                    | Phase::Echo
+                    | Phase::Confirm
+                    | Phase::ConfirmWithdrawn
+                    | Phase::Pause(_)
+            )
+    }
+
+    /// The caller wrote a report: the next job waits [`SUBMIT_DELAY`] from
+    /// it, so that its seam reads a screen the agent had time to change (a
+    /// mouse click can move the cursor).
+    pub fn report_written(&mut self, now: Instant) {
+        self.report_at = Some(now);
+    }
+
     fn stages(&self) -> Vec<String> {
         match self.caps.staged_head {
             Some(head) if head > 0 && head < self.line.chars().count() => {
@@ -1558,7 +1592,6 @@ impl<'c> Txn<'c> {
             }
             (Phase::HeadEcho, _) => self.after_head(seam, now),
             (Phase::Echo | Phase::PreCr, _) if self.admission_lost => {
-                self.admission_lost = false;
                 self.cancel_after_line(seam, now)
             }
             (Phase::Echo, _) => self.echo(seam, now),
@@ -1775,6 +1808,11 @@ impl<'c> Txn<'c> {
     /// can write a byte checks the watermark against `W0`; every later one
     /// checks the job mark against `J0`.
     fn seam(&mut self, seam: &mut dyn Seam, first_byte: bool, now: Instant) -> SeamVerdict {
+        if let Some(until) = self.report_at.map(|at| at + SUBMIT_DELAY)
+            && now < until
+        {
+            return SeamVerdict::Contended(until.min(self.deadline));
+        }
         if self.waiting != Some(self.phase) {
             seam.next_step();
         }
@@ -1949,8 +1987,9 @@ impl<'c> Txn<'c> {
     /// nobody is at the pane, so the task is never delivered. It is waited
     /// for until [`LATE_ECHO_MAX`]. One that shows something else is a
     /// mismatch once it has lasted [`ECHO_WAIT`], and one that cannot be read
-    /// once it has lasted [`UNREADABLE_WAIT`]. Nothing is typed meanwhile, and what follows still needs the exact echo. When the
-    /// deadline no longer moves, the wait ends in time to take the text back
+    /// once it has lasted [`UNREADABLE_WAIT`]. Nothing is typed meanwhile, and
+    /// what follows still needs the exact echo. When the deadline no longer
+    /// moves, the wait ends in time to take the text back
     /// ([`Self::try_part_withdrawal`]).
     fn await_echo(&mut self, seam: &mut dyn Seam, now: Instant) -> bool {
         let arriving = self.frame.may_be_arriving(&self.owned());
@@ -1973,9 +2012,11 @@ impl<'c> Txn<'c> {
     /// Move the deadline to [`TXN_MAX`] from now when little of it is left,
     /// so the steps after a late echo have the time they have after a prompt
     /// one. Only while no person's input arrived since admission (the
-    /// watermark is still `W0`), so input that arrives waits no longer than
-    /// [`TXN_MAX`]; and only until [`LATE_ECHO_MAX`]. A contended ledger moves
-    /// nothing, and is asked again at the next step.
+    /// watermark is still `W0`; a terminal's report written meanwhile,
+    /// [`Self::takes_reports`], is taken out of it), so input that arrives
+    /// waits no longer than [`TXN_MAX`]; and only until [`LATE_ECHO_MAX`], or
+    /// the end of a withdrawal's own wait ([`LATE_WITHDRAW_MAX`]). A contended
+    /// ledger moves nothing, and is asked again at the next step.
     fn hold_longer(&mut self, seam: &mut dyn Seam, now: Instant) {
         if now + ECHO_WAIT > self.deadline
             && now < self.late_until
@@ -2125,13 +2166,19 @@ impl<'c> Txn<'c> {
 
     /// A mid-transaction cancellation after the line (plan §3.2): with the
     /// echo proof holding, withdraw strictly, or submit for a profile with no
-    /// delete key (a stale line's fetch finds nothing); without it,
-    /// `Unresolved`.
+    /// delete key (a stale line's fetch finds nothing). Until the line shows,
+    /// it is waited for as any echo is, and the attempt stays cancelled, so
+    /// a late line is withdrawn or submitted as a prompt one would be; one
+    /// that never shows is [`Self::unresolve`]d.
     fn cancel_after_line(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
-        if self.frame.clean
-            && self.frame.epoch == self.epoch
-            && self.frame.holds_exactly(&self.line)
-        {
+        if !self.frame.clean || self.frame.epoch != self.epoch {
+            return self.edge(now);
+        }
+        if self.frame.dialog.is_some() {
+            return self.unresolve(Cause::DialogAfterTyping, seam, now);
+        }
+        if self.frame.holds_exactly(&self.line) {
+            self.admission_lost = false;
             if self.caps.delete_key && self.caps.placeholder {
                 if let Some(deletes) = self.strict() {
                     self.note_unresolved("cancel_after_line: admission lost");
@@ -2143,6 +2190,8 @@ impl<'c> Txn<'c> {
                 self.enter(Phase::PreCr, now);
                 return self.pre_cr(seam, now);
             }
+        } else if self.await_echo(seam, now) {
+            return vec![Action::WakeAt(self.next_wake(now))];
         }
         self.unresolve(Cause::EchoMismatch, seam, now)
     }
@@ -2266,7 +2315,9 @@ impl<'c> Txn<'c> {
     /// line, drawn or not, before the first delete: the deletes empty exactly
     /// what the line put there, and any over find an empty box, as the box was
     /// at admission and no person's job reached the writer since (the seam's
-    /// job mark).
+    /// job mark). The cursor can be elsewhere while the agent redraws, so a
+    /// withdrawal may start then, and the deletes wait until it is after the
+    /// text ([`Self::part_deletable`]).
     fn part_view(&self) -> Option<usize> {
         let owned = self.owned();
         (self.accepted > 0
@@ -2276,6 +2327,16 @@ impl<'c> Txn<'c> {
             && self.frame.epoch == self.epoch
             && self.frame.may_be_arriving(&owned))
         .then(|| owned.chars().count())
+    }
+
+    /// The deletes may go in on the current frame: the cursor is after the
+    /// text the composer shows, where each delete removes the character
+    /// before it.
+    fn part_deletable(&self) -> bool {
+        self.frame
+            .composer
+            .as_ref()
+            .is_some_and(|c| c.cursor_at_end)
     }
 
     /// Start taking back a line whose echo never came in full, when it applies
@@ -2293,7 +2354,9 @@ impl<'c> Txn<'c> {
         let deletes = self.part_view()?;
         self.part = true;
         self.part_unseen = !self.shows_text();
-        self.late_until = self.late_until.max(now + self.late_max);
+        self.late_until = self
+            .late_until
+            .max(now + self.late_max.min(LATE_WITHDRAW_MAX));
         self.withdrawal = Some((deletes, cause));
         self.enter(Phase::Withdrawing, now);
         Some(self.try_deletes(seam, now))
@@ -2363,8 +2426,13 @@ impl<'c> Txn<'c> {
             SeamVerdict::Pass(_) => {
                 // A fresh frame, immediately before the deletes, read by the
                 // recogniser that started the withdrawal.
-                if self.part && self.frame.unreadable() {
-                    // Mid-redraw: read again once the composer shows.
+                if self.part
+                    && (self.frame.unreadable()
+                        || (self.part_view().is_some() && !self.part_deletable()))
+                {
+                    // Mid-redraw: read again once the composer shows with
+                    // the cursor after its text.
+                    self.hold_longer(seam, now);
                     return vec![Action::WakeAt(self.next_wake(now))];
                 }
                 let view = if self.gap {
