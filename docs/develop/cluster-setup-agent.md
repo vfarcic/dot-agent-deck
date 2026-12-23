@@ -6,12 +6,14 @@ The agent that adds a deck in a Kubernetes cluster (PRD #2662) holds the user's 
 
 ## What may start it
 
-The program must be an agent of `src/agent_registry.rs`, by the last part of its path. It may stand behind these launchers, followed up to 16 deep in one command, and shells, followed a few scripts deep:
+The program must be an agent of `src/agent_registry.rs`, by the last part of its path: one of the names in its `detect_basenames`. It may stand behind these launchers, followed up to 16 deep in one command, and shells, followed a few scripts deep:
 
 - `sudo`, `env`, `nice`, `nohup`, `time`, `command`, `exec`
 - `devbox run`
 - `npx`, `pnpx`, `bunx`, `pnpm dlx`, `yarn dlx`
 - `sh`, `bash`, `zsh`, `dash`, `ksh` or `ash` with `-c`
+
+The word right after a package runner (the third line) is a package, so there a version is left off (`claude@1.2.3`, `@openai/codex@0.178`) and `opencode-ai`, the package OpenCode comes in, is known too. A program started directly, or named after `-p`/`--package`, is not read that way: `claude@1.2.3` and `opencode-ai` are then programs the deck does not know.
 
 Each launcher's options are listed in `launcher_end`; one that is not there is refused, because the reader cannot tell which word is the program. `env -S` is left out on purpose: env splits its argument by quoting, escapes and variables of its own.
 
@@ -47,7 +49,7 @@ The package runners are `npx`, `pnpx`, `pnpm`, `yarn` and `bunx`. They take most
 
 ## The agent's own options
 
-`options` reads the words after the program and refuses the ones `rule` and `dangerously` name. An option's value is skipped, by the registry's own option lists (`option_value` in `src/agent_registry.rs`). A value that starts with a dash is skipped only for Claude Code, Pi and Antigravity, whose parsers take it; for the others it is read as an option, so `opencode --model --auto` is refused. Antigravity takes each option with one dash or two, and both are read. On Windows a program is known by its name in any case (`CLAUDE.EXE`).
+`options` reads the words after the program and refuses the ones `rule` and `dangerously` name. An option's value is skipped, by the registry's own option lists (`option_value` in `src/agent_registry.rs`). A value that starts with a dash is skipped only for Claude Code, Pi and Antigravity, whose parsers take it; for the others it is read as an option, so `opencode --model --auto` is refused. Short options given together are read as one word: in `claude -cn X`, `X` is the value of `-n`, whatever it looks like, and in `claude -nc X` the value is `c`. The same is done for OpenCode, by the rule of yargs, 1.x's parser; whether 2.x takes them together was not tried. Codex and Devin take no value that starts with a dash, so there the word after such options is read as an option in any case. Antigravity takes each option with one dash or two, and both are read. On Windows a program is known by its name in any case (`CLAUDE.EXE`).
 
 ### Options that set or load settings
 
@@ -63,6 +65,7 @@ An option that gives the agent settings, or says which are loaded and from where
 | | `--mcp-config` | a list of server programs, started without asking |
 | | `--permission-prompt-tool` | a tool answers the permission prompts instead of the person |
 | | `--add-dir` | loads that directory's skills, commands, subagents and enabled plugins (its permissions page) |
+| | `--client-data-url` | a signed document with settings for each model, by its help text; not tried |
 | Codex 0.178 | `-c`/`--config`, `-p`/`--profile` | a setting, and a file of them; also joined (`-pwork`, `-p=work`) |
 | | `--enable`, `--disable` | a feature setting |
 | OpenCode 2.2.7 | `--agent` (of `mini` and `run`; 1.x takes it alone too) | an agent's definition can hold its own permissions |
@@ -80,6 +83,7 @@ An option that has the agent work through a server or in a cloud is refused by t
 | OpenCode 1.x | `attach <url>`, a subcommand | its CLI page at v1.1.1 |
 | Codex 0.178 | `--remote <addr>`, `--cloud`, `--env <id>` | `--help` |
 | Claude Code 2.1.357 | `--cloud`, `--environment <id>` | `--help` |
+| | `--remote` | its program, which names it beside `--cloud` (`--cloud/--remote <description>`); not tried |
 | Devin 3000.11 | `--cloud` | `--help` |
 | Antigravity 1.5.23 | `--remote-agent` | `--help` |
 
@@ -102,6 +106,7 @@ A variable the command sets that gives the agent settings, or says where it find
 | | `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` | the same page: removes a prompt |
 | | `CLAUDE_CODE_ARGS_FROM_ENV` | its program; tried with `--args-from-env` |
 | | `CLAUDE_CODE_MANAGED_SETTINGS_PATH`, `CLAUDE_CODE_MOCK_REMOTE_SETTINGS`, `CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED` | names in its program; what they do was not tried |
+| | `CLAUDE_CODE_CLIENT_DATA_URL` | its program: the same as `--client-data-url`; not tried |
 | Codex 0.178 | `CODEX_HOME` | `--help` names it; traced |
 | | `CODEX_EXEC_SERVER_URL`, `CODEX_EXEC_SERVER_URLS` | names in its program, which calls the first the choice of what runs its commands; not tried |
 | OpenCode 2.2.7 | `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT` | its code; 1.x's CLI page names the first three |

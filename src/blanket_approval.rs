@@ -232,6 +232,7 @@ fn gives_the_agent_settings(agent: &AgentType, name: &str, windows: bool) -> boo
             "CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED",
             "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
             "CLAUDE_ENV_FILE",
+            "CLAUDE_CODE_CLIENT_DATA_URL",
         ],
         AgentType::Codex => &[
             "CODEX_HOME",
@@ -503,6 +504,9 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
     // The shell takes assignments before a command, and so do some launchers
     // before the program they run; any other runs one as a program.
     let mut assignments = true;
+    // After a package runner the word is a package, unless `--package` named
+    // that already and the word is a program of it.
+    let mut package = false;
     for _ in 0..LAUNCHERS {
         while let Some(word) = words
             .get(at)
@@ -521,7 +525,12 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
             program.to_string()
         };
         let program = program.as_str();
-        if let Some(agent) = agent_named(program) {
+        let agent = if package {
+            agent_of_package(program)
+        } else {
+            crate::agent_registry::detect_from_basename(program)
+        };
+        if let Some(agent) = agent {
             return match options(&agent, rest) {
                 Some(option) => Err(option),
                 None if env.gives_settings(&agent, windows) => Err(UNPLACED),
@@ -541,15 +550,19 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
         let (next, given) = launcher_end(program, rest).ok_or(UNPLACED)?;
         env.launched(program, &given, windows);
         assignments = matches!(program, "env" | "sudo" | "time");
+        package = matches!(program, "npx" | "pnpx" | "bunx" | "pnpm" | "yarn")
+            && !given
+                .iter()
+                .any(|(option, _)| matches!(*option, "-p" | "--package"));
         at += 1 + next;
     }
     Err(UNPLACED)
 }
 
-/// The agent `word` runs, by its file name, without a package version
-/// (`opencode-ai@latest`).
-fn agent_named(word: &str) -> Option<AgentType> {
-    let name = basename(word);
+/// The agent a package runner starts for the package `name`, the last part of
+/// the word it was given: without a version (`opencode-ai@latest`), and by the
+/// name OpenCode's package has. A program started directly has neither.
+fn agent_of_package(name: &str) -> Option<AgentType> {
     let name = match name.rsplit_once('@') {
         Some((package, _)) if !package.is_empty() => package,
         _ => name,
@@ -811,7 +824,9 @@ fn sets_or_loads_settings(
                 | "--add-dir"
                 | "--args-from-env"
                 | "--cloud"
+                | "--remote"
                 | "--environment"
+                | "--client-data-url"
         ),
         // Clap reads a short option's value joined to it: `-pwork`.
         AgentType::Codex => {
@@ -1122,6 +1137,8 @@ mod tests {
         for start in [
             "claude --name",
             "claude -n",
+            "claude -cn",
+            "claude -pcn",
             "claude --system-prompt",
             "claude --effort",
             "pi --system-prompt",
@@ -1141,6 +1158,16 @@ mod tests {
                 "--permission-mode auto",
             ),
             ("claude -r --dangerously-skip-permissions", SKIP),
+            // `-r`'s value is optional, and `-nc` has its own: `c`.
+            ("claude -cr --dangerously-skip-permissions", SKIP),
+            ("claude -nc --dangerously-skip-permissions", SKIP),
+            ("claude -cp --dangerously-skip-permissions", SKIP),
+            ("claude -cn x --dangerously-skip-permissions", SKIP),
+            ("opencode -cm --auto", "--auto"),
+            (
+                "devin -cp --permission-mode smart",
+                "--permission-mode smart",
+            ),
             ("claude --verbose --dangerously-skip-permissions", SKIP),
             ("pi --print --dangerously-skip-permissions", SKIP),
             ("opencode --model --auto", "--auto"),
@@ -1202,6 +1229,12 @@ mod tests {
             "agy --agent x",
             "claude --args-from-env",
             "claude --cloud 'a task'",
+            "claude --remote",
+            "claude --remote 'a task'",
+            "claude --remote='a task'",
+            "claude --client-data-url ./models.json",
+            "claude --client-data-url=./models.json",
+            "claude -cn x --settings ./s.json",
             "claude --environment x",
             "codex --remote ws://127.0.0.1:4500",
             "codex --remote=unix://",
@@ -1211,6 +1244,7 @@ mod tests {
             "opencode mini --server=http://127.0.0.1:4096",
             "opencode attach http://127.0.0.1:4096",
             "opencode --log-level debug attach http://127.0.0.1:4096",
+            "opencode -cm x attach http://127.0.0.1:4096",
             "devin --cloud",
             "agy --remote-agent",
             "agy -remote-agent",
@@ -1223,6 +1257,13 @@ mod tests {
         for command in [
             "claude --model haiku --name x --output-format json",
             "claude --append-system-prompt --settings",
+            "claude --remote-control",
+            "claude --remote-control work",
+            "claude --remote-control-session-name-prefix x",
+            "claude --resume",
+            "claude --resume work --model haiku",
+            "claude -cn --settings",
+            "opencode -cm attach",
             "claude --effort high --strict-mcp-config",
             "claude --permission-prompts none",
             "codex -m x -C ./dir -s read-only --search",
@@ -1255,6 +1296,7 @@ mod tests {
                     "CLAUDE_CODE_LAUNCH_FOLDER_PLUGINS_TRUSTED",
                     "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS",
                     "CLAUDE_ENV_FILE",
+                    "CLAUDE_CODE_CLIENT_DATA_URL",
                 ][..],
             ),
             (
@@ -1799,6 +1841,7 @@ mod tests {
             ("command codex --full-auto", "--full-auto"),
             ("pnpm dlx opencode-ai@latest --auto", "--auto"),
             ("bunx opencode@1.2 --auto", "--auto"),
+            ("npx @openai/codex@0.178 --yolo", "--yolo"),
         ] {
             assert_eq!(blanket_approval(command), Some(named), "{command}");
         }
@@ -1874,6 +1917,43 @@ mod tests {
             !words.contains("my-agent") && !words.contains("--whatever"),
             "{words}"
         );
+    }
+
+    /// A package's version and OpenCode's package name are read behind a
+    /// package runner only: a program started directly is known by the
+    /// registry's own names.
+    #[test]
+    fn a_package_s_name_is_read_behind_a_package_runner_only() {
+        for name in ["claude@1.2.3", "opencode-ai", "opencode-ai@latest"] {
+            for command in [
+                name.to_string(),
+                format!("./bin/{name}"),
+                format!("env A=1 {name}"),
+                format!("nohup {name}"),
+                format!("devbox run {name}"),
+                format!("sh -c \"{name}\""),
+                // The package is the option's, and the word a program of it.
+                format!("npx -p some-package {name}"),
+                format!("pnpm dlx --package=some-package {name}"),
+                // Only the word right after the runner is its package.
+                format!("npx env {name}"),
+            ] {
+                assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
+                assert_eq!(
+                    in_start_for(&command, &[], true),
+                    Some(UNPLACED),
+                    "{command}"
+                );
+            }
+            for runner in ["npx", "npx -y", "pnpx", "bunx", "pnpm dlx", "yarn dlx"] {
+                let command = format!("{runner} {name}");
+                assert_eq!(blanket_approval(&command), None, "{command}");
+                assert_eq!(in_start_for(&command, &[], true), None, "{command}");
+            }
+        }
+        for command in ["claude", "npx claude", "npx -p some-package claude"] {
+            assert_eq!(blanket_approval(command), None, "{command}");
+        }
     }
 
     /// What a file sets is not in the command, so a launcher or a shell told to
