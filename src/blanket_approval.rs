@@ -35,10 +35,10 @@
 //! Each agent's list comes from its `--help`, read on 2026-12-20 (Claude Code,
 //! Codex 0.169, OpenCode, Devin, Antigravity 1.5.21). Pi asks before nothing,
 //! so it has no such option to leave out; the user docs say so. What is not
-//! read: what a launcher adds out of sight (its own configuration, a file
-//! given to `devbox run --env-file`), a shell alias or function, a file named
-//! after an agent that is something else, and an agent's own settings or
-//! profile files.
+//! read: what a launcher adds out of sight from its own configuration (an
+//! option naming a file of settings is refused), a shell alias or function, a
+//! file named after an agent that is something else, and an agent's own
+//! settings or profile files.
 //!
 //! The option is named by a fixed spelling, never as it was typed, so a
 //! refusal does not repeat a value that holds a key or control characters.
@@ -91,11 +91,21 @@ fn in_start_for(command: &str, env: &[(String, String)], windows: bool) -> Optio
         Mode::Inherited => env
             .iter()
             .rev()
-            .find(|(key, _)| key == DEVIN_MODE)
+            .find(|(key, _)| is_devin_mode(key, windows))
             .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var(DEVIN_MODE).ok()),
+            .or_else(|| {
+                std::env::vars_os()
+                    .find(|(key, _)| key.to_str().is_some_and(|key| is_devin_mode(key, windows)))
+                    .and_then(|(_, value)| value.into_string().ok())
+            }),
     };
     devin_mode(&mode?)
+}
+
+/// Whether `name` is [`DEVIN_MODE`]: on Windows a variable's name is the same
+/// in any case.
+fn is_devin_mode(name: &str, windows: bool) -> bool {
+    name == DEVIN_MODE || (windows && name.eq_ignore_ascii_case(DEVIN_MODE))
 }
 
 /// What the words read so far did to [`DEVIN_MODE`] in the environment of
@@ -110,25 +120,43 @@ enum Mode {
 
 impl Mode {
     /// Follow one `NAME=value`.
-    fn assign(&mut self, assignment: &str) {
-        if let Some((DEVIN_MODE, value)) = assignment.split_once('=') {
+    fn assign(&mut self, assignment: &str, windows: bool) {
+        if let Some((name, value)) = assignment.split_once('=')
+            && is_devin_mode(name, windows)
+        {
             *self = Mode::Set(value.to_string());
         }
     }
 
-    /// Follow one option of `launcher`, with its value (empty for a flag).
-    fn launched(&mut self, launcher: &str, option: &str, value: &str) {
-        match (launcher, option) {
-            ("env", "-u" | "--unset") if value == DEVIN_MODE => *self = Mode::Removed,
-            ("env", "-i" | "--ignore-environment") | ("exec", "-c") => *self = Mode::Removed,
-            // `NAME=value`, or several after commas; a short option's value
-            // may follow a `=`.
-            ("devbox", "-e" | "--env") => {
-                for assignment in value.trim_start_matches('=').split(',') {
-                    self.assign(&bare(assignment));
+    /// Follow the options `launcher` was given, each with its value (empty for
+    /// a flag).
+    fn launched(&mut self, launcher: &str, given: &[(&str, &str)], windows: bool) {
+        // devbox starts from an empty environment and then sets its `-e`, in
+        // whichever order the two are given; the last `--pure` counts, and
+        // `--pure=false` empties nothing.
+        let pure = given.iter().rev().find(|(option, _)| *option == "--pure");
+        if launcher == "devbox"
+            && pure.is_some_and(|(_, value)| {
+                matches!(*value, "" | "1" | "t" | "T" | "true" | "True" | "TRUE")
+            })
+        {
+            *self = Mode::Removed;
+        }
+        for (option, value) in given {
+            match (launcher, *option) {
+                ("env", "-u" | "--unset") if is_devin_mode(value, windows) => {
+                    *self = Mode::Removed;
                 }
+                ("env", "-i" | "--ignore-environment") | ("exec", "-c") => *self = Mode::Removed,
+                // `NAME=value`, or several after commas; a short option's
+                // value may follow a `=`.
+                ("devbox", "-e" | "--env") => {
+                    for assignment in value.trim_start_matches('=').split(',') {
+                        self.assign(&bare(assignment), windows);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
@@ -312,7 +340,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut mode: Mode) -> Starte
             .get(at)
             .filter(|word| assignments && is_env_assignment(word))
         {
-            mode.assign(word);
+            mode.assign(word, windows);
             at += 1;
         }
         let word = words.get(at).ok_or(UNPLACED)?;
@@ -331,9 +359,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut mode: Mode) -> Starte
         }
         let launcher = basename(word);
         let (next, given) = launcher_end(launcher, rest).ok_or(UNPLACED)?;
-        for (option, value) in given {
-            mode.launched(launcher, option, value);
-        }
+        mode.launched(launcher, &given, windows);
         assignments = matches!(launcher, "env" | "sudo" | "time");
         at += 1 + next;
     }
@@ -353,13 +379,14 @@ fn agent_named(word: &str) -> Option<AgentType> {
 }
 
 /// The script a shell's `args` run with `-c`: the first word after the
-/// shell's options (`-o`/`-O`, `--rcfile` and `--init-file` take the next
-/// word). None without `-c`, or given an option this module does not list.
+/// shell's options (`-o`/`-O` take the next word). None without `-c`, or given
+/// an option this module does not list, `--rcfile` and `--init-file` among
+/// them: the file they name is not in the command.
 fn shell_script(args: &[String]) -> Option<&String> {
     // Single-letter options of sh and bash, given with `-` or `+`, alone or
     // together (`-lc`, `-ex`).
     const LETTERS: &str = "abcefhiklmnoprstuvxBCEHOPT";
-    const LONG: [&str; 14] = [
+    const LONG: [&str; 12] = [
         "--login",
         "--norc",
         "--noprofile",
@@ -371,8 +398,6 @@ fn shell_script(args: &[String]) -> Option<&String> {
         "--dump-strings",
         "--dump-po-strings",
         "--pretty-print",
-        "--rcfile",
-        "--init-file",
         "--protected",
     ];
     let mut j = 0;
@@ -390,7 +415,7 @@ fn shell_script(args: &[String]) -> Option<&String> {
             if !LONG.contains(&arg.as_str()) {
                 return None;
             }
-            matches!(arg.as_str(), "--rcfile" | "--init-file")
+            false
         } else {
             if !arg[1..].chars().all(|c| LETTERS.contains(c)) {
                 return None;
@@ -405,10 +430,13 @@ fn shell_script(args: &[String]) -> Option<&String> {
 
 /// For a launcher this module knows, where in `args` (the words after it)
 /// the program it runs starts, and the launcher's options before it, each
-/// with its value (empty for a flag). None for a word that is no launcher
+/// with its value (empty for a flag given none). None for a word that is no launcher
 /// this module knows, and for one used in a way whose program cannot be told:
-/// an option of its that this module does not list (`env -S` among them), or
-/// `devbox` without `run`.
+/// an option of its that this module does not list, or `devbox` without `run`.
+/// Left out on purpose are `env -S`, whose argument is split by quoting,
+/// escapes and variables of env's own, and the options that name a file of
+/// settings (`devbox run --env-file` and `--config`), since what the file sets
+/// is not in the command.
 #[allow(clippy::type_complexity)]
 fn launcher_end<'a>(
     launcher: &str,
@@ -438,7 +466,7 @@ fn launcher_end<'a>(
                 .find_map(|t| arg.strip_prefix(t).filter(|value| !value.is_empty()));
             j += 1;
             if flags.contains(&option) {
-                given.push((option, ""));
+                given.push((option, inline.unwrap_or_default()));
             } else if let Some(value) = joined {
                 given.push((&arg[..2], value));
             } else if takes.contains(&option) {
@@ -521,14 +549,7 @@ fn launcher_end<'a>(
         "devbox" => match args.first().map(String::as_str) {
             Some("run") => options(
                 1,
-                &[
-                    "-c",
-                    "--config",
-                    "-e",
-                    "--env",
-                    "--env-file",
-                    "--environment",
-                ],
+                &["-e", "--env", "--environment"],
                 &["--pure", "-q", "--quiet"],
             ),
             _ => None,
@@ -947,7 +968,6 @@ mod tests {
             "sh -e -c 'claude --model haiku'",
             "bash --norc --noprofile -c 'claude --model haiku'",
             "bash -o pipefail -c 'claude --model haiku'",
-            "bash --rcfile ./rc -c 'claude --model haiku'",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
@@ -1182,14 +1202,14 @@ mod tests {
                 "--permission-mode auto",
             ),
             (
-                "devbox run --config codex claude --permission-mode auto",
+                "devbox run --environment codex claude --permission-mode auto",
                 "--permission-mode auto",
             ),
             ("sudo -E -- codex -a never", "--ask-for-approval never"),
             ("nice -n 5 nohup codex --yolo", "--yolo"),
             ("env -u X -C /tmp A=1 opencode --auto", "--auto"),
             (
-                "time -p devbox run -c . claude --permission-mode auto",
+                "time -p devbox run -q claude --permission-mode auto",
                 "--permission-mode auto",
             ),
             ("exec -a x agy --mode auto", "--mode auto"),
@@ -1245,6 +1265,10 @@ mod tests {
             // the program.
             "devbox shell claude",
             "env -S 'codex --yolo'",
+            "env -S 'DEVIN_PERMISSION_MODE=dangerous devin'",
+            "env -S'claude --model haiku'",
+            "env -vS 'claude --model haiku'",
+            "env --split-string='claude --model haiku'",
             "npx -c 'codex --yolo'",
             "sudo --whatever codex",
             "env --frobnicate claude",
@@ -1267,6 +1291,28 @@ mod tests {
             !words.contains("my-agent") && !words.contains("--whatever"),
             "{words}"
         );
+    }
+
+    /// What a file sets is not in the command, so a launcher or a shell told to
+    /// read one is refused, whatever else the command sets.
+    #[test]
+    fn an_option_that_reads_settings_from_a_file_is_refused() {
+        for command in [
+            "devbox run --env-file .env devin",
+            "devbox run --env-file=.env devin",
+            "devbox run --env-file .env -e DEVIN_PERMISSION_MODE=auto devin",
+            "devbox run --env-file .env claude",
+            "nohup sh -c 'devbox run --env-file .env devin'",
+            "devbox run --config ./other claude",
+            "devbox run --config=./other claude",
+            "devbox run -c ./other claude",
+            "devbox run -c./other claude",
+            "bash --rcfile ./rc -c 'claude --model haiku'",
+            "bash --init-file ./rc -c 'claude --model haiku'",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        assert_eq!(blanket_approval("devbox run -q -e A=1 claude"), None);
     }
 
     /// What the command does to Devin's mode travels with the program, through
@@ -1350,6 +1396,31 @@ mod tests {
                 "auto",
                 SMART,
             ),
+            // `--pure` empties what devbox was started with, before its `-e`.
+            ("devbox run --pure devin", "dangerous", None),
+            ("devbox run --pure=true devin", "dangerous", None),
+            (
+                "DEVIN_PERMISSION_MODE=dangerous devbox run --pure devin",
+                "auto",
+                None,
+            ),
+            (
+                "devbox run --pure -e DEVIN_PERMISSION_MODE=dangerous devin",
+                "auto",
+                DANGEROUS,
+            ),
+            (
+                "devbox run -e DEVIN_PERMISSION_MODE=dangerous --pure devin",
+                "auto",
+                DANGEROUS,
+            ),
+            ("devbox run --pure=false devin", "dangerous", DANGEROUS),
+            (
+                "devbox run --pure --pure=false devin",
+                "dangerous",
+                DANGEROUS,
+            ),
+            ("devbox run -q devin", "dangerous", DANGEROUS),
             // Devin's own option is read whatever the variable says.
             (
                 "env -u DEVIN_PERMISSION_MODE devin --permission-mode smart",
@@ -1365,6 +1436,72 @@ mod tests {
         ] {
             let env = [(DEVIN_MODE.to_string(), start.to_string())];
             assert_eq!(in_start(command, &env), found, "{command} ({start})");
+        }
+    }
+
+    /// Windows reads a variable's name in any case, so any spelling of Devin's
+    /// is Devin's there and the last one decides; elsewhere another case is
+    /// another variable.
+    #[test]
+    fn devin_s_variable_is_named_in_any_case_on_windows_only() {
+        const DANGEROUS: Option<&str> = Some("DEVIN_PERMISSION_MODE=dangerous");
+        let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect()
+        };
+        for (command, start, on_windows, elsewhere) in [
+            (
+                "devin",
+                env(&[(DEVIN_MODE, "auto"), ("devin_permission_mode", "dangerous")]),
+                DANGEROUS,
+                None,
+            ),
+            (
+                "devin",
+                env(&[(DEVIN_MODE, "auto"), ("Devin_Permission_Mode", "dangerous")]),
+                DANGEROUS,
+                None,
+            ),
+            (
+                "devin",
+                env(&[(DEVIN_MODE, "dangerous"), ("devin_permission_mode", "auto")]),
+                None,
+                DANGEROUS,
+            ),
+            (
+                "env devin_permission_mode=dangerous devin",
+                env(&[(DEVIN_MODE, "auto")]),
+                DANGEROUS,
+                None,
+            ),
+            (
+                "env DEVIN_PERMISSION_MODE=dangerous Devin_Permission_Mode=auto devin",
+                env(&[(DEVIN_MODE, "auto")]),
+                None,
+                DANGEROUS,
+            ),
+            (
+                "env -u devin_permission_mode devin",
+                env(&[(DEVIN_MODE, "dangerous")]),
+                None,
+                DANGEROUS,
+            ),
+            (
+                "devbox run -e devin_permission_mode=dangerous devin",
+                env(&[(DEVIN_MODE, "auto")]),
+                DANGEROUS,
+                None,
+            ),
+        ] {
+            for (windows, found) in [(true, on_windows), (false, elsewhere)] {
+                assert_eq!(
+                    in_start_for(command, &start, windows),
+                    found,
+                    "{command} {start:?} windows={windows}"
+                );
+            }
         }
     }
 
