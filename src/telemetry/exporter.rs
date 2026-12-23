@@ -59,7 +59,10 @@
 //! goes back into the buffer, and the final flush sends it with the runs the
 //! shutdown ends, within the shutdown's budget rather than after the export
 //! timeout. The spans the shutdown ends wait for room in the export queue
-//! within that budget instead of being dropped when it is full. The budget
+//! within that budget instead of being dropped when it is full. A usage read
+//! still going shortly before the budget ends ([`FLUSH_RESERVE`]) is not
+//! waited for further: its run's span is dropped, and the flush sends the
+//! rest. The budget
 //! also ends early enough for the daemon to exit inside the window its stop
 //! client waits for: see [`Telemetry::shutdown`].
 
@@ -117,6 +120,9 @@ const STOP_CLIENT_WINDOW: Duration = crate::agent_pty::DAEMON_STOP_POLL_BUDGET;
 /// daemon's teardown after it: closing its sockets, stopping what is left and
 /// exiting, while the client samples only every 100 ms.
 pub const SHUTDOWN_HEADROOM: Duration = Duration::from_millis(500);
+/// What the wait for the ended runs' usage reads leaves of the shutdown
+/// budget for the final flush, at most; half the budget when that is less.
+const FLUSH_RESERVE: Duration = Duration::from_secs(1);
 /// Bytes of a successful answer read, at most, for its partial-success report.
 pub const MAX_RESPONSE_BODY: usize = 64 * 1024;
 /// How often each open run's usage record is read (PRD #1858), as
@@ -436,8 +442,18 @@ enum Command {
     /// End every run, stamped like [`Command::End`], and hand the spans that
     /// finishes back to [`Telemetry::shutdown`] to queue.
     Shutdown {
-        ack: oneshot::Sender<Vec<SpanRecord>>,
+        ack: oneshot::Sender<LastSpans>,
     },
+}
+
+/// What [`Command::Shutdown`] hands back.
+struct LastSpans {
+    /// The spans that were finished at once.
+    finished: Vec<SpanRecord>,
+    /// The spans of the runs whose usage is still to be read, each as its
+    /// read ends. Closed once those reads, and those of the runs ended before
+    /// the shutdown, are done.
+    reading: mpsc::UnboundedReceiver<SpanRecord>,
 }
 
 /// A test seam pausing a task at one point: signal the first half, then await
@@ -1487,8 +1503,10 @@ impl Telemetry {
     /// Make an export in flight give way, cancel the run-context probes
     /// (killing their processes), end every open run as `daemon_shutdown` once
     /// the events already broadcast are applied, and send what the exporter
-    /// holds, retrying only while the budget lasts. Returns as soon as that is
-    /// done, at once when nothing is pending.
+    /// holds, retrying only while the budget lasts. Ending the runs, their
+    /// usage reads included, may take all of it but [`FLUSH_RESERVE`]; a run
+    /// still being read then is dropped, and logged. Returns as soon as that
+    /// is done, at once when nothing is pending.
     pub async fn shutdown(&self, budget: Duration) {
         self.remove_run_files(|_| true);
         let Some(exporting) = &self.exporting else {
@@ -1502,17 +1520,17 @@ impl Telemetry {
                 .saturating_sub(SHUTDOWN_HEADROOM),
         );
         let deadline = deadline_after(budget);
+        let cutoff = deadline - FLUSH_RESERVE.min(budget / 2);
         exporting.shared.stopping.send_replace(true);
         exporting
             .probes
             .shutdown(budget.min(PROBE_SHUTDOWN_BUDGET))
             .await;
         let (ack, ended) = oneshot::channel();
-        let mut last = Vec::new();
+        let mut last = None;
         if exporting.commands.send(Command::Shutdown { ack }).is_ok() {
-            match tokio::time::timeout_at(deadline, ended).await {
-                Ok(Ok(spans)) => last = spans,
-                Ok(Err(_)) => {}
+            match tokio::time::timeout_at(cutoff, ended).await {
+                Ok(spans) => last = spans.ok(),
                 Err(_) => {
                     tracing::warn!(
                         "telemetry: open runs could not be ended in time; spans dropped"
@@ -1520,22 +1538,45 @@ impl Telemetry {
                 }
             }
         }
+        let (finished, mut reading) = match last {
+            Some(LastSpans { finished, reading }) => (finished, Some(reading)),
+            None => (Vec::new(), None),
+        };
         // Awaited, not tried: a queue still full of what a slow backend left
         // is drained by the exporter while the budget lasts.
         let queue = &exporting.shared.queue;
-        let mut unqueued = last.len();
+        let mut unqueued = finished.len();
+        let mut flush_queued = false;
         let flushed = tokio::time::timeout_at(deadline, async {
-            for span in last {
+            for span in finished {
                 queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
                 unqueued -= 1;
             }
+            while let Some(read) = &mut reading {
+                match tokio::time::timeout_at(cutoff, read.recv()).await {
+                    Ok(Some(span)) => {
+                        unqueued += 1;
+                        queue.send(ExportMsg::Span(Box::new(span))).await.ok()?;
+                        unqueued -= 1;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        tracing::warn!(
+                            "telemetry: the usage of ended runs could not be read in time; \
+                             their spans are dropped"
+                        );
+                        break;
+                    }
+                }
+            }
             let (ack, flushed) = oneshot::channel();
             queue.send(ExportMsg::Flush { ack, deadline }).await.ok()?;
+            flush_queued = true;
             flushed.await.ok()
         })
         .await;
         if !matches!(flushed, Ok(Some(()))) {
-            if unqueued > 0 {
+            if !flush_queued {
                 tracing::warn!(
                     spans = unqueued,
                     "telemetry: the export queue stayed full at shutdown; the final runs and \
@@ -2395,7 +2436,7 @@ fn apply(shared: &Arc<Shared>, command: Command) -> bool {
         Command::Shutdown { ack } => {
             // A run's last key, a lone ESC still in its window, is counted as
             // the tracker ends the run.
-            let (mut finished, finishing) = {
+            let (finished, finishing) = {
                 let mut tracker = shared.tracker.lock().unwrap_or_else(|p| p.into_inner());
                 // A task posted as shutdown began is opened, to end with the
                 // rest, as is one held for a run not opened yet.
@@ -2404,34 +2445,34 @@ fn apply(shared: &Arc<Shared>, command: Command) -> bool {
                 tracker.take_finished_deferred()
             };
             shared.lock_filters().clear();
+            let (read, reading) = mpsc::unbounded_channel();
+            // Queued by `shutdown`, which can wait for room; when it stopped
+            // waiting for these, as best it can.
+            if let Err(last) = ack.send(LastSpans { finished, reading }) {
+                shared.enqueue(last.finished);
+            }
             // The runs still open with a usage record to read are completed
-            // on a blocking thread, after every run ended before them has
-            // queued its span, so the final flush `shutdown` sends after
-            // these finds those in the queue. With none, no thread is taken.
+            // on a blocking thread each, so a slow read holds up no other
+            // run. The channel closes after every run ended before them has
+            // queued its span too, so the final flush `shutdown` sends then
+            // finds those in the queue. With none, no thread is taken.
+            let mut completing = tokio::task::JoinSet::new();
+            for run in finishing {
+                completing.spawn_blocking(move || run.complete());
+            }
             let shared = Arc::clone(shared);
             tokio::spawn(async move {
+                while let Some(completed) = completing.join_next().await {
+                    match completed {
+                        // An error is `shutdown` no longer waiting, which it
+                        // has logged.
+                        Ok(span) => drop(read.send(span)),
+                        Err(_) => tracing::warn!(
+                            "completing a run open at shutdown failed; its span is lost"
+                        ),
+                    }
+                }
                 shared.finalized().await;
-                if !finishing.is_empty() {
-                    let completed = tokio::task::spawn_blocking(move || {
-                        finishing
-                            .into_iter()
-                            .map(FinishingRun::complete)
-                            .collect::<Vec<_>>()
-                    })
-                    .await
-                    .unwrap_or_else(|_| {
-                        tracing::warn!(
-                            "completing the runs open at shutdown failed; their spans are lost"
-                        );
-                        Vec::new()
-                    });
-                    finished.extend(completed);
-                }
-                // Queued by `shutdown`, which can wait for room; when it
-                // stopped waiting for these, as best it can.
-                if let Err(finished) = ack.send(finished) {
-                    shared.enqueue(finished);
-                }
             });
             return false;
         }
@@ -6231,6 +6272,109 @@ mod tests {
         );
         let logged = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(logged.contains("spans dropped"), "{logged}");
+    }
+
+    /// Runs open beside the slow one: enough that reading them one after
+    /// another, in the tracker's arbitrary order, would leave some behind it.
+    const OTHERS: usize = 20;
+
+    /// The spans the backend was sent by a shutdown of these runs, as their
+    /// name, pane and status or end reason: `earlier`, ended just before it,
+    /// and `working` and the [`OTHERS`], open when it begins. The usage reads
+    /// of the run on `slow`, if any, do not return until the shutdown has.
+    async fn sent_at_shutdown(slow: Option<&str>) -> Vec<(String, String, String)> {
+        let (addr, mut requests) = receiver(vec![OK.into()]).await;
+        let telemetry = Arc::new(Telemetry::start(&env(&[
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", &format!("http://{addr}")),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+        ])));
+        assert!(telemetry.is_exporting());
+        let (tx, events) = broadcast::channel(64);
+        telemetry.subscribe(events);
+        for pane in ["earlier", "working"] {
+            begin(&telemetry, generation(pane, pane), &[]);
+            tx.send(of(pane, pane, EventType::SessionStart)).unwrap();
+        }
+        for n in 0..OTHERS {
+            let pane = format!("other{n}");
+            begin(&telemetry, generation(&pane, &pane), &[]);
+        }
+        tx.send(of("working", "working", EventType::ToolStart))
+            .unwrap();
+        telemetry.settled().await;
+        let usage = slow.map(|pane| {
+            let shared = &telemetry.exporting.as_ref().unwrap().shared;
+            shared.tracker.lock().unwrap().usage_of(pane).unwrap()
+        });
+        let held = usage.as_ref().map(|usage| usage.hold_readers());
+        telemetry.end_run("earlier", Some("earlier"), EndReason::Closed, None);
+        if slow != Some("earlier") {
+            telemetry.settled().await;
+        }
+        let budget = Duration::from_secs(3);
+        let started = std::time::Instant::now();
+        telemetry.shutdown(budget).await;
+        let took = started.elapsed();
+        drop(held);
+        assert!(took < budget + Duration::from_secs(2), "{took:?}");
+
+        let mut sent = Vec::new();
+        while let Ok(request) = requests.try_recv() {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"].clone();
+            for span in spans.as_array().unwrap() {
+                let value = |key: AttrKey| {
+                    span["attributes"]
+                        .as_array()?
+                        .iter()
+                        .find(|a| a["key"] == key.as_str())?["value"]["stringValue"]
+                        .as_str()
+                        .map(str::to_string)
+                };
+                let Some(what) = value(AttrKey::Status).or_else(|| value(AttrKey::EndReason))
+                else {
+                    continue;
+                };
+                sent.push((
+                    span["name"].as_str().unwrap().to_string(),
+                    value(AttrKey::PaneId).unwrap_or_default(),
+                    what,
+                ));
+            }
+        }
+        sent
+    }
+
+    /// Issue #2933: a usage read still going at shutdown costs the span of the
+    /// run it is for, and no other: the backend gets the status that ended
+    /// with the shutdown, the spans queued before it, and the other runs,
+    /// whether the slow read is of a run the shutdown ends or of one that
+    /// ended before it. With no slow read, every run arrives.
+    #[tokio::test]
+    async fn a_slow_usage_read_at_shutdown_costs_only_its_own_run() {
+        for slow in [None, Some("working"), Some("earlier")] {
+            let sent = sent_at_shutdown(slow).await;
+            let has = |name: &str, pane: &str, what: &str| {
+                sent.contains(&(name.to_string(), pane.to_string(), what.to_string()))
+            };
+            assert!(
+                has(SPAN_AGENT_STATUS, "working", "working"),
+                "the status closed at shutdown, with {slow:?} slow: {sent:?}"
+            );
+            for (pane, reason) in [("earlier", "closed"), ("working", "daemon_shutdown")] {
+                assert_eq!(
+                    has(SPAN_AGENT_RUN, pane, reason),
+                    slow != Some(pane),
+                    "the run on {pane}, with {slow:?} slow: {sent:?}"
+                );
+            }
+            for n in 0..OTHERS {
+                assert!(
+                    has(SPAN_AGENT_RUN, &format!("other{n}"), "daemon_shutdown"),
+                    "the run on other{n}, with {slow:?} slow: {sent:?}"
+                );
+            }
+        }
     }
 
     /// With nothing to send, the shutdown returns at once, whatever its
