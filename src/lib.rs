@@ -129,6 +129,8 @@ pub mod event_subscriber;
 // PRD #1666 part 3 round 5-wake: whether a parsed frame was drawn for the PTY's current width.
 pub mod evidence_state;
 pub mod features;
+// PRD #2737: the section ids and deck targets the deck reads in a fleet view's HTML page.
+pub mod fleet_page_html;
 // PRD #2557: the fleet view's component catalog and the validator every view passes.
 pub mod fleet_view;
 pub mod fleet_view_cli;
@@ -157,6 +159,7 @@ pub mod hook_provenance;
 pub mod hooks_manage;
 pub mod hooks_refresh;
 pub mod hyperlink;
+pub mod idle_instances;
 // PRD #1666: the per-agent inbox every deck message is posted to (pure data).
 pub mod inbox;
 // PRD #1666 part 3 round 5-wake: human operations on an agent's input, arrival to PTY.

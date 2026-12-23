@@ -30,7 +30,7 @@ Measured on 2026-11-04 for PRD #1666 part 3's Claude activation, answering revt3
 - the trace, executable and recorder SHA-256s;
 - `load`: the 1-minute load average and CPU PSI line at the recorder's start and end.
 
-`tests/support/claude_history_submit_export.py <test-log> <this-folder>` writes these files from the captures the `--no-capture` test log names, and `--check` confirms them byte for byte. `doorbell_036_claude_history_submit_replay` (fast tier) replays all 80 through the production profile.
+The account's plan label after the model name in the header was masked after the export (2026-12-22): it is replaced by a label of the same byte length, so every offset and wrap stays as recorded. Each index records that under `sanitization` (`plan_replaced`, and `original_trace_sha256`, the trace before the masking); `trace_sha256` is the committed trace's. `tests/support/claude_history_submit_export.py <test-log> <this-folder>` writes these files from the captures the `--no-capture` test log names, and `--check` confirms them byte for byte apart from that label. `doorbell_036_claude_history_submit_replay` (fast tier) replays all 80 through the production profile.
 
 ## What the trials show (both releases, both sizes, both press counts)
 

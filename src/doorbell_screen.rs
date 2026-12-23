@@ -224,7 +224,9 @@ pub struct Composer {
     pub last_row: u16,
     /// The composer's text, its rows joined by the profile's wrap rule.
     pub text: String,
-    /// Every visible cell of the text is drawn dim (the placeholder style).
+    /// The text is drawn in the agent's placeholder style: every visible
+    /// cell dim, or for Claude Code also the tinted placeholder its profile
+    /// describes ([`claude_composer`]).
     pub dim: bool,
     /// The cursor sits right after the text.
     pub cursor_at_end: bool,
@@ -270,6 +272,10 @@ pub struct ScreenProfile {
     /// The bytes the agent writes first when it redraws its whole screen
     /// after a resize.
     pub redraw_marker: &'static [u8],
+    /// The bytes another renderer of the same agent writes first instead,
+    /// for a terminal that many rows high (issue #2916): one entry for each
+    /// form that renderer has been measured to write, none when it has none.
+    pub rows_redraw_markers: &'static [fn(u16) -> Vec<u8>],
     /// Whether a frame, read straight off the parser's screen, ties itself to
     /// the terminal's width, given every width the terminal has had.
     pub width_witness: fn(&vt100::Screen, &WidthsSeen) -> bool,
@@ -332,21 +338,17 @@ impl ScreenProfile {
     }
 
     /// The empty ready composer, with no dialog over it, as far as the screen
-    /// shows: a blank one only with the cursor where an empty composer keeps
-    /// it and nothing hidden in its region, as [`crate::doorbell_txn::Frame`]
-    /// reads it. Not what the doorbell admits on alone: blanks the agent does
+    /// shows: its placeholder or a blank one, with the cursor where an empty
+    /// composer keeps it and nothing hidden in its region, as
+    /// [`crate::doorbell_txn::Frame::empty_and_ready`] reads it, which says
+    /// why the placeholder needs the cursor too. Not what the doorbell admits on alone: blanks the agent does
     /// not draw look the same, so the frame's input proof decides with it.
     pub fn empty_and_ready(&self, grid: &Grid) -> bool {
         grid.cols >= self.min_cols
             && (self.dialog)(grid).is_none()
             && (self.ready)(grid)
-            && match self.holds(grid, "\u{0}") {
-                Some(ComposerText::Empty { placeholder: true }) => true,
-                Some(ComposerText::Empty { placeholder: false }) => {
-                    (self.composer)(grid).is_some_and(|c| c.cursor_at_end)
-                }
-                _ => false,
-            }
+            && matches!(self.holds(grid, "\u{0}"), Some(ComposerText::Empty { .. }))
+            && (self.composer)(grid).is_some_and(|c| c.cursor_at_end)
     }
 
     /// The agent's placeholder in the composer: drawn while its input is
@@ -888,6 +890,7 @@ pub static CODEX_PROFILE: ScreenProfile = ScreenProfile {
     dialog: codex_dialog,
     transcript_user_line: codex_transcript_user_line,
     redraw_marker: b"\x1b[?2026h\x1b[1;1H\x1b[J",
+    rows_redraw_markers: &[],
     width_witness: codex_width_witness,
     conpty: ConptyRedraw::Repaint(codex_notice_at_edge),
     pair_witness: codex_logo,
@@ -968,32 +971,41 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     // (`crate::doorbell_txn::Frame::touched`).
     let mut dim = true;
     let mut any = false;
+    let mut shown = Vec::new();
     for r in prompt_row..=last_row {
         let from = if r == prompt_row { CLAUDE_INDENT } else { 0 };
         for cell in grid.cells[r as usize].iter().skip(from as usize) {
             if !cell.text.trim().is_empty() {
                 any = true;
                 dim &= cell.dim;
+                shown.push(cell);
             }
         }
     }
+    let start = (prompt_row, CLAUDE_INDENT);
+    let painted = claude_painted_cursor(grid, prompt_row..close);
+    let at_start = grid.cursor == start || painted == Some(start);
+    // Claude Code 2.1.353's light theme draws the placeholder in colour 240
+    // and not dim (recorded 2026-12-20, `claude-2.1.353-menus-light-50x200`);
+    // its dark theme and every earlier recording draw it dim.
+    let placeholder_style =
+        any && (dim || (claude_tinted(&shown) && at_start && claude_placeholder(&text)));
     let end_col = if last_row == prompt_row {
         CLAUDE_INDENT + grid.text_from(prompt_row, CLAUDE_INDENT).chars().count() as u16
     } else {
         grid.text_from(last_row, 0).chars().count() as u16
     };
-    let end = if text.is_empty() || (any && dim) {
-        (prompt_row, CLAUDE_INDENT)
+    let end = if text.is_empty() || placeholder_style {
+        start
     } else {
         (last_row, end_col)
     };
-    let cursor_at_end =
-        grid.cursor == end || claude_painted_cursor(grid, prompt_row..close) == Some(end);
+    let cursor_at_end = grid.cursor == end || painted == Some(end);
     Some(Composer {
         prompt_row,
         last_row,
         text,
-        dim: any && dim,
+        dim: placeholder_style,
         cursor_at_end,
         hidden: blank_line,
     })
@@ -1022,10 +1034,40 @@ fn claude_painted_cursor(grid: &Grid, rows: std::ops::Range<u16>) -> Option<(u16
     }
 }
 
-/// What Claude Code 2.1.310 and 2.1.312 draw in the status row under the
-/// composer after a first Ctrl+C, in place of the mode line (measured
-/// 2026-10-31, `claude-*-menus-50x200`).
-const CLAUDE_EXIT_WARNING: &str = "Press Ctrl-C again to exit";
+/// Whether `cells`, the composer's visible text, are drawn in one colour that
+/// is not the terminal's default, with nothing else set: no background, bold,
+/// dim or inverse. Unlike dim, this style alone is not read as the
+/// placeholder: [`claude_composer`] also asks for the placeholder's words
+/// and the cursor at their start, where Claude Code keeps it while the box is
+/// empty. So a tinted text with the cursor after it reads as typed.
+///
+/// Its real assumption is the colour itself: Claude Code draws what the user
+/// types in the default colour (2.1.353's three light palettes, measured
+/// 2026-12-21). Text the user typed in the placeholder's shape, `Try "…"`,
+/// with the cursor moved back to its start, differs from the placeholder in
+/// nothing else, so a release that drew typed text in a colour would read as
+/// the empty box. `doorbell_036_claude_353_light_typed_text_keeps_the_default_colour`
+/// pins that on the committed captures.
+fn claude_tinted(cells: &[&GridCell]) -> bool {
+    let Some(first) = cells.first() else {
+        return false;
+    };
+    first.fg != vt100::Color::Default
+        && cells.iter().all(|c| {
+            c.fg == first.fg && c.bg == vt100::Color::Default && !c.bold && !c.dim && !c.inverse
+        })
+}
+
+/// What Claude Code draws in the status row under the composer after a first
+/// Ctrl+C or Ctrl+D, in place of the mode line: the first as 2.1.310 and
+/// 2.1.312 draw it after a Ctrl+C (measured 2026-10-31,
+/// `claude-*-menus-50x200`), the others as 2.1.353 draws them for about three
+/// seconds, in full screen and in its classic renderer (measured 2026-12-20).
+const CLAUDE_EXIT_WARNINGS: [&str; 3] = [
+    "Press Ctrl-C again to exit",
+    "ctrl+c again to exit",
+    "ctrl+d again to exit",
+];
 
 /// The columns Claude Code 2.1.310 and 2.1.312 leave blank right of a notice
 /// it aligns right on the row above the composer's upper rule: its last
@@ -1052,12 +1094,18 @@ const CLAUDE_LIST_INDENT: usize = 4;
 /// style (one foreground, no background, no change of bold, dim or inverse
 /// part-way) and either:
 /// - starts in the right half, as the effort level and paste hint do at every
-///   measured width and through the recorded resizes, or
+///   measured width and through the recorded resizes, and isn't the rest of
+///   a list entry's description: at 80 and 81 columns the last row of the
+///   slash list of 2.1.353 is such a piece, right under its entry
+///   ([`claude_list_entry`], recorded 2026-12-20), or
 /// - has the measured shape of a notice long enough to start left of the
 ///   midpoint (the quota warning at 80 and 120 columns): it ends exactly
 ///   [`CLAUDE_NOTICE_RIGHT_INSET`] cells short of the right edge, starts right
-///   of [`CLAUDE_LIST_INDENT`], and stands alone, the row above it blank,
-///   where a list's last row has the rest of the list above it, or
+///   of [`CLAUDE_LIST_INDENT`], and has no list above it: the row above it is
+///   blank, or its text starts at column 0, as the transcript's last line
+///   does once the conversation fills the screen (`✻ Worked for 3s · done …`,
+///   recorded on 2.1.353). A list's last row has the rest of the list above
+///   it, whose rows start further right in every recording, or
 /// - starts at column 0 and stands alone, the row above it blank: the notice
 ///   Claude Code 2.1.339 draws there after Esc interrupts a turn (`∷
 ///   Interrupted · What should Claude do instead?`, measured 2026-12-08 at
@@ -1065,17 +1113,15 @@ const CLAUDE_LIST_INDENT: usize = 4;
 ///   in the recorded menus has that shape: accepting it changes no decision
 ///   in the recorded corpus's ledger (`inbox/doorbell/036`).
 ///
-/// One run in two colours is clear too, in the shape of the tip Claude Code
-/// 2.1.353 draws there, a sentence and a command (recorded 2026-12-20 at 61,
-/// 81, 119 and 203 columns): the colour changes once, right after a ` · `,
-/// and the row ends [`CLAUDE_NOTICE_RIGHT_INSET`] cells short of the right
-/// edge, starts right of [`CLAUDE_LIST_INDENT`] and stands alone. A tip cut
-/// short or placed otherwise is refused.
-///
-/// So is one word whose colour changes at every character, placed the same
-/// way: the `/buddy` hint Claude Code 2.1.353 draws there in place of another
-/// notice (recorded 2026-12-20 at 119 columns). A space inside it, or two
-/// characters in one colour, is refused.
+/// One more shape is clear though its colour changes: a notice naming a
+/// command, which Claude Code 2.1.353 draws in colours of its own
+/// ([`claude_command_notice`]). It ends at the notice's column with no list
+/// above it, as the long notice does, and starts in the right half, or right
+/// of [`CLAUDE_LIST_INDENT`] with `· ` right before its command: the idle tip
+/// at 80 columns, which starts one cell left of the midpoint. Such a notice in
+/// the right half is also clear with the other start-up hint of Claude Code
+/// 2.1.355 on the row above it instead of a blank row or the transcript
+/// (`/snow to turn off` over `/buddy`, [`claude_hint_over_hint`]).
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -1091,42 +1137,142 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         .windows(2)
         .any(|pair| pair[0].blank() && pair[1].blank());
     let style = &cells[first];
-    let one_style = cells[first..=last].iter().filter(|c| !c.blank()).all(|c| {
+    let one_weight = cells[first..=last].iter().filter(|c| !c.blank()).all(|c| {
         c.bg == vt100::Color::Default && c.bold == style.bold && c.dim == style.dim && !c.inverse
     });
-    if !(one_run && one_style) {
+    if !(one_run && one_weight) {
         return false;
     }
-    let inked: Vec<usize> = (first..=last).filter(|&c| !cells[c].blank()).collect();
-    let mut changes = inked
-        .windows(2)
-        .filter(|pair| cells[pair[0]].fg != cells[pair[1]].fg);
-    let word = cells[first..=last].iter().all(|c| !c.blank());
-    let colour_per_character = word
-        && inked
-            .windows(2)
-            .all(|pair| cells[pair[0]].fg != cells[pair[1]].fg);
-    let several_colours = match (changes.next(), changes.next()) {
-        (None, _) => false,
-        (Some(&[dot, next]), None)
-            if dot > first
-                && cells[dot].text == "·"
-                && cells[dot - 1].blank()
-                && next == dot + 2 =>
-        {
-            true
-        }
-        _ if colour_per_character => true,
-        _ => return false,
-    };
-    if !several_colours && first >= usize::from(grid.cols / 2) {
-        return true;
+    let one_colour = cells[first..=last]
+        .iter()
+        .filter(|c| !c.blank())
+        .all(|c| c.fg == style.fg);
+    let right_half = first >= usize::from(grid.cols / 2);
+    let above = row.checked_sub(1).map(|above| &grid.cells[above as usize]);
+    if one_colour && right_half {
+        return !above.is_some_and(|above| claude_list_entry(above));
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
-    let alone = row
-        .checked_sub(1)
-        .is_some_and(|above| grid.row_extent(above) == 0);
-    alone && ((inset && first > CLAUDE_LIST_INDENT) || (first == 0 && !several_colours))
+    // Where the text of the row above starts: `Some(None)` when it is blank.
+    let above = above.map(|above| above.iter().position(|c| !c.blank()));
+    let alone = above == Some(None);
+    let no_list_above = alone || above == Some(Some(0));
+    let right_of_list = first > CLAUDE_LIST_INDENT;
+    if one_colour {
+        return (inset && right_of_list && no_list_above) || (first == 0 && alone);
+    }
+    let notice = &cells[first..=last];
+    inset
+        && claude_command_notice(notice).is_some_and(|command| {
+            let set_off = command >= 2 && notice[command - 2].text == "·";
+            (no_list_above && (right_half || (right_of_list && set_off)))
+                || (right_half && row > 0 && claude_hint_over_hint(grid, row - 1))
+        })
+}
+
+/// The shapes of the flakes Claude Code 2.1.355's snow draws, each one cell
+/// wide, recorded on 2026-12-22: `*`, `✻`, `⠂` and `⠈` on the row above its
+/// start-up hints in the full 80-column captures, and `⠐` and `⠁` elsewhere on
+/// the screen in the committed start-hints fixtures (at 80, 100 and 120
+/// columns). Another shape there, the rest of the braille block included,
+/// leaves that screen unread until it moves on.
+const CLAUDE_SNOWFLAKES: [&str; 6] = ["*", "✻", "⠂", "⠈", "⠐", "⠁"];
+
+/// Whether `row`, right above a notice naming a command in the right half,
+/// is the other start-up hint Claude Code 2.1.355 draws there (`/snow to turn
+/// off` over `/buddy`, recorded 2026-12-22 at 80, 100 and 120 columns): one
+/// run of text in one colour and one style, starting in the right half with a
+/// command (`/` and a letter), and ending at the notice's column, with
+/// nothing above it but blank cells or the falling snow's flakes
+/// ([`CLAUDE_SNOWFLAKES`]).
+///
+/// The slash list's last row at 80 columns is in one colour in the right
+/// half and ends at that column too, but it is the rest of a description,
+/// which doesn't start with a command in any recording, and the row above it
+/// holds the entry's name; a row at the list's indent doesn't start in the
+/// right half. Each of those is refused, and so is a row above with anything
+/// but a flake in it: a list's rows hold letters.
+fn claude_hint_over_hint(grid: &Grid, row: u16) -> bool {
+    let cells = &grid.cells[row as usize];
+    let Some(first) = cells.iter().position(|c| !c.blank()) else {
+        return false;
+    };
+    let last = cells.iter().rposition(|c| !c.blank()).unwrap_or(first);
+    let text = &cells[first..=last];
+    let style = &cells[first];
+    let one_style = !text
+        .windows(2)
+        .any(|pair| pair[0].blank() && pair[1].blank())
+        && text.iter().filter(|c| !c.blank()).all(|c| {
+            c.fg == style.fg
+                && c.bg == vt100::Color::Default
+                && c.bold == style.bold
+                && c.dim == style.dim
+                && !c.inverse
+        });
+    let command = style.text == "/"
+        && text
+            .get(1)
+            .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()));
+    let at_notice = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
+    let snow_above = row.checked_sub(1).is_none_or(|above| {
+        grid.cells[above as usize]
+            .iter()
+            .all(|c| c.blank() || CLAUDE_SNOWFLAKES.contains(&c.text.as_str()))
+    });
+    one_style && command && at_notice && first >= usize::from(grid.cols / 2) && snow_above
+}
+
+/// Whether `cells`, a row of the screen, starts where and as an entry of
+/// Claude Code's suggestion lists does: `/name` or `+ path` at
+/// [`CLAUDE_LIST_INDENT`], or the selected entry's `❯` two columns before it.
+fn claude_list_entry(cells: &[GridCell]) -> bool {
+    let Some(first) = cells.iter().position(|c| !c.blank()) else {
+        return false;
+    };
+    match cells[first].text.as_str() {
+        "/" | "+" => first == CLAUDE_LIST_INDENT,
+        "❯" => first + 2 == CLAUDE_LIST_INDENT,
+        _ => false,
+    }
+}
+
+/// Where the command begins in `notice`, one run of text in more than one
+/// colour, when its colour changes only as a notice naming a command does
+/// (recorded on Claude Code 2.1.353 from 80 to 145 columns, 2026-12-19 and
+/// 2026-12-20): where a word starting with `/` begins (the idle tip, its
+/// words grey and the command after them lavender), or at every letter when
+/// such a word is the whole notice (the start-up `/buddy`, a colour for each
+/// letter; two letters in one colour are refused). `None` for a change at any other place, the one back after the
+/// command's words included: none was recorded.
+///
+/// Only [`claude_clear_above_frame`] asks this, which judges where the
+/// notice stands.
+fn claude_command_notice(notice: &[GridCell]) -> Option<usize> {
+    let command_at = |i: usize| {
+        (i == 0 || notice[i - 1].blank())
+            && notice[i].text == "/"
+            && notice
+                .get(i + 1)
+                .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+    };
+    if command_at(0) && notice.iter().all(|c| !c.blank()) {
+        let every_letter = notice.windows(2).all(|pair| pair[0].fg != pair[1].fg);
+        return every_letter.then_some(0);
+    }
+    let mut colour = notice[0].fg;
+    let mut command = None;
+    for (i, c) in notice.iter().enumerate() {
+        if c.blank() || c.fg == colour {
+            continue;
+        }
+        if !command_at(i) {
+            return None;
+        }
+        colour = c.fg;
+        command = command.or(Some(i));
+    }
+    command
 }
 
 /// The ready screen: the composer framed by two full-width rules with a
@@ -1146,7 +1292,7 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
 /// - a slash-command or file suggestion list on the row right above the
 ///   upper rule, where the main composer has nothing or a notice
 ///   ([`claude_clear_above_frame`]);
-/// - the exit warning, [`CLAUDE_EXIT_WARNING`] in the status row.
+/// - an exit warning, one of [`CLAUDE_EXIT_WARNINGS`] in the status row.
 fn claude_ready(grid: &Grid) -> bool {
     let Some(composer) = claude_composer(grid) else {
         return false;
@@ -1167,10 +1313,10 @@ fn claude_ready(grid: &Grid) -> bool {
     let suggestions = upper
         .checked_sub(1)
         .is_some_and(|row| !claude_clear_above_frame(grid, row));
-    let exit_warning = grid
-        .text_from(close + 1, 0)
-        .trim_start()
-        .starts_with(CLAUDE_EXIT_WARNING);
+    let status = grid.text_from(close + 1, 0);
+    let exit_warning = CLAUDE_EXIT_WARNINGS
+        .iter()
+        .any(|warning| status.trim_start().starts_with(warning));
     !overview && !suggestions && !exit_warning
 }
 
@@ -1276,14 +1422,50 @@ fn claude_conpty_box(screen: &vt100::Screen) -> bool {
         && first(close + 1).is_some_and(|c| c.has_contents() && c.contents() != "─")
 }
 
-/// The suggestion Claude Code shows, dim, in an empty composer: `Try "…"`,
-/// with a different suggestion on each launch.
+/// The suggestion Claude Code shows in an empty composer: `Try "…"`, with a
+/// different suggestion on each launch, drawn dim, or in colour 240 in
+/// 2.1.353's light theme ([`claude_composer`]).
 fn claude_placeholder(text: &str) -> bool {
     text.starts_with("Try \"") && text.ends_with('"')
 }
 
+/// What Claude Code's classic renderer writes first when it redraws a
+/// terminal `rows` high after a resize (issue #2916, measured on 2.1.353): the
+/// cursor home, each row erased with a step down after it, and home again. It
+/// draws no `ESC[2J ESC[H`, the marker of its full-screen renderer.
+fn claude_classic_redraw_marker(rows: u16) -> Vec<u8> {
+    let mut marker = b"\x1b[H".to_vec();
+    for _ in 0..rows {
+        marker.extend_from_slice(b"\x1b[2K\x1b[1B");
+    }
+    marker.extend_from_slice(b"\x1b[H");
+    marker
+}
+
+/// The other form of [`claude_classic_redraw_marker`], which the same release
+/// wrote on 2026-12-22 for a terminal `rows` high that its transcript fills:
+/// from the last row up to the first, each row erased with a step down
+/// between them, and up to the first row again. Text can come before it (the
+/// line breaks it writes when the terminal grows), so it marks the redraw
+/// wherever it begins, and only for the terminal's own row count.
+fn claude_classic_tall_redraw_marker(rows: u16) -> Vec<u8> {
+    let up = format!("\r\x1b[{}A", rows.saturating_sub(1)).into_bytes();
+    let mut marker = up.clone();
+    for row in 0..rows {
+        if row > 0 {
+            marker.extend_from_slice(b"\x1b[1B");
+        }
+        marker.extend_from_slice(b"\x1b[2K");
+    }
+    marker.extend_from_slice(&up);
+    marker
+}
+
 /// Claude Code 2.1.310: alternate screen, a full redraw (`ESC[2J ESC[H`)
 /// within 9 ms of each of the 10 resizes and 10 nudges measured.
+/// Its classic renderer, which it also falls back to by itself, uses no
+/// alternate screen and redraws behind [`claude_classic_redraw_marker`], or
+/// [`claude_classic_tall_redraw_marker`] when its transcript fills the terminal.
 pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     id: "claude-code-2026-10",
     composer: claude_composer,
@@ -1292,6 +1474,10 @@ pub static CLAUDE_PROFILE: ScreenProfile = ScreenProfile {
     dialog: claude_dialog,
     transcript_user_line: claude_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_markers: &[
+        claude_classic_redraw_marker,
+        claude_classic_tall_redraw_marker,
+    ],
     width_witness: claude_width_witness,
     conpty: ConptyRedraw::Marker,
     pair_witness: no_pair_witness,
@@ -1537,6 +1723,7 @@ pub static ANTIGRAVITY_PROFILE: ScreenProfile = ScreenProfile {
     dialog: antigravity_dialog,
     transcript_user_line: antigravity_transcript_user_line,
     redraw_marker: b"\x1b[2J",
+    rows_redraw_markers: &[],
     width_witness: claude_width_witness,
     conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
@@ -1685,6 +1872,7 @@ pub static STANDIN_PROFILE: ScreenProfile = ScreenProfile {
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_markers: &[],
     width_witness: standin_width_witness,
     conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,
@@ -1716,6 +1904,7 @@ pub static STANDIN_CPR_PROFILE: ScreenProfile = ScreenProfile {
     dialog: standin_dialog,
     transcript_user_line: standin_transcript_user_line,
     redraw_marker: b"\x1b[2J\x1b[H",
+    rows_redraw_markers: &[],
     width_witness: standin_width_witness,
     conpty: ConptyRedraw::Unmeasured,
     pair_witness: no_pair_witness,

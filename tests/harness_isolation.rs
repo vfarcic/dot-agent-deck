@@ -764,6 +764,26 @@ const RECORDING_ARTIFACTS: [&str; 7] = [
     "deck.log",
 ];
 
+/// Run `body` on a thread named after `test` and this process. The harness
+/// derives a test's recordings directory from its thread's name, inside the
+/// checkout, so two runs of the fast tier in one checkout (several agents
+/// share one) would otherwise plant and delete the same directory under each
+/// other's feet. Measured before this: two parallel loops of 100 runs of
+/// `a_discard_that_cannot_delete_a_stale_artifact_fails_the_run` failed 25
+/// times each, and of `a_runtime_skip_discards_the_previous_recording` 4 and
+/// 12 times, against none of 100 run one at a time.
+fn in_own_recordings_dir<T: Send + 'static>(
+    test: &str,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    std::thread::Builder::new()
+        .name(format!("{test}-{}", std::process::id()))
+        .spawn(body)
+        .expect("start the test's own thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 fn harness_source() -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -789,42 +809,43 @@ fn a_runtime_skip_discards_the_previous_recording() {
     // test` rather than the nextest every gate here uses, sibling tests sharing
     // this process, which would make this a race (issues #245, #678).
     unsafe { std::env::remove_var("DOT_AGENT_DECK_REQUIRE_REAL_E2E") };
+    in_own_recordings_dir("a_runtime_skip_discards_the_previous_recording", || {
+        let dir = common::current_test_recordings_dir();
+        std::fs::create_dir_all(&dir).expect("create this test's recordings dir");
+        for name in RECORDING_ARTIFACTS {
+            std::fs::write(dir.join(name), b"STALE-ARTIFACT-FROM-AN-EARLIER-REVISION")
+                .expect("plant a stale artifact");
+        }
+        std::fs::write(dir.join("test.md"), b"# generated from the test source\n")
+            .expect("plant the paired doc");
 
-    let dir = common::current_test_recordings_dir();
-    std::fs::create_dir_all(&dir).expect("create this test's recordings dir");
-    for name in RECORDING_ARTIFACTS {
-        std::fs::write(dir.join(name), b"STALE-ARTIFACT-FROM-AN-EARLIER-REVISION")
-            .expect("plant a stale artifact");
-    }
-    std::fs::write(dir.join("test.md"), b"# generated from the test source\n")
-        .expect("plant the paired doc");
-
-    let skipped = common::_skip_if_err(Err("no credential on this host".to_string()));
-    assert!(
-        skipped,
-        "an Err must produce a skip, or this proves nothing"
-    );
-
-    for name in RECORDING_ARTIFACTS {
-        let path = dir.join(name);
+        let skipped = common::_skip_if_err(Err("no credential on this host".to_string()));
         assert!(
-            !path.exists(),
-            "{} survived a runtime skip, so an interrupted or skipped run can \
-             still leave an artifact it did not produce in the current view",
-            path.display()
+            skipped,
+            "an Err must produce a skip, or this proves nothing"
         );
-    }
-    assert_eq!(
-        std::fs::read_to_string(dir.join("test.md")).expect("the paired doc must survive"),
-        "# generated from the test source\n",
-        "the paired `.md` is regenerated from the test source, carries no \
+
+        for name in RECORDING_ARTIFACTS {
+            let path = dir.join(name);
+            assert!(
+                !path.exists(),
+                "{} survived a runtime skip, so an interrupted or skipped run can \
+             still leave an artifact it did not produce in the current view",
+                path.display()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("test.md")).expect("the paired doc must survive"),
+            "# generated from the test source\n",
+            "the paired `.md` is regenerated from the test source, carries no \
          credential and no run identity, and must not be deleted with the \
          artifacts"
-    );
+        );
 
-    // This test's recordings directory is its own fixture, so it takes it away
-    // again — but only on success, so a failure leaves the evidence in place.
-    std::fs::remove_dir_all(&dir).expect("remove this test's fixture recordings dir");
+        // This test's recordings directory is its own fixture, so it takes it away
+        // again — but only on success, so a failure leaves the evidence in place.
+        std::fs::remove_dir_all(&dir).expect("remove this test's fixture recordings dir");
+    });
 }
 
 /// Scenario: Plant a stale recording artifact the discard CANNOT delete — a
@@ -843,36 +864,40 @@ fn a_discard_that_cannot_delete_a_stale_artifact_fails_the_run() {
     // SAFETY: as in `a_runtime_skip_discards_the_previous_recording` — the first
     // statement of a synchronous test body, with the same stated residual.
     unsafe { std::env::remove_var("DOT_AGENT_DECK_REQUIRE_REAL_E2E") };
+    in_own_recordings_dir(
+        "a_discard_that_cannot_delete_a_stale_artifact_fails_the_run",
+        || {
+            let dir = common::current_test_recordings_dir();
+            std::fs::create_dir_all(&dir).expect("create this test's recordings dir");
+            // `remove_file` on a directory is EISDIR, not NotFound — an undeletable
+            // stale artifact, without having to make the tree unwritable (which would
+            // also stop the harness from cleaning up after itself).
+            let undeletable = dir.join("full-stream.cast");
+            std::fs::create_dir_all(&undeletable).expect("plant an undeletable stale artifact");
 
-    let dir = common::current_test_recordings_dir();
-    std::fs::create_dir_all(&dir).expect("create this test's recordings dir");
-    // `remove_file` on a directory is EISDIR, not NotFound — an undeletable
-    // stale artifact, without having to make the tree unwritable (which would
-    // also stop the harness from cleaning up after itself).
-    let undeletable = dir.join("full-stream.cast");
-    std::fs::create_dir_all(&undeletable).expect("plant an undeletable stale artifact");
+            let outcome =
+                std::panic::catch_unwind(|| common::_skip_if_err(Err("no credential".to_string())));
 
-    let outcome =
-        std::panic::catch_unwind(|| common::_skip_if_err(Err("no credential".to_string())));
+            // Cleaned up before the assertions, so a failure does not leave a directory
+            // named `full-stream.cast` behind to break every later run of this test.
+            std::fs::remove_dir_all(&dir).expect("remove this test's fixture recordings dir");
 
-    // Cleaned up before the assertions, so a failure does not leave a directory
-    // named `full-stream.cast` behind to break every later run of this test.
-    std::fs::remove_dir_all(&dir).expect("remove this test's fixture recordings dir");
-
-    let payload = outcome.expect_err(
-        "the discard must FAIL the run when it cannot remove a stale artifact — a \
+            let payload = outcome.expect_err(
+                "the discard must FAIL the run when it cannot remove a stale artifact — a \
          warning leaves the run green with a recording it did not produce, which \
          then reads as the current run's",
-    );
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
-        .unwrap_or_default();
-    assert!(
-        message.contains("could not discard the previous recording")
-            && message.contains("full-stream.cast"),
-        "the panic must name the artifact it could not remove: {message}"
+            );
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+                .unwrap_or_default();
+            assert!(
+                message.contains("could not discard the previous recording")
+                    && message.contains("full-stream.cast"),
+                "the panic must name the artifact it could not remove: {message}"
+            );
+        },
     );
 }
 

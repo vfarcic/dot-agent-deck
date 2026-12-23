@@ -37,6 +37,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure  # noqa: E402  (the release recorder)
+from installed_program import installed  # noqa: E402
 
 UP, DOWN, CTRL_U, BS = '\x1b[A', '\x1b[B', '\x15', '\x7f'
 # Newest first, as Up recalls them; the seeding below writes them oldest first.
@@ -214,7 +215,7 @@ def main():
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
     assert Path(os.environ['DOT_AGENT_DECK_ATTACH_SOCKET']).parent == home.parent, 'requires private endpoint'
-    binary = Path(shutil.which('claude')).resolve(strict=True)
+    binary = installed('claude')
     expected = hashlib.sha256(binary.read_bytes()).hexdigest()
     release = subprocess.check_output([str(binary), '--version'], text=True).split()[0]
     recorder = SubmitRecorder(out, rows, cols)

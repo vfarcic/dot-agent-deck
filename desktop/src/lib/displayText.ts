@@ -228,6 +228,28 @@ export function displayText(value: string, max: number): string {
   return clampText(sanitizeText(value), max);
 }
 
+/** What a reader takes for a double quotation mark: the marks themselves, the double and longer primes, accents that stand alone, the ditto mark, and other scripts' look-alikes. */
+const DOUBLE_QUOTE_LIKE = '"\\u201C-\\u201F\\u2033\\u2034\\u2036\\u2037\\u2057\\u02BA\\u02DD\\u02EE\\u02F5\\u02F6\\u05F2\\u05F4\\u1CD3\\u275D\\u275E\\u2760\\u2E42\\u3003\\u301D-\\u301F\\u309B\\uFF02\\u{1F676}-\\u{1F678}';
+/** What a reader takes for a single one: two in a row look like a double one. */
+const SINGLE_QUOTE_LIKE = "'`\\u00B4\\u2018-\\u201B\\u2032\\u2035\\u02B9\\u02BB-\\u02BF\\u02C8\\u02CA\\u02CB\\u02F4\\u0374\\u0384\\u055A\\u055B\\u055D\\u05F3\\u07F4\\u07F5\\u1FBD\\u1FBF\\u1FEF\\u1FFD\\u1FFE\\u275B\\u275C\\u275F\\uA78C\\uFF07\\uFF40";
+/** What does not part two marks: every character Unicode has drawn as nothing (joiners, variation selectors, tags, fillers), the annotation marks, and the thinnest space. */
+const UNSEEN = "\\p{Default_Ignorable_Code_Point}\\uFFF9-\\uFFFB\\u200A";
+/** A run of those marks that reads as a double quotation mark: any with a double one in it, or two or more single ones. */
+const QUOTE_LIKE = new RegExp(`[${SINGLE_QUOTE_LIKE}${DOUBLE_QUOTE_LIKE}](?:[${UNSEEN}]*[${SINGLE_QUOTE_LIKE}${DOUBLE_QUOTE_LIKE}])+|[${DOUBLE_QUOTE_LIKE}]`, "gu");
+
+/** How much of a button's text a sentence of the app quotes: enough to tell which button it was. */
+const QUOTED_CHARACTERS = 40;
+
+/**
+ * PRD #2737 — text somebody else wrote (a dispatcher's button), in the app's own quotation marks inside one of the app's
+ * sentences: cleaned as {@link displayText} cleans it, at most `max` characters and an ellipsis, so what the sentence says
+ * after it is never cut off, and with each quotation mark of its own, or run of them, drawn as one plain `'`, so it cannot end the app's and
+ * go on as the app's own words.
+ */
+export function quotedText(value: string, max: number = QUOTED_CHARACTERS): string {
+  return `“${clampAfter(value, max, (head) => sanitizeText(head).replace(QUOTE_LIKE, "'"), max)}”`;
+}
+
 /** The display copy for a `title` attribute — sanitised exactly like the text. */
 export function displayTitle(value: string): string {
   return displayText(value, DISPLAY_LIMITS.title);

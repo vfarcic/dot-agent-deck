@@ -3145,6 +3145,36 @@ impl AutoRestoreScene {
     /// start a new one on the same state directory, which brings the agents
     /// back on its own.
     fn restart(&mut self, extra: &[(&str, &str)]) {
+        self.stop();
+        self.replace(extra);
+    }
+
+    /// Restart as [`Self::restart`] does, with the agents of `attempts`
+    /// written into the stopped run's file as idle on-demand instances, which
+    /// is what the daemon itself writes for an instance idle at the stop.
+    fn restart_leaving_idle(&mut self, attempts: &[String]) {
+        self.stop();
+        let mut changed = false;
+        for entry in std::fs::read_dir(self.state.join("auto-restore"))
+            .unwrap()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("run-") || !name.ends_with(".json") {
+                continue;
+            }
+            let mut run: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+            run["idle"] = serde_json::json!(attempts);
+            std::fs::write(entry.path(), serde_json::to_vec(&run).unwrap()).unwrap();
+            changed = true;
+        }
+        assert!(changed, "the stopped run's file was not found");
+        self.replace(&[]);
+    }
+
+    /// Stop the daemon as `daemon stop` does (SIGTERM to its own pid).
+    fn stop(&mut self) {
         // SAFETY: signal only the daemon pid this scene started.
         assert_eq!(
             unsafe { libc::kill(self.live.pid() as libc::pid_t, libc::SIGTERM) },
@@ -3155,7 +3185,6 @@ impl AutoRestoreScene {
                 .wait_for_exit(common::load_scaled(Duration::from_secs(20))),
             "the scene's daemon did not stop"
         );
-        self.replace(extra);
     }
 
     /// Kill the daemon outright, as a crash would, and start a new one.
@@ -3245,6 +3274,31 @@ fn docs_screenshot_auto_restore_notice() {
         grid.contains("The deck restarted.")
             && grid.contains(AUTO_NOTICE_BACK)
             && grid.contains("Started over")
+    });
+}
+
+/// Scenario: Run stand-in Claude Code agents named as an on-demand
+/// orchestration's orchestrator and two reviewers, stop the daemon with
+/// `reviewer-1` recorded as idle, and start a new one. Attach the TUI: the
+/// footer's notice says the other two came back and `reviewer-1` was not
+/// brought back because it was idle, and that frame is written as
+/// `on-demand-idle-left-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_on_demand_idle_left() {
+    html_dir();
+    let mut scene = AutoRestoreScene::without_agents();
+    for name in ["orchestrator", "reviewer-1", "reviewer-2"] {
+        scene.start_claude(name, name);
+    }
+    let idle = scene.wait_journaled(&scene.wait_start("reviewer-1"));
+    scene.restart_leaving_idle(&[idle]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    capture(&deck, "on-demand-idle-left", |grid| {
+        grid.contains("The deck restarted.")
+            && grid.contains(AUTO_NOTICE_BACK)
+            && grid.contains("Not brought back: reviewer-1")
     });
 }
 

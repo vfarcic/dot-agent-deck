@@ -87,7 +87,8 @@
 //! `A` is bound; then `gen-G` is written. A direct Claude's `A` comes from the
 //! deck's own launch record ([`bound_agent`]): the PTY child the deck
 //! spawned, or the one child of the deck's own `sh -c`, running the agent's
-//! executable with the argv the launch gives it. Every other installed
+//! executable with the argv the launch gives it, or, for a launch through a
+//! deck's telemetry shim, with the argv the shim gives it. Every other installed
 //! class's `A` (a direct Codex below the deck's wrapper, a launcher's agent,
 //! an undeclared wrapper's once its own hooks named its agent) is the native
 //! agent the shared discovery finds below the PTY child and validates
@@ -680,6 +681,73 @@ pub enum Bound {
     Child(u32),
 }
 
+/// What a launch's program word runs ([`bound_agent`]'s `resolve`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// The executable that runs in the end.
+    pub exe: super::classifier::FileId,
+    /// Set when the word names a deck's telemetry shim, which runs that
+    /// executable in its place.
+    pub shimmed: Option<Shimmed>,
+}
+
+impl From<super::classifier::FileId> for Program {
+    fn from(exe: super::classifier::FileId) -> Self {
+        Program { exe, shimmed: None }
+    }
+}
+
+/// How a deck's telemetry shim (`crate::telemetry::shim`) runs a program in
+/// its place (issue #2915).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shimmed {
+    /// The program's name.
+    pub name: &'static str,
+    /// The program's path as a shim whose deck is gone finds it: the `PATH`
+    /// entry as written, `/`, the name.
+    pub found: std::ffi::OsString,
+    /// The requests in the spawn's environment.
+    #[cfg(unix)]
+    pub requests: crate::telemetry::shim::LaunchRequests,
+}
+
+impl Program {
+    /// The argvs the process has for a launch with the argv `launched`:
+    /// that one, or, through a shim, the ones a shim gives it. A shim names
+    /// the program by its bare name and puts the request's own arguments in
+    /// front when it applies one; a shim whose deck is gone names it by the
+    /// path it found, adds nothing, and runs nothing while there is a
+    /// request.
+    fn argvs(&self, launched: &[std::ffi::OsString]) -> Vec<Vec<std::ffi::OsString>> {
+        let Some(shimmed) = &self.shimmed else {
+            return vec![launched.to_vec()];
+        };
+        let args = launched.get(1..).unwrap_or_default();
+        let argv = |word: &std::ffi::OsStr, added: Vec<std::ffi::OsString>| {
+            std::iter::once(word.to_os_string())
+                .chain(added)
+                .chain(args.iter().cloned())
+                .collect::<Vec<_>>()
+        };
+        let name = std::ffi::OsStr::new(shimmed.name);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut argvs = vec![argv(name, Vec::new())];
+        #[cfg(unix)]
+        {
+            if !shimmed.requests.any() {
+                argvs.push(argv(&shimmed.found, Vec::new()));
+            }
+            argvs.extend(
+                shimmed
+                    .requests
+                    .args(shimmed.name, args)
+                    .map(|added| argv(name, added)),
+            );
+        }
+        argvs
+    }
+}
+
 /// Whether `program`'s basename is a shell's ([`super::install::SHELLS`]).
 fn is_shell(program: &std::ffi::OsStr) -> bool {
     std::path::Path::new(program)
@@ -690,45 +758,49 @@ fn is_shell(program: &std::ffi::OsStr) -> bool {
 /// `A` for a direct Claude from the deck's own launch record (Q84): `launch`
 /// is the argv the deck executed as the PTY child, `pty` that process now
 /// (the caller has pinned it by the pid and start ticks the deck spawned),
-/// `children` its children, and `resolve` a program word's executable as
-/// the agent's `PATH` finds it.
+/// `children` its children, and `resolve` what a program word runs, as the
+/// agent's `PATH` finds it: an executable, behind a deck's telemetry shim or
+/// not.
 ///
 /// The agent's argv is `launch` itself, or, when `launch` is the deck's
 /// shell running one line (`<shell> -c <line>`), the words the shell gives
 /// that line ([`shell_words`]); a program that is itself a shell binds
 /// nothing. The PTY child is `A` when it runs that program's executable with
-/// exactly that argv (the deck executed it, or its shell `exec`ed it). Its
+/// exactly that argv (the deck executed it, or its shell `exec`ed it), or,
+/// when the word names a deck's shim, with exactly an argv the shim gives it
+/// ([`Program::argvs`], issue #2915). Its
 /// one child is `A` only when the PTY child is still the deck's shell, its
 /// executable and argv the launch's, and that child runs the program with
 /// the argv. Anything else, a user's launcher script among it (its process
 /// runs an interpreter, not the program's own executable), binds nothing
 /// here: a launcher's `A` is discovered below it ([`super::discovery`]).
-pub fn bound_agent(
+pub fn bound_agent<P: Into<Program>>(
     launch: &[std::ffi::OsString],
     pty: &ProcFacts,
     children: &[(u32, ProcFacts)],
-    resolve: impl Fn(&std::ffi::OsStr) -> Option<super::classifier::FileId>,
+    resolve: impl Fn(&std::ffi::OsStr) -> Option<P>,
 ) -> Option<Bound> {
     let first = launch.first()?;
     let shell_line = match launch {
         [shell, flag, line] if is_shell(shell) && flag == "-c" => Some(line.to_str()?),
         _ => None,
     };
-    let expected: Vec<std::ffi::OsString> = match shell_line {
+    let launched: Vec<std::ffi::OsString> = match shell_line {
         Some(line) => shell_words(line)?.into_iter().map(Into::into).collect(),
         None => launch.to_vec(),
     };
-    let program = expected.first()?;
-    if is_shell(program) {
+    let word = launched.first()?;
+    if is_shell(word) {
         return None;
     }
-    let agent_exe = resolve(program)?;
-    let runs_agent = |p: &ProcFacts| p.exe == agent_exe && p.argv == expected;
+    let program: Program = resolve(word)?.into();
+    let argvs = program.argvs(&launched);
+    let runs_agent = |p: &ProcFacts| p.exe == program.exe && argvs.contains(&p.argv);
     if runs_agent(pty) {
         return Some(Bound::Pty);
     }
     if shell_line.is_some()
-        && resolve(first) == Some(pty.exe)
+        && resolve(first).map(Into::into) == Some(Program::from(pty.exe))
         && pty.argv == launch
         && let [(pid, child)] = children
         && runs_agent(child)
@@ -1168,8 +1240,11 @@ impl<P: Page> Seam<P> {
     }
 
     /// The exit drain, once the evidence is drained: a decisionless exit can
-    /// consume, so the page follows.
+    /// consume, so the page follows. No invocation of the helper's is open or
+    /// unread by then, so one that decided `Armed` and has no read noted was
+    /// never answered.
     pub fn drained(&mut self, key: RecordKey, now: Instant) -> Result<record::Drained, Refusal> {
+        self.input.note_unanswered(key);
         let drained = self.input.record_drained(self.generation, key, now);
         self.sync();
         drained
@@ -1337,7 +1412,7 @@ mod linux {
     use std::io::Read;
     use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::MetadataExt;
     use std::sync::{Arc, Mutex, Weak};
     use std::time::{Duration, Instant};
 
@@ -1345,8 +1420,8 @@ mod linux {
         ATTESTATIONS, ATTESTATIONS_PER_PASS, Bell, Bound, CONNECTIONS, CONNECTIONS_PER_GENERATION,
         CONTROL_PERMISSION_WAIT, ControlOp, ControlRefusal, Departure, DrainStep, Evidence,
         IDLE_SWEEP, LOST, LOST_PER_GENERATION, MARKER_NAMES_PER_PASS, Page, Pool, ProcFacts,
-        SCAN_PERIOD, SETTLE_WAIT, Seam, SettleClaim, Slot, bound_agent, drain_step, e2_due,
-        marker_observation, read_before, scan_observation,
+        Program, SCAN_PERIOD, SETTLE_WAIT, Seam, SettleClaim, Shimmed, Slot, bound_agent,
+        drain_step, e2_due, marker_observation, read_before, scan_observation,
     };
     use crate::composer_probe::attest::{
         self, Agent, Kernel, LinuxKernel, Pinned, Sighting, attribute, read_export,
@@ -1362,6 +1437,7 @@ mod linux {
     use crate::composer_probe::{Binding, InertCause, Permission};
     use crate::doorbell_activation::{EditorProbe, LatchedRelease};
     use crate::event::{AgentType, ComposerInvocationRequest, ComposerOutcome, EditorReport};
+    use crate::telemetry::shim::LaunchRequests;
 
     impl Page for GenerationFiles {
         fn publish(&mut self, count: u32) {
@@ -2064,35 +2140,26 @@ mod linux {
         Some(ProcFacts { exe, argv })
     }
 
-    /// The executable a shell (or the deck's spawn) runs for `program` with
-    /// `path` as its `PATH`: an absolute path as it is, a bare name by the
-    /// first directory holding an executable file of that name. A relative
-    /// path, or a relative or empty `PATH` entry reached before a match,
-    /// resolves nothing: what it names depends on a directory binding
-    /// doesn't read.
-    fn resolve_program(program: &OsStr, path: Option<&OsStr>) -> Option<FileId> {
-        let file = |candidate: &std::path::Path| {
-            std::fs::metadata(candidate)
-                .ok()
-                .filter(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-                .map(|m| FileId {
-                    dev: m.dev(),
-                    ino: m.ino(),
-                })
-        };
-        let named = std::path::Path::new(program);
-        if program.as_bytes().contains(&b'/') {
-            return named.is_absolute().then(|| file(named)).flatten();
-        }
-        for dir in std::env::split_paths(path?) {
-            if !dir.is_absolute() {
-                return None;
-            }
-            if let Some(found) = file(&dir.join(program)) {
-                return Some(found);
-            }
-        }
-        None
+    /// What a shell (or the deck's spawn) runs for `program` with `path` as
+    /// its `PATH`, and `requests` in its environment: an absolute path as it
+    /// is, a bare name by the first directory holding an executable file of
+    /// that name. Where that file is a deck's telemetry shim for a program
+    /// of that name, it is the first such file on `path` that is none, which
+    /// the shim runs ([`discovery::behind_shims`]).
+    fn resolve_program(
+        program: &OsStr,
+        path: Option<&OsStr>,
+        requests: &LaunchRequests,
+    ) -> Option<Program> {
+        let found = discovery::behind_shims(program, path)?;
+        Some(Program {
+            exe: discovery::executable_id(&found.file)?,
+            shimmed: found.shim.map(|name| Shimmed {
+                name,
+                found: found.file.into_os_string(),
+                requests: requests.clone(),
+            }),
+        })
     }
 
     fn exited(pidfd: &OwnedFd) -> bool {
@@ -2905,12 +2972,43 @@ mod linux {
             self: &Arc<Self>,
             peer: std::io::Result<Option<OwnedFd>>,
         ) -> Option<Connection> {
+            self.connect_from(peer, None)
+        }
+
+        /// [`Self::connect`], naming `peer_pid` in the line a refusal logs:
+        /// the pid the connection's socket gives
+        /// ([`attest::peer_pid_to_log`]), never identity.
+        pub fn connect_from(
+            self: &Arc<Self>,
+            peer: std::io::Result<Option<OwnedFd>>,
+            peer_pid: Option<u32>,
+        ) -> Option<Connection> {
+            // A refusal is logged with the step that refused and the pid that
+            // asked (`peer_pid`, for the log only), so a check whose helper
+            // got no answer shows whether the deck refused it. Every hook of
+            // the agent asks too, and is refused as not the helper.
+            let refused = |step: &str| {
+                tracing::debug!(
+                    target: "composer_probe",
+                    agent_id = %self.agent_id,
+                    peer_pid = peer_pid.unwrap_or(0),
+                    step,
+                    "editor helper connection refused"
+                );
+            };
             let mut kernel = LinuxKernel::default();
-            let pinned = attest::pin(&mut kernel, Sighting::Peer(peer)).ok()?;
+            let Ok(pinned) = attest::pin(&mut kernel, Sighting::Peer(peer)) else {
+                refused("pin");
+                return None;
+            };
             if exe_id(pinned.pid) != Some(self.helper_id) {
+                refused("executable");
                 return None;
             }
-            let slot = Slot::take(&self.connections, &CONNECTIONS)?;
+            let Some(slot) = Slot::take(&self.connections, &CONNECTIONS) else {
+                refused("budget");
+                return None;
+            };
             let key = key_of(&pinned);
             let fresh: Held = Arc::new(pinned);
             let departure = Arc::new(Departure::default());
@@ -3082,8 +3180,9 @@ mod linux {
                 .filter_map(|c| Some((c, proc_facts(c)?)))
                 .collect();
             let path = self.env_value("PATH");
+            let requests = LaunchRequests::of(&self.env);
             let chosen = bound_agent(&self.launch, &pty, &below, |program| {
-                resolve_program(program, path.as_deref())
+                resolve_program(program, path.as_deref(), &requests)
             });
             // The reads were the PTY child's: it was alive after them.
             if kernel.exited(pty_pin.pidfd()).unwrap_or(true) {

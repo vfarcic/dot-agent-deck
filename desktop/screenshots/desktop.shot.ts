@@ -750,6 +750,17 @@ desktopScenario("team-restore", async (page) => {
   await expect(page.getByText("ORCHESTRATOR", { exact: true })).toBeVisible();
 });
 
+// Issue #2951 — an on-demand team after a restart (`interrupted=auto-idle`):
+// the orchestrator and reviewer-2 back, and reviewer-1, idle at the restart,
+// named in the corner notice as not brought back, with the reason.
+desktopScenario("on-demand-idle-left", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-idle");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: orchestrator, reviewer-2.");
+  await expect(toast).toContainText("Not brought back: reviewer-1");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+});
+
 // PRD #1790 PR C — an agent started by its full path, on the dashboard: its
 // row says a restart will not bring it back (`launcher=bypassed`).
 desktopScenario("launcher-warning", async (page) => {
@@ -1676,12 +1687,12 @@ const FLEET_PAGE_HTML = `<!doctype html>
     <h2>Waiting on you</h2>
     <div class="cards">
       <div class="card">
-        <span class="ref">pull request #412</span>
+        <span class="ref">pull request <span data-fleet-ref="pr:412">#412</span></span>
         <h3>Retry failed payments</h3>
         <p>Approved by the agent reviewer, CI passes, nothing else waits on it. Read the retry back-off in <code>checkout/retry.ts</code> before you merge.</p>
         <div class="actions">
-          <button id="merge-412" class="primary" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
-          <button id="hold-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
+          <button id="merge-412" class="primary" data-fleet-review data-fleet-decision="pr-412" data-fleet-prompt="Merge #412 now, then tell me when main's CI is green">Merge #412</button>
+          <button id="hold-412" data-fleet-decision="pr-412" data-fleet-prompt="Hold #412 until main's CI is fixed">Hold</button>
           <button id="open-412" data-fleet-open="https://github.com/acme/storefront/pull/412">Open on GitHub</button>
         </div>
       </div>
@@ -1707,8 +1718,8 @@ const FLEET_PAGE_HTML = `<!doctype html>
   <section id="units">
     <h2>Units at work</h2>
     <table>
-      <tr><td>saved-cards</td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td></tr>
-      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td></tr>
+      <tr><td><span data-fleet-ref="agent:2">saved-cards</span></td><td>Writing the list of saved cards on the payment step</td><td>3 of 5 steps</td><td><button id="open-unit" data-fleet-open="agent:2">Open its pane</button></td></tr>
+      <tr><td>search-speed</td><td>Waiting for the agent reviewer on #419</td><td>review</td><td></td></tr>
     </table>
   </section>
 </body></html>`;
@@ -1720,8 +1731,26 @@ const FLEET_PAGE_VIEW = [
   ] } },
 ];
 
+/**
+ * PRD #2737 — the facts the deck checked for the page's deck targets, keyed by
+ * the target as the page writes it: the badge of pull request #412 and of
+ * the unit at work, and what the unit's Open its pane opens.
+ */
+const FLEET_PAGE_FACTS = {
+  "pr:412": FLEET_ITEMS_FACTS.pr,
+  // As the desktop's DTO sends an agent fact (`fleet_checked_ref` in desktop/src-tauri/src/dto.rs): for a page
+  // target the deck names the agent by its display name, and the target (here its id) matches the fact's agent id.
+  "agent:2": { kind: "agent", agent: "Desktop implementation", agentId: "2", paneId: "docs-pane-2", status: "working" },
+};
+
+/** PRD #2737 — what the dispatcher answered from Fleet, as the deck keeps it beside the message box. */
+const FLEET_PAGE_REPLIES = [
+  { text: "Queued #415 behind #412 as you asked. It merges once #412 is in and main's CI is green again.", at: "2026-09-01T11:55:00Z" },
+  { text: "Started a unit on the rounding test. I'll show its fix in the main CI card when it is ready.", at: "2026-09-01T11:58:00Z", answers: "fleet-message-1" },
+];
+
 /** Fleet with the dispatcher's release-day page drawn in its frame. */
-async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
+async function openFleetPage(page: Page, status?: string, replies: readonly unknown[] = []): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
@@ -1730,18 +1759,20 @@ async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher:
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
-  const pane = await page.evaluate(({ messages, status }) => {
-    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
-    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+  const pane = await page.evaluate(({ messages, status, facts, replies }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; status: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown>; replies?: unknown[] }[] }; push: (views: unknown) => void };
+    // Through unknown: the e2e specs declare the hook on Window with a row type that has no replies.
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
     const next = hook.snapshot();
     const row = next.dispatchers[0];
     row.view = { revision: 5, viewId: "fixture-dispatcher-5-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
     Object.assign(row.view, { catalogVersion: 3 });
-    row.checkedRefs = {};
+    row.checkedRefs = facts;
+    if (replies.length > 0) row.replies = [...replies];
     if (status !== undefined) row.status = status;
     hook.push(next);
     return row.dispatcherPaneId;
-  }, { messages: FLEET_PAGE_VIEW, status });
+  }, { messages: FLEET_PAGE_VIEW, status, facts: FLEET_PAGE_FACTS, replies });
   const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
   const holder = dispatcher.getByTestId("fleet-view-page-root");
   await expect(holder).toBeVisible();
@@ -1749,14 +1780,22 @@ async function openFleetPage(page: Page, status?: string): Promise<{ dispatcher:
   await expect(frame.getByRole("heading", { name: /Two decisions stand between you/ })).toBeVisible();
   // The bridge has sized the frame to its page: no scroll bar inside it.
   await expect.poll(async () => holder.locator("iframe").evaluate((node) => (node as HTMLIFrameElement).getBoundingClientRect().height)).toBeGreaterThan(600);
+  // The deck has filled the page's badges from its own checked facts.
+  await expect(frame.locator("[data-fleet-ref='pr:412']")).toHaveText("#412 · open · ready to merge");
+  await expect(frame.locator("[data-fleet-ref='agent:2']")).toHaveText("Desktop implementation · working");
+  // The page came into a Fleet view already open, so its buttons send nothing for the half second the user needs to read them.
+  await expect(frame.locator("html:not([data-deck-fresh]):not([data-fleet-brought])")).toHaveCount(1);
   return { dispatcher, frame };
 }
 
 // The page as the dispatcher designed it, full width under the deck's header
-// line, with the message box docked under it.
+// line, which says how long ago it was composed, with the deck's own badges
+// for pull request #412 and the unit at work filled in, and the message box
+// docked under it.
 desktopScenario("fleet-view-page", async (page) => {
   const { dispatcher, frame } = await openFleetPage(page);
   await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-age")).toHaveText("2m ago");
   await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
 });
 
@@ -1774,16 +1813,205 @@ desktopScenario("fleet-view-page-hover", async (page) => {
   await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
 });
 
-// Merge #412 pressed while the dispatcher is working: the dock says it waits,
-// with the exact text that went out and a Cancel.
-desktopScenario("fleet-view-page-pressed", async (page) => {
-  const { dispatcher, frame } = await openFleetPage(page, "working");
+// PRD #2737 — Merge #412 is marked for review, so pressing it sends nothing
+// yet: the deck's own confirm step, in the dock and outside the page, shows
+// the exact text with Send this text and Cancel.
+async function reviewMerge(page: Page, status?: string): Promise<{ dispatcher: Locator; frame: FrameLocator; review: Locator }> {
+  const { dispatcher, frame } = await openFleetPage(page, status);
   await frame.getByRole("button", { name: "Merge #412" }).click();
+  const review = dispatcher.getByTestId("fleet-view-page-review-root");
+  await expect(review).toContainText("Merge #412 now, then tell me when main's CI is green");
+  await expect(review.getByRole("button", { name: "Send this text" })).toBeVisible();
+  return { dispatcher, frame, review };
+}
+
+desktopScenario("fleet-view-page-review", async (page) => {
+  await reviewMerge(page);
+  await page.mouse.move(0, 0);
+});
+
+// Merge #412 confirmed and sent while the dispatcher is working: the button
+// itself shows the hourglass in the waiting colour, with no words on it, Hold
+// (the other choice of the decision) is held, and the dock says why it waits,
+// with the exact text that went out and a Cancel.
+async function pressMergeWaiting(page: Page): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
+  const { dispatcher, frame, review } = await reviewMerge(page, "working");
+  await review.getByRole("button", { name: "Send this text" }).click();
+  await expect(frame.locator("#merge-412")).toHaveAttribute("data-fleet-stage", "waiting");
+  await expect(frame.locator("#merge-412 [data-deck-icon=hourglass]")).toBeVisible();
+  await expect(frame.locator("#merge-412 [data-deck=stage]")).toHaveCount(0);
+  await expect(frame.locator("#hold-412")).toHaveAttribute("aria-disabled", "true");
   const progress = dispatcher.getByTestId("fleet-view-page-progress-root");
   await expect(progress).toContainText("Waiting: the dispatcher is busy.");
   await expect(progress).toContainText("Merge #412 now, then tell me when main's CI is green");
   await expect(progress.getByRole("button", { name: "Cancel" })).toBeVisible();
+  return { dispatcher, frame };
+}
+
+desktopScenario("fleet-view-page-pressed", async (page) => {
+  await pressMergeWaiting(page);
   await page.mouse.move(0, 0);
+});
+
+// The waiting Merge #412 under keyboard focus: the Sends to box says why the
+// press waits, above the exact text it sent.
+desktopScenario("fleet-view-page-pressed-hover", async (page) => {
+  const { dispatcher, frame } = await pressMergeWaiting(page);
+  const merge = frame.locator("#merge-412");
+  await page.keyboard.press("Shift");
+  await merge.focus();
+  const hover = dispatcher.getByTestId("fleet-view-page-hover-root");
+  await expect(hover.getByTestId("fleet-view-page-hover-stage-root")).toHaveText("Waiting: the dispatcher is busy. It is sent when the dispatcher is idle.");
+  await expect(hover).toContainText("Merge #412 now, then tell me when main's CI is green");
+});
+
+/**
+ * PRD #2737 — what the deck lists next for the last press the page made, as a
+ * daemon would: the dispatcher's status, the press's delivery fields, and a new
+ * revision of the page when the dispatcher updated it.
+ */
+async function relistPress(page: Page, change: { status?: string; delivery?: Record<string, unknown>; html?: string }): Promise<void> {
+  const messages = change.html === undefined ? undefined : FLEET_PAGE_VIEW.map((message) => "updateComponents" in message
+    ? { ...message, updateComponents: { ...message.updateComponents, components: [{ id: "root", component: "HtmlPage", html: change.html }] } }
+    : message);
+  await page.evaluate(({ status, delivery, messages }) => {
+    type Row = { status: string; deliveries: { requestId: string }[]; view: { revision: number; composedAt: string; messages: unknown[] } | null };
+    type Hook = { snapshot: () => { dispatchers: Row[] }; push: (views: unknown) => void; calls: () => { controls: { requestId: string }[] } };
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const last = hook.calls().controls.at(-1);
+    if (status !== undefined) row.status = status;
+    if (delivery !== undefined && last !== undefined) row.deliveries = row.deliveries.map((entry) => (entry.requestId === last.requestId ? { ...entry, ...delivery } : entry));
+    if (messages !== undefined && row.view !== null) row.view = { ...row.view, revision: row.view.revision + 1, composedAt: "2026-09-01T11:59:30Z", messages };
+    hook.push(next);
+  }, { status: change.status, delivery: change.delivery, messages });
+}
+
+/** The pointer off the page and the Sends to box gone, its grace period over: the picture is of the button, and the hover has its own. */
+async function previewGone(page: Page): Promise<void> {
+  await page.mouse.move(0, 0);
+  await expect(page.locator("[data-testid=fleet-view-page-hover-root]")).toHaveCount(0);
+}
+
+/** PRD #2737 — Start a fix pressed while the dispatcher is idle, so the deck delivers it at once. */
+async function pressStartFix(page: Page, status: string): Promise<FrameLocator> {
+  const { frame } = await openFleetPage(page, status);
+  await frame.getByRole("button", { name: "Start a fix" }).click();
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", /.+/);
+  /* The press leaves the button focused, which shows its preview over the dock: this picture is of the button. */
+  await frame.locator("#fix-ci").blur();
+  return frame;
+}
+
+// Start a fix pressed while there is text in the dispatcher's input box: the
+// button shows the alert icon with its amber edge and says so on itself,
+// because only the user can clear it.
+desktopScenario("fleet-view-page-pressed-needs-you", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "waiting", state: "queued", waitReason: "input_not_empty" } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
+  await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("You have text in its input box");
+  await previewGone(page);
+});
+
+// Start a fix delivered and the dispatcher working on it: the button shows
+// the turning gear in the accent colour, before the dispatcher has updated
+// its page.
+async function startFixWorking(page: Page): Promise<FrameLocator> {
+  const frame = await pressStartFix(page, "idle");
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "delivered");
+  await relistPress(page, { status: "working" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "working");
+  await expect(frame.locator("#fix-ci [data-deck-icon=gear]")).toBeVisible();
+  return frame;
+}
+
+desktopScenario("fleet-view-page-pressed-working", async (page) => {
+  await startFixWorking(page);
+  await previewGone(page);
+});
+
+// The dispatcher then answers the press as the catalog asks: a section update
+// that writes "Working on it: …" next to Start a fix, not in it. It is still
+// working, so the button keeps its gear beside the dispatcher's line.
+desktopScenario("fleet-view-page-pressed-working-update", async (page) => {
+  const frame = await startFixWorking(page);
+  const line = '<span class="pill wait" id="fix-ci-progress">Working on it: reproducing the rounding failure on main</span>';
+  await relistPress(page, { html: FLEET_PAGE_HTML.replace('Start a fix</button>', `Start a fix</button>${line}`) });
+  await expect(frame.locator("#fix-ci-progress")).toHaveText(/Working on it/);
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "working");
+  await expect(frame.locator("#fix-ci [data-deck-icon=gear]")).toBeVisible();
+  await previewGone(page);
+});
+
+// Start a fix delivered, and the dispatcher then stops at a question in its
+// pane: the button shows the alert icon with its amber edge and says the
+// dispatcher is asking you something in its pane.
+desktopScenario("fleet-view-page-pressed-asking", async (page) => {
+  const frame = await startFixWorking(page);
+  await relistPress(page, { status: "waiting_for_input" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "needs-you");
+  await expect(frame.locator("#fix-ci [data-deck-icon=alert]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("The dispatcher is asking you something in its pane");
+  await previewGone(page);
+});
+
+// The dispatcher worked on Start a fix and went idle without updating its
+// page: the button shows the check in circling arrows, grey, and says
+// Finished without an update: press Refresh.
+desktopScenario("fleet-view-page-pressed-finished", async (page) => {
+  const frame = await startFixWorking(page);
+  await relistPress(page, { status: "idle" });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "finished-no-update");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Finished without an update: press Refresh");
+  await previewGone(page);
+});
+
+// Start a fix not sent, because the text was left in the dispatcher's input
+// box: the button shows the red cross and says Not sent, and the dock under
+// the page says why.
+desktopScenario("fleet-view-page-pressed-not-sent", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "failed", state: "not_delivered", failReason: "left_in_input", waitReason: undefined } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "not-sent");
+  await expect(frame.locator("#fix-ci [data-deck-icon=cross]")).toBeVisible();
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not sent");
+  await previewGone(page);
+});
+
+// Start a fix typed, but the deck could not confirm that the dispatcher took
+// it: the button says Not confirmed, and the press's line in the dock has
+// "I checked, clear this", the way to press the button again (issue #2876).
+desktopScenario("fleet-view-page-pressed-not-confirmed", async (page) => {
+  const frame = await pressStartFix(page, "working");
+  await relistPress(page, { status: "idle", delivery: { typedState: "unconfirmed", state: "uncertain", waitReason: undefined } });
+  await expect(frame.locator("#fix-ci")).toHaveAttribute("data-fleet-stage", "not-confirmed");
+  await expect(frame.locator("#fix-ci [data-deck=stage]")).toHaveText("Not confirmed");
+  await expect(page.getByText(/Typed, not confirmed/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "I checked, clear this" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "I checked, clear this" })).toBeInViewport();
+  await previewGone(page);
+});
+
+// PRD #2737 — the page's Open its pane, whose target is the unit's agent
+// (`agent:2`): the agent's pane opens over Fleet, as an AgentRef opens it.
+desktopScenario("fleet-view-page-open-agent", async (page) => {
+  const { frame } = await openFleetPage(page);
+  await frame.getByRole("button", { name: "Open its pane" }).click();
+  await expect(page.getByTestId("agent-pane-overlay")).toContainText("Desktop implementation");
+  await page.mouse.move(0, 0);
+});
+
+// PRD #2737 — what the dispatcher answered from Fleet, beside the message
+// box under the page, oldest first and newest last.
+desktopScenario("fleet-view-replies", async (page) => {
+  const { dispatcher } = await openFleetPage(page, undefined, FLEET_PAGE_REPLIES);
+  const replies = dispatcher.getByTestId("fleet-view-replies-docs-pane-1");
+  await expect(replies).toContainText(FLEET_PAGE_REPLIES[0].text);
+  await expect(replies).toContainText(FLEET_PAGE_REPLIES[1].text);
+  await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
 });
 
 // The message box under the page with a draft: Enter sends it, Shift+Enter

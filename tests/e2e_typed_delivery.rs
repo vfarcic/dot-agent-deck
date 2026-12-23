@@ -7,11 +7,14 @@ dot_agent_deck_test_harness::link!(then = live::native_entry);
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
+#[path = "support/fleet_view_lines.rs"]
+mod lines;
 #[path = "support/live_segments.rs"]
 mod live;
 #[path = "support/inbox_route.rs"]
 mod route;
 
+use lines::{MESSAGE_WHOLE_VIEW, PRESS_WHOLE_VIEW};
 use live::{Fixture, WAIT};
 use serde_json::{Value, json};
 use spec::spec;
@@ -21,8 +24,6 @@ use std::process::Output;
 use std::time::Duration;
 
 const PANE: &str = "live-segments";
-const UPDATE: &str =
-    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
 const ENV: &[(&str, &str)] = &[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")];
 
 fn fixture() -> Fixture {
@@ -199,7 +200,7 @@ fn typed_001_prompt_button_is_one_exact_user_turn() {
     let first = accepted(&request(&f, press.clone(), "typed-control-once"));
     let again = accepted(&request(&f, press, "typed-control-once"));
     assert_eq!(again["delivery_id"], first["delivery_id"]);
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert_eq!(first["typed_text"], text);
     assert_turns(&f, std::slice::from_ref(&text));
     assert_paste(&f, &text);
@@ -218,7 +219,7 @@ fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     for shown in ["Please check ✓\nThen tell me", "/prd-next"] {
         let f = fixture();
         let result = accepted(&request(&f, message(&f, shown), "typed-message"));
-        let text = format!("{shown}\n{UPDATE}");
+        let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
         assert_eq!(result["typed_text"], text);
         assert_turns(&f, std::slice::from_ref(&text));
         assert_paste(&f, &text);
@@ -244,7 +245,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
             message(&control, "Untouched box"),
             "typed-human-control",
         ));
-        assert_turns(&control, &[format!("Untouched box\n{UPDATE}")]);
+        assert_turns(&control, &[format!("Untouched box\n{MESSAGE_WHOLE_VIEW}")]);
         wait_state(
             &control,
             result["delivery_id"].as_str().unwrap(),
@@ -269,7 +270,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
     assert_eq!(reply["ok"], true, "Fleet message accepted: {reply}");
     assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
     let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-    let expected = format!("{shown}\n{UPDATE}");
+    let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
     let inbox_has_message = || {
         let out = as_agent(&f, &["inbox", "fetch", "--json"]);
         out.status.success() && String::from_utf8_lossy(&out.stdout).contains(shown)
@@ -330,7 +331,7 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
         assert_eq!(reply["ok"], true, "Fleet accepted: {reply}");
         assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
         let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-        let expected = format!("{shown}\n{UPDATE}");
+        let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
         assert!(
             common::wait_until(Duration::from_secs(30), || {
                 if turns(&f).iter().any(|turn| turn == &expected) {
@@ -350,6 +351,199 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
             turns(&f)
         );
     }
+}
+
+/// A dispatcher whose daemon logs the doorbell's nudges, in a pane that just
+/// got eight rows taller at the same width with nothing drawn since: `which`
+/// resizes the composer leaves undrawn (`claude_composer.py`).
+fn grown_in_silence(which: &str) -> Fixture {
+    grown_in_silence_with(which, &[])
+}
+
+/// [`grown_in_silence`] with `extra` in the daemon's environment.
+fn grown_in_silence_with(which: &str, extra: &[(&str, &str)]) -> Fixture {
+    let mut env = vec![
+        ENV[0],
+        (
+            "RUST_LOG",
+            "composer_probe=debug,doorbell=debug,dot_agent_deck::doorbell=debug,pane_layout=debug",
+        ),
+    ];
+    env.extend_from_slice(extra);
+    let f = Fixture::dispatcher("claude", &env);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains("Try \"fix the bug\"")),
+        "the empty box is drawn: {}",
+        f.screen()
+    );
+    fs::write(f.path("silent-resize"), which).unwrap();
+    let reply = inbox::attach(
+        &f.daemon,
+        json!({"op":"resize", "id":f.agent, "rows":48, "cols":140}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    f
+}
+
+/// How many times the deck nudged the pane to redraw.
+fn nudges(f: &Fixture) -> usize {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains("doorbell evidence-refresh nudge"))
+        .count()
+}
+
+/// Scenario: Make an idle dispatcher's pane taller at the same width while its Claude draws nothing for that, as the classic renderer does, then send a Fleet message. The deck asks the pane for one redraw, as it does for a waiting inbox message, reads the empty box and types the message as its own turn. With no press and no message waiting, the same pane is asked for nothing.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_press_after_the_pane_got_taller_is_typed() {
+    let f = grown_in_silence("taller");
+    common::wait_until(Duration::from_secs(3), || nudges(&f) > 0);
+    assert_eq!(nudges(&f), 0, "nothing waits, so nothing is asked");
+    let shown = "Sent after the pane got taller";
+    let result = accepted(&request(&f, message(&f, shown), "typed-taller"));
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press must be typed; delivery {}; turns {:?}; nudges {}; screen {}; admission decisions {:#?}",
+        delivery(&f, result["delivery_id"].as_str().unwrap()),
+        turns(&f),
+        nudges(&f),
+        f.screen(),
+        decisions(&f)
+    );
+    assert_eq!(nudges(&f), 1, "asked once");
+    wait_state(
+        &f,
+        result["delivery_id"].as_str().unwrap(),
+        "delivered",
+        None,
+    );
+    assert_turns(&f, &[text]);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller with nothing drawn since, hold the deck's redraw nudge one column narrower for three seconds, and send a Fleet message. Claude redraws for the narrower width at once, but nothing is pasted until the deck has put the width back; then Claude redraws and the message is typed as its own turn and ends delivered (a paste inside the nudge would have its check before Enter land on the width coming back).
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower() {
+    let gap = (dot_agent_deck::agent_pty::ENV_REPAINT_NUDGE_GAP_MS, "3000");
+    let f = grown_in_silence_with("taller", &[gap]);
+    let shown = "Sent while the pane is nudged";
+    let result = accepted(&request(&f, message(&f, shown), "typed-nudged"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the pane is asked for a redraw: delivery {}; admission decisions {:#?}",
+        delivery(&f, id),
+        decisions(&f)
+    );
+    // Bound to the restore, not to a time: the input is read before the
+    // log, so input seen while no restore is logged came while the pane was
+    // narrower.
+    let restored = || f.log_text().contains("pane layout nudge restored");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+            let input = f.input();
+            let done = restored();
+            assert!(
+                done || input.is_empty(),
+                "nothing is pasted while the nudge holds the pane narrower: {:?}",
+                String::from_utf8_lossy(&input)
+            );
+            done
+        }),
+        "the nudge puts the width back"
+    );
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press is typed once the width is back; delivery {}; turns {:?}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        decisions(&f)
+    );
+    wait_state(&f, id, "delivered", None);
+    assert_turns(&f, &[text]);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send a Fleet message: the deck asks for one redraw, which draws nothing. Then let Claude redraw again for anything but a taller pane, and make the pane taller once more while the message still waits. That resize gets its own redraw request, Claude redraws for it, and the message is typed as its own turn.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
+    let f = grown_in_silence("any");
+    let shown = "Sent before the second resize";
+    let result = accepted(&request(&f, message(&f, shown), "typed-resized-twice"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the first resize's redraw is asked: {:#?}",
+        decisions(&f)
+    );
+    fs::write(f.path("silent-resize"), "taller").unwrap();
+    let reply = inbox::attach(
+        &f.daemon,
+        json!({"op":"resize", "id":f.agent, "rows":56, "cols":140}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
+            == [text.clone()]),
+        "the press is typed after the second resize; delivery {}; turns {:?}; nudges {}; admission decisions {:#?}",
+        delivery(&f, id),
+        turns(&f),
+        nudges(&f),
+        decisions(&f)
+    );
+    assert_eq!(nudges(&f), 2, "one redraw asked for each resize");
+    wait_state(&f, id, "delivered", None);
+}
+
+/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send two Fleet messages. The deck asks for a redraw once while they wait, not again and again, and types nothing into a box it cannot see.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_pane_that_never_redraws_is_asked_once() {
+    let f = grown_in_silence("any");
+    for n in 1..=2 {
+        let shown = format!("Never typed {n}");
+        accepted(&request(
+            &f,
+            message(&f, &shown),
+            &format!("typed-silent-{n}"),
+        ));
+    }
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 1),
+        "the pane is asked for a redraw: {:#?}",
+        decisions(&f)
+    );
+    common::wait_until(Duration::from_secs(6), || nudges(&f) > 1);
+    assert_eq!(nudges(&f), 1, "once while the presses wait");
+    assert_eq!(turns(&f), Vec::<String>::new());
+    assert_eq!(f.input(), b"", "nothing typed into an unread box");
+}
+
+/// Scenario: Send a Fleet message to a dispatcher that is working, in a pane that got taller with nothing drawn since. The deck neither asks for a redraw nor types while the agent works; once it is idle, the deck asks once and types the message.
+#[test]
+#[spec("fleet-view/typed/029")]
+fn typed_029_a_working_agents_pane_is_not_asked_to_redraw() {
+    let f = grown_in_silence("taller");
+    f.hook_event("thinking");
+    let shown = "Sent while it works";
+    let result = accepted(&request(&f, message(&f, shown), "typed-taller-busy"));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("agent_busy"));
+    common::wait_until(Duration::from_secs(4), || nudges(&f) > 0);
+    assert_eq!(nudges(&f), 0, "a working agent's pane is left alone");
+    assert_eq!(turns(&f), Vec::<String>::new());
+    f.hook_event("idle");
+    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    assert_turns(&f, &[text]);
+    assert_eq!(nudges(&f), 1, "asked once the agent is idle");
 }
 
 /// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, then have a human type into its box and erase it again, so the deck genuinely cannot check that the box is empty. A Fleet message waits as cannot_check_input with nothing typed, and once the daemon's shortened bound has passed it reaches the dispatcher's inbox, with its Fleet record following the inbox message and a status lookup of the press agreeing with that record (issue #2736).
@@ -500,7 +694,7 @@ fn typed_003_busy_dispatcher_waits_until_idle() {
     f.stable(b"");
     assert!(turns(&f).is_empty());
     f.hook_event("idle");
-    assert_turns(&f, &[format!("Busy press\n{UPDATE}")]);
+    assert_turns(&f, &[format!("Busy press\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -522,14 +716,14 @@ fn typed_013_typed_presses_wait_for_separate_agent_turns() {
     f.hook_event("idle");
     wait_state(&f, a, "delivered", None);
     wait_state(&f, b, "waiting", Some("agent_busy"));
-    assert_eq!(turns(&f), [format!("First turn\n{UPDATE}")]);
+    assert_eq!(turns(&f), [format!("First turn\n{MESSAGE_WHOLE_VIEW}")]);
     f.hook_event("thinking");
     f.hook_event("idle");
     assert_turns(
         &f,
         &[
-            format!("First turn\n{UPDATE}"),
-            format!("Second turn\n{UPDATE}"),
+            format!("First turn\n{MESSAGE_WHOLE_VIEW}"),
+            format!("Second turn\n{MESSAGE_WHOLE_VIEW}"),
         ],
     );
     wait_state(&f, b, "delivered", None);
@@ -542,7 +736,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
     let f = fixture();
     let first = accepted(&request(&f, message(&f, "/cost"), "typed-no-turn-first"));
     let a = first["delivery_id"].as_str().unwrap();
-    let first_text = format!("/cost\n{UPDATE}");
+    let first_text = format!("/cost\n{MESSAGE_WHOLE_VIEW}");
     assert_turns(&f, std::slice::from_ref(&first_text));
     wait_state(&f, a, "delivered", None);
 
@@ -556,7 +750,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
     let b = second["delivery_id"].as_str().unwrap();
     let expected = [
         first_text,
-        format!("Message after the local command\n{UPDATE}"),
+        format!("Message after the local command\n{MESSAGE_WHOLE_VIEW}"),
     ];
     let bound = Duration::from_secs(30);
     assert!(
@@ -619,7 +813,12 @@ fn typed_014_busy_after_admission_blocks_the_first_byte() {
     assert!(f.input().is_empty(), "busy agent must receive no paste");
     assert!(turns(&f).is_empty());
     f.hook_event("idle");
-    assert_turns(&f, &[format!("Wait for the actual idle turn\n{UPDATE}")]);
+    assert_turns(
+        &f,
+        &[format!(
+            "Wait for the actual idle turn\n{MESSAGE_WHOLE_VIEW}"
+        )],
+    );
     wait_state(&f, &id, "delivered", None);
 }
 
@@ -655,7 +854,7 @@ fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
         control(&entry, "Merge PR 1", json!({})),
         "typed-human-during-submit",
     ));
-    let text = format!("Merge PR 1\n{UPDATE}");
+    let text = format!("Merge PR 1\n{PRESS_WHOLE_VIEW}");
     let paste = format!("\x1b[200~{text}\x1b[201~");
     // The stand-in's raw-byte log is the ordering witness: no guessed
     // sleep between acceptance and injecting the user's text plus Enter.
@@ -723,7 +922,7 @@ fn typed_004_a_press_never_merges_into_a_human_draft() {
         "draft remains visible"
     );
     human.write("\x15");
-    assert_turns(&f, &[format!("After the draft\n{UPDATE}")]);
+    assert_turns(&f, &[format!("After the draft\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -874,7 +1073,7 @@ fn typed_007_a_field_value_that_starts_a_button_is_refused_naming_the_field() {
         control(&entry, shown, json!({"/note":"cost"})),
         "typed-field-word",
     ));
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
 }
 
 /// Scenario: Queue a Fleet button while the dispatcher is busy, cancel it, and then make the agent idle. The delivery reads cancelled and its text never reaches the composer.
@@ -913,32 +1112,62 @@ fn wrapper_control(program: Option<&str>, launch: &str) {
     } else {
         Fixture::dispatcher("claude", &env)
     };
+    press_after_a_human_turn(&f, launch);
+}
+
+/// A human's own turn touches `f`'s box; a Fleet press must then arrive as
+/// one exact typed turn and read delivered.
+fn press_after_a_human_turn(f: &Fixture, launch: &str) {
     f.hook_event("session_start");
     let mut human = f.connect();
     human.write("Human seed turn\r");
-    assert_turns(&f, &["Human seed turn".to_owned()]);
+    assert_turns(f, &["Human seed turn".to_owned()]);
     f.hook_event("idle");
 
     let shown = "Handle the wrapper press";
-    let entry = publish_view(&f, shown);
+    let entry = publish_view(f, shown);
     let result = accepted(&request(
-        &f,
+        f,
         control(&entry, shown, json!({})),
         "typed-wrapper-control",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert!(
         common::wait_until(Duration::from_secs(40), || {
-            turns(&f) == ["Human seed turn".to_owned(), text.clone()]
-                && delivery(&f, id)["typed_state"] == "delivered"
+            turns(f) == ["Human seed turn".to_owned(), text.clone()]
+                && delivery(f, id)["typed_state"] == "delivered"
         }),
-        "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (launch={launch}); turns {:?}; delivery {}; screen {}",
-        turns(&f),
-        delivery(&f, id),
-        f.screen()
+        "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (launch={launch}); turns {:?}; delivery {}; screen {}; admission decisions {:#?}",
+        turns(f),
+        delivery(f, id),
+        f.screen(),
+        decisions(f)
     );
-    assert_turns(&f, &["Human seed turn".to_owned(), text]);
+    assert_turns(f, &["Human seed turn".to_owned(), text]);
+}
+
+/// [`press_after_a_human_turn`] for a dispatcher a daemon starts directly
+/// with another deck's shim in front of the real Claude, with production
+/// probe rollout.
+fn press_behind_another_decks_shim(word: live::ShimWord) {
+    let env = [ENV[0], ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "")];
+    let f = Fixture::dispatcher_behind_outer_shim(word, &env);
+    press_after_a_human_turn(&f, &format!("another deck's shim by {word:?}"));
+}
+
+/// Scenario: Start a Claude dispatcher directly by its bare name from a daemon whose own `PATH` has another deck's telemetry shim directory in front of the real `claude`, as a deck started from a pane of another deck has. A human submits a seed turn, which touches the box, and the composer returns idle and empty; a Fleet button must then arrive as one exact typed turn and read delivered instead of waiting as cannot_check_input (issue #2915).
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_dispatcher_behind_another_decks_shim_receives_a_pressed_control() {
+    press_behind_another_decks_shim(live::ShimWord::Name);
+}
+
+/// Scenario: Start a Claude dispatcher directly with another deck's telemetry shim named by its own path as the pane's command. A human submits a seed turn, which touches the box, and the composer returns idle and empty; a Fleet button must then arrive as one exact typed turn and read delivered instead of waiting as cannot_check_input (issue #2915).
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_dispatcher_launched_by_a_shims_path_receives_a_pressed_control() {
+    press_behind_another_decks_shim(live::ShimWord::ShimPath);
 }
 
 /// Scenario: Launch an explicitly declared Claude dispatcher directly and then through a shell wrapper, using production probe rollout. After a human submits a seed turn and the composer is idle and empty, a Fleet button must arrive as one exact typed turn and read delivered in both cases.
@@ -1003,7 +1232,7 @@ fn typed_021_a_suggestion_the_probe_reads_empty_does_not_hold_a_press() {
         "typed-suggestion",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{UPDATE}");
+    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
     assert_turns(&f, std::slice::from_ref(&text));
     wait_state(&f, id, "delivered", None);
     assert!(
@@ -1066,7 +1295,7 @@ fn typed_021_a_draft_the_probe_reads_holds_a_press() {
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1131,7 +1360,7 @@ fn typed_021_an_earlier_empty_read_does_not_admit_a_press_into_a_restored_draft(
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1196,7 +1425,7 @@ fn typed_021_a_draft_restored_after_an_empty_admission_is_not_joined_by_the_past
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1277,7 +1506,7 @@ fn typed_021_an_empty_read_across_a_cleared_and_restored_draft_does_not_admit_a_
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1313,6 +1542,6 @@ fn typed_021_without_a_probe_text_on_screen_holds_a_press() {
         "the admission decision names the screen: {log:#?}"
     );
     f.remove("suggestion");
-    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
     wait_state(&f, id, "delivered", None);
 }

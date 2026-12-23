@@ -2745,11 +2745,57 @@ pub struct FleetDispatcherDto {
     /// bounded; the webview shows it on the dispatcher's line.
     pub refused: Option<String>,
     /// The deck's facts for every DeckRef and AgentRef the view names, keyed
-    /// by component id ([`fleet_checked_ref`]).
+    /// by component id, and (PRD #2737) for every deck target its pages'
+    /// `data-fleet-open` and `data-fleet-ref` name, keyed by the target as
+    /// the page wrote it ([`fleet_checked_ref`]).
     pub checked_refs: std::collections::BTreeMap<String, serde_json::Value>,
     pub asked_at: Option<String>,
     pub not_answering: bool,
     pub deliveries: Vec<FleetDeliveryDto>,
+    /// PRD #2737: what the dispatcher answered the user with
+    /// `fleet send --reply`, oldest first (newest last), at most
+    /// [`dot_agent_deck::fleet_view_store::MAX_REPLIES`]. Absent when it has
+    /// posted none, or from a daemon that keeps none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<FleetReplyDto>,
+}
+
+/// Issue #2620: the longest typed text passed on: the longest text a press
+/// or a message sends, the message marker before it and the line the deck
+/// adds after it, the longest of the four (PRD #2737).
+const FLEET_MAX_TYPED_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
+    + dot_agent_deck::fleet_view_store::MESSAGE_MARKER.len()
+    + 1
+    + {
+        use dot_agent_deck::fleet_view_store as store;
+        let lines = [
+            store::PRESS_VIEW_LINE,
+            store::PRESS_WHOLE_VIEW_LINE,
+            store::MESSAGE_VIEW_LINE,
+            store::MESSAGE_WHOLE_VIEW_LINE,
+        ];
+        let (mut longest, mut at) = (0, 0);
+        while at < lines.len() {
+            if lines[at].len() > longest {
+                longest = lines[at].len();
+            }
+            at += 1;
+        }
+        longest
+    };
+
+/// PRD #2737: one reply a dispatcher posted beside its view.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetReplyDto {
+    /// Exactly the text the dispatcher sent, clamped.
+    pub text: String,
+    /// When the deck accepted it, RFC 3339.
+    pub at: String,
+    /// The request id of the press or message it answers, when the
+    /// dispatcher named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
 }
 
 /// PRD #2557: a stored view: its revision, when the deck accepted it, and the
@@ -2763,6 +2809,12 @@ pub struct FleetViewSnapshotDto {
     pub view_id: String,
     pub composed_at: String,
     pub messages: serde_json::Value,
+    /// PRD #2737: whether the deck would let a section update replace an
+    /// element of the view's pages, so the line shown under a press or a
+    /// message is the one the deck adds; absent from a daemon that predates
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_sections: Option<bool>,
 }
 
 /// PRD #2557: one control the user pressed, and where its text is now.
@@ -2850,6 +2902,10 @@ pub struct TypedPressStatusDto {
     /// The deck's reason for a refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The daemon's code for a refusal, when it gave one the webview reads
+    /// (`is_refusal_code`): what a refused press's error carries in front.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// The press's typed state now, as the daemon spells it, when the deck
     /// still holds its delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2862,6 +2918,7 @@ impl TypedPressStatusDto {
         TypedPressStatusDto {
             outcome: outcome.to_string(),
             message: None,
+            code: None,
             typed_state: None,
         }
     }
@@ -2879,6 +2936,10 @@ impl TypedPressStatusDto {
             message: (outcome == TYPED_STATUS_REFUSED)
                 .then(|| result.message.clone().map(safe_message))
                 .flatten(),
+            code: result
+                .code
+                .clone()
+                .filter(|code| outcome == TYPED_STATUS_REFUSED && crate::is_refusal_code(code)),
             typed_state: typed_word(&result.state),
         }
     }
@@ -3296,6 +3357,7 @@ impl FleetDispatcherDto {
                             view_id: view.view_id,
                             composed_at: rfc3339(&view.composed_at),
                             messages: tolerated.shown,
+                            page_sections: view.page_sections,
                         }),
                         None,
                     ),
@@ -3306,13 +3368,31 @@ impl FleetDispatcherDto {
             row.checked_refs
                 .into_iter()
                 .filter(|(id, _)| valid_id(id))
-                .take(MAX_COMPONENTS)
+                // PRD #2737: a page's deck targets are listed beside the
+                // components' facts.
+                .take(MAX_COMPONENTS + dot_agent_deck::fleet_view_store::MAX_PAGE_TARGETS)
                 .map(|(id, fact)| (id, fleet_bound_fact(fleet_checked_ref(fact), 0)))
                 .collect()
         } else {
             std::collections::BTreeMap::new()
         };
         let skip = row.deliveries.len().saturating_sub(MAX_DELIVERIES);
+        let skip_replies = row
+            .replies
+            .len()
+            .saturating_sub(dot_agent_deck::fleet_view_store::MAX_REPLIES);
+        let replies = row
+            .replies
+            .into_iter()
+            .skip(skip_replies)
+            .map(|reply| FleetReplyDto {
+                text: fleet_clamp(&reply.text, MAX_SENT_TEXT_CHARS),
+                at: rfc3339(&reply.at),
+                answers: reply
+                    .answers
+                    .filter(|id| fleet_token(id, MAX_REQUEST_ID_BYTES)),
+            })
+            .collect();
         Some(Self {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
@@ -3363,9 +3443,10 @@ impl FleetDispatcherDto {
                         .typed
                         .typed_text
                         .as_deref()
-                        .map(|text| fleet_clamp(text, MAX_SENT_TEXT_CHARS + 200)),
+                        .map(|text| fleet_clamp(text, FLEET_MAX_TYPED_TEXT_CHARS)),
                 })
                 .collect(),
+            replies,
         })
     }
 }

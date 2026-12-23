@@ -11,7 +11,9 @@
 //! switch: none of the 185 recordings of agents on a Unix PTY under
 //! `tests/fixtures` holds one. Claude Code writes `ESC[H` there all the time,
 //! but leaves a row with `CR ESC[1B` or a column move, and Codex writes
-//! `ESC[1;1H`.
+//! `ESC[1;1H`. Its classic renderer does join rows by `CR LF` after an `ESC[H`,
+//! but that one ends its row-by-row clear, `ESC[2K ESC[1B` for every row, so an
+//! `ESC[H` right after such a row starts no sweep.
 
 /// What the byte just taken did to the sweep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,15 +37,22 @@ struct Reader {
     after_clear: bool,
     /// The last thing read was a carriage return.
     after_return: bool,
+    /// The last thing read was `ESC[2K`, which erases a whole row.
+    after_erase: bool,
+    /// The last things read were `ESC[2K ESC[1B`: a row erased and left, as
+    /// Claude Code's classic renderer clears the screen.
+    after_erased_row: bool,
     event: Option<SweepEvent>,
 }
 
 impl Reader {
     /// Something was read: what came right before the next thing is no longer
-    /// a clear or a carriage return.
+    /// a clear, an erased row or a carriage return.
     fn step(&mut self) {
         self.after_clear = false;
         self.after_return = false;
+        self.after_erase = false;
+        self.after_erased_row = false;
     }
 
     fn end(&mut self) {
@@ -83,13 +92,15 @@ impl vte::Perform for Reader {
         action: char,
     ) {
         let cleared = self.after_clear;
+        let erased = self.after_erase;
+        let erased_row = self.after_erased_row;
         let only = |n: u16| params.iter().flatten().copied().eq([n]);
         match action {
             'H' if intermediates.is_empty() && (params.is_empty() || only(0)) => {
                 self.end();
                 if cleared {
                     self.event = Some(SweepEvent::Cleared);
-                } else {
+                } else if !erased_row {
                     self.open = true;
                     self.event = Some(SweepEvent::Home);
                 }
@@ -97,6 +108,14 @@ impl vte::Perform for Reader {
             'J' if intermediates.is_empty() && only(2) => {
                 self.end();
                 self.after_clear = true;
+            }
+            'K' if intermediates.is_empty() && only(2) => {
+                self.step();
+                self.after_erase = true;
+            }
+            'B' if intermediates.is_empty() && only(1) && erased => {
+                self.end();
+                self.after_erased_row = true;
             }
             // ConPTY hides a visible cursor before it draws, so this can stand
             // between the clear and its home.
@@ -170,6 +189,14 @@ mod tests {
         // Claude Code's column moves end what `ESC[H` opened, and a lone CR
         // does not join two rows.
         assert_eq!(events(b"\x1b[H\r\x1b[2Cx\ny\x1b[3;1H\r\nz"), [Home]);
+        // Claude Code's classic renderer: home, each row erased and left, and
+        // home again, with its rows joined by CR LF after that.
+        assert_eq!(
+            events(b"\x1b[H\x1b[2K\x1b[1B\x1b[2K\x1b[1B\x1b[H\r\r\nrow\r\nrow"),
+            [Home]
+        );
+        // An erased row is only that right before the home.
+        assert_eq!(events(b"\x1b[2K\x1b[1Bx\x1b[Hrow\r\nrow"), [Home, Sweeping]);
         // Codex on a Unix PTY names the cell.
         assert_eq!(events(b"\x1b[?2026h\x1b[1;1H\x1b[Jrow\r\nrow"), []);
     }

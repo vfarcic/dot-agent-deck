@@ -359,6 +359,10 @@ pub(crate) fn path_behind(shim: &str, current: Option<&OsStr>, separator: char) 
     Some(entries.join(&separator.to_string()))
 }
 
+/// The start of every shim script's second line, this build's and the
+/// earlier ones'.
+const MARKER: &str = "# Written by dot-agent-deck:";
+
 /// The shim script for `name`: run the deck at `deck` as the shim in `dir`,
 /// with every argument passed on as it came.
 ///
@@ -377,9 +381,6 @@ pub(crate) fn path_behind(shim: &str, current: Option<&OsStr>, separator: char) 
 /// what it asked for.
 #[cfg(unix)]
 fn script(deck: &str, dir: &str, name: &str) -> String {
-    /// The start of every shim script's second line, this build's and the
-    /// earlier ones'.
-    const MARKER: &str = "# Written by dot-agent-deck:";
     let quote = super::launch::shell_quote;
     let requested: String = RESUME_ENV_KEYS
         .iter()
@@ -488,6 +489,11 @@ impl ResumeRequest {
             token: get(token),
             automatic: false,
         }
+    }
+
+    /// The conversation id it carries, empty when it carries none.
+    fn session(&self) -> &str {
+        self.session.as_deref().unwrap_or_default()
     }
 }
 
@@ -837,10 +843,7 @@ fn resume_args(
     request: &ResumeRequest,
     env: Option<&EnvMap>,
 ) -> Result<Vec<OsString>, RequestRefused> {
-    let spec = crate::agent_registry::ALL
-        .iter()
-        .filter_map(|spec| spec.session_args)
-        .find(|resume| resume.program == name);
+    let spec = resume_spec(name);
     let prompts = spec.is_some_and(|spec| spec.prompts(args));
     // B4-N1: an inspection answer never exempts an automatic request from the
     // prompt check.
@@ -868,6 +871,75 @@ fn resume_args(
         env,
         resume_acks_dir(dir).as_deref(),
     )
+}
+
+/// How `name`'s conversations are resumed, if they can be.
+fn resume_spec(name: &str) -> Option<&'static crate::agent_registry::ResumeSpec> {
+    crate::agent_registry::ALL
+        .iter()
+        .filter_map(|spec| spec.session_args)
+        .find(|resume| resume.program == name)
+}
+
+/// How `name` is started over, if the shim knows.
+fn fresh_spec(name: &str) -> Option<&'static crate::agent_registry::FreshSpec> {
+    crate::agent_registry::ALL
+        .iter()
+        .filter_map(|spec| spec.fresh_start)
+        .find(|fresh| fresh.program == name)
+}
+
+/// Why a claimed resume `request` is refused for the agent's own `args`
+/// (`prompts`: they give it a task), or `None` when it is applied.
+fn resume_refusal(
+    spec: Option<&crate::agent_registry::ResumeSpec>,
+    request: &ResumeRequest,
+    prompts: bool,
+    args: &[OsString],
+) -> Option<&'static str> {
+    match spec {
+        None => Some(REFUSED_AGENT_CANNOT_RESUME),
+        Some(_) if request.automatic && prompts => Some(REFUSED_COMMAND_PROMPT),
+        Some(spec) if !spec.valid_session_id(request.session()) => Some(REFUSED_SESSION_ID_INVALID),
+        Some(spec) if spec.conflicts(args) => Some(REFUSED_ARGS_CONFLICT),
+        Some(_) => None,
+    }
+}
+
+/// [`resume_refusal`] for a claimed fresh-start `request`.
+fn fresh_refusal(
+    spec: &crate::agent_registry::FreshSpec,
+    request: &ResumeRequest,
+    prompts: bool,
+    args: &[OsString],
+) -> Option<&'static str> {
+    if request.automatic && prompts {
+        Some(REFUSED_COMMAND_PROMPT)
+    } else if spec.selects(args) {
+        Some(REFUSED_FRESH_ARGS_SELECT)
+    } else if spec.new_id_option.is_some()
+        && !crate::agent_registry::is_canonical_uuid(request.session())
+    {
+        Some(REFUSED_SESSION_ID_INVALID)
+    } else {
+        None
+    }
+}
+
+/// Whether a call with `args` starts no conversation, so it leaves the
+/// fresh-start `request` for a later one: the daemon's automatic request
+/// believes that only of a first argument that says so
+/// ([`crate::agent_registry::FreshSpec::opens_inspecting`]).
+fn fresh_inspects(
+    spec: &crate::agent_registry::FreshSpec,
+    request: &ResumeRequest,
+    args: &[OsString],
+) -> bool {
+    if request.automatic {
+        spec.opens_inspecting(args)
+    } else {
+        spec.inspects(args)
+    }
 }
 
 /// Whether `token`'s request was applied already.
@@ -907,22 +979,14 @@ fn fresh_args(
     request: &ResumeRequest,
 ) -> Result<Vec<OsString>, RequestRefused> {
     let named = request.agent.as_deref() == Some(name);
-    let Some(spec) = crate::agent_registry::ALL
-        .iter()
-        .filter_map(|spec| spec.fresh_start)
-        .find(|fresh| fresh.program == name)
-    else {
+    let Some(spec) = fresh_spec(name) else {
         return if named {
             unable(request, true, false)
         } else {
             Ok(Vec::new())
         };
     };
-    let inspects = if request.automatic {
-        spec.opens_inspecting(args)
-    } else {
-        spec.inspects(args)
-    };
+    let inspects = fresh_inspects(spec, request, args);
     let selects = spec.selects(args);
     let prompts = named && spec.prompts(args);
     // B4-N1: as for a resume, an inspection answer never exempts an automatic
@@ -948,22 +1012,12 @@ fn fresh_args(
     {
         return unable(request, prompts, was_applied(&acks, token));
     }
-    let session = request.session.as_deref().unwrap_or_default();
-    let refusal = if request.automatic && prompts {
-        Some(REFUSED_COMMAND_PROMPT)
-    } else if selects {
-        Some(REFUSED_FRESH_ARGS_SELECT)
-    } else if spec.new_id_option.is_some() && !crate::agent_registry::is_canonical_uuid(session) {
-        Some(REFUSED_SESSION_ID_INVALID)
-    } else {
-        None
-    };
-    if let Some(reason) = refusal {
+    if let Some(reason) = fresh_refusal(spec, request, prompts, args) {
         let _ = publish(&acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
         return Err(RequestRefused);
     }
     match publish(&acks, token, token, name) {
-        Ok(()) => Ok(spec.args(session)),
+        Ok(()) => Ok(spec.args(request.session())),
         Err(_) => unable(request, prompts, false),
     }
 }
@@ -1028,15 +1082,8 @@ fn settle_request(
     {
         return unable(request, prompts, was_applied(acks, token));
     }
-    let session = request.session.as_deref().unwrap_or_default();
-    let refusal = match spec {
-        None => Some(REFUSED_AGENT_CANNOT_RESUME),
-        Some(_) if request.automatic && prompts => Some(REFUSED_COMMAND_PROMPT),
-        Some(spec) if !spec.valid_session_id(session) => Some(REFUSED_SESSION_ID_INVALID),
-        Some(spec) if spec.conflicts(args) => Some(REFUSED_ARGS_CONFLICT),
-        Some(_) => None,
-    };
-    if let Some(reason) = refusal {
+    let session = request.session();
+    if let Some(reason) = resume_refusal(spec, request, prompts, args) {
         let _ = publish(acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
         return Err(RequestRefused);
     }
@@ -1571,6 +1618,110 @@ pub fn is_shim_file(path: &Path) -> bool {
         return true;
     }
     head(path).is_some_and(|h| is_shim_script(&h))
+}
+
+/// What a file says of itself to [`read_script`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Script {
+    /// A deck's shim script, for this program of [`PROGRAMS`].
+    Shim(&'static str),
+    /// Not a shim script.
+    Other,
+    /// A shim script by one of the two readings the deck has of one and not
+    /// by the other, so two decks' shims could answer differently for it.
+    Unclear,
+}
+
+/// Issue #2915: the file at `path` read as a shim script for whoever decides
+/// which process a launch became. The shim passes over a file by the line
+/// that runs it ([`is_shim_script`]); a script whose deck is gone does by the
+/// first two lines ([`script`]). Every deck so far writes scripts that are
+/// shims by both, and only such a file is one here. A file that cannot be
+/// read is not one, as for both of them.
+pub fn read_script(path: &Path) -> Script {
+    let Some(head) = head(path) else {
+        return Script::Other;
+    };
+    let mut lines = head.split(|b| *b == b'\n');
+    let marked = lines.next() == Some(b"#!/bin/sh")
+        && lines
+            .next()
+            .is_some_and(|line| line.starts_with(MARKER.as_bytes()));
+    match (is_shim_script(&head), marked) {
+        (false, false) => Script::Other,
+        (true, true) => PROGRAMS
+            .into_iter()
+            .find(|name| {
+                let call = format!(" {SUBCOMMAND} {name} ");
+                head.split(|b| *b == b'\n').any(|line| {
+                    line.starts_with(b"exec ")
+                        && line.windows(call.len()).any(|w| w == call.as_bytes())
+                })
+            })
+            .map_or(Script::Unclear, Script::Shim),
+        _ => Script::Unclear,
+    }
+}
+
+/// Issue #2915: the requests a spawn's own environment carries, read by
+/// whoever decides which process that launch became: what the shim puts in
+/// front of the arguments for them ([`Self::args`]).
+#[cfg(unix)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct LaunchRequests {
+    resume: ResumeRequest,
+    fresh: ResumeRequest,
+}
+
+#[cfg(unix)]
+impl LaunchRequests {
+    /// The requests in `env`, the variables the deck set for the spawn, where
+    /// a later entry wins. The daemon's own environment is not asked: a
+    /// spawn inherits no request from it.
+    pub fn of(env: &[(String, String)]) -> Self {
+        let env: EnvMap = env.iter().cloned().collect();
+        LaunchRequests {
+            resume: ResumeRequest::from_env(&env),
+            fresh: ResumeRequest::fresh_from_env(&env),
+        }
+    }
+
+    /// Whether a request is there at all, usable or not: a script whose deck
+    /// is gone then runs nothing ([`script`]).
+    pub fn any(&self) -> bool {
+        [&self.resume, &self.fresh]
+            .iter()
+            .any(|r| r.agent.is_some() || r.session.is_some() || r.token.is_some())
+    }
+
+    /// The arguments the shim puts in front of `args` when it applies the
+    /// request for `name`: a resume's or a start over's, as
+    /// [`resume_args`] and [`fresh_args`] give them. `None` when it would
+    /// apply none: there is none for `name`, its token or its id is not one,
+    /// or `args` refuse it. Whether the token is still unused is not read:
+    /// the shim spends it, so a launch with a spent one adds nothing and is
+    /// not told apart here. With a request of each kind for `name`, which
+    /// the deck never sends, the answer is `None` too.
+    pub fn args(&self, name: &str, args: &[OsString]) -> Option<Vec<OsString>> {
+        let asks = |r: &ResumeRequest| {
+            r.agent.as_deref() == Some(name) && r.token.as_deref().is_some_and(is_resume_token)
+        };
+        match (asks(&self.resume), asks(&self.fresh)) {
+            (true, false) => {
+                let spec = resume_spec(name)?;
+                let refused =
+                    resume_refusal(Some(spec), &self.resume, spec.prompts(args), args).is_some();
+                (!refused && !spec.inspects(args)).then(|| spec.args(self.resume.session()))
+            }
+            (false, true) => {
+                let spec = fresh_spec(name)?;
+                let refused = fresh_refusal(spec, &self.fresh, spec.prompts(args), args).is_some();
+                let inspects = fresh_inspects(spec, &self.fresh, args);
+                (!refused && !inspects).then(|| spec.args(self.fresh.session()))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The first [`HEAD_LEN`] bytes of the file at `path`, or `None` when it
@@ -3387,6 +3538,158 @@ mod tests {
         );
         assert!(is_shim_script(script("/d", "/x", "devin").as_bytes()));
         assert!(!is_shim_script(b"#!/bin/sh\nexec codex \"$@\"\n"));
+    }
+
+    /// Issue #2915: who decides which process a launch became takes a file for
+    /// a deck's shim only when both of the deck's own readings do: the script
+    /// this build writes and the first one a release wrote are, with the
+    /// program they are for; a file only one of the readings takes is
+    /// unclear, and any other file is not one.
+    #[test]
+    fn a_script_is_a_decks_shim_only_by_both_readings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("claude");
+        let read = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            read_script(&file)
+        };
+        for name in PROGRAMS {
+            assert_eq!(read(&script("/a deck", "/x", name)), Script::Shim(name));
+        }
+        // As v0.48.0 wrote it.
+        let first = "#!/bin/sh\n# Written by dot-agent-deck: switches on this agent's own telemetry, then runs it.\nexec '/d' __telemetry-shim claude '/x' -- \"$@\"\n";
+        assert_eq!(read(first), Script::Shim("claude"));
+        for (unclear, text) in [
+            (
+                "no second line of the deck's",
+                "#!/bin/sh\nexec '/d' __telemetry-shim claude '/x' -- \"$@\"\n".to_string(),
+            ),
+            (
+                "no line that runs the shim",
+                "#!/bin/sh\n# Written by dot-agent-deck: something else.\nexec claude \"$@\"\n"
+                    .to_string(),
+            ),
+            (
+                "another shell",
+                first.replacen("#!/bin/sh", "#!/bin/bash", 1),
+            ),
+            (
+                "a program the shim does not stand in front of",
+                first.replace("shim claude", "shim vim"),
+            ),
+        ] {
+            assert_eq!(read(&text), Script::Unclear, "{unclear}");
+        }
+        for other in [
+            "",
+            "#!/bin/sh\nexec claude \"$@\"\n",
+            "\u{7f}ELF\n# Written by dot-agent-deck:\n",
+        ] {
+            assert_eq!(read(other), Script::Other, "{other:?}");
+        }
+        assert_eq!(read_script(&dir.path().join("none")), Script::Other);
+    }
+
+    /// Issue #2915: what [`LaunchRequests::args`] says a request adds is what
+    /// the shim puts in front of the arguments when it applies that request,
+    /// for a resume and a start over, a person's and the daemon's automatic
+    /// one, with arguments that allow it and arguments that don't; and a
+    /// request it has spent adds nothing. Where the shim runs nothing at all,
+    /// which only an automatic request makes it do, nothing is said to be
+    /// added.
+    #[test]
+    fn launch_requests_say_what_the_shim_adds() {
+        let f = fixture();
+        let other = "fedcba98-7654-4321-8fed-cba987654321";
+        let mut seen = Vec::new();
+        for (n, (automatic, keys, session)) in [
+            (false, RESUME_ENV_KEYS, RESUME_ID),
+            (false, super::FRESH_ENV_KEYS, RESUME_ID),
+            (false, RESUME_ENV_KEYS, "latest"),
+            (false, super::FRESH_ENV_KEYS, "latest"),
+            (true, RESUME_ENV_KEYS, RESUME_ID),
+            (true, super::FRESH_ENV_KEYS, RESUME_ID),
+            (true, RESUME_ENV_KEYS, "latest"),
+            (true, super::FRESH_ENV_KEYS, "latest"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (m, args) in [
+                vec![],
+                vec!["--model", "haiku"],
+                vec!["--continue"],
+                vec!["--resume", other],
+                vec!["--version"],
+                // An inspection, but not by its first argument: an automatic
+                // start over does not take it for one.
+                vec!["--model", "haiku", "--version"],
+                vec!["--some-new-option", "mcp"],
+                vec!["a task"],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let token = format!("agree-{n}-{m}");
+                let vars: Vec<(String, String)> = keys
+                    .into_iter()
+                    .zip(["claude", session, &token])
+                    .chain(automatic.then_some((RESUME_AUTOMATIC_ENV, "1")))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                let requests = LaunchRequests::of(&vars);
+                assert!(requests.any());
+                let args = os(&args);
+                let said = requests.args("claude", &args);
+                let env: EnvMap = vars.into_iter().collect();
+                let plan = || {
+                    let path = f.path();
+                    plan(
+                        "claude",
+                        &f.shim,
+                        args.clone(),
+                        Some(&path),
+                        None,
+                        Some(&env),
+                        1,
+                    )
+                    .map(|plan| plan.args)
+                };
+                let what = format!("automatic {automatic} {keys:?} {session} {args:?}");
+                let withheld = |got: &Result<Vec<OsString>, Refused>| {
+                    automatic && *got == Err(Refused::Withheld)
+                };
+                let first = plan();
+                if withheld(&first) {
+                    assert_eq!(said, None, "{what}: nothing runs");
+                } else {
+                    let mut want = said.clone().unwrap_or_default();
+                    want.extend(args.iter().cloned());
+                    assert_eq!(first, Ok(want), "{what}");
+                }
+                let spent = plan();
+                assert!(
+                    spent == Ok(args.clone()) || withheld(&spent),
+                    "spent: {what}: {spent:?}"
+                );
+                if said.is_some() {
+                    seen.push(what);
+                }
+                assert_eq!(requests.args("codex", &args), None);
+            }
+        }
+        // With no argument and with `--model haiku`, each of the four; with a
+        // task, a person's two; with the late `--version` and the unknown
+        // option, the automatic start over.
+        assert_eq!(seen.len(), 12, "{seen:#?}");
+        assert!(!LaunchRequests::of(&[]).any());
+        let both: Vec<(String, String)> = RESUME_ENV_KEYS
+            .into_iter()
+            .chain(super::FRESH_ENV_KEYS)
+            .zip(["claude", RESUME_ID, "a", "claude", RESUME_ID, "b"])
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(LaunchRequests::of(&both).args("claude", &[]), None);
     }
 
     /// Scenario: two installations whose deck executables are both gone are on PATH ahead of the real Codex, with a copy of one shim in a third folder; a launch through the first runs the real Codex with its arguments unchanged instead of passing between the shims, and a restore request through it runs nothing.

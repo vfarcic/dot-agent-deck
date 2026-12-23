@@ -597,6 +597,31 @@ pub fn peer_pidfd_of(socket: BorrowedFd<'_>) -> io::Result<Option<OwnedFd>> {
     })
 }
 
+/// The pid `SO_PEERCRED` names for a connected socket, for a log line only.
+/// It is never identity: the peer can exit and its pid be reused, which is
+/// why everything the daemon decides reads [`peer_pidfd_of`] (the module
+/// doc). `None` when the socket gives none.
+pub fn peer_pid_to_log(socket: BorrowedFd<'_>) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for writes of a ucred and its
+    // length.
+    let rc = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && cred.pid > 0).then_some(cred.pid as u32)
+}
+
 /// The real processes: `/proc` through the classifier's Linux view, and
 /// pidfds.
 #[derive(Debug, Default)]

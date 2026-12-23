@@ -601,6 +601,22 @@ pub fn restart_facts(
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// Issue #2951: what a restored orchestrator is told of the `left` on-demand
+/// instances of its own the restart did not bring back because they were
+/// idle; empty for none.
+pub(crate) fn idle_left_sentence(left: usize) -> String {
+    let workers = match left {
+        0 => return String::new(),
+        1 => "1 worker that was".to_string(),
+        n => format!("{n} workers that were"),
+    };
+    format!(
+        " The restart did not bring back {workers} idle, so a follow-up to one by name reaches \
+         nobody. `dot-agent-deck instance list` shows the ones that are open; delegate to a \
+         role's name to start a new one."
+    )
+}
+
 /// `items` as one phrase, at most [`MAX_NOTED_TASKS`] of them, the rest
 /// counted.
 fn listed(items: &[String]) -> String {

@@ -198,6 +198,32 @@ fn probe_055_an_agent_that_never_redraws_is_nudged_once_at_its_estimate() {
     state(&deck.daemon, &pane, &id, "queued");
 }
 
+/// Scenario: Start a CPR stand-in that never redraws after a size change, Idle; resize its terminal once and queue a task. The deck nudges it once; then resize it again to another width while the task still waits. That resize gets its own nudge, and no third one follows in the 8.5 s after it, so each resize while a task waits gets at most one.
+#[spec("inbox/probe/055")]
+#[test]
+fn probe_055_each_resize_while_a_task_waits_gets_its_nudge() {
+    let deck = Deck::new();
+    let pane = deck.stand_in("two-resizes", &[("CPR_STANDIN_NO_REDRAW", "1")]);
+    deck.resize(&pane, 40, 120);
+    let id = enqueue(&deck.daemon, &pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || !deck.nudges(&pane).is_empty()),
+        "the first resize's nudge comes due"
+    );
+    deck.resize(&pane, 40, 130);
+    assert!(
+        common::wait_until(RING_WAIT, || deck.nudges(&pane).len() == 2),
+        "the second resize gets its own nudge: {:?}",
+        deck.nudges(&pane)
+    );
+    assert!(
+        !common::wait_until(AFTER_NUDGE, || deck.nudges(&pane).len() > 2),
+        "at most one per resize: {:?}",
+        deck.nudges(&pane)
+    );
+    state(&deck.daemon, &pane, &id, "queued");
+}
+
 /// Scenario: Start a CPR stand-in whose start-up screen gives no width witness, Idle, and queue a task with no size change since spawn. The deck nudges it once, as before O1; the stand-in redraws 2 s after the nudge's size change and the doorbell rings.
 #[spec("inbox/probe/055")]
 #[test]

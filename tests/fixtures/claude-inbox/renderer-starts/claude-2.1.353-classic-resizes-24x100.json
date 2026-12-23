@@ -1,0 +1,553 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 24,
+  "cols": 100,
+  "read_lens": [
+    13,
+    30,
+    16,
+    1136,
+    20,
+    96,
+    21,
+    1416,
+    1422,
+    1302,
+    1422,
+    1374,
+    1416,
+    1422,
+    95,
+    1106,
+    20,
+    104,
+    63,
+    97,
+    1069,
+    20,
+    98,
+    90,
+    1176,
+    20,
+    106,
+    369,
+    20,
+    48,
+    90,
+    1216,
+    20,
+    106,
+    65,
+    369,
+    20,
+    48,
+    90,
+    1216,
+    106,
+    83,
+    369,
+    20,
+    48,
+    90,
+    1171,
+    20,
+    106,
+    366,
+    20,
+    48,
+    90,
+    1221,
+    20,
+    106,
+    84,
+    369,
+    20,
+    48,
+    90,
+    1183,
+    20,
+    106,
+    67,
+    369,
+    20,
+    48,
+    90,
+    1196,
+    20,
+    106,
+    67,
+    369,
+    20,
+    48,
+    2083,
+    2089,
+    1969,
+    2089,
+    1664,
+    44,
+    2040,
+    2034,
+    2040,
+    12,
+    97,
+    2088,
+    2094,
+    1974,
+    2094
+  ],
+  "points": {
+    "empty": 1332,
+    "mark:start-nudged": 1332,
+    "start-nudged": 2748,
+    "mark:start-restored": 2748,
+    "start-restored": 4170,
+    "mark:start-narrow": 4170,
+    "start-narrow": 5472,
+    "mark:start-wide": 5472,
+    "start-wide": 6894,
+    "mark:start-shorter": 6894,
+    "start-shorter": 8268,
+    "mark:start-taller": 8268,
+    "start-taller": 8268,
+    "mark:start-after-nudged": 8268,
+    "start-after-nudged": 9684,
+    "mark:start-after-restored": 9684,
+    "start-after-restored": 11106,
+    "long": 27071,
+    "mark:long-nudged": 27071,
+    "long-nudged": 29154,
+    "mark:long-restored": 29154,
+    "long-restored": 31243,
+    "mark:long-narrow": 31243,
+    "long-narrow": 33212,
+    "mark:long-wide": 33212,
+    "long-wide": 35301,
+    "mark:long-shorter": 35301,
+    "long-shorter": 37009,
+    "mark:long-taller": 37009,
+    "long-taller": 39049,
+    "mark:long-after-nudged": 39049,
+    "long-after-nudged": 41083,
+    "mark:long-after-restored": 41083,
+    "long-after-restored": 43123,
+    "draft": 43232,
+    "mark:draft-nudged": 43232,
+    "draft-nudged": 45320,
+    "mark:draft-restored": 45320,
+    "draft-restored": 47414,
+    "mark:draft-narrow": 47414,
+    "draft-narrow": 49388,
+    "mark:draft-wide": 49388,
+    "draft-wide": 51482
+  },
+  "edges": [
+    {
+      "off": 1332,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 2748,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 4170,
+      "rows": 24,
+      "cols": 80
+    },
+    {
+      "off": 5472,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 6894,
+      "rows": 18,
+      "cols": 100
+    },
+    {
+      "off": 8268,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 8268,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 9684,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 27071,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 29154,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 31243,
+      "rows": 24,
+      "cols": 80
+    },
+    {
+      "off": 33212,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 35301,
+      "rows": 18,
+      "cols": 100
+    },
+    {
+      "off": 37009,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 39049,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 41083,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 43232,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 45320,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 47414,
+      "rows": 24,
+      "cols": 80
+    },
+    {
+      "off": 49388,
+      "rows": 24,
+      "cols": 100
+    }
+  ],
+  "lines": [
+    "a draft the user has not sent"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "original_trace_sha256": "b1346258a3077dd79f4b575c809cff34e4af83f908f5bb63e23d4b81f2673f31",
+    "replaced": 8
+  },
+  "source_capture": "dad-claude-release-measure-z7teOi",
+  "release": "2.1.353",
+  "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "trace_sha256": "6a6f9fa15c41a2ef3b079f0bb28bdf4190819fdb24592f6b46695714c8458a29",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "1bf69b44d2a6090353c2286968a496aa81805ab9d50b53341dbc9039deda18b8",
+  "captured_on": "2026-12-20",
+  "blocked_submissions": 8,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 2981553367505583,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 1332
+    },
+    {
+      "t": 2981554370203815,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 2748
+    },
+    {
+      "t": 2981555371521157,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 4170
+    },
+    {
+      "t": 2981556372535173,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 5472
+    },
+    {
+      "t": 2981557373786792,
+      "resize": [
+        18,
+        100
+      ],
+      "off": 6894
+    },
+    {
+      "t": 2981558381150343,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 8268
+    },
+    {
+      "t": 2981559382707361,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 8268
+    },
+    {
+      "t": 2981560383774797,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 9684
+    },
+    {
+      "t": 2981561385069406,
+      "send": "blocked prompt 1, inbox fetch",
+      "off": 11106
+    },
+    {
+      "t": 2981561712542315,
+      "send": "\r",
+      "off": 11201
+    },
+    {
+      "t": 2981562579891788,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 13680
+    },
+    {
+      "t": 2981562980634412,
+      "send": "blocked prompt 2, inbox fetch",
+      "off": 13778
+    },
+    {
+      "t": 2981563302344329,
+      "send": "\r",
+      "off": 13868
+    },
+    {
+      "t": 2981563945309056,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 15559
+    },
+    {
+      "t": 2981564345421667,
+      "send": "blocked prompt 3, inbox fetch",
+      "off": 15607
+    },
+    {
+      "t": 2981564675968471,
+      "send": "\r",
+      "off": 15697
+    },
+    {
+      "t": 2981565318742022,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 17493
+    },
+    {
+      "t": 2981565718857799,
+      "send": "blocked prompt 4, inbox fetch",
+      "off": 17541
+    },
+    {
+      "t": 2981566039188097,
+      "send": "\r",
+      "off": 17631
+    },
+    {
+      "t": 2981566801821184,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 19425
+    },
+    {
+      "t": 2981567202035254,
+      "send": "blocked prompt 5, inbox fetch",
+      "off": 19473
+    },
+    {
+      "t": 2981567523047121,
+      "send": "\r",
+      "off": 19563
+    },
+    {
+      "t": 2981568276055124,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 21246
+    },
+    {
+      "t": 2981568676164619,
+      "send": "blocked prompt 6, inbox fetch",
+      "off": 21294
+    },
+    {
+      "t": 2981568993371360,
+      "send": "\r",
+      "off": 21384
+    },
+    {
+      "t": 2981569745176874,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 23204
+    },
+    {
+      "t": 2981570145337985,
+      "send": "blocked prompt 7, inbox fetch",
+      "off": 23252
+    },
+    {
+      "t": 2981570473460174,
+      "send": "\r",
+      "off": 23342
+    },
+    {
+      "t": 2981571159431198,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 25107
+    },
+    {
+      "t": 2981571559543489,
+      "send": "blocked prompt 8, inbox fetch",
+      "off": 25155
+    },
+    {
+      "t": 2981571884705575,
+      "send": "\r",
+      "off": 25245
+    },
+    {
+      "t": 2981572655550985,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 27023
+    },
+    {
+      "t": 2981573056849324,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 27071
+    },
+    {
+      "t": 2981574058114037,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 29154
+    },
+    {
+      "t": 2981575059419216,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 31243
+    },
+    {
+      "t": 2981576060630791,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 33212
+    },
+    {
+      "t": 2981577061615713,
+      "resize": [
+        18,
+        100
+      ],
+      "off": 35301
+    },
+    {
+      "t": 2981578064132127,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 37009
+    },
+    {
+      "t": 2981579066200347,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 39049
+    },
+    {
+      "t": 2981580069321928,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 41083
+    },
+    {
+      "t": 2981581070223094,
+      "send": "a draft the user has not sent",
+      "off": 43123
+    },
+    {
+      "t": 2981581589043957,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 43232
+    },
+    {
+      "t": 2981582593155552,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 45320
+    },
+    {
+      "t": 2981583600313861,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 47414
+    },
+    {
+      "t": 2981584605309092,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 49388
+    }
+  ]
+}

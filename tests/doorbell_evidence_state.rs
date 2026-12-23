@@ -1753,3 +1753,417 @@ fn doorbell_044_a_windows_redraw_in_two_writes_is_taken_after_a_wider_change() {
     }
     assert!(wider_seen && narrower_seen);
 }
+
+/// The starts of Claude Code 2.1.353's classic renderer, which draws no
+/// `ESC[2J ESC[H` (issue #2916): the one a user chooses, and the one Claude
+/// falls back to, for one launch or until the user asks for full screen again.
+const CLASSIC_STARTS: [&str; 5] = [
+    "claude-2.1.353-classic-50x200",
+    "claude-2.1.353-classic-fallback-24x80",
+    "claude-2.1.353-classic-fallback-50x145",
+    "claude-2.1.353-classic-fallback-50x200",
+    "claude-2.1.353-classic-turned-off-24x80",
+];
+const CLASSIC_RESIZES: &str = "claude-2.1.353-classic-resizes-24x100";
+/// The same resizes of the same release two days later, when Claude had begun
+/// to redraw a screen its transcript fills in another way ([`tall_clear`]).
+const TALL_RESIZES: &str = "claude-2.1.353-classic-tall-resizes-24x100";
+const FULLSCREEN_START: &str = "claude-2.1.353-fullscreen-50x200";
+
+/// One size change of a recorded Claude Code: its screenshot's name, the size
+/// it changed to, and what Claude wrote after it, up to the screenshot.
+struct Change<'a> {
+    stem: &'a str,
+    name: &'a str,
+    rows: u16,
+    cols: u16,
+    bytes: &'a [u8],
+}
+
+impl Change<'_> {
+    /// The text the input box holds at the screenshot: the resizes' last ones
+    /// were recorded over an unsent draft.
+    fn draft(&self) -> Option<&'static str> {
+        self.name
+            .starts_with("draft")
+            .then_some("a draft the user has not sent")
+    }
+
+    /// Whether `state` reads the box as it is at the screenshot. In a pane
+    /// narrower than the profile reads at all (80 columns nudged to 79) that
+    /// is no empty box.
+    fn read(&self, state: &EvidenceState) -> bool {
+        state.clean_frame().is_some_and(|grid| match self.draft() {
+            Some(draft) => {
+                !CLAUDE_PROFILE.empty_and_ready(&grid)
+                    && CLAUDE_PROFILE.holds(&grid, draft) == Some(ComposerText::Exact)
+            }
+            None => CLAUDE_PROFILE.empty_and_ready(&grid) == (self.cols >= CLAUDE_PROFILE.min_cols),
+        })
+    }
+}
+
+fn renderer_start(stem: &str) -> Run {
+    run_at("claude-inbox/renderer-starts", stem)
+}
+
+/// The size changes of `run`, in order.
+fn changes<'a>(stem: &'a str, run: &'a Run) -> Vec<Change<'a>> {
+    let points = run.index["points"].as_object().unwrap();
+    let mut marks: Vec<(usize, usize, &str)> = points
+        .iter()
+        .filter_map(|(mark, from)| {
+            let name = mark.strip_prefix("mark:")?;
+            Some((
+                from.as_u64().unwrap() as usize,
+                points[name].as_u64().unwrap() as usize,
+                name,
+            ))
+        })
+        .collect();
+    marks.sort();
+    assert_eq!(marks.len(), run.edges.len(), "{stem}");
+    marks
+        .into_iter()
+        .zip(&run.edges)
+        .map(|((from, to, name), &(off, rows, cols))| {
+            assert_eq!(from, off, "{stem} {name}");
+            Change {
+                stem,
+                name,
+                rows,
+                cols,
+                bytes: &run.bytes[from..to],
+            }
+        })
+        .collect()
+}
+
+/// How the classic renderer clears a terminal `rows` high before it redraws
+/// it whole: home, one line erased and one line down for every row, home.
+/// Each recorded classic redraw holds it once, for the size in force.
+fn classic_clear(rows: u16) -> String {
+    format!("\x1b[H{}\x1b[H", "\x1b[2K\x1b[1B".repeat(rows as usize))
+}
+
+/// How the classic renderer clears a terminal `rows` high that its transcript
+/// fills, in the recording of 2026-12-22: up from the last row to the first,
+/// every line erased with one line down between them, and up again.
+fn tall_clear(rows: u16) -> String {
+    let up = format!("\r\x1b[{}A", rows - 1);
+    let erased = vec!["\x1b[2K"; rows as usize].join("\x1b[1B");
+    format!("{up}{erased}{up}")
+}
+
+/// A recorded redraw cut where its `clear` starts: what came before, and the
+/// clear with everything after it.
+fn at_the_clear<'a>(change: &Change<'a>, clear: fn(u16) -> String) -> (&'a [u8], &'a [u8]) {
+    let clear = clear(change.rows);
+    let found: Vec<usize> = change
+        .bytes
+        .windows(clear.len())
+        .enumerate()
+        .filter_map(|(at, w)| (w == clear.as_bytes()).then_some(at))
+        .collect();
+    assert_eq!(found.len(), 1, "{} {}", change.stem, change.name);
+    change.bytes.split_at(found[0])
+}
+
+/// The state of a Claude Code whose 24-row terminal, one column wider, has
+/// just become `rows` × `cols`.
+fn just_resized(rows: u16, cols: u16) -> EvidenceState {
+    let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 24, cols + 1);
+    state.push(&claude_frame(cols + 1), |_| Vec::new());
+    assert!(clean(&state), "the control before the size change");
+    state.edge(EdgeReason::Resize, rows, cols);
+    state
+}
+
+fn push_in(state: &mut EvidenceState, bytes: &[u8], at_most: usize) {
+    for chunk in bytes.chunks(at_most) {
+        state.push(chunk, |_| Vec::new());
+    }
+}
+
+/// Replays every size change of the recording `stem`, its bytes cut as they
+/// were read, a byte at a time and whole. Returns the redraws after which the
+/// box is not read as it is, and the changes Claude drew nothing after.
+fn replay_changes(stem: &str) -> (Vec<String>, Vec<String>) {
+    let mut unread = Vec::new();
+    let mut silent = Vec::new();
+    let run = renderer_start(stem);
+    for (cuts, at_most) in [
+        ("as read", None),
+        ("a byte at a time", Some(1)),
+        ("whole", Some(usize::MAX)),
+    ] {
+        let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), run.rows, run.cols);
+        let mut pos = 0;
+        let mut cols = run.cols;
+        for change in changes(stem, &run) {
+            let from = change.bytes.as_ptr() as usize - run.bytes.as_ptr() as usize;
+            run.feed(&mut state, &mut pos, from);
+            let reason = if change.cols + 1 == cols {
+                EdgeReason::NudgeShrink
+            } else if cols + 1 == change.cols {
+                EdgeReason::NudgeRestore
+            } else {
+                EdgeReason::Resize
+            };
+            cols = change.cols;
+            state.edge(reason, change.rows, change.cols);
+            assert!(!clean(&state), "{stem} {}: the edge", change.name);
+            if change.bytes.is_empty() {
+                silent.push(change.name.to_string());
+                continue;
+            }
+            let end = from + change.bytes.len();
+            match at_most {
+                None => run.feed(&mut state, &mut pos, end),
+                Some(at_most) => push_in(&mut state, change.bytes, at_most),
+            }
+            pos = end;
+            if !change.read(&state) {
+                unread.push(format!(
+                    "{stem} {}, {cuts}: {:?}",
+                    change.name,
+                    state.status()
+                ));
+            }
+        }
+    }
+    (unread, silent)
+}
+
+/// Scenario: Replay real Claude Code 2.1.353 in its classic renderer through size changes: one column narrower and back as the deck's own nudge does, for each way that renderer comes to be used, and, at 24×100, twenty columns narrower and six rows shorter and back, over a fresh screen, under a transcript taller than the terminal and with an unsent draft in the box. After each redraw, however the PTY reads cut it, the deck reads the screen again: the box empty and ready, or holding exactly the draft. The one change after which Claude draws nothing stays unread, and full screen is read again as before (issue #2916).
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_classic_claude_is_read_again_after_a_size_change() {
+    let mut unread = Vec::new();
+    let mut silent = Vec::new();
+    for stem in CLASSIC_STARTS
+        .into_iter()
+        .chain([CLASSIC_RESIZES, FULLSCREEN_START])
+    {
+        let (not_read, not_drawn) = replay_changes(stem);
+        unread.extend(not_read);
+        silent.extend(not_drawn);
+    }
+    assert_eq!(silent, ["start-taller"; 3], "the premise");
+    assert!(
+        unread.is_empty(),
+        "{} redrawn screens are not read again:\n{}",
+        unread.len(),
+        unread.join("\n")
+    );
+}
+
+/// Scenario: Replay real Claude Code 2.1.353 in its classic renderer at 24×100, under a transcript taller than the terminal and then with an unsent draft in the box, through size changes: one column narrower and back, twenty narrower and back, and six rows shorter and back. This Claude clears the screen by moving up to its first row, not by going home, and after the return to 24 rows it writes three line breaks first. After each redraw, however the PTY reads cut it, the deck reads the screen again: the box empty and ready, or holding exactly the draft.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_classic_claude_filling_its_terminal_is_read_again_after_a_size_change() {
+    let run = renderer_start(TALL_RESIZES);
+    let all = changes(TALL_RESIZES, &run);
+    let premise: Vec<(&str, u16, &[u8])> = all
+        .iter()
+        .map(|change| (change.name, change.rows, at_the_clear(change, tall_clear).0))
+        .collect();
+    let hide: &[u8] = b"\x1b[?25l";
+    assert_eq!(
+        premise,
+        [
+            ("long-nudged", 24, hide),
+            ("long-restored", 24, hide),
+            ("long-narrow", 24, hide),
+            ("long-wide", 24, hide),
+            ("long-shorter", 18, hide),
+            ("long-taller", 24, b"\x1b[?25l\r\r\n\r\r\n\r\r\n"),
+            ("long-after-nudged", 24, hide),
+            ("long-after-restored", 24, hide),
+            ("draft-nudged", 24, hide),
+            ("draft-restored", 24, hide),
+            ("draft-narrow", 24, hide),
+            ("draft-wide", 24, hide),
+        ],
+        "the premise: what each redraw writes before its clear"
+    );
+    let (unread, silent) = replay_changes(TALL_RESIZES);
+    assert!(silent.is_empty(), "the premise: {silent:?}");
+    assert!(
+        unread.is_empty(),
+        "{} redrawn screens are not read again:\n{}",
+        unread.len(),
+        unread.join("\n")
+    );
+}
+
+/// Scenario: Push each recorded redraw of the classic renderer, and of full screen, a byte at a time after the size change it answers, as if Claude had stopped at each byte. Until the box's lower line is drawn whole the deck reads no empty box, and a redraw that holds an unsent draft is at no byte read as an empty box, so the deck types into neither (issue #2916).
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_claude_redraw_that_stops_half_way_is_no_empty_box() {
+    let mut wrong = Vec::new();
+    for stem in CLASSIC_STARTS
+        .into_iter()
+        .chain([CLASSIC_RESIZES, TALL_RESIZES, FULLSCREEN_START])
+    {
+        let run = renderer_start(stem);
+        for change in changes(stem, &run) {
+            let rule = "─".repeat(change.cols as usize);
+            let Some(last) = change
+                .bytes
+                .windows(rule.len())
+                .rposition(|w| w == rule.as_bytes())
+            else {
+                assert_eq!(change.name, "start-taller");
+                continue;
+            };
+            let whole_at = last + rule.len();
+            let mut state = just_resized(change.rows, change.cols);
+            for (i, byte) in change.bytes.iter().enumerate() {
+                state.push(&[*byte], |_| Vec::new());
+                let empty = state
+                    .clean_frame()
+                    .is_some_and(|grid| CLAUDE_PROFILE.empty_and_ready(&grid));
+                if empty && (i < whole_at || change.draft().is_some()) {
+                    wrong.push(format!(
+                        "{stem} {}: an empty box at byte {i} of {}, its lower line whole at {whole_at}",
+                        change.name,
+                        change.bytes.len()
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The two ways the classic renderer clears the terminal, each with the
+/// recording that has it and what that recording calls those screens.
+type Clear = (&'static str, &'static str, fn(u16) -> String);
+const CLEARS: [Clear; 2] = [
+    (CLASSIC_RESIZES, "start", classic_clear),
+    (TALL_RESIZES, "long", tall_clear),
+];
+
+/// What a classic Claude Code can write after a size change to 24×100 that is
+/// not a whole redraw of that terminal, each built from recorded bytes: those
+/// of `stem`, whose changes `screen` names and whose redraws `clear` starts.
+fn no_whole_redraws(
+    stem: &str,
+    run: &Run,
+    screen: &str,
+    clear: fn(u16) -> String,
+) -> Vec<(String, Vec<u8>)> {
+    let all = changes(stem, run);
+    let named = |name: &str| {
+        let name = format!("{screen}-{name}");
+        all.iter().find(|c| c.name == name).unwrap()
+    };
+    let (before, redraw) = at_the_clear(named("restored"), clear);
+    let line = "\x1b[2K\x1b[1B".len();
+    let first_line = clear(24).find("\x1b[2K").unwrap();
+    let drawn = &redraw[clear(24).len()..];
+    let mut out = vec![
+        ("nothing".to_string(), Vec::new()),
+        (
+            "the line being typed and cleared, with no redraw".to_string(),
+            {
+                let start = renderer_start("claude-2.1.353-classic-50x200");
+                start.bytes[start.point("empty")..start.point("cleared")].to_vec()
+            },
+        ),
+        (
+            "the clear, and nothing drawn".to_string(),
+            [before, clear(24).as_bytes()].concat(),
+        ),
+        ("the redraw without its clear".to_string(), drawn.to_vec()),
+        (
+            "the redraw for a terminal one column narrower".to_string(),
+            named("nudged").bytes.to_vec(),
+        ),
+        (
+            "the redraw for a terminal twenty columns narrower".to_string(),
+            named("narrow").bytes.to_vec(),
+        ),
+        (
+            "the redraw for a terminal six rows shorter".to_string(),
+            named("shorter").bytes.to_vec(),
+        ),
+    ];
+    for short in [1, 12, 23] {
+        out.push((
+            format!("a clear {short} rows short"),
+            [before, clear(24 - short).as_bytes(), drawn].concat(),
+        ));
+        // The size changed while Claude was clearing: what it wrote before
+        // the change is the old size's, and the rest alone is no redraw.
+        out.push((
+            format!("the rest of a redraw whose clear had done {short} rows"),
+            redraw[first_line + short as usize * line..].to_vec(),
+        ));
+    }
+    out
+}
+
+/// Scenario: Change a Claude Code terminal's size to 24×100 and push what is not a whole classic redraw of that terminal: nothing, typing and clearing a line, the clear with nothing drawn after it, the redraw without its clear, the recorded redraws for a narrower and for a shorter terminal, a clear some rows short, and the rest of a redraw whose clear had begun before the change. However the PTY reads cut it, the screen stays unread, so the deck types nothing (issue #2916).
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_what_is_no_whole_classic_redraw_stays_unread() {
+    for (stem, screen, clear) in CLEARS {
+        let run = renderer_start(stem);
+        for (what, bytes) in no_whole_redraws(stem, &run, screen, clear) {
+            for at_most in [usize::MAX, 1, 7] {
+                let mut state = just_resized(24, 100);
+                never_clean(
+                    &mut state,
+                    bytes.chunks(at_most),
+                    &format!("{stem}: {what}"),
+                );
+            }
+        }
+    }
+}
+
+/// Scenario: After each of those, push the classic renderer's recorded redraw for the terminal's own size: the deck reads the empty box again, however the PTY reads cut it. So an unfinished or outdated redraw delays the deck and does not stop it for good (issue #2916).
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_whole_classic_redraw_after_an_unfinished_one_is_read() {
+    read_after_an_unfinished_redraw(CLEARS[0]);
+}
+
+/// Scenario: The same for the redraw that clears the screen by moving up to its first row: after each unfinished or outdated one, push the recorded redraw for the terminal's own size, and the deck reads the empty box again, however the PTY reads cut it.
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_a_whole_redraw_filling_its_terminal_after_an_unfinished_one_is_read() {
+    read_after_an_unfinished_redraw(CLEARS[1]);
+}
+
+/// Asserts that a whole recorded redraw is read after each of
+/// [`no_whole_redraws`].
+fn read_after_an_unfinished_redraw((stem, screen, clear): Clear) {
+    let run = renderer_start(stem);
+    let all = changes(stem, &run);
+    let name = format!("{screen}-restored");
+    let whole = all.iter().find(|c| c.name == name).unwrap();
+    let mut unread = Vec::new();
+    for (what, bytes) in no_whole_redraws(stem, &run, screen, clear) {
+        for at_most in [usize::MAX, 1, 7] {
+            let mut state = just_resized(whole.rows, whole.cols);
+            push_in(&mut state, &bytes, at_most);
+            push_in(&mut state, whole.bytes, at_most);
+            if !whole.read(&state) {
+                unread.push(format!(
+                    "after {what}, pushes of at most {at_most}: {:?}",
+                    state.status()
+                ));
+            }
+        }
+    }
+    assert!(
+        unread.is_empty(),
+        "{} whole redraws are not read:\n{}",
+        unread.len(),
+        unread.join("\n")
+    );
+}

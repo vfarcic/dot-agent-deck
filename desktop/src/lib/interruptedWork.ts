@@ -699,6 +699,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "outside-launcher": "It was not started through the deck's launcher.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
   "auto-elevated": AUTO_RESTORE_ELEVATED,
+  "idle-instance": "This on-demand worker was idle, and a restart brings back only the ones that were not.",
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
 

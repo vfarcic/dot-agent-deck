@@ -41,6 +41,8 @@ import sys
 import termios
 import time
 
+from installed_program import installed
+
 UNBIND = {'bindings': [{'context': 'Chat', 'bindings': {'ctrl+g': None, 'ctrl+e': 'chat:externalEditor'}}]}
 FORMS = [('bel', '\x07'), ('esc-bel', '\x1b\x07')]
 for _cp in (103, 71):
@@ -506,7 +508,7 @@ def main():
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
     assert Path(os.environ['DOT_AGENT_DECK_ATTACH_SOCKET']).parent == home.parent, 'requires private endpoint'
-    binary = Path(shutil.which('claude')).resolve(strict=True)
+    binary = installed('claude')
     # Whichever Claude Code `claude` resolves to (issue #2146): its release
     # and SHA-256 are recorded, and the run fails if it changes meanwhile.
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()

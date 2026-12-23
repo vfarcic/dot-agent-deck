@@ -2687,7 +2687,7 @@ async fn start(
     // reports to and what it still owes.
     let note = match mode {
         Some(mode) => {
-            let (kept, facts) = note_extras(daemon, journal, &target.record, &pane_id).await;
+            let (kept, facts) = note_extras(daemon, journal, &target.record, &pane_id, auto).await;
             let mut note = format!(
                 "{}{}",
                 mode.note(),
@@ -3362,6 +3362,7 @@ async fn note_extras(
     journal: &WorkJournal,
     record: &LaunchRecord,
     pane: &str,
+    auto: bool,
 ) -> (usize, Option<String>) {
     let store = crate::team_restore::reads_reports(record)
         .then(|| daemon.registry.inbox().retained_store())
@@ -3384,7 +3385,21 @@ async fn note_extras(
                 .ok()
                 .flatten()
         };
-        let facts = crate::team_restore::restart_facts(&read.lines, &record, &pane, &record_of);
+        let mut facts = crate::team_restore::restart_facts(&read.lines, &record, &pane, &record_of);
+        // Issue #2951: a restored orchestrator remembers its idle instances as
+        // open, and the restart left them stopped. Only the automatic restore
+        // says so: a person restoring by hand may be bringing them back too.
+        if auto
+            && let (Some(facts), Some(state_dir), Some(true)) = (
+                facts.as_mut(),
+                state_dir,
+                record.seat.as_ref().map(|seat| seat.is_start_role),
+            )
+        {
+            facts.push_str(&crate::team_restore::idle_left_sentence(
+                crate::auto_restore::idle_teammates_left(state_dir, &read.lines, &record),
+            ));
+        }
         (kept, facts)
     })
     .await
