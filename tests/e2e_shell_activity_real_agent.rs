@@ -2037,6 +2037,84 @@ const CODEX_STARTUP_HOLD: &str = "Waiting for startup";
 #[spec("status/waiting/024")]
 #[test]
 fn status_waiting_024_real_codex_background_command_reads_waiting_until_it_exits() {
+    codex_background_command_reads_waiting_until_it_exits(false);
+}
+
+/// Scenario: The same as the direct case, with Codex started by a shell command line (`sh -c 'exec codex …'`) in a pane declared as Codex, so Codex starts its home's shared app-server daemon. Before any prompt the card reads Idle and stays Idle while Codex waits at its empty input box (issue #2950); then one background command reads Waiting with `Background: 1 command`, and Idle once it exits.
+#[spec("status/waiting/024")]
+#[test]
+fn status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting() {
+    codex_background_command_reads_waiting_until_it_exits(true);
+}
+
+/// Stops, on drop, the app-server daemon a launcher-started Codex left in the
+/// test's own Codex home. Codex detaches it on purpose, so it outlives the pane
+/// and the deck. Matched by that home's path, so no other daemon is touched.
+struct CodexDaemonReaper {
+    packages: String,
+}
+
+impl CodexDaemonReaper {
+    fn new(deck: &TuiDeck) -> Self {
+        let packages = deck
+            .workdir()
+            .join("home/.codex/packages/app-server-daemon/");
+        Self {
+            packages: packages.display().to_string(),
+        }
+    }
+}
+
+impl Drop for CodexDaemonReaper {
+    fn drop(&mut self) {
+        let Ok(out) = std::process::Command::new("ps")
+            .args(["-A", "-w", "-w", "-o", "pid=,args="])
+            .output()
+        else {
+            return;
+        };
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let Some((pid, args)) = line.trim_start().split_once(' ') else {
+                continue;
+            };
+            if let Ok(pid) = pid.parse::<i32>()
+                && args.trim_start().starts_with(&self.packages)
+            {
+                // SAFETY: plain `kill(2)` on a pid just read from `ps`.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+/// The premise of a launcher-started Codex: its home's app-server daemon runs
+/// below the deck. Fails the test when it never starts.
+fn wait_for_codex_daemon(deck: &TuiDeck) {
+    let running = || {
+        detached_sessions_report()
+            .iter()
+            .skip(1) // The deck's own daemon, whose line lists every process below it.
+            .any(|session| session.contains("--managed-daemon"))
+    };
+    let deadline = std::time::Instant::now() + common::load_scaled(Duration::from_secs(20));
+    while !running() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "premise: a Codex started through a launcher starts its app-server daemon; detached \
+             sessions: {:#?}\n{}",
+            detached_sessions_report(),
+            deck.snapshot_grid()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Both cases of `status/waiting/024`: `launched` starts Codex through a shell
+/// command line in a pane declared as Codex (what the deck runs for a role with
+/// `agent = "codex"`), where it cannot add its embedded-mode arguments. That
+/// command carries no `-c` override of its own, because any one of them puts
+/// Codex in embedded mode and it would start no app-server daemon.
+fn codex_background_command_reads_waiting_until_it_exits(launched: bool) {
     use dot_agent_deck::event::AgentType;
 
     skip_unless!(common::check_codex_available());
@@ -2046,7 +2124,11 @@ fn status_waiting_024_real_codex_background_command_reads_waiting_until_it_exits
         .with_pty_size(180, 45)
         .with_env("PATH", common::path_with_binary_dir())
         .with_imported_codex_credentials()
+        // The launcher case has a 6-minute nextest window
+        // (`.config/nextest.toml`); the daemon has to outlive it.
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
         .launch_with_fixture("codex-live");
+    let _daemons = CodexDaemonReaper::new(&deck);
     assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
     let sentinel_path = deck.workdir().join(SENTINEL);
     let events = deck.subscribe_events();
@@ -2058,13 +2140,16 @@ fn status_waiting_024_real_codex_background_command_reads_waiting_until_it_exits
     deck.send_keys(b"\t");
     deck.send_keys(NAME.as_bytes());
     deck.send_keys(b"\t");
-    deck.send_keys(
-        format!(
-            "codex --model {} --sandbox workspace-write --ask-for-approval never -c 'model_reasoning_effort=\"low\"'",
-            common::codex_test_model()
-        )
-        .as_bytes(),
+    let options = format!(
+        "--model {} --sandbox workspace-write --ask-for-approval never",
+        common::codex_test_model()
     );
+    let command = if launched {
+        format!("dot-agent-deck wrap --agent codex -- sh -c 'exec codex {options}'")
+    } else {
+        format!("codex {options} -c 'model_reasoning_effort=\"low\"'")
+    };
+    deck.send_keys(command.as_bytes());
     let (col, row) = deck.wait_for_in_grid("[Submit]");
     deck.click(col, row);
     assert!(
@@ -2077,6 +2162,30 @@ fn status_waiting_024_real_codex_background_command_reads_waiting_until_it_exits
         .find(|r| r.display_name.as_deref().is_some_and(|n| n.ends_with(NAME)))
         .expect("the Codex agent's record")
         .id;
+    if launched {
+        wait_for_codex_daemon(&deck);
+        deck.send_keys(b"\x04");
+        deck.wait_for_string("Dir:");
+        assert!(
+            deck.wait_for_grid_predicate_within(Duration::from_secs(10), card_settled_idle),
+            "no prompt was sent, so the card must read Idle; detached sessions: {:#?}\n{}",
+            detached_sessions_report(),
+            deck.snapshot_grid()
+        );
+        // Several samples of the 500 ms shell-activity poll.
+        deck.wait_until_grid_then_hold(
+            "Idle held at Codex's empty input box, before any prompt",
+            Duration::from_secs(5),
+            card_settled_idle,
+        );
+        // Back into the pane to type the prompt.
+        deck.send_keys(b"\r");
+        assert!(
+            deck.wait_for_grid_string_within("[Command Mode Ctrl+D]", Duration::from_secs(20)),
+            "Enter did not return to the Codex pane:\n{}",
+            deck.snapshot_grid()
+        );
+    }
     // `sleep`, not `ping`: Codex does not block a long `sleep` (Claude Code
     // does, hence `ping` in status/waiting/008), and `ping` needs a raw or
     // ICMP socket the workspace-write sandbox may refuse. The yield is what
@@ -2175,4 +2284,87 @@ fn status_waiting_024_real_codex_background_command_reads_waiting_until_it_exits
         deck.snapshot_grid()
     );
     settle_after_exit(&deck, &events, &agent_id, "status-waiting-024", running_at);
+}
+
+/// Scenario: On a host where `codex` exists only inside the launcher (the `devbox run` shape), start real interactive Codex through Ctrl+N as a shell command line in a pane declared as Codex, so the deck cannot get its hooks trusted and Codex starts its home's shared app-server daemon. No prompt is ever sent: once Codex waits at its empty input box the card reads Idle and keeps reading Idle, never Working (issue #2950).
+#[spec("status/shell-activity/009")]
+#[test]
+fn shell_activity_009_real_codex_behind_a_launcher_reads_idle_before_any_prompt() {
+    skip_unless!(common::check_codex_available());
+    const NAME: &str = "activity-009-codex";
+    let codex_dir = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path).find(|dir| {
+                let candidate = dir.join("codex");
+                // Not the deck's telemetry shim, which a deck pane's `PATH`
+                // can carry ahead of the real Codex.
+                candidate.is_file() && !dot_agent_deck::telemetry::shim::is_shim_file(&candidate)
+            })
+        })
+        .expect("the available Codex resolves on PATH");
+    let deck_dir = common::contained_deck_path_dir();
+    let deck = TuiDeck::builder()
+        .with_pty_size(180, 45)
+        .with_env("PATH", format!("{}:/usr/bin:/bin", deck_dir.display()))
+        .with_imported_codex_credentials()
+        .launch_with_fixture("codex-live");
+    let _daemons = CodexDaemonReaper::new(&deck);
+    assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
+    let events = deck.subscribe_events();
+    deck.send_keys(b"\x0e");
+    deck.wait_for_string("Select Directory");
+    deck.send_keys(b" ");
+    deck.wait_for_string("┌ New Agent");
+    deck.send_keys(b"\x1b[C"); // Issue #2895: as in `status/waiting/024`, Right → No mode.
+    deck.send_keys(b"\t");
+    deck.send_keys(NAME.as_bytes());
+    deck.send_keys(b"\t");
+    // No `-c`: any override puts Codex in embedded mode, with no daemon.
+    deck.send_keys(
+        format!(
+            "dot-agent-deck wrap --agent codex -- sh -c 'PATH={}:/usr/bin:/bin exec codex --model {} --sandbox workspace-write --ask-for-approval never'",
+            codex_dir.display(),
+            common::codex_test_model()
+        )
+        .as_bytes(),
+    );
+    let (col, row) = deck.wait_for_in_grid("[Submit]");
+    deck.click(col, row);
+    assert!(
+        deck.wait_for_grid_string_within(CODEX_COMPOSER_READY, Duration::from_secs(90)),
+        "interactive Codex not ready:\n{}",
+        deck.snapshot_grid()
+    );
+    let agent_id = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|r| r.display_name.as_deref().is_some_and(|n| n.ends_with(NAME)))
+        .expect("the Codex agent's record")
+        .id;
+    wait_for_codex_daemon(&deck);
+    // Codex asks about the deck's untrusted hooks over its composer. Esc
+    // continues without them, back to the empty input box.
+    if deck.wait_for_grid_string_within("Hooks need review", Duration::from_secs(10)) {
+        deck.send_keys(b"\x1b");
+        assert!(
+            deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+                .contains(CODEX_COMPOSER_READY)
+                && !grid.contains("Hooks need review")),
+            "Codex did not return to its input box:\n{}",
+            deck.snapshot_grid()
+        );
+    }
+    let settled = deck.wait_for_grid_predicate_within(Duration::from_secs(15), card_settled_idle);
+    // Several samples of the 500 ms shell-activity poll.
+    let left = settled
+        && deck.wait_for_grid_predicate_within(Duration::from_secs(8), |grid| {
+            !card_settled_idle(grid)
+        });
+    assert!(
+        settled && !left,
+        "no prompt was sent, so the card must read Idle and keep reading it (settled={settled}, \
+         left={left}); detached sessions: {:#?}; events: {:#?}\n{}",
+        detached_sessions_report(),
+        describe_events_since(&events, &agent_id, chrono::DateTime::UNIX_EPOCH),
+        deck.snapshot_grid()
+    );
 }
