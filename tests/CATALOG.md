@@ -4690,6 +4690,22 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the attach protocol carrying the snapshot (`ListAgents` / `AgentRecord.live`, covered by the rehydration tests); the rendered badge.
 - **Platform coverage:** mac+linux.
 
+#### status/compaction
+
+##### status/compaction/001 — A compaction that began at the agent's prompt ends on time when no success is reported, and one inside a turn ends with the turn (issue #2937).
+- **Layer:** L1.
+- **Agent:** none (Claude Code hook payloads built by the hook CLI's own builder).
+- **Asserts:** a refused, an empty and a refused-after-a-failed-turn compaction are overdue after the grace and not before, and the daemon's report returns the card to Idle once; one with no report at all is overdue only at the limit; a background subagent's stop starts no grace, even once its start has aged out of the card's journal; a successful compaction and one inside a turn (after a failed tool call too) are never overdue, the latter going on to Working and Idle; a Blocked card stays Blocked through a refused compaction and is lifted by a successful one.
+- **Does not assert:** the monitor's tick (`hooks/delivery/010`); Codex or OpenCode payloads.
+- **Platform coverage:** mac+linux+windows.
+
+##### status/compaction/002 — After a failed compaction the daemon's report clears Compacting on the daemon and an attached client, and `close` needs no `--force` (issue #2937).
+- **Layer:** L1 (in-process daemon server).
+- **Agent:** none (`sleep`).
+- **Asserts:** `close` refuses the unit as busy while its worker reads Compacting; after one monitor pass past the grace the daemon's card and a client folding the broadcast both read Idle, and the same close, unforced, reports the unit closed.
+- **Does not assert:** the monitor's tick (`hooks/delivery/010`).
+- **Platform coverage:** mac+linux.
+
 #### status/waiting
 
 ##### status/waiting/001 — Only a command or subagent started in the turn that just ended counts as awaited, and that card reads Waiting (issues #1757, #2690).
@@ -6300,6 +6316,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none; synthetic Claude hook lines.
 - **Asserts:** session, Working and Idle states render after stamped hooks; Hello carries no notice for either the daemon's build or an equal release triple with a different build id and a different sender path.
 - **Does not assert:** a real agent producing the stamps, or an older release's notice.
+- **Platform coverage:** mac+linux.
+
+##### hooks/delivery/010 — A compaction that fails while the agent is at its prompt returns the rendered card to Idle; one inside a turn does not (issue #2937).
+- **Layer:** L2 PTY-attached, lane 1.
+- **Agent:** none (the payloads Claude Code 2.1.357 sends for a refused compaction, piped through the real `dot-agent-deck hook --agent claude-code` CLI).
+- **Asserts:** two cards, one Idle and one Thinking, both read Compacting on `PreCompact`; after the summary subagent's `StopFailure` and nothing else, the resting one reads Idle within the scaled wait while the other still reads Compacting; that one's next `PreToolUse` reads Working and its `Stop` Idle.
+- **Does not assert:** a real Claude Code producing the sequence (measured by hand against a stub API); a compaction no hook reports the end of, or `close` (`status/compaction/*`).
 - **Platform coverage:** mac+linux.
 
 #### hooks/ingest
