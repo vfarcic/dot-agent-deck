@@ -1635,6 +1635,21 @@ fn status_waiting_025_codex_linux_sandbox_counts_one_command() {
         "the bare program name, as `codex sandbox` runs it"
     );
 
+    // Issue #2950: 0.178.0 puts file-descriptor options before the inner
+    // stage's `--sandbox-policy-cwd`. Any other word there is not the chain.
+    let mut changed = one_command();
+    changed[4].command_line = CommandLine::Read(INNER_ARGV.replace(
+        "codex-linux-sandbox --sandbox",
+        "codex-linux-sandbox --launcher-statm-fd=10 --launcher-statm-fd=9 --sandbox",
+    ));
+    assert_eq!(codex(&changed), Some(HashSet::from([538581])));
+    let mut changed = one_command();
+    changed[4].command_line = CommandLine::Read(INNER_ARGV.replace(
+        "codex-linux-sandbox --sandbox",
+        "codex-linux-sandbox --other=1 --sandbox",
+    ));
+    assert_eq!(codex(&changed), both, "an option nobody measured");
+
     // The outer session is not the wrapper: a user's `setsid` launcher whose
     // child starts a session shaped like the inner wrapper counts both.
     let mut table = agent();
@@ -2076,4 +2091,152 @@ fn shell_activity_001_process_table_is_none_on_windows() {
         "and with no roots too — issue #862's argv phase changes nothing here, since there \
          is no table for it to run a second phase against"
     );
+}
+
+/// Scenario: Classify a Codex pane's process table as measured on codex-cli 0.178.0 when a launcher started Codex: its home's app-server daemon and that daemon's updater are its two children, each leading a session of its own, and a sandboxed command runs below the server. The two daemon processes are the only ones recognised, they are not commands, and the command below the server is one; a process with the daemon's command line below another command, or with any word of it different, is not recognised.
+#[spec("status/shell-activity/010")]
+#[test]
+fn shell_activity_010_codex_app_server_daemon_is_part_of_the_agent() {
+    use dot_agent_deck::platform::proc::{
+        CommandWrapper, codex_app_server_daemon_candidates, command_line_targets,
+        command_sessions_in_pane, is_codex_app_server_daemon_executable,
+    };
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    const BIN: &str = "/home/a user/.codex/packages/app-server-daemon/releases/\
+                       0.178.0-x86_64-unknown-linux-musl/bin/codex";
+    const CODEX: i32 = 100;
+    const SERVER: i32 = 200;
+    const UPDATER: i32 = 210;
+    let server_argv =
+        format!("{BIN} app-server --listen unix:// --analytics-default-enabled --managed-daemon");
+    let updater_argv = format!("{BIN} app-server daemon pid-update-loop");
+    let row = |pid: i32, ppid: i32, session_id: i32, argv: Option<&str>| ProcessInfo {
+        pid,
+        ppid,
+        session_id,
+        has_controlling_tty: false,
+        session_leader: pid == session_id,
+        command_line: argv.map_or(CommandLine::NotSampled, |argv| {
+            CommandLine::Read(argv.to_string())
+        }),
+    };
+    let idle = vec![
+        row(CODEX, 1, CODEX, None),
+        row(SERVER, CODEX, SERVER, Some(&server_argv)),
+        row(UPDATER, CODEX, UPDATER, Some(&updater_argv)),
+        // `codex-code-mode-host`, in the server's session.
+        row(220, SERVER, SERVER, None),
+    ];
+    let sessions = |table: &[ProcessInfo], daemons: &HashSet<i32>| {
+        command_sessions_in_pane(
+            table,
+            CODEX,
+            &[],
+            None,
+            Some(CommandWrapper::CodexLinuxSandbox),
+            daemons,
+        )
+        .expect("the agent is in the table")
+    };
+    let recognised = |table: &[ProcessInfo]| -> HashSet<i32> {
+        codex_app_server_daemon_candidates(table, CODEX)
+            .into_iter()
+            .collect()
+    };
+
+    // Issue #862: both command lines are ones the sampler reads anyway.
+    assert_eq!(command_line_targets(&idle, &[CODEX]), vec![SERVER, UPDATER]);
+    let daemons = recognised(&idle);
+    assert_eq!(daemons, HashSet::from([SERVER, UPDATER]));
+    assert!(sessions(&idle, &daemons).is_empty());
+    assert_eq!(
+        sessions(&idle, &HashSet::new()).sessions,
+        HashSet::from([SERVER, UPDATER]),
+        "with no executable confirmed, both count"
+    );
+
+    // One sandboxed command below the server: one command, both its sessions.
+    let mut busy = idle.clone();
+    busy.extend([
+        row(
+            300,
+            SERVER,
+            300,
+            Some("codex-linux-sandbox --sandbox-policy-cwd /w -- /bin/bash -c x"),
+        ),
+        row(301, 300, 300, None),
+        row(
+            302,
+            301,
+            302,
+            Some(
+                "codex-linux-sandbox --launcher-statm-fd=10 --launcher-statm-fd=9 \
+                 --sandbox-policy-cwd /w --apply-seccomp-then-exec -- /bin/bash -c x",
+            ),
+        ),
+    ]);
+    assert_eq!(recognised(&busy), daemons);
+    let counted = sessions(&busy, &daemons);
+    assert_eq!(counted.sessions, HashSet::from([300, 302]));
+    assert_eq!(counted.commands(), HashSet::from([300]));
+
+    // A second Codex on the same home attaches to that server, and nothing in
+    // the table ties a command to it: the command stays with the pane whose
+    // Codex started the server, and the second pane reads idle.
+    const SECOND: i32 = 500;
+    let mut shared = busy.clone();
+    shared.push(row(SECOND, 1, SECOND, None));
+    assert_eq!(recognised(&shared), daemons);
+    assert_eq!(sessions(&shared, &daemons).commands(), HashSet::from([300]));
+    assert!(codex_app_server_daemon_candidates(&shared, SECOND).is_empty());
+    assert_eq!(
+        command_sessions_in_pane(&shared, SECOND, &[], None, None, &HashSet::new())
+            .map(|sessions| sessions.is_empty()),
+        Some(true)
+    );
+
+    // After an update the updater starts the new server as its own child.
+    let mut updated = idle.clone();
+    updated[1].ppid = UPDATER;
+    assert_eq!(recognised(&updated), daemons);
+
+    // The same command lines below a command are that command's.
+    let mut nested = idle.clone();
+    nested.push(row(400, CODEX, 400, Some("bash -c run")));
+    nested.push(row(410, 400, 410, Some(&server_argv)));
+    nested.push(row(420, 400, 420, Some(&updater_argv)));
+    assert_eq!(recognised(&nested), daemons);
+    assert_eq!(
+        sessions(&nested, &daemons).sessions,
+        HashSet::from([400, 410, 420])
+    );
+
+    for other in [
+        format!("{BIN} app-server --listen unix://"),
+        format!("{BIN} app-server --listen stdio:// --managed-daemon"),
+        format!("{BIN} app-server daemon pid-update-loop now"),
+        format!("{BIN} exec app-server"),
+        "/usr/bin/codex app-server daemon pid-update-loop".to_string(),
+    ] {
+        let mut table = idle.clone();
+        table[2].command_line = CommandLine::Read(other.clone());
+        assert_eq!(recognised(&table), HashSet::from([SERVER]), "{other}");
+    }
+    let mut table = idle.clone();
+    table[2].command_line = CommandLine::Unavailable;
+    assert_eq!(recognised(&table), HashSet::from([SERVER]), "not read");
+
+    assert!(is_codex_app_server_daemon_executable(Path::new(BIN)));
+    assert!(is_codex_app_server_daemon_executable(Path::new(&format!(
+        "{BIN} (deleted)"
+    ))));
+    for other in [
+        "/usr/bin/codex",
+        "/usr/bin/sleep",
+        "/x/releases/1/bin/codex",
+    ] {
+        assert!(!is_codex_app_server_daemon_executable(Path::new(other)));
+    }
 }
