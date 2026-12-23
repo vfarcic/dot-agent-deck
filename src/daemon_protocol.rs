@@ -15152,6 +15152,7 @@ mod tests {
             shell_synthetic_working: false,
             native_hooks_reported: false,
             last_native_hook_at: None,
+            resting_compaction: None,
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
