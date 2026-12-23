@@ -1063,6 +1063,82 @@ fn claude_prompts(args: &[std::ffi::OsString]) -> bool {
     classify_claude(args).prompt
 }
 
+/// What an option written without `=` does with the arguments after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionValue {
+    /// Nothing.
+    None,
+    /// The next one is its value, whatever it looks like.
+    Next,
+    /// The next one is its value unless it starts with `-`.
+    NextUnlessOption,
+    /// The next one, whatever it looks like, and then each up to one that
+    /// starts with `-`.
+    NextAndMore,
+    /// Each up to one that starts with `-`.
+    UpToOption,
+}
+
+/// What `option` of `agent`'s program, as its command line writes it, does
+/// with the arguments after it, by the agent's own option lists here. An
+/// option in none of them takes nothing.
+///
+/// Only an agent whose parser takes a value that looks like an option answers
+/// [`OptionValue::Next`]: Claude Code, Pi and Antigravity. The others refuse
+/// one or read it as the option it looks like, so a caller looking for an
+/// option has to see it.
+pub(crate) fn option_value(agent: &AgentType, option: &str) -> OptionValue {
+    use OptionValue::{Next, NextAndMore, NextUnlessOption, None, UpToOption};
+    match agent {
+        AgentType::ClaudeCode => {
+            if option == "-n" || CLAUDE_VALUE_OPTIONS.contains(&option) {
+                Next
+            } else if CLAUDE_VARIADIC_OPTIONS.contains(&option) {
+                NextAndMore
+            } else if matches!(option, "-r" | "-d" | "-w")
+                || CLAUDE_OPTIONAL_VALUE_OPTIONS.contains(&option)
+            {
+                NextUnlessOption
+            } else {
+                None
+            }
+        }
+        AgentType::Codex => match option {
+            "-i" | "--image" => UpToOption,
+            _ if CODEX_VALUE_OPTIONS.contains(&option) => NextUnlessOption,
+            _ => None,
+        },
+        AgentType::OpenCode if crate::opencode_version::VALUE_FLAGS.contains(&option) => {
+            NextUnlessOption
+        }
+        AgentType::Pi => {
+            if PI_VALUE_OPTIONS.contains(&option) {
+                Next
+            } else if PI_MAYBE_VALUE_OPTIONS.contains(&option) {
+                NextUnlessOption
+            } else {
+                None
+            }
+        }
+        AgentType::Devin
+            if DEVIN_VALUE_OPTIONS.contains(&option)
+                || DEVIN_MAYBE_VALUE_OPTIONS.contains(&option) =>
+        {
+            NextUnlessOption
+        }
+        // `-opt` and `--opt` are one option to its parser.
+        AgentType::Antigravity
+            if option
+                .strip_prefix("--")
+                .or_else(|| option.strip_prefix('-'))
+                .is_some_and(|name| AGY_VALUE_OPTIONS.contains(&name)) =>
+        {
+            Next
+        }
+        _ => None,
+    }
+}
+
 /// Codex's options that take a value as the next argument (`codex --help`,
 /// codex-cli 0.169).
 const CODEX_VALUE_OPTIONS: [&str; 20] = [

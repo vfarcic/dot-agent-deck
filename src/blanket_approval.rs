@@ -37,7 +37,7 @@
 //! so it has no such option to leave out; the user docs say so. What is not
 //! read: what a launcher adds out of sight from its own configuration (an
 //! option naming a file of settings is refused, and so is a variable the
-//! command sets that does, [`reads_a_file_named_by`]; one the start or the
+//! command sets that can lead to one, [`can_read_a_file_named_by`]; one the start or the
 //! deck's own environment sets is not looked at), a shell alias or function, a
 //! file named after an agent that is something else, and an agent's own
 //! settings or profile files.
@@ -48,7 +48,7 @@
 use crate::event::{AgentType, is_env_assignment, is_shell_command_flag};
 
 /// How many shell `-c` scripts deep a command is read. A deeper one is
-/// refused as unreadable.
+/// refused ([`UNPLACED`]).
 const DEPTH: usize = 8;
 
 /// What a command is refused as when the words it runs cannot be told from
@@ -136,14 +136,17 @@ struct Environment {
     named: Vec<String>,
 }
 
-/// Whether `launcher` (or a shell) reads settings or code from a file that the
-/// variable `name` gives or leads to. A command that sets one is refused, as
-/// one with an option that names such a file is. From each one's own docs or
-/// help, and tried where it was installed (2026-12-23: bash 5.3, devbox
-/// 0.23.1, npm 11.20, pnpm 12.9): `man bash`, zsh's "Startup Files",
-/// `devbox run --help`, `man sudo`, `man ld.so`, npm's and pnpm's config
-/// pages, Yarn's yarnrc page and Bun's bunfig and environment pages.
-fn reads_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
+/// The variables `devbox run --pure` keeps of the environment it was started
+/// with (devbox 0.23.1, `parseEnvAndExcludeSpecialCases`).
+const KEPT_BY_PURE: [&str; 3] = ["HOME", "PATH", "TERM"];
+
+/// Whether the variable `name` can have `launcher` (or a shell) read settings
+/// or code from a file. A command that sets one is refused, as one with an
+/// option that names such a file is. By the name alone: whether this shell,
+/// with these options, would read it is not asked, so `BASH_ENV` is refused
+/// before `dash` and `HOME` before `bash --noprofile --norc`. Where each name
+/// comes from is in `docs/develop/cluster-setup-agent.md`.
+fn can_read_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
     let is_one_of = |names: &[&str]| {
         names
             .iter()
@@ -164,7 +167,17 @@ fn reads_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
     match launcher {
         // `HOME` holds a login shell's profile, and zsh's `.zshenv`.
         _ if is_shell(launcher) => is_one_of(&["BASH_ENV", "ENV", "ZDOTDIR", "HOME"]),
-        "devbox" => is_one_of(&["DEVBOX_CONFIG"]),
+        // devbox runs Nix, in the environment it was started with; `HOME` and
+        // the `XDG_` ones lead to a `nix/nix.conf`.
+        "devbox" => is_one_of(&[
+            "DEVBOX_CONFIG",
+            "NIX_USER_CONF_FILES",
+            "NIX_CONF_DIR",
+            "NIX_CONFIG",
+            "XDG_CONFIG_HOME",
+            "XDG_CONFIG_DIRS",
+            "HOME",
+        ]),
         "sudo" => is_one_of(&["SUDO_ASKPASS"]),
         "npx" | "pnpx" | "bunx" | "pnpm" | "yarn" => {
             is_one_of(&["HOME", "XDG_CONFIG_HOME", "NODE_OPTIONS"])
@@ -201,26 +214,27 @@ impl Environment {
         self.named.clear();
     }
 
-    /// Whether the command set a variable that has `launcher` read a file.
-    fn has_read_a_file(&self, launcher: &str, windows: bool) -> bool {
+    /// Whether the command set a variable that can have `launcher` read a file.
+    fn can_have_a_file_read(&self, launcher: &str, windows: bool) -> bool {
         self.named
             .iter()
-            .any(|name| reads_a_file_named_by(launcher, name, windows))
+            .any(|name| can_read_a_file_named_by(launcher, name, windows))
     }
 
     /// Follow the options `launcher` was given, each with its value (empty for
     /// a flag).
     fn launched(&mut self, launcher: &str, given: &[(&str, &str)], windows: bool) {
-        // devbox starts from an empty environment and then sets its `-e`, in
-        // whichever order the two are given; the last `--pure` counts, and
-        // `--pure=false` empties nothing.
+        // devbox drops what it was started with but [`KEPT_BY_PURE`], and then
+        // sets its `-e`, in whichever order the two are given; the last
+        // `--pure` counts, and `--pure=false` drops nothing.
         let pure = given.iter().rev().find(|(option, _)| *option == "--pure");
         if launcher == "devbox"
             && pure.is_some_and(|(_, value)| {
                 matches!(*value, "" | "1" | "t" | "T" | "true" | "True" | "TRUE")
             })
         {
-            self.clear();
+            self.mode = Mode::Removed;
+            self.named.retain(|n| KEPT_BY_PURE.contains(&n.as_str()));
         }
         for (option, value) in given {
             match (launcher, *option) {
@@ -249,7 +263,7 @@ pub fn refusal(option: &str) -> String {
         return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one runs more than one command, or the shell fills in some of its words (a variable, a substitution, a pattern or a redirection), so DOT Deck cannot tell what it runs; start it with one plain agent command".into();
     }
     if option == UNPLACED {
-        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that has it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
+        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
     }
     format!(
         "the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without {option}"
@@ -423,26 +437,33 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
         }
         let word = words.get(at).ok_or(UNPLACED)?;
         let rest = &words[at + 1..];
-        if let Some(agent) = agent_named(word) {
+        // Windows finds a program by its name in any case.
+        let program = basename(word);
+        let program = if windows {
+            program.to_ascii_lowercase()
+        } else {
+            program.to_string()
+        };
+        let program = program.as_str();
+        if let Some(agent) = agent_named(program) {
             return match options(&agent, rest) {
                 Some(option) => Err(option),
                 None => Ok((agent, env.mode)),
             };
         }
-        let launcher = basename(word);
         // Before the launcher's own options: those reach what it starts.
-        if env.has_read_a_file(launcher, windows) {
+        if env.can_have_a_file_read(program, windows) {
             return Err(UNPLACED);
         }
-        if is_shell(word) {
+        if is_shell(program) {
             // Without a script of its own to read it runs a file, or what is
             // typed into it.
             let script = shell_script(rest).ok_or(UNPLACED)?;
             return scan(script, depth - 1, windows, env);
         }
-        let (next, given) = launcher_end(launcher, rest).ok_or(UNPLACED)?;
-        env.launched(launcher, &given, windows);
-        assignments = matches!(launcher, "env" | "sudo" | "time");
+        let (next, given) = launcher_end(program, rest).ok_or(UNPLACED)?;
+        env.launched(program, &given, windows);
+        assignments = matches!(program, "env" | "sudo" | "time");
         at += 1 + next;
     }
     Err(UNPLACED)
@@ -678,69 +699,12 @@ fn bare(value: &str) -> String {
         .collect()
 }
 
-/// How many words after it an option of `agent` takes as its value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Takes {
-    Nothing,
-    One,
-    /// One, then every word up to the next option.
-    Many,
-}
-
-/// The options this module knows take a value, from each agent's `--help`.
-/// One it does not list is read as taking none, so its value is read as a
-/// word of its own: a value spelt like a refused option then refuses the
-/// start, and a value of `--` ends the options read.
-fn takes(agent: &AgentType, option: &str) -> Takes {
-    match agent {
-        AgentType::ClaudeCode => match option {
-            "--model"
-            | "--fallback-model"
-            | "--system-prompt"
-            | "--system-prompt-file"
-            | "--append-system-prompt"
-            | "--append-system-prompt-file"
-            | "--permission-mode"
-            | "--settings"
-            | "--setting-sources"
-            | "--session-id"
-            | "--output-format"
-            | "--input-format"
-            | "--permission-prompt-tool"
-            | "--agents"
-            | "--agent" => Takes::One,
-            "--allowedTools" | "--allowed-tools" | "--disallowedTools" | "--disallowed-tools"
-            | "--add-dir" | "--mcp-config" => Takes::Many,
-            _ => Takes::Nothing,
-        },
-        AgentType::Codex => match option {
-            "-m" | "--model" | "-p" | "--profile" | "-s" | "--sandbox" | "-a"
-            | "--ask-for-approval" | "-c" | "--config" | "-C" | "--cd" | "--add-dir"
-            | "--local-provider" => Takes::One,
-            "-i" | "--image" => Takes::Many,
-            _ => Takes::Nothing,
-        },
-        AgentType::OpenCode => match option {
-            "-m" | "--model" => Takes::One,
-            _ => Takes::Nothing,
-        },
-        AgentType::Devin => match option {
-            "--permission-mode" | "--model" => Takes::One,
-            _ => Takes::Nothing,
-        },
-        AgentType::Antigravity => match option {
-            "--mode" | "--model" => Takes::One,
-            _ => Takes::Nothing,
-        },
-        _ => Takes::Nothing,
-    }
-}
-
 /// `agent`'s options in `args`, the words after its program, up to a `--`.
-/// The value of each option [`takes`] lists is skipped.
-/// Claude Code's CLI takes the next word as a value whatever it starts with;
-/// the others' are read as taking no word that starts with a dash, so such a
-/// word is read as an option.
+/// The value of each option the registry knows takes one
+/// ([`crate::agent_registry::option_value`]) is skipped, so text that looks
+/// like an option is not read as one. The value of any other option is read as
+/// a word of its own: spelt like a refused option it refuses the start, and a
+/// value of `--` ends the options read.
 fn options(agent: &AgentType, args: &[String]) -> Option<&'static str> {
     let mut i = 0;
     while let Some(token) = args.get(i) {
@@ -755,6 +719,10 @@ fn options(agent: &AgentType, args: &[String]) -> Option<&'static str> {
             Some((option, value)) => (option, Some(value)),
             None => (token.as_str(), None),
         };
+        // Antigravity's parser reads `-opt` as `--opt`.
+        let two_dashes = (*agent == AgentType::Antigravity && !option.starts_with("--"))
+            .then(|| format!("-{option}"));
+        let option = two_dashes.as_deref().unwrap_or(option);
         if let Some(found) =
             dangerously(option).or_else(|| rule(agent, token, option, inline, &args[i..]))
         {
@@ -763,14 +731,16 @@ fn options(agent: &AgentType, args: &[String]) -> Option<&'static str> {
         if inline.is_some() {
             continue;
         }
-        let any_word = *agent == AgentType::ClaudeCode;
-        let is_value = |word: &String| any_word || !word.starts_with('-');
-        match takes(agent, option) {
-            Takes::Nothing => {}
-            Takes::One => i += usize::from(args.get(i).is_some_and(is_value)),
-            Takes::Many => {
-                i += usize::from(args.get(i).is_some_and(is_value));
-                while args.get(i).is_some_and(|word| !word.starts_with('-')) {
+        use crate::agent_registry::OptionValue;
+        let value = crate::agent_registry::option_value(agent, option);
+        let is_text = |i: usize| args.get(i).is_some_and(|word| !word.starts_with('-'));
+        match value {
+            OptionValue::None => {}
+            OptionValue::Next => i += 1,
+            OptionValue::NextUnlessOption => i += usize::from(is_text(i)),
+            OptionValue::NextAndMore | OptionValue::UpToOption => {
+                i += usize::from(value == OptionValue::NextAndMore);
+                while is_text(i) {
                     i += 1;
                 }
             }
@@ -954,6 +924,85 @@ mod tests {
                 Some(option.replace('"', "")),
                 "{command}"
             );
+        }
+    }
+
+    /// The value of an option that takes one is text, whatever it looks like
+    /// where the agent's parser takes it so; an option after it is still read.
+    /// OpenCode, Codex and Devin take no such value, so there it is an option.
+    #[test]
+    fn a_value_that_looks_like_an_option_is_text_where_the_agent_takes_it() {
+        const TEXT: &str = "'--dangerously-placeholder'";
+        const SKIP: &str = "--dangerously-skip-permissions";
+        for start in [
+            "claude --name",
+            "claude -n",
+            "claude --system-prompt",
+            "claude --effort",
+            "pi --system-prompt",
+            "pi --model",
+            "pi -n",
+            "agy --model",
+            "agy -model",
+        ] {
+            let command = format!("{start} {TEXT}");
+            assert_eq!(blanket_approval(&command), None, "{command}");
+            let command = format!("{start} {TEXT} {SKIP}");
+            assert_eq!(blanket_approval(&command), Some(SKIP), "{command}");
+        }
+        for (command, found) in [
+            (
+                "claude --name x --permission-mode auto",
+                "--permission-mode auto",
+            ),
+            ("claude -r --dangerously-skip-permissions", SKIP),
+            ("claude --verbose --dangerously-skip-permissions", SKIP),
+            ("pi --print --dangerously-skip-permissions", SKIP),
+            ("opencode --model --auto", "--auto"),
+            ("codex --model --yolo", "--yolo"),
+            ("codex -i a.png --yolo", "--yolo"),
+            (
+                "devin --model --permission-mode smart",
+                "--permission-mode smart",
+            ),
+        ] {
+            assert_eq!(blanket_approval(command), Some(found), "{command}");
+        }
+    }
+
+    /// Antigravity's parser takes an option with one dash or two.
+    #[test]
+    fn antigravity_s_options_are_read_with_one_dash_too() {
+        for (command, found) in [
+            ("agy -mode auto", Some("--mode auto")),
+            ("agy -mode=auto", Some("--mode auto")),
+            (
+                "agy -dangerously-skip-permissions",
+                Some("--dangerously-skip-permissions"),
+            ),
+            ("agy -mode plan", None),
+            ("agy -c", None),
+        ] {
+            assert_eq!(blanket_approval(command), found, "{command}");
+        }
+    }
+
+    /// Windows finds a program by its name in any case; elsewhere a name in
+    /// another case is another program.
+    #[test]
+    fn a_program_is_named_in_any_case_on_windows_only() {
+        for (command, on_windows) in [
+            (r"C:\tools\CLAUDE.EXE --model haiku", None),
+            (r"C:\tools\CODEX.EXE --model x", None),
+            (r"C:\tools\OpenCode.EXE --model x", None),
+            ("NPX claude", None),
+            (r"C:\tools\CODEX.EXE --yolo", Some("--yolo")),
+            ("MY-AGENT.EXE", Some(UNPLACED)),
+        ] {
+            assert_eq!(in_start_for(command, &[], true), on_windows, "{command}");
+        }
+        for command in ["CLAUDE --model haiku", "/usr/bin/OpenCode", "NPX claude"] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
         }
     }
 
@@ -1397,11 +1446,31 @@ mod tests {
         assert_eq!(blanket_approval("devbox run -q -e A=1 claude"), None);
     }
 
-    /// So is a command that sets a variable which has a launcher or a shell
-    /// after it read a file, however it sets it. One that nothing after it
-    /// reads, or that is removed again first, is not.
+    /// `devbox run --pure` drops what the command set before it, but for the
+    /// variables devbox keeps, which a launcher after it still reads. Asked of
+    /// the step itself, since `HOME` is refused before devbox already.
     #[test]
-    fn a_variable_that_has_a_launcher_read_a_file_is_refused() {
+    fn devbox_pure_keeps_the_home_the_command_set() {
+        let mut env = Environment {
+            mode: Mode::Inherited,
+            named: Vec::new(),
+        };
+        for assignment in ["HOME=./other", "BASH_ENV=./rc", "NODE_OPTIONS=-r ./x.js"] {
+            env.assign(assignment, false);
+        }
+        env.assign("DEVIN_PERMISSION_MODE=dangerous", false);
+        env.launched("devbox", &[("--pure", ""), ("-e", "A=1")], false);
+        assert_eq!(env.named, ["HOME", "A"]);
+        assert_eq!(env.mode, Mode::Removed);
+        assert!(env.can_have_a_file_read("npx", false));
+    }
+
+    /// So is a command that sets a variable which can have a launcher or a
+    /// shell after it read a file, however it sets it and whichever shell it
+    /// is. One listed for nothing that comes after it, or that is removed again
+    /// first, is not.
+    #[test]
+    fn a_variable_that_can_have_a_launcher_read_a_file_is_refused() {
         for command in [
             "BASH_ENV=./rc bash -c claude",
             "env BASH_ENV=./rc bash -c claude",
@@ -1413,9 +1482,20 @@ mod tests {
             "ENV=./rc sh -c claude",
             "ZDOTDIR=./zsh zsh -c claude",
             "HOME=./other bash -lc claude",
+            "HOME=./other bash --noprofile --norc -c claude",
+            "ZDOTDIR=./zsh bash -c claude",
+            "BASH_ENV=./rc dash -c claude",
             "DEVBOX_CONFIG=./other devbox run claude",
             "env DEVBOX_CONFIG=./other devbox run claude",
             "sh -c 'DEVBOX_CONFIG=./other devbox run claude'",
+            "NIX_USER_CONF_FILES=./nix.conf devbox run claude",
+            "NIX_CONF_DIR=./nix devbox run claude",
+            "NIX_CONFIG='sandbox = false' devbox run claude",
+            "XDG_CONFIG_HOME=./other devbox run claude",
+            "XDG_CONFIG_DIRS=./other devbox run claude",
+            "HOME=./other devbox run claude",
+            "HOME=./other devbox run --pure npx claude",
+            "devbox run --pure -e HOME=./other npx claude",
             "SUDO_ASKPASS=./ask sudo -A claude",
             "NODE_OPTIONS='--require ./x.js' npx claude",
             "npm_config_userconfig=./rc npx claude",
@@ -1438,6 +1518,8 @@ mod tests {
             "NODE_OPTIONS=--max-old-space-size=8192 claude",
             "A=1 bash -c claude",
             "devbox run -e DEVBOX_CONFIG=./other claude",
+            "NIX_USER_CONF_FILES=./nix.conf env -u NIX_USER_CONF_FILES devbox run claude",
+            "NIX_USER_CONF_FILES=./nix.conf nohup claude",
             "BASH_ENV=./rc env -u BASH_ENV bash -c claude",
             "BASH_ENV=./rc env -i bash -c claude",
             "BASH_ENV=./rc devbox run --pure bash -c claude",
@@ -1550,7 +1632,8 @@ mod tests {
                 "auto",
                 SMART,
             ),
-            // `--pure` empties what devbox was started with, before its `-e`.
+            // `--pure` drops the variable devbox was started with, before its
+            // `-e`.
             ("devbox run --pure devin", "dangerous", None),
             ("devbox run --pure=true devin", "dangerous", None),
             (
