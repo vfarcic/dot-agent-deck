@@ -1205,6 +1205,7 @@ dependencies = [
  "serial_test",
  "sha2 0.11.3",
  "shlex",
+ "similar",
  "spec",
  "tempfile",
  "thiserror 2.0.23",

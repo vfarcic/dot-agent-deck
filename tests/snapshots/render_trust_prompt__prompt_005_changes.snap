@@ -1,0 +1,45 @@
+---
+source: tests/render_trust_prompt.rs
+expression: screen
+---
+
+
+
+
+
+
+
+
+  ┌ Review project commands ─────────────────────────────────────────────────────────────────────┐
+  │ Project: /work/demo-project                                                                  │
+  │ Orchestration: team                                                                          │
+  │ State: changed since you approved it                                                         │
+  │ Changes: 1 command changed, 1 role added, 1 role removed                                     │
+  │                                                                                              │
+  │ Starting it runs these commands and gives these prompts to its agents. Approve only what you │
+  │ trust.                                                                                       │
+  │                                                                                              │
+  │ Role: coder  changed                                                                         │
+  │   command (this is what runs as you):                                                        │
+  │    - claude --model sonnet                                                                   │
+  │    + claude --model opus                                                                     │
+  │   unchanged: start, clear, description, prompt                                               │
+  │                                                                                              │
+  │ Role: tester  new                                                                            │
+  │   command: opencode                                                                          │
+  │   start: false                                                                               │
+  │   clear: false — keeps running between tasks                                                 │
+  │   description: The tester of the team                                                        │
+  │   prompt: Write the failing test first.                                                      │
+  │                                                                                              │
+  │ Removed since you approved it: reviewer                                                      │
+  │   command: codex                                                                             │
+  │   start: false                                                                               │
+  │   clear: false — keeps running between tasks                                                 │
+  │   description: The reviewer of the team                                                      │
+  │   prompt: Review every diff.                                                                 │
+  │                                                                                              │
+  │ Unchanged roles: orchestrator                                                                │
+  │                                                                                              │
+  │ a approve and start · Esc cancel · f full text · ↑↓ scroll                                   │
+  └──────────────────────────────────────────────────────────────────────────────────────────────┘

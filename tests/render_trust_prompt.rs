@@ -13,7 +13,7 @@ use dot_agent_deck::project_config::{OrchestrationConfig, OrchestrationRoleConfi
 use dot_agent_deck::project_trust::{ApprovalStore, ProjectTrustView, TrustCheck, role_texts};
 use dot_agent_deck::trust_prompt::{
     CLEAR_FALSE, CLEAR_LABEL, CLEAR_TRUE, PromptAction, START_FALSE, START_LABEL, START_TRUE,
-    render_to_buffer,
+    Shown, render_shown_to_buffer, render_to_buffer,
 };
 use spec::spec;
 
@@ -56,7 +56,22 @@ fn view(approved: Option<&OrchestrationConfig>, current: &OrchestrationConfig) -
 }
 
 fn text(view: &ProjectTrustView, action: PromptAction, scroll: usize, w: u16, h: u16) -> String {
-    let buffer = render_to_buffer(view, action, scroll, w, h);
+    rows_of(&render_to_buffer(view, action, scroll, w, h))
+}
+
+/// The prompt switched to the full text (`f`).
+fn full_text(view: &ProjectTrustView, w: u16, h: u16) -> String {
+    rows_of(&render_shown_to_buffer(
+        view,
+        Shown::FullText,
+        PromptAction::Start,
+        0usize,
+        w,
+        h,
+    ))
+}
+
+fn rows_of(buffer: &ratatui::buffer::Buffer) -> String {
     let area = buffer.area;
     (0..area.height)
         .map(|y| {
@@ -184,24 +199,19 @@ fn prompt_003_trust_prompt_render_snapshots() {
     insta::assert_snapshot!("prompt_003_never_approved_start", never);
 }
 
-/// Scenario: Approve a three-role orchestration, then change one role's command, add a role and remove another, and draw the prompt the New Agent form shows. It must say `changed since you approved it`, mark the edited role `changed` and the added one `new`, leave the untouched role unmarked, name the removed role under `Removed since you approved it`, and show every listed role's `start` and `clear` values.
+/// Scenario: Approve a three-role orchestration, then change one role's command, add a role and remove another, and draw the prompt the New Agent form shows, switched to the full text. It must say `changed since you approved it`, mark the edited role `changed` and the added one `new`, leave the untouched role unmarked, name the removed role under `Removed since you approved it` with what it ran, and show every listed role's `start` and `clear` values.
 #[spec("config-trust/prompt/003")]
 #[test]
 fn prompt_003_changed_orchestration_marks_roles() {
-    let changed = text(
-        &view(Some(&approved_team()), &changed_team()),
-        PromptAction::Start,
-        0,
-        100,
-        40,
-    );
+    let changed = full_text(&view(Some(&approved_team()), &changed_team()), 100, 50);
     for want in [
         "State: changed since you approved it",
         "Role: coder  changed",
         "command: claude --model opus",
         "Role: tester  new",
         "Removed since you approved it: reviewer",
-        "a approve and start · Esc cancel · ↑↓ scroll",
+        "command: codex",
+        "a approve and start · Esc cancel · f changes only · ↑↓ scroll",
     ] {
         assert!(changed.contains(want), "missing {want:?}:\n{changed}");
     }
@@ -223,20 +233,14 @@ fn prompt_003_changed_orchestration_marks_roles() {
     insta::assert_snapshot!("prompt_003_changed_start", changed);
 }
 
-/// Scenario: Approve a three-role orchestration, then change nothing but flags: first the `coder` worker's `clear` from false to true, then the `start` role moved from `orchestrator` to `coder`. Each time the prompt must mark exactly the roles whose flag moved as `changed` and show every role's `start` and `clear` values, so the user can see the flag they are approving.
+/// Scenario: Approve a three-role orchestration, then change nothing but flags: first the `coder` worker's `clear` from false to true, then the `start` role moved from `orchestrator` to `coder`. Each time the prompt, switched to the full text, must mark exactly the roles whose flag moved as `changed` and show every role's `start` and `clear` values, so the user can see the flag they are approving.
 #[spec("config-trust/prompt/003")]
 #[test]
 fn prompt_003_flag_only_change_shows_start_and_clear() {
     // 1. `clear` false -> true on an approved worker, nothing else.
     let mut cleared = approved_team();
     cleared.roles[1].clear = true;
-    let screen = text(
-        &view(Some(&approved_team()), &cleared),
-        PromptAction::Start,
-        0,
-        100,
-        50,
-    );
+    let screen = full_text(&view(Some(&approved_team()), &cleared), 100, 50);
     assert!(
         screen.contains("State: changed since you approved it"),
         "{screen}"
@@ -258,13 +262,7 @@ fn prompt_003_flag_only_change_shows_start_and_clear() {
     let mut moved = approved_team();
     moved.roles[0].start = false;
     moved.roles[1].start = true;
-    let screen = text(
-        &view(Some(&approved_team()), &moved),
-        PromptAction::Start,
-        0,
-        100,
-        50,
-    );
+    let screen = full_text(&view(Some(&approved_team()), &moved), 100, 50);
     assert!(screen.contains("Role: orchestrator  changed"), "{screen}");
     assert!(screen.contains("Role: coder  changed"), "{screen}");
     assert_flags(&screen, "orchestrator", false, false);
@@ -284,7 +282,7 @@ fn prompt_003_restore_variant_offers_restore() {
         40,
     );
     assert!(
-        restore.contains("a approve and restore · Esc cancel · ↑↓ scroll"),
+        restore.contains("a approve and restore · Esc cancel · f full text · ↑↓ scroll"),
         "{restore}"
     );
     assert!(!restore.contains("approve and start"), "{restore}");
@@ -363,4 +361,212 @@ fn prompt_003_a_prompt_beyond_65535_rows_cannot_hide_a_later_role() {
         end.contains("a approve and start · Esc cancel · ↑↓ scroll"),
         "the footer stays on screen at the end:\n{end}"
     );
+}
+
+/// Scenario: Approve a three-role orchestration, then change one role's command, add a role and remove another, and draw the prompt as it opens. Under the state it must say `1 command changed, 1 role added, 1 role removed`; the edited role shows only its old and new command as `-` and `+` rows, the added and the removed role show what they run, the untouched role is only named, and the footer offers `f full text`.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_a_changed_orchestration_opens_on_what_changed() {
+    let screen = text(
+        &view(Some(&approved_team()), &changed_team()),
+        PromptAction::Start,
+        0,
+        100,
+        50,
+    );
+    assert!(
+        screen.contains("Changes: 1 command changed, 1 role added, 1 role removed"),
+        "{screen}"
+    );
+    let coder = role_block(&screen, "coder");
+    for want in [
+        "Role: coder  changed",
+        "command (this is what runs as you):",
+        "- claude --model sonnet",
+        "+ claude --model opus",
+        "unchanged: start, clear, description, prompt",
+    ] {
+        assert!(coder.contains(want), "missing {want:?}:\n{screen}");
+    }
+    assert!(
+        !coder.contains("Write the code."),
+        "an unchanged prompt is left out:\n{screen}"
+    );
+    for want in [
+        "Role: tester  new",
+        "command: opencode",
+        "Removed since you approved it: reviewer",
+        "command: codex",
+        "Unchanged roles: orchestrator",
+        "a approve and start · Esc cancel · f full text · ↑↓ scroll",
+    ] {
+        assert!(screen.contains(want), "missing {want:?}:\n{screen}");
+    }
+    assert!(!screen.contains("Role: orchestrator"), "{screen}");
+    insta::assert_snapshot!("prompt_005_changes", screen);
+}
+
+/// Scenario: Approve an orchestration whose role prompt runs to forty lines, change one word in the middle and draw the prompt in an ordinary terminal. The changed line must be on screen without scrolling, as a `-` and a `+` row with three lines of context on each side and the counts of the unchanged lines left out, and the summary must say no command changed.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_a_long_prompts_change_is_on_the_first_screen() {
+    let prompt = |word: &str| {
+        (1..=40)
+            .map(|n| {
+                if n == 25 {
+                    format!("Step 25: {word} the branch before you report.")
+                } else {
+                    format!("Step {n:02}: do the next thing carefully.")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let team = |word: &str| orchestration(vec![role("orchestrator", "claude", &prompt(word))]);
+    let screen = text(
+        &view(Some(&team("push")), &team("delete")),
+        PromptAction::Start,
+        0,
+        100,
+        30,
+    );
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c == '│' || c == ' '))
+        .skip_while(|l| *l != "prompt:")
+        .skip(1)
+        .take(10)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "… 21 unchanged lines",
+            "Step 22: do the next thing carefully.",
+            "Step 23: do the next thing carefully.",
+            "Step 24: do the next thing carefully.",
+            "- Step 25: push the branch before you report.",
+            "+ Step 25: delete the branch before you report.",
+            "Step 26: do the next thing carefully.",
+            "Step 27: do the next thing carefully.",
+            "Step 28: do the next thing carefully.",
+            "… 12 unchanged lines",
+        ],
+        "{screen}"
+    );
+    assert!(
+        screen.contains("Changes: 1 prompt changed, no commands changed"),
+        "{screen}"
+    );
+}
+
+/// Scenario: Approve a three-role orchestration, then change only the order of its roles, and draw the prompt. It must say `only the order of the roles changed`, show the old and the new order, and mark no role.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_an_order_only_change_is_said() {
+    let mut reordered = approved_team();
+    reordered.roles.swap(1, 2);
+    let screen = text(
+        &view(Some(&approved_team()), &reordered),
+        PromptAction::Start,
+        0,
+        100,
+        40,
+    );
+    for want in [
+        "Changes: only the order of the roles changed",
+        "Order of the roles:",
+        "- orchestrator, coder, reviewer",
+        "+ orchestrator, reviewer, coder",
+        "Unchanged roles: orchestrator, reviewer, coder",
+    ] {
+        assert!(screen.contains(want), "missing {want:?}:\n{screen}");
+    }
+    assert!(!screen.contains("Role: "), "{screen}");
+}
+
+/// Scenario: Draw a changed orchestration from a daemon too old to send the approved text. The prompt must fall back to the full text of every role with its marks and the removed role's name, without a summary and without offering `f`.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_an_older_daemon_gets_the_full_text_alone() {
+    let mut older = view(Some(&approved_team()), &changed_team());
+    older.approved_roles = None;
+    let screen = text(&older, PromptAction::Start, 0, 100, 40);
+    for want in [
+        "Role: orchestrator",
+        "Role: coder  changed",
+        "command: claude --model opus",
+        "Removed since you approved it: reviewer",
+        "a approve and start · Esc cancel · ↑↓ scroll",
+    ] {
+        assert!(screen.contains(want), "missing {want:?}:\n{screen}");
+    }
+    for unwanted in ["Changes:", "f full text", "f changes only", "sonnet"] {
+        assert!(!screen.contains(unwanted), "{unwanted:?}:\n{screen}");
+    }
+}
+
+/// Scenario: Change one word of a prompt line far longer than the popup is wide and draw the prompt in an 80-column terminal. Every screen row the two lines wrap to must keep its `-` or `+`, no text may be cut, and the footer must still show every key with a short hint that there is more.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_a_long_line_wraps_under_its_marker() {
+    let line = |word: &str| {
+        format!(
+            "{}{word} {}",
+            "keep going ".repeat(12),
+            "and on ".repeat(12)
+        )
+    };
+    let team = |word: &str| orchestration(vec![role("orchestrator", "claude", &line(word))]);
+    let draw = |height| {
+        text(
+            &view(Some(&team("slowly")), &team("quickly")),
+            PromptAction::Restore,
+            0,
+            80,
+            height,
+        )
+    };
+    let screen = draw(40);
+    let marked: Vec<(char, String)> = screen
+        .lines()
+        .skip_while(|l| !l.contains("  prompt ("))
+        .skip(1)
+        .map(|l| l.trim_matches(|c: char| c == '│' || c == ' '))
+        .take_while(|l| l.starts_with(['-', '+']))
+        .map(|l| (l.chars().next().unwrap(), l[2..].to_string()))
+        .collect();
+    assert!(marked.len() >= 4, "{screen}");
+    let removed: Vec<&str> = marked
+        .iter()
+        .filter(|(m, _)| *m == '-')
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(
+        removed.join(" "),
+        line("slowly").trim_end().to_string() + "·",
+        "{screen}"
+    );
+    let short = draw(18);
+    assert!(
+        short.contains("a approve and restore · Esc cancel · f full text · ↑↓ scroll (more)"),
+        "{short}"
+    );
+}
+
+/// Scenario: Change the last word of a prompt line made of halfwidth katakana with sound marks, which draw wider than their characters add up to, and draw the review in an 80-column terminal, on the change and as the full text. The changed last word must be on screen in both, not cut off at the popup's edge.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_wide_character_groups_do_not_push_text_off_the_edge() {
+    let line = |word: &str| format!("{} {word}", "ｶﾞ".repeat(60));
+    let team = |word: &str| orchestration(vec![role("orchestrator", "claude", &line(word))]);
+    let changed = view(Some(&team("slowly")), &team("quickly"));
+    let screen = text(&changed, PromptAction::Start, 0, 80, 40);
+    for want in ["slowly", "quickly"] {
+        assert!(screen.contains(want), "missing {want:?}:\n{screen}");
+    }
+    let marks = |screen: &str| screen.matches('ｶ').count();
+    assert_eq!(marks(&screen), 120, "{screen}");
+    let full = full_text(&changed, 80, 40);
+    assert!(full.contains("quickly"), "{full}");
+    assert_eq!(marks(&full), 60, "{full}");
 }

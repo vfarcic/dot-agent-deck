@@ -608,14 +608,14 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### config-trust/prompt/002 — A changed role is marked `changed`, and Enter does not approve.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`).
 - **Agent:** stand-ins.
-- **Asserts:** after a one-character edit to an approved role's command, the prompt shows that role marked `changed` with its new command; Enter leaves the prompt open, spawns nothing, and the stored approval still reads `changed`.
+- **Asserts:** after a one-character edit to an approved role's command, the prompt shows that role marked `changed` with its new command and, after `f`, the `start` and `clear` flags; Enter leaves the prompt open, spawns nothing, and the stored approval still reads `changed`.
 - **Does not assert:** the no-prompt open of an approved, unchanged orchestration (every other orchestration test opens one under the harness pre-approval).
 - **Platform coverage:** mac+linux.
 
 ##### config-trust/prompt/003 — The trust prompt's layout: state, role marks, removed roles, the restore footer and scrolling under a fixed footer.
 - **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built by `TrustCheck::evaluate(..).view()` against an in-memory `ApprovalStore`.
 - **Agent:** none.
-- **Asserts:** a never-approved orchestration shows `Review project commands`, the project, `not approved before`, every role's command, description and prompt with no mark, and the footer `a approve and start · Esc cancel · ↑↓ scroll`; a changed one shows `changed since you approved it`, the edited role marked `changed`, the added one `new`, the untouched one unmarked and `Removed since you approved it: <role>`; the restore variant's footer is `a approve and restore`; a long prompt in a short terminal keeps the footer on screen and shows `(more below)`, `(more above and below)` and `(more above)` at the top, middle and end; a first role whose prompt runs to 70,000 lines either leaves a later role's command reachable at the end or offers no `a approve`. Five snapshots pin the layout.
+- **Asserts:** a never-approved orchestration shows `Review project commands`, the project, `not approved before`, every role's command, description and prompt with no mark, and the footer `a approve and start · Esc cancel · ↑↓ scroll`; a changed one, switched to the full text, shows `changed since you approved it`, the edited role marked `changed`, the added one `new`, the untouched one unmarked and `Removed since you approved it: <role>` with what it ran; the restore variant's footer is `a approve and restore`; a long prompt in a short terminal keeps the footer on screen and shows `(more below)`, `(more above and below)` and `(more above)` at the top, middle and end; a first role whose prompt runs to 70,000 lines either leaves a later role's command reachable at the end or offers no `a approve`. Five snapshots pin the layout.
 - **Does not assert:** keys, approving or the spawned binary (`config-trust/prompt/001`/`002`, the `ui.rs` `prompt_004`–`006` unit tests); escaping of hostile config text (`trust_prompt` unit tests); the desktop dialog.
 - **Platform coverage:** mac+linux+windows.
 
@@ -624,6 +624,20 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Agent:** stand-ins (`env TRUST_ROLE=<role> cat`, `sleep 600`).
 - **Asserts:** clicks on the prompt's title, on a role's description, on the deck left of the popup and on the dashboard's `[Quit Ctrl+C]` and `[New Agent Ctrl+N]` buttons behind it, and Enter, leave the prompt open, open no quit dialog and spawn nothing; a click on `a approve and start` starts both roles and `trust list` reads `current`; a click on `Esc cancel` closes the prompt, spawns nothing and stores nothing; the wheel over a review longer than the popup scrolls it to `(more above and below)`, to its last line and `(more above)`, and back to `(more below)`, without approving; on the restore prompt a click on `a approve and restore` restores the roles and `trust list` reads `current`.
 - **Does not assert:** that a click on the approve label before the prompt's first frame is refused (the `ui.rs` unit tests own that guard: the prompt opens on a daemon reply, so a PTY cannot order a click between its opening and its first frame); clicking `Esc cancel` on the restore prompt; the desktop dialog.
+- **Platform coverage:** mac+linux.
+
+##### config-trust/prompt/005 — A review of changed text opens on what changed.
+- **Layer:** L1 (`trust_prompt::render_to_buffer` + ratatui `TestBackend` + `insta`, `tests/render_trust_prompt.rs`), views built as in `config-trust/prompt/003`.
+- **Agent:** none.
+- **Asserts:** the summary line; a changed command as `-` and `+` rows under `this is what runs as you`, with its unchanged fields only named; an added and a removed role with what they run; an unchanged role only named; one changed word in a forty-line prompt on the first screen with three lines of context on each side and the counts left out; an order-only change with both orders and no role marked; a long line wrapped with its marker on every row and nothing cut, in an 80-column popup whose footer still shows every key; a line of halfwidth katakana, drawn wider than its characters add up to, not cut at the popup's edge on the change or in the full text; and, without the approved text (an older daemon), the full text with no summary and no `f`. One snapshot pins the layout.
+- **Does not assert:** the comparison's rules (`trust_diff` unit tests); the `f` key (`config-trust/prompt/006`, the `ui.rs` `prompt_008` unit test); the desktop dialog (`desktop/src/lib/projectTrust.test.tsx`).
+- **Platform coverage:** mac+linux+windows.
+
+##### config-trust/prompt/006 — One changed line in a long approved prompt is on screen when the review opens, and `f` shows the full text.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`), the approval made by the real CLI, the approved text read back by the deck's own daemon.
+- **Agent:** stand-ins (`env TRUST_ROLE=<role> cat`).
+- **Asserts:** the review opens with `1 prompt changed, no commands changed` and the old and new line without scrolling; `f` shows the full text from its top, `f` again the change, and neither starts a role; `a` then starts both roles and `trust list` reads `current`.
+- **Does not assert:** a changed command, an added or removed role (`config-trust/prompt/005`); the desktop dialog.
 - **Platform coverage:** mac+linux.
 
 #### config-trust/restore
@@ -4381,6 +4395,21 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in [`prds/done/386-descendant-scan-shell-activity-signal.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md) (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
 - **Platform coverage:** mac+linux (real-process assertion; not run on Windows, where `process_table()` is unconditionally `None`).
 
+##### status/shell-activity/009 — A real Codex behind a launcher, with the deck's hooks untrusted and Codex's shared app-server daemon running, reads Idle at its empty input box before any prompt (issue #2950).
+- **Layer:** L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2; e2e + e2e-live + Unix).
+- **Agent:** real interactive Codex on the harness's cheap test model, spawned through Ctrl+N as `dot-agent-deck wrap --agent codex -- sh -c 'PATH=… exec codex …'` with no `codex` on the deck's own `PATH` (the `devbox run` shape), so the wrapper cannot record hook trust; developer credentials required, no prompt is sent.
+- **Asserts:** the premise that Codex's app-server daemon runs below the deck; after Codex's hooks review is skipped with Esc, the rendered card does not read Working for 12 s, settles on Idle, and the daemon sent no `ShellBusy` for the pane. It allows the Thinking an untrusted Codex shows while it redraws.
+- **Does not assert:** a trusted Codex behind a launcher (`status/waiting/024`), a second Codex sharing the daemon, desktop.
+- **Verified load-bearing:** red before the fix on Codex 0.178.0 (2026-12-23): the card read Working, with `ShellBusy` sent again right after Codex's output went quiet.
+- **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
+
+##### status/shell-activity/010 — Codex's app-server daemon and its updater are part of the agent, and a command below the server still counts (issue #2950).
+- **Layer:** pure-data unit (`tests/shell_activity.rs`, fast tier).
+- **Agent:** none; a process table shaped like the one measured on codex-cli 0.178.0 (Linux, 2026-12-23).
+- **Asserts:** the server and the updater, each a session leader and a child of the agent, are recognised, their command lines are ones the sampler already reads, and once passed as confirmed neither counts; with none confirmed both count; a sandboxed command below the server counts as one command with both its sessions kept raw; a server started by the updater is recognised; with a second Codex on the same home, a command below the shared server counts for the pane whose Codex started it and not for the second one; the same command lines below another command are not; a command line that differs in the program's path, the listen address, the `--managed-daemon` flag or a trailing word is not, nor is one that was not read; the executable check accepts the managed path, also with Linux's ` (deleted)`, and no other.
+- **Does not assert:** the executable of a live process (`agent_pty::tests::a_codex_daemon_command_line_is_confirmed_by_its_executable` for the decision, `codex/status/004` for a real one).
+- **Platform coverage:** mac+linux+windows.
+
 #### status/subagent
 
 ##### status/subagent/001 — A background subagent's tool call after the turn went Idle leaves the card Idle, even when it never gets a `PostToolUse` (issue #1354).
@@ -4756,6 +4785,8 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** a command carried over from an earlier turn (`status/waiting/007`), Codex without a sandbox, macOS's sandbox, desktop.
 - **Found and fixed (Codex 0.164.0, 2026-11-11):** the card first read Waiting with `Background: 2 commands` for the one command: on Linux Codex runs it under `codex-linux-sandbox` in a session of its own, and the bubblewrap inside that starts a second session for the command. On a Codex pane the scan now counts that measured wrapper chain as one command (`status/waiting/025`); the test passes locally.
 - **Observed (Codex 0.164.0, `gpt-5.6-luna`, 2026-11-11):** Codex does not start a turn when the background command finishes: the only event after the exit is the daemon's `ShellIdle` with an empty aggregate, and no Thinking or tool call followed within 45 s of the card settling on Idle.
+- **Second case (issue #2950):** `status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting` starts Codex as `dot-agent-deck wrap --agent codex -- sh -c 'exec codex …'` with no `-c` override, so Codex starts its shared app-server daemon; the card reads Idle for 5 s before the prompt, then the same flow. Red before the fix on 0.178.0 (2026-12-23): `Background: 4 commands` for the one command, two of them the daemon's processes.
+- **Found and fixed (Codex 0.178.0, 2026-12-23):** the direct case read `Background: 2 commands` again, because Codex now puts `--launcher-statm-fd=<n>` options before `--sandbox-policy-cwd` in the sandbox's inner stage, which the scan did not recognise.
 - **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
 
 ##### status/waiting/025 — On a Codex pane, Codex's two-session Linux sandbox counts as one command, and only the measured wrapper chain is collapsed in the displayed count (issue #1757).
@@ -11675,6 +11706,14 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Asserts:** the card reads Idle after the boot paint has gone quiet (held for 2 s), Thinking during the second burst, and Idle again after it. RED with the wrapper's quiet-output tick disabled (Thinking for good after the second burst), and with the detector not marked quiet on the wrapper's output-settled start (no Thinking for the second burst).
 - **Does not assert:** the length of the quiet window beyond "settles within the wait" (`wrap::tests::quiet_output_reports_idle_once_and_new_output_reports_working` pins the rule); a real Codex in this state.
 - **Platform coverage:** mac+linux (unix-only file).
+
+##### codex/status/004 — A wrapped Codex whose shared app-server daemon runs beside it reads Idle at its empty input box, and Working only while a command runs (issue #2950).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_codex_status.rs`), Linux.
+- **Agent:** stand-in `tests/fixtures/codex-synthetic/codex-daemon-standin.sh` wrapped as Codex: it starts the two daemon processes in sessions of their own from a copy of `/bin/sh` at the managed path, so both their command lines and their executables are the measured ones.
+- **Asserts:** the card reads Idle and holds it for 4 s with the daemon running; Working while a command runs in a session of its own below the server, Idle once it ends; Working while another executable runs under the updater's exact command line, Idle once it ends.
+- **Does not assert:** a real Codex (`status/shell-activity/009`, `status/waiting/024`), macOS (the stand-in relies on `setsid` and a copied `/bin/sh`).
+- **Verified load-bearing:** red before the fix (Working at the empty input box), and red at the forged step (Idle) with the executable check removed.
+- **Platform coverage:** linux.
 
 #### codex/worker
 

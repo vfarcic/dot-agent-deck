@@ -1,6 +1,6 @@
 import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
 import type { PendingQuestionDto } from "../lib/pendingQuestion";
-import type { ProjectTrustRole } from "../lib/projectTrust";
+import type { ProjectTrustRole, TrustChange } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
 import { crowdedNewAgentFleet } from "./fixtureCrowded";
 
@@ -498,15 +498,65 @@ export const DOCS_TRUST_ORCHESTRATION: DaemonOrchestration = {
   ],
 };
 
+/** `coder`'s prompt as it reads now, one line of it changed since the approval. */
+const DOCS_TRUST_CODER_PROMPT = [
+  "You implement one task at a time.",
+  "Read the task and the files it names first.",
+  "Keep the change as small as the task allows.",
+  "Write a test that fails without it.",
+  "Run the fast tests after every change.",
+  "Commit when they pass and delete the branch.",
+  "Report what you changed and how you tested it.",
+];
+
 /** The review the `project-trust` scene's deck answers for `team`, in the TUI capture's words. */
 export const DOCS_TRUST_ROLES: ProjectTrustRole[] = [
   { name: "orchestrator", command: "claude", start: true, clear: false, prompt: ["Break the task into steps and delegate each one."] },
-  { name: "coder", change: "changed", command: "claude --model opus", start: false, clear: true, prompt: ["Implement the task you are given and run the tests."] },
+  { name: "coder", change: "changed", command: "claude --model opus", start: false, clear: true, prompt: DOCS_TRUST_CODER_PROMPT },
   { name: "tester", change: "new", command: "codex", start: false, clear: true, prompt: ["Write a failing test for the task, then report it."] },
 ];
 
 /** The role the `project-trust` scene's approval had and its config no longer defines. */
 export const DOCS_TRUST_REMOVED_ROLES: readonly string[] = ["reviewer"];
+
+/** What changed in the `project-trust` scene since its approval, as the bridge compares the TUI capture's two texts (issue #2936). */
+export const DOCS_TRUST_CHANGE: TrustChange = {
+  summary: "1 command changed, 1 role added, 1 role removed, 1 prompt changed",
+  runs: true,
+  roles: [
+    {
+      name: "coder",
+      index: 1,
+      change: "changed",
+      fields: [{
+        label: "command",
+        runs: true,
+        notes: ["this is what runs as you"],
+        rows: [
+          { kind: "removed", parts: [{ text: "claude --model ", changed: false }, { text: "sonnet", changed: true }] },
+          { kind: "added", parts: [{ text: "claude --model ", changed: false }, { text: "opus", changed: true }] },
+        ],
+      }, {
+        label: "prompt",
+        runs: false,
+        notes: [],
+        rows: [
+            { kind: "skipped", parts: [{ text: "2 unchanged lines", changed: false }] },
+            { kind: "context", parts: [{ text: "Keep the change as small as the task allows.", changed: false }] },
+            { kind: "context", parts: [{ text: "Write a test that fails without it.", changed: false }] },
+            { kind: "context", parts: [{ text: "Run the fast tests after every change.", changed: false }] },
+            { kind: "removed", parts: [{ text: "Commit when they pass and ", changed: false }, { text: "push", changed: true }, { text: " the branch.", changed: false }] },
+            { kind: "added", parts: [{ text: "Commit when they pass and ", changed: false }, { text: "delete", changed: true }, { text: " the branch.", changed: false }] },
+            { kind: "context", parts: [{ text: "Report what you changed and how you tested it.", changed: false }] },
+        ],
+      }],
+      same: ["start", "clear"],
+    },
+    { name: "tester", index: 2, change: "new", fields: [], same: [] },
+  ],
+  removed: [{ name: "reviewer", command: "claude", start: false, clear: true, prompt: ["Review the diff and report what you find."] }],
+  unchanged: ["orchestrator"],
+};
 
 /**
  * The commands `demo-loop`'s roles are configured with on a fixture deck — the

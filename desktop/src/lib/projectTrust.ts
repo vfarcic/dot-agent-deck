@@ -112,6 +112,23 @@ export const CLEAR_LABEL = "clear";
 export const CLEAR_TRUE = "true — restarted before each task";
 export const CLEAR_FALSE = "false — keeps running between tasks";
 
+/** Issue #2936 — a review of text that changed since it was approved opens on what changed. The TUI prompt's words. */
+/** The label of the one-line summary of what changed. */
+export const CHANGES_LABEL = "Changes";
+/** The label of a role the approval had that is gone. */
+export const REMOVED_SINCE_APPROVAL = "Removed since you approved it";
+/** The label of the fields of a changed role that did not change. */
+export const UNCHANGED_LABEL = "unchanged";
+/** The label of the roles that did not change. */
+export const UNCHANGED_ROLES_LABEL = "Unchanged roles";
+/** The label of the roles' old and new order. */
+export const ORDER_LABEL = "Order of the roles";
+/** The button that shows every role's full text (the TUI's `f full text`), and the key that presses it. */
+export const SHOW_FULL_TEXT = "Full text";
+/** The button that shows what changed again (the TUI's `f changes only`). */
+export const SHOW_CHANGES = "Changes only";
+export const TOGGLE_TEXT_KEY = "f";
+
 /** The deck's refusal codes this flow reads (`src/daemon_protocol.rs`). */
 const NOT_APPROVED_CODE = "not-approved";
 const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
@@ -133,6 +150,47 @@ export interface ProjectTrustRole {
   prompt?: string[];
 }
 
+/** One row of a changed field: a line both texts have, a removed or an added one, or the count of the unchanged lines left out. */
+export interface TrustDiffRow {
+  kind: "context" | "removed" | "added" | "skipped";
+  /** `changed` marks the words that differ from the line this one replaced or was replaced by. */
+  parts: { text: string; changed: boolean }[];
+}
+
+/** One field of a role that differs from the approved text. */
+export interface TrustFieldDiff {
+  label: string;
+  /** Whether it decides what runs as the user: `command` or `agent`. */
+  runs: boolean;
+  /** What to say beside the label. */
+  notes: string[];
+  rows: TrustDiffRow[];
+}
+
+/** One changed or new role. A new one has no fields: it is shown in full. */
+export interface TrustRoleDiff {
+  name: string;
+  /** Its place in the view's `roles`. */
+  index: number;
+  change: "changed" | "new";
+  fields: TrustFieldDiff[];
+  /** The labels of the fields it has that did not change. */
+  same: string[];
+}
+
+/** Issue #2936 — what changed since the approval (`ReviewChange` in `src/trust_diff.rs`). Every string is already escaped. */
+export interface TrustChange {
+  /** `2 prompts changed, no commands changed`. */
+  summary: string;
+  /** Whether what runs as the user changed: a command, an agent or a new role. */
+  runs: boolean;
+  roles: TrustRoleDiff[];
+  /** The approved text of each role that is gone. */
+  removed: ProjectTrustRole[];
+  order?: { before: string; after: string };
+  /** The names of the roles that did not change. */
+  unchanged: string[];
+}
 
 /** The deck's view of one orchestration's commands and prompts. */
 export interface ProjectTrustView {
@@ -143,6 +201,8 @@ export interface ProjectTrustView {
   state: "approved" | "never_approved" | "changed";
   roles: ProjectTrustRole[];
   removedRoles: string[];
+  /** What changed since the approval. Absent when there is none to compare with, or the deck is too old to send its text. */
+  change?: TrustChange;
   /** The digest of exactly this text, which an approval carries back. */
   digest: string;
   /**
