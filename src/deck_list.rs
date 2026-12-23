@@ -167,10 +167,12 @@ fn holds_credential(text: &str) -> bool {
 /// PRD #2662 M9b (recheck 7): `text`, which another program wrote (`ssh`,
 /// `kubectl`), with each token a deck list would hide replaced by
 /// [`HIDDEN_CREDENTIAL`]: such a program repeats the host or the context it
-/// was given. A token split by control or bidi characters is hidden with
-/// them, and with whatever follows it up to the next character neither a
-/// token nor such a character holds; a text that hides one behind
-/// percent-escapes is hidden whole.
+/// was given. A token split by control or bidi characters other than a line
+/// break is hidden with them, and with whatever follows it up to the next
+/// character neither a token nor such a character holds; a text that hides
+/// one behind percent-escapes is hidden whole. The pieces a line break makes
+/// of a token are not joined to look for it: each is hidden only when it is
+/// a token by itself.
 ///
 /// It knows a token by its beginning and its length, so `text` is hidden
 /// before it is cut, and text already cut loses its cut word first
@@ -259,8 +261,9 @@ fn split_token_begin(words: &str, mut is_token: impl FnMut(&[u8], usize) -> bool
 /// Shown on one line (`keep_newlines` false), each line break is a space: a
 /// line break ends a token ([`hide_credentials`]), and a capture may be cut
 /// at one ([`ends_word`]), so lines stay apart as words, and the stripping
-/// joins no part of a token to the line before it. So a token a line break
-/// splits is not hidden: each piece is shown as it is, with a space between.
+/// joins no part of a token to the line before it. So the pieces a line break
+/// makes of a token are looked at one by one: one that is a token by itself
+/// is hidden, any other stays visible, and a space is between them.
 pub fn shown_text(text: &str, keep_newlines: bool) -> String {
     let hidden = hide_credentials(text);
     let hidden = if keep_newlines {
@@ -1722,6 +1725,22 @@ fn write_resolved(path: &Path, contents: &str) -> Result<(), RemoteConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2662: a line break's two pieces are looked at one by one. The first
+    /// 40 characters are a token by themselves and are hidden; the one after
+    /// the break is not. Split so that neither piece is one, both stay visible.
+    #[test]
+    fn a_line_break_s_pieces_are_hidden_one_by_one() {
+        let token = format!("ghp_{}", "F".repeat(37));
+        let split_at = |at: usize| format!("{}\n{}", &token[..at], &token[at..]);
+        assert_eq!(
+            shown_text(&split_at(40), false),
+            format!("{HIDDEN_CREDENTIAL} F")
+        );
+        let halves = split_at(20);
+        assert_eq!(shown_text(&halves, false), halves.replace('\n', " "));
+        assert_eq!(shown_text(&token, false), HIDDEN_CREDENTIAL);
+    }
 
     /// PRD #2662 M9b review, B4: the search for a split token reads at most
     /// the longest token prefix per place a token may begin, so a long run
