@@ -2182,6 +2182,21 @@ fn shell_activity_010_codex_app_server_daemon_is_part_of_the_agent() {
     assert_eq!(counted.sessions, HashSet::from([300, 302]));
     assert_eq!(counted.commands(), HashSet::from([300]));
 
+    // A second Codex on the same home attaches to that server, and nothing in
+    // the table ties a command to it: the command stays with the pane whose
+    // Codex started the server, and the second pane reads idle.
+    const SECOND: i32 = 500;
+    let mut shared = busy.clone();
+    shared.push(row(SECOND, 1, SECOND, None));
+    assert_eq!(recognised(&shared), daemons);
+    assert_eq!(sessions(&shared, &daemons).commands(), HashSet::from([300]));
+    assert!(codex_app_server_daemon_candidates(&shared, SECOND).is_empty());
+    assert_eq!(
+        command_sessions_in_pane(&shared, SECOND, &[], None, None, &HashSet::new())
+            .map(|sessions| sessions.is_empty()),
+        Some(true)
+    );
+
     // After an update the updater starts the new server as its own child.
     let mut updated = idle.clone();
     updated[1].ppid = UPDATER;

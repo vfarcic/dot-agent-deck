@@ -2047,66 +2047,69 @@ fn status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting() {
     codex_background_command_reads_waiting_until_it_exits(true);
 }
 
-/// Stops, on drop, the app-server daemon a launcher-started Codex left in the
-/// test's own Codex home. Codex detaches it on purpose, so it outlives the pane
-/// and the deck. Matched by that home's path, so no other daemon is touched.
+/// Stops the app-server daemon a launcher-started Codex left in the test's own
+/// Codex home. Codex detaches it on purpose, so it outlives the pane and the
+/// deck. A helper process does the killing once its stdin closes, which happens
+/// when this is dropped and also when nextest kills the test at its timeout,
+/// where no destructor runs; it leads a process group of its own so that kill
+/// does not take it too. Matched by that home's path, so no other daemon is
+/// touched.
 struct CodexDaemonReaper {
-    packages: String,
+    helper: std::process::Child,
 }
 
 impl CodexDaemonReaper {
     fn new(deck: &TuiDeck) -> Self {
+        use std::os::unix::process::CommandExt as _;
         let packages = deck
             .workdir()
             .join("home/.codex/packages/app-server-daemon/");
-        Self {
-            packages: packages.display().to_string(),
-        }
+        let helper = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(
+                r#"cat >/dev/null
+ps -A -w -w -o pid=,args= | while read -r pid args; do
+    case "$args" in "$1"*) kill -9 "$pid" ;; esac
+done"#,
+            )
+            .arg("codex-daemon-reaper")
+            .arg(packages)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("start the Codex daemon reaper");
+        Self { helper }
     }
 }
 
 impl Drop for CodexDaemonReaper {
     fn drop(&mut self) {
-        let Ok(out) = std::process::Command::new("ps")
-            .args(["-A", "-w", "-w", "-o", "pid=,args="])
-            .output()
-        else {
-            return;
-        };
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let Some((pid, args)) = line.trim_start().split_once(' ') else {
-                continue;
-            };
-            if let Ok(pid) = pid.parse::<i32>()
-                && args.trim_start().starts_with(&self.packages)
-            {
-                // SAFETY: plain `kill(2)` on a pid just read from `ps`.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        drop(self.helper.stdin.take());
+        let _ = self.helper.wait();
     }
 }
 
 /// The premise of a launcher-started Codex: its home's app-server daemon runs
 /// below the deck. Fails the test when it never starts.
 fn wait_for_codex_daemon(deck: &TuiDeck) {
-    let running = || {
-        detached_sessions_report()
-            .iter()
-            .skip(1) // The deck's own daemon, whose line lists every process below it.
-            .any(|session| session.contains("--managed-daemon"))
-    };
-    let deadline = std::time::Instant::now() + common::load_scaled(Duration::from_secs(20));
-    while !running() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "premise: a Codex started through a launcher starts its app-server daemon; detached \
-             sessions: {:#?}\n{}",
-            detached_sessions_report(),
-            deck.snapshot_grid()
-        );
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // Codex starts the updater after the server and records its pid here.
+    let updater = deck
+        .workdir()
+        .join("home/.codex/app-server-daemon/daemon-updater.pid");
+    let started = common::wait_for_path(&updater, common::load_scaled(Duration::from_secs(20)));
+    let sessions = detached_sessions_report();
+    assert!(
+        started
+            && sessions
+                .iter()
+                .skip(1) // The deck's own daemon, whose line lists every process below it.
+                .any(|session| session.contains("--managed-daemon")),
+        "premise: a Codex started through a launcher starts its app-server daemon \
+         (updater recorded: {started}); detached sessions: {sessions:#?}\n{}",
+        deck.snapshot_grid()
+    );
 }
 
 /// Both cases of `status/waiting/024`: `launched` starts Codex through a shell
@@ -2322,7 +2325,7 @@ fn shell_activity_009_real_codex_behind_a_launcher_reads_idle_before_any_prompt(
     // No `-c`: any override puts Codex in embedded mode, with no daemon.
     deck.send_keys(
         format!(
-            "dot-agent-deck wrap --agent codex -- sh -c 'PATH={}:/usr/bin:/bin exec codex --model {} --sandbox workspace-write --ask-for-approval never'",
+            "dot-agent-deck wrap --agent codex -- sh -c 'PATH=\"{}:/usr/bin:/bin\" exec codex --model {} --sandbox workspace-write --ask-for-approval never'",
             codex_dir.display(),
             common::codex_test_model()
         )
