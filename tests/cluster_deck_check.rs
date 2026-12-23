@@ -1256,7 +1256,9 @@ fn install_023_a_credential_is_never_repeated_by_the_reading_commands() {
             cluster.fail("services", &format!("the server quoted {token}."));
             let said = text(&cluster.cluster_deck("verify", &[]));
             assert!(line(&said, "FAIL", "Pod").contains("(hidden: it looks like a credential)"));
-            assert!(line(&said, "FAIL", "Network").contains("not shown"));
+            assert!(
+                line(&said, "FAIL", "Network").contains("(hidden: it looks like a credential)")
+            );
             assert!(line(&said, "FAIL", "Link keys").contains("could not be read"));
             clean(&cluster, &said, &token, "verify");
         }
