@@ -84,7 +84,9 @@ use crate::launch_records::{LaunchRead, LaunchRecord};
 use crate::platform::trusted_dir::{TrustedDir, valid_component};
 use crate::work_journal::{AttemptId, Event, JournalRead, WorkId};
 
-pub use crate::interrupted_work::{AUTO_RESTORE_ALREADY_BACK, AUTO_RESTORE_PENDING};
+pub use crate::interrupted_work::{
+    AUTO_RESTORE_ALREADY_BACK, AUTO_RESTORE_ALREADY_BACK_WAIT, AUTO_RESTORE_PENDING,
+};
 
 /// The environment switch; `off` (or `0`, `false`, `no`) turns automatic
 /// restore off and wins over `[daemon] restore_after_restart`.
@@ -1060,7 +1062,8 @@ impl AutoRestore {
     ///   that is still running (`live`): refused [`AUTO_RESTORE_ALREADY_BACK`]
     ///   for that agent's life when it replays a saved workspace
     ///   (`from_snapshot`), and, for a client that does not say so (an older
-    ///   TUI), until the run is stable ([`STABLE_AFTER`]). A person's start
+    ///   TUI), until the run is stable ([`STABLE_AFTER`]), which
+    ///   [`AUTO_RESTORE_ALREADY_BACK_WAIT`] says. A person's start
     ///   without the flag after that goes through.
     async fn refusal(
         &self,
@@ -1111,7 +1114,11 @@ impl AutoRestore {
             Some(AutoRestorePhase::Settled) if from_snapshot || !stable => successors
                 .iter()
                 .any(|(agent, target)| start.same_start(target) && live(agent))
-                .then_some(AUTO_RESTORE_ALREADY_BACK),
+                .then_some(if from_snapshot {
+                    AUTO_RESTORE_ALREADY_BACK
+                } else {
+                    AUTO_RESTORE_ALREADY_BACK_WAIT
+                }),
             _ => None,
         }
     }
@@ -5369,6 +5376,53 @@ mod tests {
             auto.admissions_done(&agent("claude"), moment, &|_| false)
                 .await
         );
+    }
+
+    /// PRD #2828: a person's start of an agent the restore brought back is
+    /// refused with how long that lasts, and let through after it; a saved
+    /// workspace's start is refused for as long as the agent runs, so its
+    /// sentence names no time.
+    #[tokio::test]
+    async fn a_start_beside_a_restored_agent_is_told_how_long_it_waits() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let auto = AutoRestore::default();
+        {
+            let mut inner = auto.lock();
+            inner.successors = vec![(
+                "agent-2".into(),
+                Guarded::of(Some("claude".into()), folder.clone()),
+            )];
+            inner.status = Some(AutoRestoreStatus {
+                process: "p".into(),
+                phase: AutoRestorePhase::Settled,
+                claimed: Vec::new(),
+                outcomes: Vec::new(),
+                starting: Vec::new(),
+                held: None,
+                reason: None,
+                decided_runs: None,
+                dismissed: false,
+            });
+        }
+        let start = |from_snapshot: bool| {
+            let (auto, folder) = (&auto, folder.clone());
+            async move {
+                auto.admit(Some("claude"), Some(&folder), &[], from_snapshot, |_| true)
+                    .await
+                    .err()
+            }
+        };
+        assert_eq!(start(false).await, Some(AUTO_RESTORE_ALREADY_BACK_WAIT));
+        assert_eq!(start(true).await, Some(AUTO_RESTORE_ALREADY_BACK));
+        assert_eq!(
+            STABLE_AFTER,
+            Duration::from_secs(5 * 60),
+            "the sentence and docs/interrupted-work.md say five minutes"
+        );
+        auto.lock().stable = true;
+        assert_eq!(start(false).await, None);
+        assert_eq!(start(true).await, Some(AUTO_RESTORE_ALREADY_BACK));
     }
 
     /// PR #2646 audit A3/A4: a start that names no folder is held in the one

@@ -15,6 +15,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
+use crate::platform::paths::shown;
 use crate::project_trust::{
     self, ApprovedRole, BatchApproveOutcome, RoleChange, TrustCheck, TrustStore, TrustVerdict,
 };
@@ -77,7 +78,7 @@ pub fn list(store: &TrustStore, out: &mut dyn Write, err: &mut dyn Write) -> boo
         let _ = writeln!(
             out,
             "{}  {}  approved {}  {state}",
-            escape_control_and_bidi(&approval.project.display().to_string()),
+            shown(&approval.project.to_string_lossy()),
             escape_control_and_bidi(&approval.orchestration),
             escape_control_and_bidi(&approval.approved_at),
         );
@@ -179,7 +180,7 @@ pub fn approve(
                     out,
                     "Approved orchestration '{}' of project {}.",
                     escape_control_and_bidi(&check.orchestration),
-                    escape_control_and_bidi(&check.project.display().to_string())
+                    shown(&check.project.to_string_lossy())
                 );
             }
             true
@@ -219,7 +220,7 @@ pub fn revoke(
         let removed = approvals.revoke(&project, orchestration);
         (removed, removed > 0)
     });
-    let shown = escape_control_and_bidi(&project.display().to_string());
+    let shown = shown(&project.to_string_lossy());
     match removed {
         Ok(0) => {
             let what = match orchestration {
@@ -283,11 +284,7 @@ fn print_check(check: &TrustCheck, out: &mut dyn Write) {
         TrustVerdict::NeverApproved => "not approved before",
         TrustVerdict::Changed { .. } => "changed since you approved it",
     };
-    let _ = writeln!(
-        out,
-        "Project: {}",
-        escape_control_and_bidi(&check.project.display().to_string())
-    );
+    let _ = writeln!(out, "Project: {}", shown(&check.project.to_string_lossy()));
     let _ = writeln!(
         out,
         "Orchestration: {} ({state})",

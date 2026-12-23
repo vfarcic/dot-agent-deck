@@ -65,7 +65,7 @@ Each row shows the name, a status and the next run time:
 | `live` | Enabled, and something it started is still running. |
 | `idle` | Enabled, with nothing running now. |
 | `disabled` | Paused (`enabled = false`); next run shows `—`. |
-| `refused` | Its last run was refused as not approved; the refusal and the approve command show beneath the list ([Runs refused as not approved](#runs-refused-as-not-approved)). |
+| `refused` | Its last run was refused, as [not approved](#runs-refused-as-not-approved) or because the team's instructions could not be written; the reason shows beneath the list. |
 
 | Key / button | Action |
 |---|---|
@@ -145,7 +145,7 @@ Each unit works on branch `agent/dispatch-<name>`; [Dispatcher Mode](dispatcher-
 
 ### Where schedule errors are reported
 
-Apart from [runs refused as not approved](#runs-refused-as-not-approved), schedule problems appear only in the daemon's output, as lines starting `[scheduler]`. A background daemon appends them to `daemon.log` in the state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows); `dot-agent-deck daemon serve` prints them to its terminal.
+Apart from refused runs and what `run-now` prints, schedule problems appear only in the daemon's output, as lines starting `[scheduler]`. A background daemon appends them to `daemon.log` in the state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows); `dot-agent-deck daemon serve` prints them to its terminal.
 
 ```bash
 grep '\[scheduler\]' ~/.local/state/dot-agent-deck/daemon.log | tail -20
@@ -282,7 +282,7 @@ The subcommands that change the file (`add`, `update`, `remove`, `enable`, `disa
 | `update` | `--name` (required); any `add` flag | Omitted flags keep their value; `--shape ""` clears the shape. Fails with `no schedule named "<name>"`. |
 | `remove`, `enable`, `disable` | `--name <NAME>` | `remove` does not close tabs. |
 | `list` | — | Reads the file only; prints `No schedules.` when empty. |
-| `run-now` | `--name <NAME>` | Needs a running daemon and an enabled schedule. Prints `ran <name>` or `skipped <name>: previous run still active` (both exit 0). |
+| `run-now` | `--name <NAME>` | Needs a running daemon and an enabled schedule. Prints `ran <name>` or `skipped <name>: previous run still active` (both exit 0), or `not started <name>: <reason>` when nothing was started (exit 1). A run that takes over three seconds to start is reported as `ran`. |
 | `reload` | — | Needs a running daemon. Prints `reloaded; registered: <names>`. |
 
 `--new-tab-per-fire` and `--enabled` take a value (`--enabled false`), not a bare flag.

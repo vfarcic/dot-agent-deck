@@ -167,4 +167,24 @@ fn a_folder_others_can_change_keeps_the_decks_own_restore_out() {
     let who = folder_open_to_others(&dir).unwrap();
     assert!(who.contains(r"\project` can be changed by"), "{who}");
     assert!(who.contains("S-1-5-11"), "{who}");
+    assert!(who.contains("under Security"), "{who}");
+}
+
+/// PRD #2828: a folder on the network is refused as one, for a person's restore
+/// as for the deck's own. The path leads back to a folder of this computer.
+#[test]
+fn a_folder_on_the_network_is_refused_as_one() {
+    let root = crate::test_temp::tempdir().unwrap();
+    let local = std::fs::canonicalize(root.path()).unwrap();
+    let local = local.display().to_string();
+    let (drive, rest) = local.trim_start_matches(r"\\?\").split_once(':').unwrap();
+    let share = format!(r"\\localhost\{drive}${rest}");
+    assert_eq!(
+        verified_folder(&share, None).err(),
+        Some(RestoreRefusal::FolderOnNetwork)
+    );
+    assert_eq!(
+        folder_refusal(&share, None),
+        Some(RestoreReason::FolderOnNetwork)
+    );
 }

@@ -2812,6 +2812,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real Codex (`journal/restore/017`), or an agent restored by a build that did not write the line.
 - **Platform coverage:** mac+linux (Unix); the fast test all.
 
+##### journal/restore/298 — An agent whose program was missing or blocked at a restart is restored once the program is back.
+
+- **Layer:** L2 headless `daemon serve`, restarted with the automatic restore on, lane 1 (`tests/e2e_agent_restore.rs`). L1: `a_restore_whose_program_did_not_start_can_be_tried_again` (`src/interrupted_work_tests.rs`), `a_program_that_did_not_start_refuses_its_request` (`src/telemetry/shim.rs`).
+- **Agent:** synthetic resumable Claude, its program renamed away before the restart.
+- **Asserts:** the automatic restore is refused `program-not-started` and the list still offers Restore; a person's restore with the program still missing, and with one whose interpreter does not exist, is refused the same way and keeps the offer; with the program back, the restore resumes the same conversation.
+- **Does not assert:** a program that starts and then fails, a restore an older build recorded as failed, or a real agent.
+- **Platform coverage:** mac+linux (Unix); the L1 tests as their modules.
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -8172,6 +8180,15 @@ without depending on the config struct API.
 
 ### Orchestration delegation
 
+#### orchestration/start
+
+##### orchestration/start/001 — A team whose instructions cannot be published is not started from the new-pane form.
+- **Layer:** L2 (PTY + vt100 against the spawned binary, `tests/e2e_team_start_refused.rs`), lane 1. The Windows-only folder checks are L1 in `src/orchestrator_context.rs`.
+- **Agent:** none: the `orch-deck` fixture's `cat` roles.
+- **Asserts:** with a plain file at the project's `.dot-agent-deck`, submitting the form shows `Team not started: `, not `Activated orchestration`, and no role runs; with the file gone, the same form starts both roles.
+- **Does not assert:** a FAT disk or a network folder, which need Windows; the desktop app, whose prepared start already refused.
+- **Platform coverage:** mac+linux (the L2 harness is unix-only).
+
 #### orchestration/delegate
 
 ##### orchestration/delegate/001 — An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
@@ -13112,6 +13129,13 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Asserts:** `schedule add --shape single` succeeds and the value round-trips through the loader, while a sibling task authored without the flag keeps `shape: None`; the running daemon registers the task via the add-triggered reload; `schedule list` prints `shape=single` for the one and `shape=config-derived` for the other; `schedule update --name … --shape orchestration:review` writes the new value AND leaves the task registered and firable, which is what makes a shape-only edit fire-affecting; and `--shape team` exits non-zero, names the field, and leaves `schedules.toml` byte-identical.
 - **Why it exists:** two halves that unit tests cannot reach. The reload half is a real regression guard — `shape` decides WHAT a fire opens, so if it is absent from the scheduler's `FireFields` diff key a shape-only edit compares equal, the previously-built callback survives with the old value captured, and `schedule update --shape single` silently does nothing until another field changes or the daemon restarts. That is the most likely path a user takes to this feature (discover the surprise, correct it in place), so it must be exercised against a *running* daemon rather than a pure diff. The other half is the user-visible CLI surface itself — the flag, the rejection, and the `list` column — driven through the real binary rather than the library, including a guard that the rejection carries no source indentation (`cargo fmt` rewrote a line-continuation into literal spaces there once, and no gate caught it).
 - **Does not assert:** what a fire actually opens for each shape (`scheduler/spawn/009`); the parse vocabulary (`SpawnShapeOverride::parse` unit tests); load-time rejection of a hand-edited typo (`config.rs` unit tests); the reuse-vs-shape rule (`decide_reuse` unit tests).
+- **Platform coverage:** mac+linux.
+
+##### scheduler/cli/006 — `schedule run-now` reports a run that started nothing.
+- **Layer:** L2 (the `schedule` CLI subprocess against a live `daemon serve`), lane 1.
+- **Agent:** `cat` stand-ins.
+- **Asserts:** for a schedule whose folder cannot be created and for one whose team's instructions cannot be published, `run-now` exits non-zero, prints `not started <name>: ` with the reason and does not print `ran`; nothing is running; `schedule list` shows the last fire refused; a good schedule still prints `ran` and exits 0.
+- **Does not assert:** a start that takes longer than the daemon waits for its result, which still reads `ran`; the TUI's Schedules manager.
 - **Platform coverage:** mac+linux.
 
 #### scheduler/spawn

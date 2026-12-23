@@ -3632,7 +3632,7 @@ fn filter_sessions<'a>(state: &'a AppState, ui: &UiState) -> Vec<(&'a String, &'
 // daemon-started orchestration without its delegation protocol. Imported below
 // so this module's call site and tests are unchanged.
 use crate::orchestrator_context::{
-    Attendance, prepare_orchestrator_prompt, reassert_orchestrator_prompt,
+    Attendance, prepare_orchestrator_context, reassert_orchestrator_prompt,
 };
 // ---------------------------------------------------------------------------
 // PRD #76 M2.12: hydration partition
@@ -12682,6 +12682,15 @@ fn new_pane_spawn_agent_type(req: &NewPaneRequest) -> Option<AgentType> {
     }
 }
 
+/// The status line for a team that was not started, and why. It names a path
+/// the user chose: shown, never obeyed.
+fn team_not_started(why: &str) -> String {
+    format!(
+        "Team not started: {}",
+        crate::untrusted_text::escape_control_and_bidi(why)
+    )
+}
+
 /// Issue #555: the daemon refused an orchestration start because its run
 /// title is already held by another live orchestration in the same directory
 /// — the case the form's own check could not see, since its snapshot of live
@@ -14408,6 +14417,14 @@ fn dispatch_action(
                 // opens is exactly that text. Otherwise the trust prompt asks
                 // first, and nothing is spawned while it is open.
                 if let Some(chosen) = req.orchestration_config.as_ref() {
+                    // PRD #2828: before the user is asked to approve what
+                    // could not be started there.
+                    if let Some(why) = crate::orchestrator_context::team_folder_refusal(&req.dir) {
+                        ui.pending_last_command = None;
+                        ui.status_message =
+                            Some((team_not_started(&why), std::time::Instant::now()));
+                        return Flow::Continue;
+                    }
                     let answer = pane.project_trust_state(&dir_str, &chosen.name);
                     let reread = || {
                         load_project_config(&req.dir).ok().flatten().and_then(|c| {
@@ -14474,20 +14491,32 @@ fn dispatch_action(
                     // opened by the person now looking at it, so the template's
                     // user gates mean what they say. `Attended` + no task is
                     // byte-for-byte the pre-#222 text.
-                    let published = prepare_orchestrator_prompt(
+                    // PRD #2828: without its instructions the orchestrator would
+                    // never get its role, so nothing is started, as the daemon
+                    // and the desktop start nothing.
+                    let published = match prepare_orchestrator_context(
                         &orch_config,
-                        &dir_str,
+                        &req.dir,
                         None,
                         Attendance::Attended,
-                    );
+                    ) {
+                        Ok(published) => published,
+                        Err(error) => {
+                            tracing::warn!(reason = %error, "the orchestration was not started: its context could not be published");
+                            let dir = crate::orchestrator_context::context_dir_of(&req.dir);
+                            ui.status_message = Some((
+                                team_not_started(&error.client_sentence(&dir)),
+                                std::time::Instant::now(),
+                            ));
+                            return Flow::Continue;
+                        }
+                    };
                     // Issue #1233: the tab keeps the file its prompt names, so
                     // a compaction or `/clear` re-arm reads the task back from
                     // this orchestration's own context rather than from the
                     // project's shared mirror.
-                    let (prompt, context_path) = match published {
-                        Some(p) => (Some(p.prompt), Some(p.context_path)),
-                        None => (None, None),
-                    };
+                    let (prompt, context_path) =
+                        (Some(published.prompt), Some(published.context_path));
                     // PRD #89 M2b.2: keep a copy of the prepared prompt for the
                     // capture snapshot below — `prompt` itself is moved into
                     // `open_orchestration_tab`. Empty when the orchestration
@@ -15400,8 +15429,10 @@ fn dispatch_action(
                 name: name.clone(),
             }) {
                 Ok(resp) if resp.ok => {
-                    let msg = match crate::daemon_client::run_now_outcome_from_agents(&resp.agents)
-                    {
+                    let msg = match crate::daemon_client::run_now_outcome(&resp) {
+                        crate::daemon_client::RunNowOutcome::Refused(why) => {
+                            format!("Schedule '{name}' not started: {why}")
+                        }
                         crate::daemon_client::RunNowOutcome::Started => {
                             format!("Ran schedule '{name}'")
                         }
@@ -43134,7 +43165,12 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
-        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended);
+        let prompt = crate::orchestrator_context::prepare_orchestrator_prompt(
+            &config,
+            cwd,
+            None,
+            Attendance::Attended,
+        );
         assert!(prompt.is_some());
         let published = prompt.unwrap();
         let prompt = published.prompt;
@@ -43177,8 +43213,13 @@ mod tests {
                 clear: true,
             }],
         };
-        let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
-            .expect("first publish");
+        let first = crate::orchestrator_context::prepare_orchestrator_prompt(
+            &config,
+            cwd,
+            Some("TASK"),
+            Attendance::Attended,
+        )
+        .expect("first publish");
         let mut slot = Some(first.context_path.clone());
         let rearmed = crate::orchestrator_context::reassert_orchestrator_prompt(
             &config,

@@ -1792,6 +1792,9 @@ fn verified_folder(
         _ => RestoreRefusal::FolderUnsafe,
     };
     let resolved = std::fs::canonicalize(path).map_err(failed)?;
+    if crate::platform::fsperm::is_on_network(&resolved) {
+        return Err(RestoreRefusal::FolderOnNetwork);
+    }
     if let Some(why) = crate::orchestrator_context::unsuitable_project(&resolved) {
         tracing::warn!(?why, "restore: no agent can be started in the folder");
         return Err(RestoreRefusal::FolderUnsafe);
@@ -1805,8 +1808,10 @@ fn verified_folder(
     Ok(dir)
 }
 
-/// Who besides this user could change what an agent in the folder `dir` reads
-/// and runs, as a sentence that names the folder; `None` when nobody could.
+/// Why the deck does not bring an agent back in the folder `dir` on its own
+/// when somebody besides this user could change what the agent reads and runs
+/// there, as the sentence a client shows, which names the folder; `None` when
+/// nobody could.
 /// What is started there without anybody asking would do what they wrote, such
 /// as the hooks of the project. On Unix [`verified_folder`] refuses such a
 /// folder for everybody. Blocking.
@@ -1815,7 +1820,11 @@ fn folder_open_to_others(dir: &crate::project_resolve::VerifiedProjectDir) -> Op
     {
         let path = dir.path().to_string_lossy();
         let path = crate::platform::paths::without_verbatim_prefix(&path);
+        if matches!(dir.keeps_permissions(), Ok(false)) {
+            return Some(crate::interrupted_work::folder_unprotected_sentence(&path));
+        }
         crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path))
+            .map(|who| crate::interrupted_work::folder_open_sentence(&who))
     }
     #[cfg(not(windows))]
     {
@@ -1926,6 +1935,7 @@ fn folder_refusal(
         Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
+        Err(RestoreRefusal::FolderOnNetwork) => Some(RestoreReason::FolderOnNetwork),
         Err(_) => Some(RestoreReason::FolderUnsafe),
     }
 }
@@ -2643,8 +2653,8 @@ async fn start(
     let work = target.record.work.clone();
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected)?;
-        if let Some(who) = auto.then(|| folder_open_to_others(&dir)).flatten() {
-            return Ok(Err(who));
+        if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+            return Ok(Err(why));
         }
         let task = if wants_task {
             match saved_task(&dir, &work) {
@@ -2664,9 +2674,9 @@ async fn start(
     .await;
     let (dir, task) = match folder {
         Ok(Ok(Ok(found))) => found,
-        Ok(Ok(Err(who))) => {
+        Ok(Ok(Err(why))) => {
             return Started::Refused(RestoreRefused {
-                message: crate::interrupted_work::folder_open_sentence(&who),
+                message: why,
                 ..RestoreRefused::new(Some(attempt), RestoreRefusal::FolderOpen)
             });
         }
@@ -3128,10 +3138,11 @@ async fn start(
                 // Review R1: the shim refused an automatic restore's request,
                 // and ran nothing, because the agent's command gives it a
                 // task.
-                let refusal = if shim_outcome == Some(ShimOutcome::CommandPrompt) {
-                    RestoreRefusal::CommandPrompt
-                } else {
-                    RestoreRefusal::NotResumed
+                let refusal = match shim_outcome {
+                    Some(ShimOutcome::CommandPrompt) => RestoreRefusal::CommandPrompt,
+                    // PRD #2828: its program never ran.
+                    Some(ShimOutcome::ProgramNotStarted) => RestoreRefusal::ProgramNotStarted,
+                    _ => RestoreRefusal::NotResumed,
                 };
                 return fail(Some((failure, shim_outcome)), fence, refusal).await;
             }
@@ -4218,6 +4229,7 @@ async fn confirm_fresh(
             let reason = match ack_outcome(acks, token) {
                 ShimOutcome::SessionIdInvalid => RestoreRefusal::NotFresh,
                 ShimOutcome::CommandPrompt => RestoreRefusal::CommandPrompt,
+                ShimOutcome::ProgramNotStarted => RestoreRefusal::ProgramNotStarted,
                 _ => RestoreRefusal::CommandReopens,
             };
             return Err(Unfresh { reason, seen });
@@ -4249,6 +4261,14 @@ async fn confirm_fresh(
         }
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
+            // Read again: the shim says that the program did not start right
+            // before it ends, which can be after `state` was read.
+            if ack_outcome(acks, token) == ShimOutcome::ProgramNotStarted {
+                return Err(Unfresh {
+                    reason: RestoreRefusal::ProgramNotStarted,
+                    seen: None,
+                });
+            }
             return Err(not_fresh(None));
         }
         if Instant::now() >= deadline {

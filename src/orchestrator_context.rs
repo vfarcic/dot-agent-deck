@@ -725,6 +725,11 @@ pub fn prepare_orchestrator_context(
     task: Option<&str>,
     attendance: Attendance,
 ) -> Result<PreparedContext, ContextPublishError> {
+    // PRD #2828: here, because every way to start a team publishes through this.
+    #[cfg(windows)]
+    if let Some(why) = unsuitable_for_team(cwd) {
+        return Err(why);
+    }
     let task = task.map(str::trim).filter(|t| !t.is_empty());
     // Issue #550: resolved HERE rather than inside the composer so the composer
     // stays pure — it is the one piece the desktop, the TUI and the daemon all
@@ -760,12 +765,12 @@ pub struct PublishedPrompt {
 /// Write the orchestrator context to a file and return a one-liner to inject.
 /// Multi-line prompts don't submit in Claude Code via PTY, so we use a file reference.
 ///
-/// The `Option` return is kept for the INTERACTIVE path and nothing else: the
-/// `Ctrl+n` new-pane flow in `crate::ui`, and the re-arm
-/// [`reassert_orchestrator_prompt`] performs for it on compaction or `/clear`.
-/// A person is at that keyboard, the pane is on screen, and the degraded
-/// outcome — an orchestrator holding no pointer line — is one they can see and
-/// answer.
+/// The `Option` return is kept for the re-arm
+/// [`reassert_orchestrator_prompt`] performs on compaction or `/clear` in the
+/// TUI: the team is already running, and the next one tries again. The TUI's
+/// `Ctrl+n` start used it too until PRD #2828: a failed publish then started a
+/// team whose orchestrator never got its role, with the reason only in the
+/// log. It now calls [`prepare_orchestrator_context`] and starts nothing.
 ///
 /// **Issue #1065 took the daemon spawn path off this function.** `crate::spawn`
 /// called it and did `.unwrap_or_else(|| req.prompt.clone())`, which turned a
@@ -1700,11 +1705,9 @@ fn create_context_dir(project: &ProjectDirGuard) -> Result<(), ContextPublishErr
     match crate::platform::fsperm::keeps_permissions(project.file()) {
         Ok(true) => {}
         Ok(false) => {
-            return Err(ContextPublishError::FolderUnsuitable(format!(
-                "the disk of {} keeps no file permissions, so others could read or change the \
-                 team's instructions there; move the project to a disk formatted with NTFS",
-                shown(project.path())
-            )));
+            return Err(ContextPublishError::FolderUnsuitable(
+                no_team_without_permissions(&shown(project.path())),
+            ));
         }
         Err(e) => return Err(ContextPublishError::ContextDirUnusable(e)),
     }
@@ -1713,8 +1716,71 @@ fn create_context_dir(project: &ProjectDirGuard) -> Result<(), ContextPublishErr
         .map_err(ContextPublishError::ContextDirUnusable)
 }
 
-/// Why no team can be started in the canonical folder `dir` on Windows, if
-/// that is so.
+/// Why no team starts in `folder`, which is on a disk without file
+/// permissions. What to do comes first: the TUI shows it in one row.
+#[cfg(any(windows, test))]
+fn no_team_without_permissions(folder: &str) -> String {
+    format!(
+        "move the project to an NTFS disk: the disk of {folder} keeps no file permissions (FAT and \
+         exFAT keep none), so others could change the team's instructions there"
+    )
+}
+
+/// Why no team starts in `folder`, which is on the network. What to do comes
+/// first, as in [`no_team_without_permissions`].
+#[cfg(any(windows, test))]
+fn no_team_on_the_network(folder: &str) -> String {
+    format!(
+        "move or clone the project to a disk of this computer: {folder} is on the network, where \
+         no team starts on Windows (for a project in WSL, run the deck in WSL)"
+    )
+}
+
+/// Why no team can be started in the folder `dir`, as every way to start one
+/// asks before it publishes or starts anything (PRD #2828): Windows starts no
+/// program in it ([`unsuitable_project`]), or its disk keeps no permissions, so
+/// the team's instructions could not be kept from other accounts. `dir` is
+/// judged as it is given and as it resolves, since a drive letter or a link can
+/// lead to the network. `None` for a folder that cannot be opened, which the
+/// publish itself reports.
+#[cfg(windows)]
+pub(crate) fn unsuitable_for_team(dir: &std::path::Path) -> Option<ContextPublishError> {
+    use crate::platform::held_dir::HeldDir;
+
+    // First as given, so that a share is not even asked for the folder.
+    if let Some(why) = unsuitable_project(dir) {
+        return Some(why);
+    }
+    let real = std::fs::canonicalize(dir).ok()?;
+    if let Some(why) = unsuitable_project(&real) {
+        return Some(why);
+    }
+    let held = HeldDir::open_following(&real).ok()?;
+    matches!(
+        crate::platform::fsperm::keeps_permissions(held.file()),
+        Ok(false)
+    )
+    .then(|| ContextPublishError::FolderUnsuitable(no_team_without_permissions(&shown(&real))))
+}
+
+/// Why no team can be started in the folder `dir`, as a client shows it
+/// before it asks for anything. Only Windows has such folders.
+pub(crate) fn team_folder_refusal(dir: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        unsuitable_for_team(dir).map(|why| why.client_sentence(&context_dir_of(dir)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Why Windows starts no team in the folder `dir`, if that is so. A path on
+/// the network is one `cmd.exe` cannot start in: it runs in `C:\\Windows`
+/// instead, and a drive letter for a share is that same path once it is
+/// resolved, as a restore and the desktop's start do.
 #[cfg(windows)]
 pub(crate) fn unsuitable_project(dir: &std::path::Path) -> Option<ContextPublishError> {
     use crate::platform::held_dir::{LONGEST_WORKING_FOLDER, startable};
@@ -1722,12 +1788,7 @@ pub(crate) fn unsuitable_project(dir: &std::path::Path) -> Option<ContextPublish
 
     let length = startable(dir).as_os_str().encode_wide().count();
     let why = if crate::platform::fsperm::is_on_network(dir) {
-        format!(
-            "{} is on the network, and on Windows a team starts only in a folder of this \
-             computer; move or clone the project to a local disk, or, for a project in WSL, run \
-             the deck in WSL",
-            shown(dir)
-        )
+        no_team_on_the_network(&shown(dir))
     } else if length > LONGEST_WORKING_FOLDER {
         format!(
             "the path {} has {length} characters, and Windows starts programs only in folders \
@@ -7077,6 +7138,72 @@ mod hygiene_tests {
 
         ensure_git_excludes_context_dir(&project).expect_err("`info` leads elsewhere");
         assert!(!elsewhere.join("exclude").exists());
+    }
+
+    /// PRD #2828: what to do comes first, since the TUI shows the sentence in
+    /// one row, and it names the folder and why.
+    #[test]
+    fn the_refusals_of_a_folder_say_what_to_do_first() {
+        let fat = super::no_team_without_permissions(r"E:\proj");
+        assert!(
+            fat.starts_with("move the project to an NTFS disk: "),
+            "{fat}"
+        );
+        assert!(fat.contains(r"the disk of E:\proj keeps no file permissions"));
+        let share = super::no_team_on_the_network(r"\\server\share\proj");
+        assert!(
+            share.starts_with("move or clone the project to a disk of this computer: "),
+            "{share}"
+        );
+        assert!(share.contains(r"\\server\share\proj is on the network"));
+    }
+
+    /// PRD #2828: every way to start a team publishes through
+    /// `prepare_orchestrator_context`, so a team in a folder on the network,
+    /// which only the desktop used to refuse, is refused by all of them. The
+    /// path here leads back to a folder of this computer.
+    #[cfg(windows)]
+    #[test]
+    fn no_team_starts_in_a_folder_on_the_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let local = root.display().to_string();
+        let (drive, rest) = local
+            .trim_start_matches(r"\\?\")
+            .split_once(':')
+            .expect("a path with a drive");
+        assert!(super::unsuitable_for_team(&root).is_none(), "{local}");
+        assert!(super::team_folder_refusal(&root).is_none(), "{local}");
+        for share in [
+            format!(r"\\localhost\{drive}${rest}"),
+            format!(r"\\?\UNC\localhost\{drive}${rest}"),
+        ] {
+            let dir = std::path::Path::new(&share);
+            let why = super::team_folder_refusal(dir).expect("a share is refused");
+            assert!(why.contains("is on the network"), "{why}");
+            let config: crate::project_config::ProjectConfig = toml::from_str(
+                "[[orchestrations]]\nname = \"team\"\n\
+                 [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"claude\"\nstart = true\n",
+            )
+            .unwrap();
+            let published = super::prepare_orchestrator_context(
+                &config.orchestrations[0],
+                dir,
+                None,
+                super::Attendance::Attended,
+            );
+            assert!(
+                matches!(
+                    published,
+                    Err(super::ContextPublishError::FolderUnsuitable(_))
+                ),
+                "{share}"
+            );
+        }
+        assert!(
+            !root.join(".dot-agent-deck").exists(),
+            "nothing was written"
+        );
     }
 
     /// PRD #2828: a repository named by a path on the network is not opened,

@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Timelike};
 use cron::Schedule as CronSchedule;
+use tokio::sync::oneshot;
 
 use crate::config::ScheduledTask;
 
@@ -180,9 +181,12 @@ pub fn fires_at<Z: TimeZone>(schedule: &CronSchedule, instant: DateTime<Z>) -> b
 // Callbacks and registered tasks
 // ---------------------------------------------------------------------------
 
+/// How one fire went: `Err` with why, when it started nothing.
+pub type FireResult = Result<(), String>;
+
 /// The future returned by a task callback. `'static + Send` so it can be moved
 /// onto a `tokio::spawn`.
-pub type CallbackFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+pub type CallbackFuture = Pin<Box<dyn Future<Output = FireResult> + Send + 'static>>;
 
 /// A registered task's body. Invoked on each fire (cron tick or run-now). For
 /// the static-prompt case (M2.3) this calls `spawn` once.
@@ -477,7 +481,7 @@ impl Scheduler {
         };
         let mut fired = Vec::new();
         for task in due {
-            if self.fire(&task) {
+            if self.fire(&task).is_some() {
                 fired.push(task.name.clone());
             }
         }
@@ -488,6 +492,16 @@ impl Scheduler {
     /// as a cron tick. Returns `Ok(true)` if the run started, `Ok(false)` if it
     /// was skipped because the prior run is still active, `Err` if no such task.
     pub fn run_now(&self, name: &str) -> Result<bool, SchedulerError> {
+        self.run_now_reporting(name).map(|fired| fired.is_some())
+    }
+
+    /// [`Self::run_now`], answering for a run that started where its result
+    /// will arrive, so the caller can say that nothing was started and why.
+    /// A run that ended without one (it panicked) drops the sender.
+    pub fn run_now_reporting(
+        &self,
+        name: &str,
+    ) -> Result<Option<oneshot::Receiver<FireResult>>, SchedulerError> {
         let task = {
             let tasks = self.tasks.lock().expect("scheduler task map poisoned");
             tasks.get(name).cloned()
@@ -498,20 +512,21 @@ impl Scheduler {
         }
     }
 
-    /// Start a task's callback if the prior run has finished. Returns whether
-    /// the run actually started. Requires a tokio runtime (the callback future
+    /// Start a task's callback if the prior run has finished. Returns where the
+    /// run's result will arrive, or `None` when it was skipped. Requires a tokio runtime (the callback future
     /// is spawned); the daemon loop and `#[tokio::test]` both provide one.
-    fn fire(&self, task: &Arc<RegisteredTask>) -> bool {
+    fn fire(&self, task: &Arc<RegisteredTask>) -> Option<oneshot::Receiver<FireResult>> {
         // Atomically claim the running slot: swap returns the *previous* value,
         // so `true` means a prior run is still active → skip and notify.
         if task.running.swap(true, Ordering::SeqCst) {
             self.notifier.notify(NotifyEvent::SkippedStillRunning {
                 task: task.name.clone(),
             });
-            return false;
+            return None;
         }
         let callback = task.callback.clone();
         let running = task.running.clone();
+        let (report, reported) = oneshot::channel();
         tokio::spawn(async move {
             // PRD #127 B2: clear the running flag on scope exit via a drop
             // guard, so a callback PANIC (which would otherwise skip the
@@ -523,10 +538,14 @@ impl Scheduler {
                     self.0.store(false, Ordering::SeqCst);
                 }
             }
-            let _guard = RunningGuard(running);
-            callback().await;
+            let guard = RunningGuard(running);
+            let result = callback().await;
+            // Before the result is out, so a run asked for in answer to it is
+            // not skipped.
+            drop(guard);
+            let _ = report.send(result);
         });
-        true
+        Some(reported)
     }
 
     /// Replace the registered task set to match `desired` (a freshly-loaded
@@ -694,6 +713,7 @@ mod tests {
             let counter = counter.clone();
             Box::pin(async move {
                 counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             })
         })
     }
@@ -750,6 +770,7 @@ mod tests {
                     fire_count.fetch_add(1, Ordering::SeqCst);
                     started.notify_one();
                     release.notified().await;
+                    Ok(())
                 })
             })
         };
@@ -826,6 +847,26 @@ mod tests {
             1,
             "run-now fired the callback"
         );
+    }
+
+    /// PRD #2828: a run that starts nothing says why to whoever asked for it,
+    /// and by then the task may run again.
+    #[tokio::test]
+    async fn run_now_reports_a_run_that_started_nothing() {
+        let scheduler = Scheduler::with_stderr_notifier();
+        let refused: Callback =
+            Arc::new(|| Box::pin(async { Err("the folder is on the network".to_string()) }));
+        scheduler.register("refused", "0 0 1 1 *", refused).unwrap();
+        for _ in 0..2 {
+            let report = scheduler
+                .run_now_reporting("refused")
+                .unwrap()
+                .expect("not skipped");
+            assert_eq!(
+                report.await.unwrap(),
+                Err("the folder is on the network".to_string())
+            );
+        }
     }
 
     #[test]
@@ -979,7 +1020,7 @@ mod tests {
         // harnesses and tests use, and it replaces any same-named task — so it
         // bumps unconditionally rather than on a count change.
         let after_remove = scheduler.revision();
-        let noop: Callback = Arc::new(|| Box::pin(async {}));
+        let noop: Callback = Arc::new(|| Box::pin(async { Ok(()) }));
         scheduler
             .register("direct", "0 9 * * *", noop.clone())
             .expect("valid cron");
@@ -1063,9 +1104,7 @@ mod tests {
     async fn panicking_callback_does_not_permanently_skip() {
         let scheduler = Scheduler::with_stderr_notifier();
         let cb: Callback = Arc::new(|| {
-            Box::pin(async {
-                panic!("intentional test panic inside scheduled callback");
-            })
+            Box::pin(async { panic!("intentional test panic inside scheduled callback") })
         });
         scheduler.register("boom", "0 0 1 1 *", cb).unwrap();
 
@@ -1105,6 +1144,7 @@ mod tests {
                 Box::pin(async move {
                     started.notify_one();
                     release.notified().await;
+                    Ok(())
                 })
             })
         };
@@ -1125,7 +1165,7 @@ mod tests {
             enabled: true,
             shape: None,
         };
-        let noop: Callback = Arc::new(|| Box::pin(async {}));
+        let noop: Callback = Arc::new(|| Box::pin(async { Ok(()) }));
         scheduler.reload_apply(&[desired], |_| noop.clone());
 
         // The running flag survived the re-register → a fresh fire is skipped.

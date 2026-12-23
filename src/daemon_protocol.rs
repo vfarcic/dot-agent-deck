@@ -7011,6 +7011,10 @@ pub(crate) async fn rearm_orchestrator(
     resp.id
 }
 
+/// PRD #2828: how long a `RunNow` waits to hear that its run started nothing.
+/// Under the TUI's deadline for the answer (five seconds).
+const RUN_NOW_REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// One refusal to an [`AttachRequest::RestartDaemon`]: `ok = false`, the
 /// message in `error` for a client that knows nothing of the field, and the
 /// structured reply beside it.
@@ -10130,10 +10134,34 @@ async fn handle_connection(
             // CLI treat it as success). PRD #127 C5: surface the started-vs-
             // skipped outcome in `agents` so the caller can report it
             // distinctly; an unknown task → ok=false.
-            match scheduler.run_now(&name) {
-                Ok(started) => {
-                    let token = if started { "started" } else { "skipped" };
+            //
+            // PRD #2828: a run that started nothing answers `refused`, with
+            // why in `error`. Still ok=true, which says that the task is
+            // registered; a client from before it reads any other token as
+            // started, as it did. A run that takes longer than
+            // `RUN_NOW_REPORT_WAIT` to start answers `started`.
+            match scheduler.run_now_reporting(&name) {
+                Ok(fired) => {
                     let mut resp = AttachResponse::ok();
+                    let token = match fired {
+                        None => "skipped",
+                        Some(report) => {
+                            match tokio::time::timeout(RUN_NOW_REPORT_WAIT, report).await {
+                                Ok(Ok(Err(why))) => {
+                                    resp.error = Some(why);
+                                    crate::daemon_client::RUN_NOW_REFUSED
+                                }
+                                Ok(Err(_)) => {
+                                    resp.error = Some(
+                                        "the run stopped unexpectedly; the daemon's log says more"
+                                            .to_string(),
+                                    );
+                                    crate::daemon_client::RUN_NOW_REFUSED
+                                }
+                                Ok(Ok(Ok(()))) | Err(_) => "started",
+                            }
+                        }
+                    };
                     resp.agents = Some(vec![token.to_string()]);
                     write_resp(&mut stream, &resp).await?
                 }

@@ -8556,6 +8556,59 @@ fn journal_restore_012_a_different_session_is_stopped_without_a_first_message() 
     );
 }
 
+/// Scenario: Stop the deck, take the agent's program away and start the deck again. The deck cannot bring the agent back and says that its program did not start; a person's Restore while the program is missing, and again while the system cannot run it, is refused the same way and the agent still offers its conversation. With the program back, Restore resumes that conversation.
+#[spec("journal/restore/298")]
+#[test]
+fn journal_restore_298_a_program_that_is_back_is_restored_into_its_conversation() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-missing-298");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    // Only the fixture's own `claude` is ever found, so that taking it away
+    // leaves none, whatever the machine has installed.
+    let kept: Vec<_> = std::env::split_paths(&decks.path)
+        .filter(|dir| *dir == decks.bin || !dir.join("claude").exists())
+        .collect();
+    decks.path = std::env::join_paths(kept).unwrap().into_string().unwrap();
+    let program = decks.bin.join("claude");
+    let aside = decks.bin.join("claude-aside");
+    std::fs::rename(&program, &aside).unwrap();
+
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcome = &status["outcomes"][0];
+    assert_eq!(outcome["attempt"], attempt.as_str(), "{status}");
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "program-not-started", "{status}");
+
+    let resumable = |decks: &Decks| {
+        let item = decks.item_for(&attempt);
+        assert_eq!(
+            item["agents"][0]["restore"],
+            json!({"kind":"resume"}),
+            "its conversation is still offered: {item}"
+        );
+        string(&item, "id")
+    };
+    let id = resumable(&decks);
+    let missing = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&missing, &attempt, "program-not-started");
+
+    // There, and not something the system can run.
+    std::fs::write(&program, "#!/nonexistent/interpreter-298\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let id = resumable(&decks);
+    let blocked = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&blocked, &attempt, "program-not-started");
+    assert_eq!(decks.starts().len(), 1, "no agent ran in between");
+
+    std::fs::rename(&aside, &program).unwrap();
+    let id = resumable(&decks);
+    let restored = decks.person(&["interrupted", "restore", &id, "--only", "--yes"]);
+    exit(&restored, 0);
+    let back = decks.restored_start(&string(&original, "pane"));
+    assert_eq!(back["session"], original["session"], "{back}");
+}
+
 #[cfg(target_os = "linux")]
 struct Survivor {
     pid: u32,

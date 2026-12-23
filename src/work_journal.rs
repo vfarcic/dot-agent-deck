@@ -594,6 +594,11 @@ pub enum ShimOutcome {
     /// daemon's own automatic restore asked, and the arguments the agent is
     /// really started with give it a task or run it without a person.
     CommandPrompt,
+    /// PRD #2828: the agent's program was not started at all: it is not on
+    /// `PATH`, or the system would not run it. Its conversation is as it was.
+    /// An older build reads this as [`Self::Unknown`], and so offers Start
+    /// over as it did before.
+    ProgramNotStarted,
     /// Refused, with a reason the deck could not read.
     Refused,
     /// An outcome of a newer daemon's.

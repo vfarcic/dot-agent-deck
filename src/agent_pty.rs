@@ -934,7 +934,7 @@ pub enum AgentPtyError {
     /// child in `$HOME` instead (`USERPROFILE` on Windows) without a word, while
     /// the registry recorded the path the caller asked for, so the spawn is
     /// refused before the PTY is opened. The payload is the path as given.
-    #[error("working directory {0:?} is not a directory")]
+    #[error("working directory \"{}\" is not a directory", crate::platform::paths::shown(.0))]
     CwdNotADirectory(String),
     /// A spawn's working directory lies inside a directory this daemon is
     /// removing (issue #1612): a worktree that
@@ -943,7 +943,7 @@ pub enum AgentPtyError {
     /// reclaim). Started, the child would have its working directory deleted
     /// under it, so it is refused before the PTY is opened. The payload is the
     /// path as given.
-    #[error("working directory {0:?} is being removed")]
+    #[error("working directory \"{}\" is being removed", crate::platform::paths::shown(.0))]
     DirBeingRemoved(String),
 }
 

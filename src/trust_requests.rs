@@ -89,7 +89,7 @@ pub struct RequestKey {
 impl RequestKey {
     pub fn of(check: &TrustCheck) -> Self {
         RequestKey {
-            project: check.project.display().to_string(),
+            project: crate::project_trust::plain(&check.project),
             orchestration: check.orchestration.clone(),
             digest: check.digest(),
         }
@@ -661,7 +661,7 @@ pub fn refusal_for(
             return None;
         }
         let digest = check.digest();
-        let project = check.project.display().to_string();
+        let project = crate::project_trust::plain(&check.project);
         if served
             .hub
             .settle_approved_except(&project, &check.orchestration, &digest, caller)
@@ -700,7 +700,7 @@ pub fn note_approved(project: &Path, orchestration: &str, digest: &str) {
     }
     if served
         .hub
-        .settle_approved(&project.display().to_string(), orchestration, digest)
+        .settle_approved(&crate::project_trust::plain(project), orchestration, digest)
     {
         broadcast(&served);
     }

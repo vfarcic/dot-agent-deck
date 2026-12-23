@@ -125,6 +125,12 @@ pub fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// `path` for a message to a person: without the `\\?\` prefix
+/// ([`without_verbatim_prefix`]), and with what a terminal would obey escaped.
+pub fn shown(path: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(&without_verbatim_prefix(path))
+}
+
 /// Glue the remainder of a `~`-prefixed path onto the home directory, using the
 /// host's own path separator.
 ///
@@ -5631,6 +5637,23 @@ mod tests {
         ] {
             assert_eq!(without_verbatim_prefix(path), expected);
         }
+    }
+
+    /// PRD #2828: a message names a folder as the user knows it: no `\\?\\`
+    /// prefix and no doubled backslash, and still nothing a terminal obeys.
+    #[test]
+    fn messages_show_plain_windows_paths() {
+        assert_eq!(shown(r"\\?\C:\Users\u\proj"), r"C:\Users\u\proj");
+        assert_eq!(shown("a\u{1b}[31mb"), "a\\u{1b}[31mb");
+        let gone = crate::agent_pty::AgentPtyError::CwdNotADirectory(r"\\?\C:\gone".into());
+        assert_eq!(
+            gone.to_string(),
+            r#"working directory "C:\gone" is not a directory"#
+        );
+        assert_eq!(
+            crate::project_trust::approve_command(std::path::Path::new(r"\\?\C:\a b"), "team"),
+            r"dot-agent-deck trust approve 'C:\a b' --orchestration team"
+        );
     }
 
     /// Scenario: a pin outside every build tree that is a symlink is kept only

@@ -178,6 +178,7 @@ describe("the interrupted work wording", () => {
     ["AmbiguousRecord", "ambiguous-record", "The deck's records do not say for certain how the agent was started."],
     ["FolderMoved", "folder-moved", "The agent's folder was moved, is gone, or others can write to it."],
     ["FolderUnknown", "folder-unknown", "The deck does not know which folder the agent ran in."],
+    ["FolderOnNetwork", "folder-on-network", "The agent's folder is on the network, and on Windows the deck does not bring an agent back there."],
     ["OrchestrationLater", "orchestration-later", "Orchestrations come back in a later version."],
     ["ClearWorker", "clear-worker", "This worker starts fresh for each task and was between tasks, so it comes back in its team without its conversation."],
     ["RoleSeatUnknown", "role-seat-unknown", "An older version of the deck started this team member without recording its role, so it cannot come back in its team."],
@@ -227,8 +228,9 @@ describe("the interrupted work wording", () => {
     // command-reopens, not-fresh, not-stopped, pr-open, directory-in-use,
     // note-refused, note-not-delivered) + not-recorded (round 3, audit B1)
     // + restore-busy (round 5) + task-not-delivered (PR #2497 review)
-    // + command-prompt (PRD #1790 review R1).
-    expect(arms).toHaveLength(41);
+    // + command-prompt (PRD #1790 review R1)
+    // + program-not-started and folder-on-network (PRD #2828).
+    expect(arms).toHaveLength(43);
     for (const [, variant, literal, constant] of arms) {
       const code = variant.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
       const sentence = literal === undefined ? rustStrings().get(constant) : JSON.parse(`"${literal}"`) as string;

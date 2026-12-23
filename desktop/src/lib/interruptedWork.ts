@@ -698,6 +698,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   // PRD #1790 PR C: a forecast for an agent its card warns about.
   "outside-launcher": "It was not started through the deck's launcher.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "folder-on-network": "The agent's folder is on the network, and on Windows the deck does not bring an agent back there.",
   "auto-elevated": AUTO_RESTORE_ELEVATED,
   "idle-instance": "This on-demand worker was idle, and a restart brings back only the ones that were not.",
 };
@@ -767,6 +768,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "folder-missing": "Refused: the agent's folder is not on disk.",
   "folder-unsafe": "Refused: another account could change the agent's folder, or the path to it.",
   "folder-open": AUTO_RESTORE_FOLDER_OPEN,
+  "folder-on-network": "Refused: the agent's folder is on the network, and on Windows the deck does not bring an agent back there. Start the agent again yourself in that folder, or move the project to a disk of this computer.",
   "no-session-id": "Refused: the deck does not know which conversation the agent was in.",
   "session-id-invalid": "Refused: the conversation id the deck holds for the agent is not one it can resume.",
   "still-running": "Refused: the agent's old process, or a process it started, is still running. Stop it first, so two agents do not write to one conversation.",
@@ -782,6 +784,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
   "command-prompt": "Refused: the agent's command gives it a task or runs it without you, so the deck does not bring it back on its own. Restore it yourself if you want that task run again.",
   "command-reopens": "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option.",
+  "program-not-started": "The deck could not start the agent's program: it may be missing, moved or blocked. The agent's conversation is kept. Once the program starts in a terminal again, try again here.",
   "not-fresh": "The deck could not confirm that the agent started a new conversation rather than its old one, so it stopped the agent before sending it anything.",
   "not-stopped": "The deck stopped the agent it had just started, but could not confirm that all of it stopped. Make sure it is not running before you try again.",
   "pr-open": "Refused: its branch has an open pull request, and starting the agent over would repeat its task beside it. Restore it with its conversation instead, or close the pull request first.",

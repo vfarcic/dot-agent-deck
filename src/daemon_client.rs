@@ -983,14 +983,33 @@ pub enum EndpointError {
     },
 }
 
-/// PRD #127 C5: the distinct outcomes of a `run-now`. Both mean the task is
-/// registered (the request succeeded); they differ only in whether a fire
-/// actually started or was skipped because a prior run is still active, so the
-/// caller can report a non-confusing message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// PRD #127 C5: the distinct outcomes of a `run-now`. Each means the task is
+/// registered (the request succeeded); they differ in whether a fire actually
+/// started, was skipped because a prior run is still active, or started
+/// nothing, so the caller can report a non-confusing message.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunNowOutcome {
     Started,
     SkippedStillRunning,
+    /// PRD #2828: the run started nothing, and why.
+    Refused(String),
+}
+
+/// The token of a run that started nothing. Its reply says why in `error`.
+pub(crate) const RUN_NOW_REFUSED: &str = "refused";
+
+/// What a successful `RunNow` reply says of the run.
+pub fn run_now_outcome(reply: &AttachResponse) -> RunNowOutcome {
+    let refused = reply
+        .agents
+        .iter()
+        .flatten()
+        .any(|token| token == RUN_NOW_REFUSED);
+    if refused {
+        let why = reply.error.as_deref().unwrap_or("the deck did not say why");
+        return RunNowOutcome::Refused(crate::untrusted_text::escape_control_and_bidi(why));
+    }
+    run_now_outcome_from_agents(&reply.agents)
 }
 
 /// Map the `agents` token the daemon's `RunNow` handler returns to a
@@ -2440,7 +2459,7 @@ impl DaemonClient {
             ));
         }
         // PRD #127 C5: surface started vs skipped-still-running to the caller.
-        Ok(run_now_outcome_from_agents(&resp.agents))
+        Ok(run_now_outcome(&resp))
     }
 
     pub async fn start_agent(&self, opts: StartAgentOptions) -> Result<String, ClientError> {

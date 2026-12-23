@@ -221,6 +221,10 @@ The pane is not part of a running orchestration ([troubleshooting](troubleshooti
 
 The worker has not reported its earlier task ([One task per worker at a time](orchestration-delegation.md#one-task-per-worker-at-a-time)). If you believe it did, look for a refused `work-done` in its pane.
 
+### The team does not start and the TUI says "Team not started"
+
+The deck could not write the team's instructions to the project's `.dot-agent-deck` folder; the message says why, in the desktop app too. Usually that name is a file or a symlink, or the project is read-only. Fix that and start the team again.
+
 ### The worker received the task line but never started
 
 Check the inbox badge and what the card says it is waiting for ([Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting)). A delivered task the agent does not work on needs its pane inspected.
