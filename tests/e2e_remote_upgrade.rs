@@ -567,7 +567,7 @@ fn remote_connect_004_partial_upgrade_connects_to_the_upgraded_homebrew_binary()
     );
 }
 
-/// Scenario: Connect over a PTY to a remote whose session draws on the alternate screen with mouse, paste and focus reporting on and the terminal raw, and then dies without its own teardown: first because ssh lost the connection, then because ssh was killed. Each time the terminal is the user's again at once, so the reconnecting line lands on their own screen with every mode off, the second session finds echo and line input back on, and connect exits 137.
+/// Scenario: Connect over a PTY to a remote whose session draws on the alternate screen with mouse, paste and focus reporting on and the terminal raw, and then dies without its own teardown: first because ssh lost the connection, then because ssh was killed, and in a second connect with exit code 0, as Windows' ssh ends on Ctrl-Break. Each time the terminal is the user's again at once, so the reconnecting line lands on their own screen with every mode off, the second session finds echo and line input back on, and connect exits 137, then 0.
 #[spec("remote/connect/008")]
 #[test]
 fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
@@ -582,7 +582,7 @@ fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
     script(
         &ssh,
         &format!(
-            "#!/usr/bin/env python3\nimport os, signal, sys, termios, tty\nif '-t' not in sys.argv:\n    os.execv({probes}, sys.argv)\nflags = termios.tcgetattr(0)[3]\nsessions = {cooked}\nwith open(sessions, 'a') as log:\n    log.write('cooked\\n' if flags & termios.ECHO and flags & termios.ICANON else 'raw\\n')\ntty.setraw(0)\nsys.stdout.write({modes})\nsys.stdout.write('REMOTE-TUI')\nsys.stdout.flush()\nif len(open(sessions).readlines()) == 1:\n    sys.exit(255)\nos.kill(os.getpid(), signal.SIGKILL)\n",
+            "#!/usr/bin/env python3\nimport os, signal, sys, termios, tty\nif '-t' not in sys.argv:\n    os.execv({probes}, sys.argv)\nflags = termios.tcgetattr(0)[3]\nsessions = {cooked}\nwith open(sessions, 'a') as log:\n    log.write('cooked\\n' if flags & termios.ECHO and flags & termios.ICANON else 'raw\\n')\ntty.setraw(0)\nsys.stdout.write({modes})\nsys.stdout.write('REMOTE-TUI')\nsys.stdout.flush()\nsession = len(open(sessions).readlines())\nif session != 2:\n    sys.exit(255 if session == 1 else 0)\nos.kill(os.getpid(), signal.SIGKILL)\n",
             probes = serde_json::to_string(&probes).unwrap(),
             cooked = serde_json::to_string(&cooked).unwrap(),
             modes = serde_json::to_string(MODES).unwrap(),
@@ -608,7 +608,22 @@ fn remote_connect_008_a_session_that_dies_gives_the_terminal_back() {
     );
     let sessions: Vec<&str> = text.split("REMOTE-TUI").collect();
     assert_eq!(sessions.len(), 3, "{text:?}");
-    for (after, then) in [(sessions[1], Some("reconnecting")), (sessions[2], None)] {
+
+    let mut terminal = remote.tty(&["connect", DECK]);
+    terminal.wait("Upgrade and connect? [y/N]");
+    terminal.send("\n");
+    let status = terminal.exited();
+    let ended_well = terminal.output();
+    assert_eq!(status.exit_code(), 0, "{ended_well}");
+    let (_, ended_well) = ended_well
+        .split_once("REMOTE-TUI")
+        .expect("the third session");
+
+    for (after, then) in [
+        (sessions[1], Some("reconnecting")),
+        (sessions[2], None),
+        (ended_well, None),
+    ] {
         let off = [1000, 1002, 1003, 1004, 1006, 1049, 2004]
             .map(|mode| after.find(&format!("\x1b[?{mode}l")));
         assert!(off.iter().all(Option::is_some), "{off:?} in {after:?}");

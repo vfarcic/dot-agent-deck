@@ -415,8 +415,17 @@ pub fn explain_refusal(err: io::Error, endpoint: &Path) -> io::Error {
     if err.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
         return err;
     }
+    let elevated = crate::platform::fsperm::runs_elevated().unwrap_or(false);
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        refusal_message(endpoint, elevated),
+    )
+}
+
+/// [`explain_refusal`]'s words, for a program that is `elevated` or not.
+fn refusal_message(endpoint: &Path, elevated: bool) -> String {
     let pipe = endpoint.display();
-    let message = if crate::platform::fsperm::runs_elevated().unwrap_or(false) {
+    if elevated {
         format!(
             "Windows refused access to the deck at {pipe}: it belongs to another user. Start \
              this program as the user the deck runs as"
@@ -428,8 +437,25 @@ pub fn explain_refusal(err: io::Error, endpoint: &Path) -> io::Error {
              stop the deck from an administrator terminal with `dot-agent-deck daemon stop` and \
              start it again without administrator rights"
         )
-    };
-    io::Error::new(io::ErrorKind::PermissionDenied, message)
+    }
+}
+
+/// A pipe at `endpoint` that is there and refuses every client.
+#[cfg(test)]
+pub(crate) fn pipe_nobody_may_open(endpoint: &Path) -> io::Result<NamedPipeServer> {
+    let descriptor = crate::platform::fsperm::security_descriptor_from_sddl("D:P(D;;GA;;;WD)")?;
+    let mut attrs = descriptor.security_attributes();
+    // SAFETY: as in `create_secured_instance`: `attrs` points at `descriptor`,
+    // which outlives the call, and neither is retained.
+    unsafe {
+        ServerOptions::new()
+            .pipe_mode(PipeMode::Byte)
+            .first_pipe_instance(true)
+            .create_with_security_attributes_raw(
+                endpoint,
+                (&raw mut attrs).cast::<std::ffi::c_void>(),
+            )
+    }
 }
 
 /// Run the client-side owner-SID check on a freshly-opened pipe handle, turning a
@@ -940,6 +966,24 @@ mod tests {
                     (&raw mut attrs).cast::<std::ffi::c_void>(),
                 )
         }
+    }
+
+    /// PRD #2828: an ordinary program is told that the deck may run as
+    /// administrator and how to stop it; one that runs as administrator is
+    /// not sent to an administrator terminal.
+    #[test]
+    fn a_refused_program_is_told_what_to_do() {
+        let pipe = Path::new(r"\\.\pipe\some-deck");
+        let ordinary = refusal_message(pipe, false);
+        for part in [
+            "it runs as administrator",
+            "from an administrator terminal with `dot-agent-deck daemon stop`",
+        ] {
+            assert!(ordinary.contains(part), "{ordinary}");
+        }
+        let elevated = refusal_message(pipe, true);
+        assert!(!elevated.contains("administrator"), "{elevated}");
+        assert!(elevated.contains("another user"), "{elevated}");
     }
 
     fn assert_access_denied<T>(what: &str, result: io::Result<T>) {

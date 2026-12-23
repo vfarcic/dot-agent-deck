@@ -4,19 +4,24 @@
 //! On Linux and macOS this is crossterm's `poll` and `read`, unchanged: the
 //! terminal marks a paste and crossterm reports it as [`Event::Paste`].
 //!
-//! A Windows console marks nothing. It turns a paste into one key press and
-//! release per character, so every pasted line break arrives as Enter and
-//! submits the line before it. There a thread reads the events as they arrive
-//! and notes when, and [`pasted_text`] decides whether a burst of them is a
-//! paste. The thread is what makes the times mean something: while the event
-//! loop draws or waits for the daemon, typed keys queue up, and read
-//! afterwards they would all look simultaneous.
+//! A Windows console marks nothing for a program that reads keys. It turns a
+//! paste into one key press and release per character, so every pasted line
+//! break arrives as Enter and submits the line before it. There a thread reads
+//! the events as they arrive and notes when, and [`pasted_text`] decides
+//! whether a burst of them is a paste. The thread is what makes the times mean
+//! something: while the event loop draws or waits for the daemon, typed keys
+//! queue up, and read afterwards they would all look simultaneous.
+//!
+//! One paste does come marked: the old console's, in an ssh session to a deck
+//! on Windows. The console marks it for `ssh`, and the marks arrive here as
+//! key events, one per character ([`gather::Marks`]).
 //!
 //! Asking the console for its virtual-terminal input instead, where a newer
 //! terminal does send paste markers, was rejected: crossterm's Windows reader
 //! understands key records only, so the deck would need its own decoder for
 //! every key and mouse report, Shift+Enter would be lost where the terminal
-//! does not use win32 input mode, and the old console host sends no markers.
+//! does not use win32 input mode, and a paste into the old console would still
+//! need its line breaks and marks put together from key records.
 
 #[cfg(not(windows))]
 pub use crossterm::event::{poll, read};
@@ -86,8 +91,11 @@ mod gather {
         let chord = key.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
             KeyCode::Char(c) if chord.is_empty() => Some(c),
-            // How a console spells a line feed.
+            // How a pseudoconsole spells a line feed.
             KeyCode::Char('j') if chord == KeyModifiers::CONTROL => Some('\n'),
+            // How the old console spells one that no `\r` precedes: the key
+            // the keyboard layout has for it.
+            KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => Some('\r'),
             // A terminal that marks its pastes sends `\r` for a line break too.
             KeyCode::Enter if key.modifiers.is_empty() => Some('\r'),
             KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
@@ -173,6 +181,37 @@ mod gather {
         repeats && only_one
     }
 
+    /// The escape character a mark begins with. The Escape key is
+    /// [`KeyCode::Esc`]; this is a character no key was pressed for.
+    const MARK_ESCAPE: KeyCode = KeyCode::Char('\u{1b}');
+    const PASTE_START: &str = "[200~";
+    const PASTE_END: &str = "[201~";
+
+    /// The longest pause inside a mark or a marked paste. Its characters come
+    /// over the network one by one, and what arrives after this is read as
+    /// typed, so its line breaks would submit. Waiting costs a person nothing
+    /// unless the end mark is lost.
+    const MARKED_GAP: Duration = Duration::from_secs(5);
+
+    /// The marks a terminal puts around a paste, where they arrive as key
+    /// events.
+    #[derive(Default)]
+    pub struct Marks {
+        /// The events since a mark's escape character, while they can still
+        /// become a mark.
+        begun: Option<Vec<Event>>,
+        /// The text since the start mark.
+        text: Option<String>,
+        /// When the last of either arrived.
+        last: Option<Instant>,
+    }
+
+    impl Marks {
+        fn is_active(&self) -> bool {
+            self.begun.is_some() || self.text.is_some()
+        }
+    }
+
     /// Groups arriving events into bursts and hands them on in order, a paste
     /// as one [`Event::Paste`].
     pub struct Gatherer {
@@ -184,6 +223,7 @@ mod gather {
         paste: Option<bool>,
         /// `held` was a paste when a key that types nothing arrived in it.
         drops_controls: bool,
+        marks: Marks,
         ready: VecDeque<Event>,
     }
 
@@ -195,6 +235,7 @@ mod gather {
                 last: None,
                 paste: None,
                 drops_controls: false,
+                marks: Marks::default(),
                 ready: VecDeque::new(),
             }
         }
@@ -202,6 +243,77 @@ mod gather {
         /// `event` arrived at `at`.
         pub fn push(&mut self, event: Event, at: Instant) {
             self.settle(at);
+            match &event {
+                Event::Key(key) if key.code == MARK_ESCAPE => {
+                    if key.kind != KeyEventKind::Release {
+                        self.give_up_mark(at);
+                        self.release_held();
+                        self.marks.begun = Some(Vec::new());
+                        self.marks.last = Some(at);
+                    }
+                }
+                Event::Key(_) if self.marks.begun.is_some() => self.push_to_mark(event, at),
+                _ => self.push_unmarked(event, at),
+            }
+        }
+
+        /// `event`, a key's, follows a mark's escape character.
+        fn push_to_mark(&mut self, event: Event, at: Instant) {
+            let Some(begun) = &mut self.marks.begun else {
+                return;
+            };
+            begun.push(event);
+            self.marks.last = Some(at);
+            let so_far: Option<String> = begun
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => Some(pasted_char(key)),
+                    _ => None,
+                })
+                .collect();
+            match so_far.as_deref() {
+                Some(PASTE_START) => {
+                    self.marks.begun = None;
+                    self.marks.text.get_or_insert_default();
+                }
+                Some(PASTE_END) => {
+                    self.marks.begun = None;
+                    self.end_marked_paste();
+                }
+                Some(part) if PASTE_START.starts_with(part) || PASTE_END.starts_with(part) => {}
+                _ => self.give_up_mark(at),
+            }
+        }
+
+        /// What followed the escape character is no mark: handle it as if that
+        /// character had not been there.
+        fn give_up_mark(&mut self, at: Instant) {
+            for event in self.marks.begun.take().into_iter().flatten() {
+                self.push_unmarked(event, at);
+            }
+        }
+
+        fn end_marked_paste(&mut self) {
+            self.marks.last = None;
+            if let Some(text) = self.marks.text.take()
+                && !text.is_empty()
+            {
+                self.ready.push_back(Event::Paste(text));
+            }
+        }
+
+        fn push_unmarked(&mut self, event: Event, at: Instant) {
+            if let Some(text) = &mut self.marks.text
+                && let Event::Key(key) = &event
+            {
+                // A key that types nothing is a control character of the text,
+                // dropped as in [`Self::is_inside_a_paste`].
+                if key.kind != KeyEventKind::Release {
+                    text.extend(pasted_char(key));
+                }
+                self.marks.last = Some(at);
+                return;
+            }
             match &event {
                 Event::Key(key) if key.kind == KeyEventKind::Release => {
                     if self.held.is_empty() || pasted_char(key).is_none() {
@@ -247,6 +359,15 @@ mod gather {
 
         /// End the burst being held when nothing has joined it for long enough.
         pub fn settle(&mut self, now: Instant) {
+            if self.marks.is_active()
+                && let Some(last) = self.marks.last
+                && now.saturating_duration_since(last) > MARKED_GAP
+            {
+                // The rest is not coming. What is here goes on as a paste, so
+                // that no line of it is submitted.
+                self.give_up_mark(last);
+                self.end_marked_paste();
+            }
             let Some(last) = self.last else { return };
             let quiet = now.saturating_duration_since(last);
             if quiet <= KEY_GAP {
@@ -273,6 +394,10 @@ mod gather {
 
         /// How long after `now` [`Self::settle`] has something to decide.
         pub fn settles_in(&self, now: Instant) -> Option<Duration> {
+            if self.marks.is_active() {
+                let due = self.marks.last? + MARKED_GAP + Duration::from_millis(1);
+                return Some(due.saturating_duration_since(now));
+            }
             let gap = match self.paste {
                 Some(true) => PASTE_GAP,
                 _ => KEY_GAP,
@@ -289,8 +414,12 @@ mod gather {
             self.ready.pop_front()
         }
 
-        /// Forget the keys being held back.
+        /// Forget the keys being held back. A marked paste stays open, so that
+        /// the rest of it does not arrive as keys.
         pub fn discard_held(&mut self) {
+            if let Some(text) = &mut self.marks.text {
+                text.clear();
+            }
             self.held.clear();
             self.last = None;
             self.paste = None;

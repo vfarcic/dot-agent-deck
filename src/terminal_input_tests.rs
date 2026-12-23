@@ -253,6 +253,121 @@ fn overlapping_keys_are_typing_even_when_they_arrive_together() {
     assert_eq!(Keyboard::local().batch(typed).at_rest(), pressed("ls\r"));
 }
 
+/// What the old console delivers for pasted `text` whose line breaks are line
+/// feeds alone: Ctrl+Enter for each.
+fn old_console_paste(text: &str) -> Vec<Event> {
+    text.chars()
+        .flat_map(|c| [PRESS, RELEASE].map(|kind| (c, kind)))
+        .map(|(c, kind)| match c {
+            '\n' => Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Enter,
+                KeyModifiers::CONTROL,
+                kind,
+            )),
+            c => key(code(c), kind),
+        })
+        .collect()
+}
+
+#[test]
+fn line_feeds_pasted_into_the_old_console_are_line_breaks() {
+    for text in ["first line\nsecond line\nthird line", "a\nb", "a\n\nb\n"] {
+        let got = Keyboard::local().batch(old_console_paste(text)).at_rest();
+        assert_eq!(got, paste(&text.replace('\n', "\r")), "{text:?}");
+    }
+
+    // Pressed by hand, alone or held down, it stays the shortcut.
+    let ctrl_enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+    for presses in [1, 6] {
+        let pressed = vec![ctrl_enter.clone(); presses];
+        assert_eq!(Keyboard::local().batch(pressed.clone()).at_rest(), pressed);
+    }
+}
+
+/// `text` as the old console marks it for ssh. A mark's characters come
+/// without a key, its escape character included.
+fn marked_paste(text: &str) -> Vec<Event> {
+    console_paste(&format!("\x1b[200~{text}\x1b[201~"))
+}
+
+/// Over ssh the characters arrive in pieces of any size, with pauses.
+#[test]
+fn a_paste_the_old_console_marked_arrives_whole_over_ssh() {
+    for text in ["a\rb", "x1\rx2\r", "ls\r", "tab\there [200 [201~ end", "x"] {
+        for piece in [1, 2, 3, 5, 1000] {
+            let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+            for events in marked_paste(text).chunks(piece) {
+                keyboard.batch(events.to_vec()).wait(300);
+                keyboard.gatherer.settle(keyboard.now);
+            }
+            assert_eq!(keyboard.at_rest(), paste(text), "{text:?} by {piece}");
+            // Typing works as before after it.
+            assert_eq!(keyboard.batch(pressed("\r")).at_rest(), pressed("\r"));
+        }
+    }
+}
+
+#[test]
+fn a_marked_paste_keeps_its_place_and_drops_control_keys() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard
+        .batch(pressed("hi"))
+        .batch(marked_paste("one\rtwo"));
+    let mut expected = pressed("hi");
+    expected.extend(paste("one\rtwo"));
+    assert_eq!(keyboard.at_rest(), expected);
+
+    let mut events = marked_paste("one\rtwo");
+    let bell = Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    events.splice(16..16, [bell, key(KeyCode::Backspace, PRESS)]);
+    assert_eq!(keyboard.batch(events).at_rest(), paste("one\rtwo"));
+
+    // Nothing pasted is nothing to hand on.
+    assert_eq!(keyboard.batch(marked_paste("")).at_rest(), []);
+}
+
+/// The connection stalls in the middle: no line of what came is submitted.
+#[test]
+fn half_a_marked_paste_is_still_a_paste() {
+    let whole = marked_paste("one\rtwo\rthree");
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard.batch(whole[..2 * "?[200~one\rtwo\r".len()].to_vec());
+    assert_eq!(keyboard.wait(4_000).handed_on(), []);
+    assert!(keyboard.gatherer.settles_in(keyboard.now).is_some());
+    assert_eq!(keyboard.wait(2_000).handed_on(), paste("one\rtwo\r"));
+    assert_eq!(keyboard.gatherer.settles_in(keyboard.now), None);
+    // An end mark that comes after all types nothing.
+    assert_eq!(keyboard.batch(console_paste("\x1b[201~")).at_rest(), []);
+}
+
+/// Thrown away in the middle, the rest of it is still no typing.
+#[test]
+fn a_marked_paste_thrown_away_does_not_go_on_as_keys() {
+    let whole = marked_paste("one\rtwo");
+    let (first, rest) = whole.split_at(20);
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard.batch(first.to_vec());
+    keyboard.gatherer.discard_held();
+    assert_eq!(keyboard.batch(rest.to_vec()).at_rest(), paste("two"));
+}
+
+/// An escape character no mark follows is dropped, and the Escape key neither
+/// waits nor begins a mark.
+#[test]
+fn what_is_no_mark_is_typing() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    for typed in ["[A", "x", "[20x"] {
+        let got = keyboard
+            .batch(console_paste(&format!("\x1b{typed}")))
+            .at_rest();
+        assert_eq!(got, pressed(typed), "{typed:?}");
+    }
+    let escape = key(KeyCode::Esc, PRESS);
+    keyboard.event(escape.clone());
+    assert_eq!(keyboard.handed_on(), [escape]);
+    assert_eq!(keyboard.batch(pressed("[200~")).at_rest(), pressed("[200~"));
+}
+
 /// Over ssh one late packet can carry several typed keys.
 #[test]
 fn over_ssh_it_takes_more_keys_to_make_a_paste() {
@@ -398,7 +513,7 @@ mod console {
     }
 
     impl Console {
-        fn running(test: &str, ignores_break: bool) -> Self {
+        fn running(test: &str, variables: &[(&str, &str)]) -> Self {
             let scratch = tempfile::tempdir().unwrap();
             let events = scratch.path().join("events");
             let size = PtySize {
@@ -414,8 +529,8 @@ mod console {
             command.env(CHILD, &events);
             command.env_remove("SSH_CONNECTION");
             command.env_remove(IGNORES_BREAK);
-            if ignores_break {
-                command.env(IGNORES_BREAK, "1");
+            for (name, value) in variables {
+                command.env(name, value);
             }
             let child = pty.slave.spawn_command(command).unwrap();
             drop(pty.slave);
@@ -503,7 +618,7 @@ mod console {
         }
         let console = Console::running(
             "a_real_console_delivers_a_paste_whole_and_typing_as_keys",
-            false,
+            &[],
         );
         let mixed = "Gr\u{fc}\u{df}e \u{20ac}\r\t\u{65e5}\u{672c} \u{1f600} end\r";
         let large: String = (0..300)
@@ -547,6 +662,61 @@ mod console {
         );
     }
 
+    /// A key pressed and let go, as a terminal that knows keys sends it: its
+    /// code, its scan code, its character and the keys held with it.
+    fn stroke(key: u16, scan: u16, character: char, held: u16) -> String {
+        let character = character as u32;
+        [1, 0]
+            .map(|down| format!("\x1b[{key};{scan};{character};{down};{held};1_"))
+            .concat()
+    }
+
+    /// PRD #2828: what the old console makes of pasted text, through a real
+    /// pseudoconsole. A line feed alone is Ctrl+Enter there. In an ssh session
+    /// the console marks the paste with characters that belong to no key, and
+    /// they arrive in pieces.
+    #[test]
+    fn a_paste_into_the_old_console_keeps_its_line_breaks_and_its_marks() {
+        if let Some(file) = std::env::var_os(CHILD) {
+            return write_events_to(&PathBuf::from(file));
+        }
+        let test = "a_paste_into_the_old_console_keeps_its_line_breaks_and_its_marks";
+        const LEFT_CTRL: u16 = 8;
+        let line_feed = stroke(13, 28, '\n', LEFT_CTRL);
+
+        let console = Console::running(test, &[]);
+        console.send(&format!("first line{line_feed}second line{line_feed}third"));
+        let lines = console.events_when("paste", |lines| {
+            pasted(lines).ends_with("third") || !keys(lines).is_empty()
+        });
+        assert_eq!(
+            pasted(&lines),
+            "first line\rsecond line\rthird",
+            "{lines:#?}"
+        );
+        assert!(keys(&lines).is_empty(), "{lines:#?}");
+
+        let console = Console::running(test, &[("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22")]);
+        let mark = |text: &str| text.chars().map(|c| stroke(0, 0, c, 0)).collect::<String>();
+        for piece in [
+            mark("\x1b"),
+            mark("[20"),
+            mark("0~") + "a",
+            "\rb".into(),
+            mark("\x1b[2"),
+            mark("01~"),
+        ] {
+            console.send(&piece);
+            std::thread::sleep(APART);
+        }
+        console.send("\r");
+        let lines = console.events_when("Enter after the paste", |lines| {
+            keys(lines).contains(&"Enter KeyModifiers(0x0)")
+        });
+        assert_eq!(pasted(&lines), "a\rb", "{lines:#?}");
+        assert_eq!(keys(&lines), ["Enter KeyModifiers(0x0)"], "{lines:#?}");
+    }
+
     /// PRD #2828: Ctrl-Break ends a program that does not ask to keep running,
     /// and the TUI asks.
     #[test]
@@ -558,7 +728,7 @@ mod console {
         // The Cancel key with Left Ctrl down, which a console makes Ctrl-Break.
         let ctrl_break = "\x1b[3;70;3;1;8;1_\x1b[3;70;3;0;8;1_";
 
-        let mut console = Console::running(test, false);
+        let mut console = Console::running(test, &[]);
         console.send(ctrl_break);
         let end = Instant::now() + LIMIT;
         while console.child.try_wait().unwrap().is_none() {
@@ -566,7 +736,7 @@ mod console {
             std::thread::sleep(Duration::from_millis(50));
         }
 
-        let mut console = Console::running(test, true);
+        let mut console = Console::running(test, &[(IGNORES_BREAK, "1")]);
         console.send(ctrl_break);
         std::thread::sleep(Duration::from_secs(1));
         assert!(console.child.try_wait().unwrap().is_none(), "it ended");

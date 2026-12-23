@@ -454,7 +454,11 @@ async fn connect_daemon(path: &std::path::Path) -> Result<Option<IpcStream>, Sto
             );
             Ok(None)
         }
-        Err(e) => Err(StopError::ConnectFailed(e)),
+        // PRD #2828: on Windows the pipe of a deck that runs as administrator
+        // refuses an ordinary program, with "Access is denied" and no more.
+        Err(e) => Err(StopError::ConnectFailed(
+            crate::platform::ipc::explain_refusal(e, path),
+        )),
     }
 }
 
@@ -1847,6 +1851,30 @@ pub async fn run_daemon_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #2828: `daemon stop` against a pipe Windows does not let it open,
+    /// as an administrator's deck's is to an ordinary program, says who can
+    /// stop it rather than the bare error code. Forced or not.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_deck_that_refuses_this_user_is_explained() {
+        let pipe = std::path::PathBuf::from(format!(
+            r"\\.\pipe\dot-agent-deck-stop-refused-{}",
+            std::process::id()
+        ));
+        let _server = crate::platform::ipc::pipe_nobody_may_open(&pipe).expect("the pipe");
+        let endpoint = LocalEndpoint::at(pipe);
+        for force in [false, true] {
+            let refused = run_daemon_stop(&endpoint, force).await.unwrap_err();
+            let message = refused.to_string();
+            assert!(
+                message.contains("Windows refused access to the deck")
+                    && message.contains("another user"),
+                "{message}"
+            );
+            assert!(!message.contains("os error"), "{message}");
+        }
+    }
 
     #[test]
     fn live_agents_error_message_mentions_force_flag() {
