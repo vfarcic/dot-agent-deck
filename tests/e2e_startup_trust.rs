@@ -145,11 +145,23 @@ fn startup_trust_card_003_codex_waits_at_trust_until_the_user_answers() {
     });
 }
 
-/// Scenario: Claude Code starts in a folder it already trusts. Its card reads Idle and never shows Needs Input on the way there.
+/// Scenario: Claude Code starts in a folder it already trusts, held before it reports anything until the user is on the dashboard. Its card reads Idle once the session started, and shows neither Needs Input nor the trust question on the way there or in the second after.
 #[spec("startup-trust/card/004")]
 #[test]
 fn startup_trust_card_004_a_trusted_folder_shows_no_question() {
-    let pane = Pane::launch("./claude --trusted", "session-started");
+    let pane = Pane::launch("./claude --trusted", "launched");
+    let asked = std::cell::Cell::new(false);
+    let started = pane.deck.workdir().join("session-started");
+    std::fs::write(pane.deck.workdir().join("go"), "").expect("let the stand-in start");
+    pane.shows("the session's card should be idle", |grid| {
+        asked.set(asked.get() || grid.contains("Needs Input") || grid.contains(QUESTION));
+        asked.get() || (started.exists() && grid.contains("Idle"))
+    });
+    assert!(
+        !asked.get(),
+        "a trusted folder asked on the way to its session:\n{}",
+        pane.deck.snapshot_grid()
+    );
     assert!(
         !pane
             .deck
@@ -159,9 +171,6 @@ fn startup_trust_card_004_a_trusted_folder_shows_no_question() {
         "a trusted folder asks nothing:\n{}",
         pane.deck.snapshot_grid()
     );
-    pane.shows("the session's card should be idle", |grid| {
-        grid.contains("Idle")
-    });
 }
 
 /// Scenario: Claude Code waits at its trust question and its process is killed, so it never takes the question back. The card stops saying it waits for an answer, since there is nothing left to answer.

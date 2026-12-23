@@ -733,10 +733,17 @@ fn click_label(deck: &TuiDeck, label: &str) {
 /// Let a restore prompt, which the deck opens on its own, start taking keys and
 /// clicks ([`dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM`]), asserting it
 /// stays open meanwhile.
+///
+/// A wait by the clock because nothing on screen says the prompt is armed. It
+/// is no race with a slow deck: the deck counts the same clock from the frame
+/// this waits for, stamped right after that frame's bytes are written, and
+/// only a key or a click, which no caller has sent yet, starts it again. The
+/// margin is for the moment between those bytes and the stamp.
 fn let_the_restore_arm(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(
         "the restore prompt, until it takes an answer",
-        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + Duration::from_millis(300),
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM
+            + common::load_scaled(Duration::from_millis(300)),
         |grid| grid.contains(APPROVE_RESTORE),
     );
 }
@@ -2822,11 +2829,12 @@ fn pending_trust_requests(attach: &Path) -> Vec<dot_agent_deck::daemon_protocol:
 
 /// Let a review the deck opened on its own arm its keys
 /// ([`dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM`]), asserting it stays
-/// open meanwhile.
+/// open meanwhile. By the clock for [`let_the_restore_arm`]'s reason.
 fn let_the_request_arm(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(
         "the deck's review, while its keys arm",
-        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + Duration::from_millis(300),
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM
+            + common::load_scaled(Duration::from_millis(300)),
         |grid| grid.contains(REQUEST_FOOTER),
     );
 }

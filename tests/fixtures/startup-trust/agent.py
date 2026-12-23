@@ -58,6 +58,11 @@ def read(seconds):
 
 
 tty.setraw(0, termios.TCSANOW)
+if trusted:
+    # Says nothing until the test watches the card, so it sees all of the start.
+    (root / "launched").touch()
+    while not (root / "go").exists():
+        time.sleep(0.02)
 capture = (root / "input.bytes").open("ab", buffering=0)
 reads_status = NAME == "codex"
 if NAME == "claude":

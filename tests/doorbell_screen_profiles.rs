@@ -1431,7 +1431,7 @@ fn doorbell_036_dialog_markers_and_false_dialogs() {
     assert_eq!((CLAUDE_PROFILE.dialog)(&claude.grid("empty")), None);
 }
 
-/// Scenario: Replay real Codex 0.178.0 at its hooks question in a deck pane's terminal, choosing Review hooks, opening a hook event, going back and closing the browser. The question reads as the measured hooks dialog; every frame of the hooks browser, the list and the event's hooks, reads as an unrecognised dialog with no empty composer and nothing the deck may delete; the composer after the browser closes is ready; and the browser's footer words quoted in the transcript make no dialog.
+/// Scenario: Replay real Codex 0.178.0 at its hooks question in a deck pane's terminal, choosing Review hooks, opening a hook event, going back and closing the browser. The question reads as the measured hooks dialog; every frame of the hooks browser, the list and the event's hooks, reads as an unrecognised dialog with no empty composer and nothing the deck may delete; the composer after the browser closes is ready; and the browser's footer words make no dialog in the transcript, even under a row highlighted as the browser's is, nor on the last row with none highlighted.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_codex_hooks_browser_is_a_dialog() {
@@ -1482,6 +1482,19 @@ fn doorbell_036_codex_hooks_browser_is_a_dialog() {
         bytes.extend_from_slice(format!("\x1b7\x1b[5;1H{text}\x1b8").as_bytes());
         let grid = Grid::parse(&bytes, trace.rows, trace.cols);
         assert_eq!((p.dialog)(&grid), None, "{text}");
+        // Under a row highlighted as the browser's selection is: only the
+        // footer's place, not on the last drawn row, tells them apart.
+        bytes.extend_from_slice("\x1b7\x1b[4;1H\x1b[1;7m› SessionStart\x1b[0m\x1b8".as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert!(grid.cell(3, 0).is_some_and(|c| c.inverse && c.bold));
+        assert_eq!((p.dialog)(&grid), None, "highlighted, {text}");
+        // And on the last drawn row, with no row highlighted.
+        let last = closed.last_drawn_row().expect("the composer") + 1;
+        let mut bytes = trace.bytes[..end].to_vec();
+        bytes.extend_from_slice(format!("\x1b7\x1b[{last};1H\x1b[0m\x1b[2K{text}\x1b8").as_bytes());
+        let grid = Grid::parse(&bytes, trace.rows, trace.cols);
+        assert_eq!(grid.last_drawn_row(), Some(last - 1));
+        assert_eq!((p.dialog)(&grid), None, "last row, {text}");
     }
 }
 
