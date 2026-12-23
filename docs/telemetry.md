@@ -28,7 +28,7 @@ Set an endpoint, and the headers your backend wants, in the environment the **da
 - **No client certificates (mutual TLS).** The deck does not read `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` or `OTEL_EXPORTER_OTLP_CLIENT_KEY`. For such a backend, run an [OpenTelemetry Collector](#trim-what-is-sent) on the same machine, point the deck at `http://127.0.0.1:4318`, and give the Collector the certificates.
 - **No redirects.** A redirect fails that send, and the log says so; your headers go only to the URL you configured.
 - **Retries.** On HTTP 429, 502, 503 or 504, or when the backend cannot be reached, the deck retries (honouring a `Retry-After` in seconds) until `OTEL_EXPORTER_OTLP_TIMEOUT` runs out, then drops that batch.
-- **Dropped spans.** Spans not sent within a few seconds of the daemon stopping are dropped (`telemetry: the final flush ran out of time; spans dropped`). Spans the backend rejects are logged as `telemetry: the OTLP backend did not accept every span`; its own diagnostics say why.
+- **Dropped spans.** Spans not sent within a few seconds of the daemon stopping are dropped (`telemetry: the final flush ran out of time; spans dropped`). An agent whose usage record cannot be read in that time loses its `agent.run` span (`telemetry: the usage of ended runs could not be read in time; their spans are dropped`); the rest is still sent. Spans the backend rejects are logged as `telemetry: the OTLP backend did not accept every span`; its own diagnostics say why.
 
 ### Where to set the variables
 
