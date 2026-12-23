@@ -846,6 +846,17 @@ impl Line {
     }
 }
 
+/// In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1` admits no
+/// session event, as a full session quota would, so lane 1 can hold a
+/// restored agent's own report back (audit B1).
+fn sessions_withheld_for_test() -> bool {
+    #[cfg(feature = "e2e")]
+    if std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() == Ok("1") {
+        return true;
+    }
+    false
+}
+
 /// PRD #1790: the session `attempt` is in, as its latest `attempt_session`
 /// line among `lines` (a read from [`read_journal`] or [`WorkJournal::read`])
 /// says, with the agent type it was reported for; `None` when it has none.
@@ -2671,6 +2682,27 @@ impl WorkJournal {
         }
     }
 
+    /// The `attempt_session` of an agent a restore confirmed in its
+    /// conversation, outside the session quota: one line per restore.
+    /// `false` when it was not queued, so the caller can hold the id.
+    pub(crate) fn record_confirmed_session(&self, event: Event) -> bool {
+        let Some(store) = &self.shared.store else {
+            return false;
+        };
+        let cmd = Cmd::Record {
+            event,
+            ts_ms: now_ms(),
+            reply: None,
+            quota: false,
+        };
+        let queued =
+            !sessions_withheld_for_test() && store.tx().is_some_and(|tx| tx.try_send(cmd).is_ok());
+        if !queued {
+            store.note_drop();
+        }
+        queued
+    }
+
     /// PRD #1790: [`Self::record`] for an `attempt_session` event, under the
     /// session quota: at most a [`SESSION_QUEUE_SHARE`]th of the queue holds
     /// such events at once, so session churn leaves the rest to lifecycle
@@ -2681,11 +2713,7 @@ impl WorkJournal {
         let Some(store) = &self.shared.store else {
             return false;
         };
-        // In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1`
-        // admits no session event, as a full session quota would, so lane 1
-        // can hold a restored agent's own report back (audit B1).
-        #[cfg(feature = "e2e")]
-        if std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() == Ok("1") {
+        if sessions_withheld_for_test() {
             store.note_drop();
             return false;
         }

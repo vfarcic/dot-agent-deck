@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use dot_agent_deck::composer_probe::planner::Boundary;
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{
-    Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, Event, Frame, Job,
-    JobClaim, Latch, LatchCell, NotTyped, Outcome, Publisher, Resolution, RingToken, Seam,
-    SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS, TXN_MAX, Txn, admit,
-    hook_evidence, pick_token, project, ring_entry, seam_until,
+    Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, ECHO_WAIT, Event,
+    Frame, Job, JobClaim, LATE_ECHO_MAX, Latch, LatchCell, NotTyped, Outcome, Publisher,
+    Resolution, RingToken, Seam, SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS,
+    TXN_MAX, Txn, admit, hook_evidence, pick_token, project, ring_entry, seam_until,
 };
 use dot_agent_deck::inbox::MessageId;
 use spec::spec;
@@ -81,6 +81,9 @@ struct World {
     stale: Option<String>,
     cursor_at_end: bool,
     selection: bool,
+    /// No composer can be read on the screen, as while the agent hides its
+    /// cursor to redraw.
+    unreadable: bool,
     dialog: Option<&'static str>,
     /// Bytes a dialog received.
     dialog_took: Vec<String>,
@@ -152,6 +155,7 @@ impl World {
             stale: None,
             cursor_at_end: true,
             selection: false,
+            unreadable: false,
             dialog: None,
             dialog_took: Vec::new(),
             user_cells: Vec::new(),
@@ -190,7 +194,7 @@ impl World {
 
     fn frame(&self) -> Frame {
         let text = self.stale.clone().unwrap_or_else(|| self.composer.clone());
-        let composer = self.dialog.is_none().then_some(ComposerView {
+        let composer = (self.dialog.is_none() && !self.unreadable).then_some(ComposerView {
             placeholder: text.is_empty() && self.caps.placeholder,
             text,
             cursor_at_end: self.cursor_at_end,
@@ -584,7 +588,7 @@ fn doorbell_037_a_stale_screen_with_a_draft_in_front_gets_no_enter() {
     assert!(!world.pane.iter().any(|w| w.starts_with("<DEL")));
 }
 
-/// Scenario: The agent draws the line in two frames, a prefix and then the rest. The deck keeps waiting through the prefix and presses Enter only on the whole line. An agent that never draws the line gets no Enter by the end of the echo wait.
+/// Scenario: The agent draws the line in two frames, a prefix and then the rest. The deck keeps waiting through the prefix and presses Enter only on the whole line. An agent that never draws the line gets no Enter, and the deck deletes what it typed; an empty box is no proof that the agent read any of it, so the attempt stays unresolved.
 #[spec("inbox/doorbell/037")]
 #[test]
 fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_sends_nothing() {
@@ -606,7 +610,188 @@ fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_sends_nothing() {
         .push((0, Box::new(|w| w.stale = Some(String::new()))));
     let (outcome, line) = run(&mut silent);
     assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
-    assert_eq!(silent.pane, vec![line], "the line alone, no Enter");
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(silent.pane, vec![line, deletes], "no Enter");
+}
+
+/// Hold the screen as it is when job `job` is written, and draw the composer
+/// again at `at` from the start.
+fn draws_late(world: &mut World, job: usize, at: Duration) {
+    world.before_job.push((
+        job,
+        Box::new(move |w| {
+            w.stale = Some(w.composer.clone());
+            w.at.push((at, Box::new(|w| w.stale = None)));
+        }),
+    ));
+}
+
+/// Scenario: An agent on a loaded machine draws what the deck typed only seconds later: the token head after 4 s and the rest 5 s after that, or a whole line after 8 s. The deck waits, types each part once, and presses Enter once, after the exact echo; the attempt is Submitted. The same holds for two echoes that are each in time but together use up the ring's three seconds.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_is_waited_for_and_submitted_once() {
+    for (staged, echoes) in [
+        (true, vec![4_000, 9_000]),
+        (false, vec![8_000]),
+        (true, vec![1_400, 2_850]),
+    ] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        for (job, at) in echoes.iter().enumerate() {
+            draws_late(&mut world, job, Duration::from_millis(*at));
+        }
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Submitted), "{echoes:?}");
+        let typed = if staged {
+            vec![line[..8].to_string(), line[8..].to_string()]
+        } else {
+            vec![line]
+        };
+        let expected: Vec<String> = typed.into_iter().chain(["<CR>".to_string()]).collect();
+        assert_eq!(world.pane, expected, "{echoes:?}");
+        let echoed = Duration::from_millis(*echoes.last().unwrap());
+        assert!(*world.job_at.last().unwrap() >= echoed, "{echoes:?}");
+    }
+}
+
+/// Scenario: The agent draws nothing of the deck's line, and the user types. Typed one second in, the ring ends within its three seconds as if no late echo were waited for; typed five seconds in, during the longer wait, it ends within three seconds of the key. The user's key goes in after the line and the deletes that take it back, so it stands alone in the box, with no Enter from the deck. With nobody typing, the wait ends by itself.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_never_keeps_the_user_waiting_longer() {
+    for (typed_at, released_by) in [
+        (Some(Duration::from_secs(1)), TXN_MAX),
+        (
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(5) + TXN_MAX,
+        ),
+        (None, LATE_ECHO_MAX + TXN_MAX * 2),
+    ] {
+        let mut world = World::new();
+        world
+            .before_job
+            .push((0, Box::new(|w| w.stale = Some(String::new()))));
+        if let Some(at) = typed_at {
+            world.at.push((at, Box::new(|w| w.human_types("k"))));
+        }
+        let start = world.now;
+        let (outcome, line) = run(&mut world);
+        assert!(
+            matches!(outcome, Ok(Outcome::Unresolved(_))),
+            "typed at {typed_at:?}: {outcome:?}"
+        );
+        let held = world.released_at.unwrap() - start;
+        assert!(held <= released_by, "typed at {typed_at:?}: held {held:?}");
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        let mut expected = vec![line, deletes];
+        expected.extend(typed_at.map(|_| "k".to_string()));
+        assert_eq!(world.pane, expected);
+    }
+}
+
+/// Scenario: The deck waits for a late echo and something other than its line shows in the input box. Shown for one redraw, it does not end the wait, and the line drawn after it is submitted; when it stays, the attempt ends unresolved soon after, with no Enter. A line drawn part-way that stops for six seconds, with the box unreadable for one more, is a late echo, and the line is submitted once it shows.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_wrong_echo_is_not_waited_for_as_a_late_one() {
+    for stays in [false, true] {
+        let mut world = World::new();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some(String::new());
+                w.at.push((
+                    Duration::from_secs(5),
+                    Box::new(|w| w.stale = Some("something else".to_string())),
+                ));
+                if !stays {
+                    w.at.push((Duration::from_millis(5_100), Box::new(|w| w.stale = None)));
+                }
+            }),
+        ));
+        let start = world.now;
+        let (outcome, _) = run(&mut world);
+        let held = world.released_at.unwrap() - start;
+        if stays {
+            assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+            assert_eq!(crs(&world), 0);
+            assert!(
+                held <= Duration::from_secs(5) + ECHO_WAIT + TXN_MAX,
+                "{held:?}"
+            );
+        } else {
+            assert_eq!(outcome, Ok(Outcome::Submitted));
+            assert_eq!(crs(&world), 1);
+        }
+    }
+
+    let mut part = World::new();
+    part.before_job.push((
+        0,
+        Box::new(|w| {
+            w.stale = Some("(".to_string());
+            w.at.push((Duration::from_secs(6), Box::new(|w| w.unreadable = true)));
+            w.at.push((
+                Duration::from_secs(7),
+                Box::new(|w| {
+                    w.unreadable = false;
+                    w.stale = None;
+                }),
+            ));
+        }),
+    ));
+    let (outcome, line) = run(&mut part);
+    assert_eq!(outcome, Ok(Outcome::Submitted));
+    assert_eq!(part.pane, vec![line, "<CR>".to_string()]);
+}
+
+/// Scenario: An agent draws the start of the deck's line and no more of it, for longer than the deck waits for a late echo. The deck deletes everything it typed and sees the empty box again: the attempt is Withdrawn, the box is as it was before the ring, with no Enter, and the doorbell is free to ring again. The same with only the token head typed.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_that_never_finishes_is_taken_back() {
+    for staged in [false, true] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+        // The agent catches up 2 s after the deletes were typed.
+        world.before_job.push((
+            1,
+            Box::new(|w| {
+                let at = w.now - w.start + Duration::from_secs(2);
+                w.at.push((at, Box::new(|w| w.stale = None)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "staged {staged}");
+        let typed: String = if staged {
+            line[..8].to_string()
+        } else {
+            line.clone()
+        };
+        let deletes = format!("<DEL×{}>", typed.chars().count());
+        assert_eq!(world.pane, vec![typed, deletes]);
+        assert_eq!(world.composer, "", "the box is empty again");
+        assert!(!world.cell.load().suspended());
+    }
+}
+
+/// Scenario: An agent draws the deck's line only 6 s after it was typed and acts on the Enter 4 s after that. The deck does not delete the line behind an Enter the agent has not read yet: the pane gets the line and one Enter, and the attempt is Submitted.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_agent_gets_as_long_for_the_enter() {
+    let mut world = World::new();
+    draws_late(&mut world, 0, Duration::from_secs(6));
+    world.enter = Enter::Drop;
+    world.at.push((
+        Duration::from_secs(10),
+        Box::new(|w| {
+            w.enter = Enter::Submit;
+            w.type_into_composer("\r");
+        }),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Submitted));
+    assert_eq!(world.pane, vec![line, "<CR>".to_string()]);
 }
 
 /// Scenario: The echo holds, then the frame changes before the deck's Enter: the composer now shows other text. The synchronous re-check before the Enter refuses it, and no Enter is sent.
@@ -1055,7 +1240,7 @@ fn doorbell_047_only_a_whole_user_message_of_the_line_is_a_transcript_echo() {
     );
 }
 
-/// Scenario: Staged typing with each write near its cap and a layout edge between the stages that stays dirty a while, then an agent that never draws the whole line. The writer is released by the deadline, Unresolved with the cell suspended, and no byte goes in after it.
+/// Scenario: Staged typing with each write near its cap and a layout edge between the stages that stays dirty a while, then an agent that never draws the whole line, with the user typing meanwhile (with nobody typing, a late echo is waited for longer). The writer is released by the deadline, the deck's text deleted before the user's goes in, Unresolved with the cell suspended, and no Enter goes in.
 #[spec("inbox/doorbell/049")]
 #[test]
 fn doorbell_049_one_deadline_covers_every_phase() {
@@ -1073,15 +1258,24 @@ fn doorbell_049_one_deadline_covers_every_phase() {
         }),
     ));
     // The rest is typed and the agent never draws it.
-    world
-        .before_job
-        .push((1, Box::new(|w| w.stale = Some(w.composer.clone()))));
+    world.before_job.push((
+        1,
+        Box::new(|w| {
+            w.stale = Some(w.composer.clone());
+            w.human_types("k");
+        }),
+    ));
     let start = world.now;
     let (outcome, line) = run(&mut world);
-    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::Deadline)));
+    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
     assert_eq!(
         world.pane,
-        vec![line[..9].to_string(), line[9..].to_string()]
+        vec![
+            line[..9].to_string(),
+            line[9..].to_string(),
+            format!("<DEL×{}>", line.chars().count()),
+            "k".to_string()
+        ]
     );
     assert!(world.released_at.unwrap() <= start + TXN_MAX);
     assert!(world.cell_at_release.unwrap().suspended());
@@ -2112,7 +2306,7 @@ fn doorbell_058_a_dialog_or_a_changed_frame_at_the_head_gets_nothing_more() {
     assert_eq!(other.pane, vec![head_of(&line).to_string()]);
 }
 
-/// Scenario: After the token head is written, the screen never shows it, shows another token's head, or shows only part of the head; then, separately, part of the head first and the whole head 200 ms later. The first three end Unresolved with only the head written and nothing deleted; the last carries on to the rest and is Submitted.
+/// Scenario: After the token head is written, the screen never shows it, shows another token's head, or shows only part of the head; then, separately, part of the head first and the whole head 200 ms later. The first three end Unresolved with only the head written; the deck then deletes the head it typed, unless the screen shows another token's. The last carries on to the rest and is Submitted.
 #[spec("inbox/doorbell/058")]
 #[test]
 fn doorbell_058_a_head_echo_missing_or_not_the_deck_s_types_nothing_more() {
@@ -2128,7 +2322,11 @@ fn doorbell_058_a_head_echo_missing_or_not_the_deck_s_types_nothing_more() {
             Ok(Outcome::Unresolved(Cause::EchoMismatch)),
             "{shown:?}"
         );
-        assert_eq!(world.pane, vec![head_of(&line).to_string()], "{shown:?}");
+        let mut expected = vec![head_of(&line).to_string()];
+        if head_of(&line).starts_with(shown) {
+            expected.push("<DEL×8>".to_string());
+        }
+        assert_eq!(world.pane, expected, "{shown:?}");
     }
 
     let mut arriving = staged();

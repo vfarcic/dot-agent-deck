@@ -8905,6 +8905,10 @@ pub struct AgentPtyRegistry {
     /// (`inbox/doorbell/041`).
     #[cfg(test)]
     doorbell_settle_for_test: Mutex<Option<Duration>>,
+    /// Test seam: how long a ring waits for a late echo
+    /// ([`Self::set_late_echo_for_test`]).
+    #[cfg(test)]
+    late_echo_for_test: Mutex<Option<Duration>>,
     /// Test seam: re-projections wait between their reads and their hub
     /// write while the flag is set; the bool says one reached it.
     #[cfg(test)]
@@ -11642,6 +11646,8 @@ impl AgentPtyRegistry {
             #[cfg(test)]
             doorbell_settle_for_test: Mutex::new(None),
             #[cfg(test)]
+            late_echo_for_test: Mutex::new(None),
+            #[cfg(test)]
             publisher_write_gate: Arc::new((Mutex::new(false), AtomicBool::new(false))),
             #[cfg(test)]
             publisher_write_released: std::sync::Condvar::new(),
@@ -11810,6 +11816,17 @@ impl AgentPtyRegistry {
         self.work
             .session_seen(agent_id, pane, session, agent, reserved);
         drop(inner);
+    }
+
+    /// A restore confirmed generation `agent_id` in conversation `session`
+    /// ([`crate::work_tracking::WorkTracker::session_confirmed`]).
+    pub fn session_confirmed(
+        &self,
+        agent_id: &str,
+        session: &str,
+        agent: &crate::event::AgentType,
+    ) {
+        self.work.session_confirmed(agent_id, session, agent);
     }
 
     /// PRD #1790 stage 3: start recording the first attested session the
@@ -31767,6 +31784,8 @@ mod spawn_tests {
             let label = format!("{release} {size}");
             let stem = format!("claude-inbox/r5wake/claude-{release}-menus-{size}");
             let registry = Arc::new(AgentPtyRegistry::new());
+            // The pane draws nothing of the line, and the test does not wait for it.
+            registry.set_late_echo_for_test(Duration::ZERO);
             let ring = |id: String, pane: &'static str| {
                 let registry = Arc::clone(&registry);
                 async move {
@@ -32390,6 +32409,7 @@ mod spawn_tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let editor = ModelEditor::spawn(&registry, "pane-ring-queued-suspended", OnEnter::Submit);
         editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        registry.set_late_echo_for_test(Duration::ZERO);
         let ring = |registry: &Arc<AgentPtyRegistry>| {
             let registry = Arc::clone(registry);
             let (pane, id) = (editor.pane.clone(), editor.id.clone());
@@ -33848,6 +33868,7 @@ mod spawn_tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let editor = ModelEditor::spawn(&registry, "pane-055-scrolled", OnEnter::Submit);
         editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        registry.set_late_echo_for_test(Duration::ZERO);
         editor.bus.push(b"scrolled\r\n".repeat(200));
         editor.bus.push(claude_composer_only(EDITOR_COLS as usize));
         editor.wait_clean();
@@ -33915,6 +33936,7 @@ mod spawn_tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let editor = ModelEditor::spawn(&registry, "pane-ring-no-echo", OnEnter::Submit);
         editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        registry.set_late_echo_for_test(Duration::ZERO);
         let report = editor.ring().await;
         assert_eq!(
             report.outcome,
@@ -33927,6 +33949,57 @@ mod spawn_tests {
             "{:?}",
             String::from_utf8_lossy(&typed)
         );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: The model editor takes the deck's line and draws none of it, as an agent on a fully loaded machine does. Four seconds later, past the echo window and past the ring's three seconds, the ring still holds on; the user then types a key, which reaches the pane within three seconds, after the line and with no Enter before it (Claude Code's profile has no measured placeholder, so the line is not deleted).
+    #[spec("inbox/doorbell/037")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_037_a_key_typed_during_a_late_echo_waits_no_longer_than_before() {
+        use crate::doorbell_txn::{Outcome, TXN_MAX};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-late-key", OnEnter::Submit);
+        editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        let ring = {
+            let registry = Arc::clone(&registry);
+            let (pane, id) = (editor.pane.clone(), editor.id.clone());
+            tokio::spawn(async move {
+                registry
+                    .ring_doorbell(
+                        &pane,
+                        &id,
+                        crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                        true,
+                        || async { true },
+                    )
+                    .await
+            })
+        };
+        typed_until(&editor, line_in).await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!ring.is_finished(), "the ring waits for the late echo");
+        assert!(!registry.doorbell_suspended(&editor.id));
+        let pressed = Instant::now();
+        registry
+            .write_user_bytes(&editor.pane, &editor.id, b"x")
+            .await
+            .unwrap();
+        // The second is scheduling slack, as in this module's other deadline
+        // checks.
+        let waited = pressed.elapsed();
+        assert!(
+            waited < TXN_MAX + Duration::from_secs(1),
+            "the key waited {waited:?}"
+        );
+        let report = ring.await.unwrap();
+        assert!(
+            matches!(report.outcome, RingOutcome::Txn(Outcome::Unresolved(_))),
+            "{report:?}"
+        );
+        typed_until(&editor, |typed| typed.ends_with(b"x")).await;
+        let typed = String::from_utf8(editor.typed()).unwrap();
+        assert!(!typed.contains('\r'), "{typed:?}");
+        assert!(typed.ends_with(" inbox fetchx"), "{typed:?}");
         registry.shutdown_all();
     }
 

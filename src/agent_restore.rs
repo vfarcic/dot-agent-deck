@@ -3225,6 +3225,13 @@ async fn start(
         let fence = Fence::new(confirmed_session).unknown_unless(known);
         return fail(None, fence, refusal).await;
     }
+    // The new agent's own record of that conversation, for the restart after
+    // this one: Codex and Antigravity report none before their first prompt.
+    // Queued before the link, whose write is waited for, so it is on disk
+    // with it.
+    if let (Some(session), Some(agent)) = (&confirmed_session, &target.agent_type) {
+        daemon.registry.session_confirmed(&agent_id, session, agent);
+    }
     // Audit B1: the successor link, with the conversation it was confirmed
     // in, is written and waited for before the closing events and before
     // the claims are released: every later check, in any daemon, finds the

@@ -10793,6 +10793,48 @@ fn journal_restore_295_a_codex_that_writes_no_rollout_line_is_restored_by_its_wr
     decks.assert_gone_from_list(&id);
 }
 
+/// Scenario: Start a scripted Codex, restart the daemon and restore it: the resumed Codex reports no conversation, as the real one does before its first prompt. Restart the daemon again before anything is sent to it. The interrupted list still offers that Codex a restore with its conversation, and restoring it resumes the same conversation again.
+#[spec("journal/restore/297")]
+#[test]
+fn journal_restore_297_a_restored_codex_keeps_its_conversation_through_a_second_restart() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-297", "exec codex-launcher");
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "premise: it comes back: {reply}");
+    let link = journal::wait_for(&decks.state, "the restore's successor link", |lines| {
+        journal::find(lines, "attempt_restored", |line| {
+            line["from"] == first.as_str()
+        })
+        .cloned()
+    });
+    let second = string(&link, "to");
+
+    decks.restart();
+    let item = decks.item_for(&second);
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "the restored Codex is offered its conversation again: {item}"
+    );
+    let reply = final_reply(&decks, restore_request(&string(&item, "id"), &second));
+    assert_eq!(restored_count(&reply), 1, "it comes back again: {reply}");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    let resumed = starts
+        .iter()
+        .filter(|s| {
+            s["argv"]
+                .as_array()
+                .unwrap()
+                .starts_with(&[json!("resume"), json!(SESSION)])
+        })
+        .count();
+    assert_eq!(resumed, 2, "both restores resume it: {starts:?}");
+}
+
 // #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook
 // before a prompt, and writes to the file `--log-file` names (made empty
 // first, as `agy` does) `Resuming conversation <id>` for a conversation it

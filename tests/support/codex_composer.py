@@ -25,6 +25,9 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
   .extra          a transcript row to draw above the composer (dim `›`)
   .hidden         draw no composer (a screen that is not Codex's composer)
   .redraw         redraw once now (removed when done)
+  .late           seconds: what it reads is acted on and drawn only that
+                  much later, as on a fully loaded machine; an Enter is not
+                  late unless .late_enter is there too
   .noheader       draw no start-up header box, as a resumed session's
                   screen does not show the one the deck reads
   .nohook         a submitted line runs no hook, as for a Codex whose deck
@@ -374,6 +377,9 @@ while True:
     capture.write(chunk)
     inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
                              'bytes': chunk.decode('latin-1')}) + '\n')
+    late = text_of('.late')
+    if late and (b'\r' not in chunk or flag('.late_enter')):
+        time.sleep(float(late))
     if dialog_now():
         dialog_bytes.write(chunk)
         continue

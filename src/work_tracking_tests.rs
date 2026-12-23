@@ -1496,6 +1496,39 @@ fn a_session_is_written_when_it_appears_and_when_it_changes_only() {
     }));
 }
 
+/// The conversation a restore confirmed an agent in is its session until its
+/// hooks report one: written once, not again when the hooks name the same one,
+/// followed by a later one, and never written over one they reported already.
+#[test]
+fn a_confirmed_session_is_written_unless_the_agent_reported_one() {
+    let state = crate::test_temp::tempdir().unwrap();
+    let tracker = tracker(state.path());
+    let work = tracker
+        .resolve_spawn(None, Some("p"), None, None)
+        .kept()
+        .unwrap();
+    let codex = AgentType::Codex;
+    // Not started: no attempt to write it for.
+    tracker.session_confirmed("6", "s-stray", &codex);
+    tracker.attempt_started(&work, "7", Some("p"), None);
+    tracker.session_confirmed("7", "s-back", &codex);
+    tracker.session_seen("7", Some("p"), "s-back", &codex, false);
+    tracker.session_seen("7", Some("p"), "s-next", &codex, false);
+    tracker.attempt_started(&work, "8", Some("q"), None);
+    tracker.session_seen("8", Some("q"), "s-own", &codex, false);
+    tracker.session_confirmed("8", "s-old", &codex);
+    let read = lines(&tracker, state.path());
+    let s = |attempt: &str, id: &str| (attempt.to_string(), id.to_string());
+    assert_eq!(
+        sessions_of(&read, &work),
+        [
+            s("run1/7", "s-back"),
+            s("run1/7", "s-next"),
+            s("run1/8", "s-own")
+        ]
+    );
+}
+
 /// PRD #1790 (R1): the ids held for a reserved generation go when its spawn
 /// is abandoned, and an end that arrived before its start still follows the
 /// held ids.

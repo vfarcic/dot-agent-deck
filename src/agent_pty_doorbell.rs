@@ -312,6 +312,11 @@ impl txn::Seam for DaemonSeam<'_> {
         *self.step = ModeStep::default();
     }
 
+    fn watermark(&mut self) -> Option<u64> {
+        let ledger = self.generation.ledger.try_hold()?;
+        Some(ledger.marks().watermark)
+    }
+
     fn read(&mut self) -> Option<txn::SeamRead> {
         self.held = None;
         let ledger = self.generation.ledger.try_hold()?;
@@ -955,7 +960,8 @@ impl AgentPtyRegistry {
         }
         // The one deadline of the whole hold (plan §2.3): `D` runs from the
         // moment the writer is the ring's, so admission's reads spend the same
-        // budget as the transaction.
+        // budget as the transaction. The transaction moves its own copy while
+        // the echo is late and nobody waits (`Txn::hold_longer`).
         let deadline = Instant::now() + txn::TXN_MAX;
         let registry = Arc::clone(self);
         // Supervised: the task owns the writer, so dropping the caller (a
@@ -1128,6 +1134,10 @@ impl AgentPtyRegistry {
         };
         let typing = typing.expect("an admitted attempt has its typing");
         generation.doorbell.admitted();
+        #[cfg(test)]
+        if let Some(bound) = *self.late_echo_for_test.lock().unwrap() {
+            txn.late_echo_for_test(Instant::now(), bound);
+        }
         // PRD #211: Antigravity's composer was measured drawing the deck's
         // line, every byte of which it took, with a seven-column gap. Such an
         // echo is withdrawn and rung again once, never on the ring right
@@ -1738,6 +1748,14 @@ impl AgentPtyRegistry {
     #[cfg(unix)]
     pub(crate) fn set_doorbell_settle_for_test(&self, settle: Option<Duration>) {
         *self.doorbell_settle_for_test.lock().unwrap() = settle;
+    }
+
+    /// Test seam: how long a ring waits for an echo of which nothing shows,
+    /// instead of [`txn::LATE_ECHO_MAX`].
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn set_late_echo_for_test(&self, bound: Duration) {
+        *self.late_echo_for_test.lock().unwrap() = Some(bound);
     }
 
     /// Test seam: close the publisher's gate (`true`) so its runs wait, or

@@ -1032,6 +1032,52 @@ impl WorkTracker {
         }
     }
 
+    /// A restore confirmed that live attempt `agent_id`, of type `agent`, is
+    /// in conversation `session`: write it as the attempt's
+    /// `attempt_session`, unless its hooks reported one already. Codex and
+    /// Antigravity report none before their first prompt, so without this an
+    /// agent the deck stops before then has no conversation to come back to.
+    /// Outside the session quota (one line per restore); one the journal's
+    /// queue has no room for is held as [`Self::note_session`] holds one.
+    pub fn session_confirmed(&self, agent_id: &str, session: &str, agent: &AgentType) {
+        let Some(journal) = self.journal() else {
+            return;
+        };
+        let (Some(attempt), Some(plain)) = (
+            agent_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|agent| journal.attempt_id(agent)),
+            journal.plain(session),
+        ) else {
+            return;
+        };
+        let mut guard = self.book();
+        let book = &mut *guard;
+        let Some(work) = book.attempts.get(agent_id).cloned() else {
+            return;
+        };
+        let entry = book.sessions.entry(agent_id.to_string()).or_default();
+        let moved_on = entry.held.as_ref().is_some_and(|(held, _)| *held != plain);
+        if entry.last.is_some() || moved_on {
+            return;
+        }
+        let event = Event::AttemptSession {
+            work,
+            attempt,
+            session: plain.clone(),
+            agent: agent.clone(),
+            own: true,
+        };
+        if journal.record_confirmed_session(event) {
+            entry.last = Some(plain);
+            entry.written += 1;
+            entry.held = None;
+        } else {
+            entry.held = Some((plain, agent.clone()));
+        }
+    }
+
     /// PRD #1790: write how generation `agent_id`, serving `work`, was
     /// launched to the launch-record store under the journal's state
     /// directory ([`crate::launch_records`]). File I/O: call it with no lock

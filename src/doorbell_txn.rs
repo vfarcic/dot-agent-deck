@@ -30,11 +30,34 @@ use std::time::{Duration, Instant};
 
 use crate::inbox::MessageId;
 
-/// The writer is held for at most this long per ring (plan §2.3, Q3′).
+/// How long a ring may hold the writer (plan §2.3, Q3′), and how long a
+/// person's key can wait behind one. A ring whose agent has not drawn the
+/// line yet holds it longer, up to [`LATE_ECHO_MAX`] and this again, but
+/// only while no person's input arrived since admission
+/// ([`Txn::hold_longer`]).
 pub const TXN_MAX: Duration = Duration::from_secs(3);
-/// The echo proof's own cap, inside [`TXN_MAX`] (Q3).
+/// How long the echo proof waits (Q3) on a composer that shows something
+/// other than the text the deck typed. One that shows none or part of it is
+/// late, not wrong, and is waited for longer ([`LATE_ECHO_MAX`]).
 pub const ECHO_WAIT: Duration = Duration::from_millis(1500);
-/// How long the deck waits for evidence that its Enter submitted the line.
+/// How long after admission a late echo is still waited for. Codex 0.179.0,
+/// one of several agents starting at once on a fully loaded machine, drew the
+/// whole line 26 s after it was typed, stalling up to 4.4 s between two
+/// pieces of it (`tests/fixtures/codex-inbox/conpty/late-echo/`). The bound is a
+/// little over twice that: it ends the wait for an agent that lost the keys,
+/// and no person waits for it.
+pub const LATE_ECHO_MAX: Duration = Duration::from_secs(60);
+/// How long the echo proof waits on a screen with no composer the deck can
+/// read: an agent stopped part-way through a redraw, or a screen the deck does
+/// not know. A recorded Codex on a loaded machine stopped there for 1.6 s
+/// (`late-echo/head.bin`).
+const UNREADABLE_WAIT: Duration = Duration::from_millis(2500);
+/// How long before the deadline the deck stops waiting for a late echo, to
+/// take back what it typed before a person's input goes in.
+const PART_WITHDRAW_ROOM: Duration = Duration::from_millis(500);
+/// How long the deck waits for evidence that its Enter submitted the line, at
+/// least: an agent that echoed the line later than this gets as long again
+/// ([`Txn::confirm`]).
 pub const SUBMIT_CONFIRM_WAIT: Duration = Duration::from_secs(1);
 /// The floor between the line's write completing and the Enter, the one the
 /// pane input's payload writes use. It overlaps the echo wait.
@@ -634,6 +657,22 @@ impl Frame {
         })
     }
 
+    /// The composer shows nothing but `owned`, the text the deck typed, or
+    /// its start, or is empty: the text may still be arriving. Its cursor can
+    /// be elsewhere, as while the agent redraws.
+    fn may_be_arriving(&self, owned: &str) -> bool {
+        self.dialog.is_none()
+            && self.composer.as_ref().is_some_and(|c| {
+                !c.hidden && !c.selection && (c.placeholder || owned.starts_with(c.text.as_str()))
+            })
+    }
+
+    /// No composer can be read, and no dialog: a screen the deck does not
+    /// know, or the agent hiding its cursor to redraw.
+    fn unreadable(&self) -> bool {
+        self.dialog.is_none() && self.composer.is_none()
+    }
+
     /// The placeholder in a box whose cursor is where an empty one keeps
     /// it: a box an ended agent left on the screen keeps the placeholder
     /// with the cursor elsewhere (PR #2918).
@@ -684,6 +723,13 @@ pub trait Seam {
     /// The next [`Self::read`] is for another step than the one before it:
     /// evidence that one was waiting for does not count for this one.
     fn next_step(&mut self) {}
+
+    /// The ledger's watermark alone, `None` when contended: whether a
+    /// person's input arrived since admission. It is not a step's seam, so
+    /// it uses up no evidence one waits for.
+    fn watermark(&mut self) -> Option<u64> {
+        self.read().map(|read| read.watermark)
+    }
 }
 
 // ------------------------------------------------------------------------
@@ -1100,6 +1146,16 @@ pub struct Txn<'c> {
     accepted: usize,
     line_done_at: Option<Instant>,
     phase_since: Instant,
+    /// When the composer last showed what may be the awaited echo arriving
+    /// ([`Self::await_echo`]), or the wait began.
+    arriving_at: Instant,
+    /// Until when a late echo is waited for, `late_max` after admission; as
+    /// long again for the withdrawal of a line it never came in full for.
+    late_until: Instant,
+    late_max: Duration,
+    /// How long after the Enter submit evidence is waited for
+    /// ([`Self::confirm`]).
+    confirm_wait: Duration,
     /// Deletes for the current withdrawal, and the cause to report if it is
     /// refused or stalls.
     withdrawal: Option<(usize, Cause)>,
@@ -1121,6 +1177,12 @@ pub struct Txn<'c> {
     /// The current withdrawal is that one: its recogniser is
     /// [`Self::gap_view`], not [`Self::strict`].
     gap: bool,
+    /// The current withdrawal is of a line that never showed in full: its
+    /// recogniser is [`Self::part_view`].
+    part: bool,
+    /// The composer has shown none of the line since that withdrawal began,
+    /// so an empty one does not say the deletes were read.
+    part_unseen: bool,
     /// PRD #211: the agent's served delete pacing — at most this many
     /// deletes per write, this long apart ([`Self::pace_deletes`]); `None`
     /// sends a withdrawal's deletes in one job.
@@ -1234,12 +1296,18 @@ pub fn admit<'c>(
         accepted: 0,
         line_done_at: None,
         phase_since: now,
+        arriving_at: now,
+        late_until: now + LATE_ECHO_MAX,
+        late_max: LATE_ECHO_MAX,
+        confirm_wait: SUBMIT_CONFIRM_WAIT,
         withdrawal: None,
         after_cr: false,
         admission_lost: false,
         unresolved_at: None,
         gap_allowed: false,
         gap: false,
+        part: false,
+        part_unseen: false,
         delete_pace: None,
         clear: None,
         presses: None,
@@ -1262,6 +1330,7 @@ impl<'c> Txn<'c> {
         &self.line
     }
 
+    /// When the attempt ends. A late echo moves it ([`LATE_ECHO_MAX`]).
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
@@ -1388,6 +1457,14 @@ impl<'c> Txn<'c> {
         self.unresolved_at = Some(format!("{what}; composer text length {length:?}"));
     }
 
+    /// Test seam: wait for a late echo for `bound` instead of
+    /// [`LATE_ECHO_MAX`].
+    #[cfg(test)]
+    pub fn late_echo_for_test(&mut self, now: Instant, bound: Duration) {
+        self.late_until = now + bound;
+        self.late_max = bound;
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }
@@ -1499,13 +1576,13 @@ impl<'c> Txn<'c> {
             (Phase::Confirm, _) => self.confirm(seam, now),
             (Phase::Withdrawing, _) => self.try_deletes(seam, now),
             (Phase::DeleteJob, Event::JobEnded { accepted, ok }) => {
-                self.deletes_ended(accepted, ok, now)
+                self.deletes_ended(accepted, ok, seam, now)
             }
             (Phase::DeleteJob, Event::JobStalled) => {
                 self.suspend_and_pause(Cause::WithdrawalStalled, now)
             }
             (Phase::DeletePace(at), _) => self.next_deletes(at, seam, now),
-            (Phase::ConfirmWithdrawn, _) => self.confirm_withdrawn(now),
+            (Phase::ConfirmWithdrawn, _) => self.confirm_withdrawn(seam, now),
             (Phase::Pause(cause), _) => self.pause(cause, seam, now),
             _ => vec![Action::WakeAt(self.next_wake(now))],
         }
@@ -1675,7 +1752,10 @@ impl<'c> Txn<'c> {
             }
             _ => {}
         }
-        let cause = if !self.frame.clean || self.frame.epoch != self.epoch {
+        let cause = if let (true, Some((_, cause))) = (self.part, self.withdrawal) {
+            // The line that never showed in full is why it ends.
+            cause
+        } else if !self.frame.clean || self.frame.epoch != self.epoch {
             Cause::Layout
         } else {
             Cause::Deadline
@@ -1741,6 +1821,11 @@ impl<'c> Txn<'c> {
                             Some(dialog) => self.nothing_written(NotTyped::Dialog(dialog), now),
                             None => self.nothing_written(NotTyped::AwaitingPrompt, now),
                         }
+                    } else if self.frame.unreadable() || self.frame.may_be_arriving(&self.owned()) {
+                        // The agent began a redraw since the head showed.
+                        self.arriving_at = now;
+                        self.enter(Phase::HeadEcho, now);
+                        vec![Action::WakeAt(self.next_wake(now))]
                     } else {
                         self.unresolve(Cause::DialogAfterTyping, seam, now)
                     };
@@ -1788,10 +1873,12 @@ impl<'c> Txn<'c> {
             return self.unresolve(Cause::PartialWrite, seam, now);
         }
         if stage + 1 < stages.len() {
+            self.arriving_at = now;
             self.enter(Phase::HeadEcho, now);
             return self.after_head(seam, now);
         }
         self.line_done_at = Some(now);
+        self.arriving_at = now;
         self.enter(Phase::Echo, now);
         self.echo(seam, now)
     }
@@ -1825,16 +1912,16 @@ impl<'c> Txn<'c> {
             self.enter(Phase::Typing(1), now);
             return self.try_line(1, seam, now);
         }
-        if now >= self.phase_since + ECHO_WAIT {
-            self.note_unresolved("head_echo: wait ended");
-            return self.unresolve(Cause::EchoMismatch, seam, now);
+        if self.await_echo(seam, now) {
+            return vec![Action::WakeAt(self.next_wake(now))];
         }
-        vec![Action::WakeAt(self.next_wake(now))]
+        self.note_unresolved("head_echo: wait ended");
+        self.unresolve(Cause::EchoMismatch, seam, now)
     }
 
     /// [`Self::head_echo`] after a cancellation: on the head's exact echo the
     /// head is withdrawn under the strict recogniser instead of the rest
-    /// being typed; with no such echo within [`ECHO_WAIT`], `Unresolved`.
+    /// being typed; once [`Self::await_echo`] gives up on it, `Unresolved`.
     fn cancel_after_head(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         if !self.frame.clean || self.frame.epoch != self.epoch {
             return self.edge(now);
@@ -1847,10 +1934,55 @@ impl<'c> Txn<'c> {
             self.note_unresolved("cancel_after_head: admission lost");
             return self.unresolve(Cause::EchoMismatch, seam, now);
         }
-        if now >= self.phase_since + ECHO_WAIT {
-            return self.unresolve(Cause::EchoMismatch, seam, now);
+        if self.await_echo(seam, now) {
+            return vec![Action::WakeAt(self.next_wake(now))];
         }
-        vec![Action::WakeAt(self.next_wake(now))]
+        self.unresolve(Cause::EchoMismatch, seam, now)
+    }
+
+    /// Whether to go on waiting for an echo which the current frame, Clean
+    /// and with no dialog, does not show in full yet.
+    ///
+    /// A composer that shows none or part of the text is late, not wrong: a
+    /// loaded machine can keep an agent from reading or drawing it for many
+    /// seconds, and a doorbell suspended for that stays suspended while
+    /// nobody is at the pane, so the task is never delivered. It is waited
+    /// for until [`LATE_ECHO_MAX`]. One that shows something else is a
+    /// mismatch once it has lasted [`ECHO_WAIT`], and one that cannot be read
+    /// once it has lasted [`UNREADABLE_WAIT`]. Nothing is typed meanwhile, and what follows still needs the exact echo. When the
+    /// deadline no longer moves, the wait ends in time to take the text back
+    /// ([`Self::try_part_withdrawal`]).
+    fn await_echo(&mut self, seam: &mut dyn Seam, now: Instant) -> bool {
+        let arriving = self.frame.may_be_arriving(&self.owned());
+        if arriving {
+            self.arriving_at = now;
+        }
+        self.hold_longer(seam, now);
+        if arriving && now + PART_WITHDRAW_ROOM >= self.deadline {
+            return false;
+        }
+        let wait = if self.frame.unreadable() {
+            UNREADABLE_WAIT
+        } else {
+            ECHO_WAIT
+        };
+        now < self.phase_since.max(self.arriving_at) + wait
+            && !(arriving && now >= self.late_until && now >= self.phase_since + ECHO_WAIT)
+    }
+
+    /// Move the deadline to [`TXN_MAX`] from now when little of it is left,
+    /// so the steps after a late echo have the time they have after a prompt
+    /// one. Only while no person's input arrived since admission (the
+    /// watermark is still `W0`), so input that arrives waits no longer than
+    /// [`TXN_MAX`]; and only until [`LATE_ECHO_MAX`]. A contended ledger moves
+    /// nothing, and is asked again at the next step.
+    fn hold_longer(&mut self, seam: &mut dyn Seam, now: Instant) {
+        if now + ECHO_WAIT > self.deadline
+            && now < self.late_until
+            && seam.watermark() == Some(self.w0)
+        {
+            self.deadline = now + TXN_MAX;
+        }
     }
 
     /// A layout edge after the first byte (plan §2.2): wait for a Clean frame,
@@ -1873,15 +2005,15 @@ impl<'c> Txn<'c> {
             return self.unresolve(Cause::DialogAfterTyping, seam, now);
         }
         if self.frame.holds_exactly(&self.line) {
+            self.confirm_wait = self.confirm_wait.max(now - self.phase_since);
             self.enter(Phase::PreCr, now);
             return self.pre_cr(seam, now);
         }
-        let done = self.line_done_at.unwrap_or(self.phase_since);
-        if now >= done + ECHO_WAIT {
-            self.note_unresolved("echo: wait ended");
-            return self.unresolve(Cause::EchoMismatch, seam, now);
+        if self.await_echo(seam, now) {
+            return vec![Action::WakeAt(self.next_wake(now))];
         }
-        vec![Action::WakeAt(self.next_wake(now))]
+        self.note_unresolved("echo: wait ended");
+        self.unresolve(Cause::EchoMismatch, seam, now)
     }
 
     /// Step 5, the final seam for the Enter: no await between its verdict and
@@ -1908,6 +2040,15 @@ impl<'c> Txn<'c> {
                 if frame.dialog.is_some() {
                     return self.unresolve(Cause::DialogBeforeSubmit, seam, now);
                 }
+                if !frame.holds_exactly(&self.line)
+                    && (frame.unreadable() || frame.may_be_arriving(&self.line))
+                {
+                    // The agent began a redraw since the echo: the Enter
+                    // needs the exact line on screen again.
+                    self.arriving_at = now;
+                    self.enter(Phase::Echo, now);
+                    return vec![Action::WakeAt(self.next_wake(now))];
+                }
                 if !frame.holds_exactly(&self.line) {
                     self.note_unresolved("pre_cr: the frame does not hold exactly the line");
                     return self.unresolve(Cause::EchoMismatch, seam, now);
@@ -1929,7 +2070,10 @@ impl<'c> Txn<'c> {
         }
     }
 
-    /// Step 6: submit evidence, within [`SUBMIT_CONFIRM_WAIT`]. A transcript
+    /// Step 6: submit evidence, within [`SUBMIT_CONFIRM_WAIT`], or for an
+    /// agent that took longer than that to echo the line, within as long as
+    /// the echo took: such an agent may not have read the Enter yet, and
+    /// deletes sent now would wait behind it. A transcript
     /// echo of `L_t` while the composer no longer holds it is `Submitted`
     /// (hook evidence arrives as [`Event::Evidence`]); an empty composer alone
     /// proves nothing. At the window's end, a measured not-taken state (the
@@ -1952,9 +2096,12 @@ impl<'c> Txn<'c> {
                 return self.release(Outcome::Submitted);
             }
         }
-        if now < self.phase_since + SUBMIT_CONFIRM_WAIT {
+        if now < self.phase_since + self.confirm_wait {
+            if self.confirm_wait > SUBMIT_CONFIRM_WAIT {
+                self.hold_longer(seam, now);
+            }
             return vec![Action::WakeAt(
-                (self.phase_since + SUBMIT_CONFIRM_WAIT).min(self.next_wake(now)),
+                (self.phase_since + self.confirm_wait).min(self.next_wake(now)),
             )];
         }
         if self.strict().is_some() && !self.caps.placeholder {
@@ -2036,14 +2183,15 @@ impl<'c> Txn<'c> {
     /// A withdrawal may start now: the profile can delete and confirm, the
     /// transaction owns no job on the writer, stalled or queued (plan §3.3:
     /// no deck job in flight), and any Enter ended at least
-    /// [`SUBMIT_CONFIRM_WAIT`] ago, as the agent may still take it.
+    /// the submit window ([`Self::confirm`]) ago, as the agent may still take
+    /// it.
     fn may_withdraw(&self, now: Instant) -> bool {
         self.caps.delete_key
             && self.caps.placeholder
             && self.job == Owned::Idle
             && self
                 .cr_ended_at
-                .is_none_or(|ended| now >= ended + SUBMIT_CONFIRM_WAIT)
+                .is_none_or(|ended| now >= ended + self.confirm_wait)
     }
 
     /// PRD #211, the misrendered echo's recogniser: the composer shows the
@@ -2111,6 +2259,54 @@ impl<'c> Txn<'c> {
         Some(self.try_deletes(seam, now))
     }
 
+    /// The recogniser for a line that never showed in full: the composer
+    /// shows its start and nothing else, or is empty, with no dialog, and no
+    /// Enter was sent. Returns one delete per character the pane took. The
+    /// agent reads its input in order, so it reads every character of the
+    /// line, drawn or not, before the first delete: the deletes empty exactly
+    /// what the line put there, and any over find an empty box, as the box was
+    /// at admission and no person's job reached the writer since (the seam's
+    /// job mark).
+    fn part_view(&self) -> Option<usize> {
+        let owned = self.owned();
+        (self.accepted > 0
+            && !self.after_cr
+            && self.cr_ended_at.is_none()
+            && self.frame.clean
+            && self.frame.epoch == self.epoch
+            && self.frame.may_be_arriving(&owned))
+        .then(|| owned.chars().count())
+    }
+
+    /// Start taking back a line whose echo never came in full, when it applies
+    /// to an echo mismatch on the current frame, so no part of it stays in the
+    /// box for the next thing typed there.
+    fn try_part_withdrawal(
+        &mut self,
+        cause: Cause,
+        seam: &mut dyn Seam,
+        now: Instant,
+    ) -> Option<Vec<Action>> {
+        if cause != Cause::EchoMismatch || self.withdrawal.is_some() || !self.may_withdraw(now) {
+            return None;
+        }
+        let deletes = self.part_view()?;
+        self.part = true;
+        self.part_unseen = !self.shows_text();
+        self.late_until = self.late_until.max(now + self.late_max);
+        self.withdrawal = Some((deletes, cause));
+        self.enter(Phase::Withdrawing, now);
+        Some(self.try_deletes(seam, now))
+    }
+
+    /// The composer shows text of its own, not the placeholder.
+    fn shows_text(&self) -> bool {
+        self.frame
+            .composer
+            .as_ref()
+            .is_some_and(|c| !c.placeholder && !c.text.is_empty())
+    }
+
     /// A failure after the first byte: withdraw strictly when it applies,
     /// else `Unresolved(cause)` (plan §1.1, step 4 and 5's failures). The
     /// pause can still withdraw once its job has ended.
@@ -2123,6 +2319,9 @@ impl<'c> Txn<'c> {
             return self.try_deletes(seam, now);
         }
         if let Some(actions) = self.try_gap_withdrawal(cause, seam, now) {
+            return actions;
+        }
+        if let Some(actions) = self.try_part_withdrawal(cause, seam, now) {
             return actions;
         }
         self.unresolve_without_withdrawal(cause, now)
@@ -2164,8 +2363,14 @@ impl<'c> Txn<'c> {
             SeamVerdict::Pass(_) => {
                 // A fresh frame, immediately before the deletes, read by the
                 // recogniser that started the withdrawal.
+                if self.part && self.frame.unreadable() {
+                    // Mid-redraw: read again once the composer shows.
+                    return vec![Action::WakeAt(self.next_wake(now))];
+                }
                 let view = if self.gap {
                     self.gap_view()
+                } else if self.part {
+                    self.part_view()
                 } else {
                     self.strict()
                 };
@@ -2248,7 +2453,13 @@ impl<'c> Txn<'c> {
 
     /// A delete job ended with `accepted` of its deletes taken: on to the
     /// next, once the pace allows, or, all taken, to the confirmation.
-    fn deletes_ended(&mut self, accepted: usize, ok: bool, now: Instant) -> Vec<Action> {
+    fn deletes_ended(
+        &mut self,
+        accepted: usize,
+        ok: bool,
+        seam: &mut dyn Seam,
+        now: Instant,
+    ) -> Vec<Action> {
         let presses = self.presses.expect("a delete job has its presses");
         if !ok || accepted != self.delete_job {
             return self.suspend_and_pause(Cause::WithdrawalStalled, now);
@@ -2256,7 +2467,7 @@ impl<'c> Txn<'c> {
         self.deleted += accepted;
         if self.deleted == presses.total {
             self.enter(Phase::ConfirmWithdrawn, now);
-            return self.confirm_withdrawn(now);
+            return self.confirm_withdrawn(seam, now);
         }
         let at = now + presses.gap;
         self.enter(Phase::DeletePace(at), now);
@@ -2295,19 +2506,28 @@ impl<'c> Txn<'c> {
     /// token, which the composer draws. A composer still holding text is
     /// never confirmed: the attempt ends unresolved at the deadline, the
     /// cell suspended.
-    fn confirm_withdrawn(&mut self, now: Instant) -> Vec<Action> {
+    ///
+    /// A line that never showed in full is confirmed by the placeholder only
+    /// once some of it showed: before that an empty box can be one the agent
+    /// has not read the line into yet. An agent late with the echo is given
+    /// longer for this too, on [`Self::hold_longer`]'s terms.
+    fn confirm_withdrawn(&mut self, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         if self.frame.clean {
             self.epoch = self.frame.epoch;
+            self.part_unseen &= !self.shows_text();
             let blank = self.gap
                 && !self.caps.placeholder
                 && self.frame.dialog.is_none()
                 && self.frame.composer.as_ref().is_some_and(|c| {
                     !c.hidden && !c.selection && c.text.is_empty() && c.cursor_at_end
                 });
-            if self.frame.placeholder_empty() || blank {
+            if (self.frame.placeholder_empty() && !self.part_unseen) || blank {
                 let _ = self.cell.resolve(self.attempt, Resolution::Withdrawn);
                 return self.release(Outcome::Withdrawn);
             }
+        }
+        if !self.part_unseen && (self.part || self.confirm_wait > SUBMIT_CONFIRM_WAIT) {
+            self.hold_longer(seam, now);
         }
         vec![Action::WakeAt(self.next_wake(now))]
     }
@@ -2345,6 +2565,9 @@ impl<'c> Txn<'c> {
             return self.try_deletes(seam, now);
         }
         if let Some(actions) = self.try_gap_withdrawal(cause, seam, now) {
+            return actions;
+        }
+        if let Some(actions) = self.try_part_withdrawal(cause, seam, now) {
             return actions;
         }
         vec![Action::WakeAt(self.next_wake(now))]

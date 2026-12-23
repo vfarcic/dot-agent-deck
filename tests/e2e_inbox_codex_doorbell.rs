@@ -380,6 +380,8 @@ impl Deck {
             "hidden",
             "redraw",
             "noheader",
+            "late",
+            "late_enter",
         ] {
             let _ = std::fs::remove_file(base.with_extension(suffix));
         }
@@ -817,6 +819,87 @@ fn codex_028_a_fresh_codex_is_rung_before_its_first_prompt() {
         Some("UserPromptSubmit"),
         "its first own hook is the one the ring's Enter brought"
     );
+}
+
+/// Scenario: Start the scripted Codex screen as a Codex the deck has just started, on a machine so loaded that it draws what it is sent 2.5 seconds later, and queue its first task. The deck waits for the token head to show, types the rest once, waits again, and presses Enter once; the task arrives and is acknowledged, with nothing typed twice.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_fresh_codex_that_draws_late_gets_its_first_task() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-late",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "2.5")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    let line = delivered(&deck, &codex, &id);
+    assert_eq!(codex.typed(), format!("{line}\r"));
+    let inputs = codex.inputs();
+    assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
+    assert!(
+        inputs[1].0 >= inputs[0].0 + 2_500_000_000,
+        "the rest waits for the head's late echo: {inputs:?}"
+    );
+}
+
+/// Scenario: Start the scripted Codex screen so slow that it draws what it is sent 12 seconds later, queue a task, and type a key into the pane while the deck waits for its token head to show. The deck deletes the head it typed before the key goes in, so once Codex catches up its box holds the key alone; no Enter is pressed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_ring_that_fails_midway_leaves_the_box_as_it_was() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-midway",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "12")],
+    );
+    deck.latched(&codex, MEASURED);
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || codex.typed().len() == 8),
+        "the head is typed: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    user.write("k");
+    // The screen reads what came meanwhile only once its 12 seconds are over.
+    assert!(
+        common::wait_until(RING_WAIT, || codex.typed().ends_with('k')),
+        "{:?}",
+        codex.typed()
+    );
+    let typed = codex.typed();
+    assert_eq!(typed[8..], format!("{}k", "\u{7f}".repeat(8)), "{typed:?}");
+    state(&deck.daemon, &codex.pane, &id, "queued");
+}
+
+/// Scenario: Start the scripted Codex screen so loaded that it draws what it is sent, and acts on an Enter, 2.5 seconds later, and queue its first task. The task still arrives and is acknowledged from one submitted line, and no second ring is typed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_fresh_codex_that_submits_late_gets_its_first_task_once() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-late-enter",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "2.5"), (".late_enter", "")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    let line = delivered(&deck, &codex, &id);
+    assert!(
+        common::wait_until(WAIT, || !deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .is_empty()),
+        "the ring ends\n{}",
+        deck.log()
+    );
+    let typed = codex.typed();
+    assert_eq!(typed.matches(line.as_str()).count(), 1, "{typed:?}");
+    assert_eq!(typed.matches('\r').count(), 1, "{typed:?}");
 }
 
 /// Scenario: Start the scripted Codex screen behind the real wrapper drawing a pre-release header, `OpenAI Codex (v0.172.0-alpha.2)`, as a Codex alpha build does, and queue a task with no hook run by hand. The deck latches the whole pre-release version from the header, logs no `unknown_release` once it has, and types the token-led line and one Enter into the box after the settle window, the same as for a release; the prompt hook hands the task over (issue #2128).
