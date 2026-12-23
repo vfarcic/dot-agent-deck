@@ -6,7 +6,7 @@ What a host must provide before DOT Deck (`dot-agent-deck`) can register it with
 
 | Requirement | How to check it from your laptop |
 |---|---|
-| Linux or macOS, amd64 or arm64 | `ssh <target> uname -s -m` prints `Linux x86_64`, `Linux aarch64`, `Linux arm64`, `Darwin x86_64` or `Darwin arm64`. |
+| Linux or macOS, amd64 or arm64 | `ssh <target> uname -s -m` prints `Linux x86_64`, `Linux aarch64`, `Linux arm64`, `Darwin x86_64` or `Darwin arm64`. A native Windows host, a preview, has [requirements of its own](windows.md#a-native-windows-machine-as-the-remote) in place of this list. |
 | Non-interactive ssh with a key | `ssh -o BatchMode=yes <target> true` exits 0 and prints nothing. |
 | `curl` and outbound HTTPS to GitHub (unless Homebrew installed the deck) | `ssh <target> 'curl -fsSI https://github.com'` exits 0. |
 | A writable `~/.local/bin` | `ssh <target> 'mkdir -p ~/.local/bin && test -w ~/.local/bin'` exits 0. |
@@ -22,7 +22,7 @@ What a host must provide before DOT Deck (`dot-agent-deck`) can register it with
 | Linux on aarch64 / arm64 | Yes | `linux-arm64` |
 | macOS on Apple Silicon | Yes ([macOS as a remote host](#macos-as-a-remote-host)) | `darwin-arm64` |
 | macOS on Intel | Yes ([macOS as a remote host](#macos-as-a-remote-host)) | `darwin-amd64` |
-| Windows | No: native Windows is not supported as a remote host. Windows can be the laptop, through WSL. | none |
+| Windows | As a preview: install the deck on it yourself first ([Windows → A native Windows machine as the remote](windows.md#a-native-windows-machine-as-the-remote)). Windows can also be the laptop, through WSL or [natively](windows.md#remote-machines-from-native-windows). | none |
 
 #### Which Linux distribution
 

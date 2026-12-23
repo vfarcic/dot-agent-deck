@@ -2439,7 +2439,7 @@ pub enum RemoteAddError {
     /// PRD #164: the host is Windows and has no deck on `PATH`; the deck does
     /// not install onto Windows.
     #[error(
-        "The remote is Windows and `where dot-agent-deck.exe` found no deck there. Install it on the host yourself (Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
+        "The remote is Windows and `where dot-agent-deck.exe` found no deck there, and DOT Deck does not install onto Windows from another machine. Install it on the host yourself (Scoop, or the .exe on PATH), then run this again."
     )]
     WindowsNotInstalled,
     /// PRD #164: `where dot-agent-deck.exe` named a path the deck will not
@@ -2449,7 +2449,7 @@ pub enum RemoteAddError {
     /// PRD #164: `remote upgrade` on a Windows host, which it cannot install
     /// onto.
     #[error(
-        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `dot-agent-deck remote test {name}`."
+        "The remote is Windows, and DOT Deck does not install onto Windows from another machine. Upgrade it on the host yourself, then run `dot-agent-deck remote test {name}`."
     )]
     WindowsUpgradeUnavailable { name: String },
     #[error(transparent)]
@@ -3185,11 +3185,10 @@ fn locate_windows_binary(
 /// the line as part of it, and would download nothing into a folder that is
 /// already there. No quotes go around the line, as [`cmd_line`] says.
 ///
-/// Nothing runs it: `remote add` refuses to install onto Windows until
-/// Windows releases are published, and the asset name
-/// `dot-agent-deck-<platform>.exe` it downloads is an assumption no release
-/// carries yet. It is kept beside its tests so turning installing on is a
-/// change to `remote add`, not a new command line.
+/// Nothing runs it: `remote add` does not install onto Windows. The asset it
+/// downloads, `dot-agent-deck-<platform>.exe`, is the one a release publishes.
+/// It is kept beside its tests so turning installing on is a change to
+/// `remote add`, not a new command line.
 #[allow(dead_code)]
 fn build_windows_install_command(
     release_base: &str,
@@ -6785,7 +6784,7 @@ mod windows_host_tests {
         let err = add_reporting_to(&add_options(false, false), &empty, &path, &mut Vec::new())
             .unwrap_err();
         assert!(
-            err.to_string().contains("waits for Windows releases"),
+            err.to_string().contains("does not install onto Windows"),
             "{err}"
         );
         assert_eq!(
@@ -6843,7 +6842,7 @@ mod windows_host_tests {
         let err =
             upgrade_entry_reporting_to(&opts, &row, &host, &path, &mut Vec::new()).unwrap_err();
         assert!(
-            err.to_string().contains("waits for Windows releases"),
+            err.to_string().contains("does not install onto Windows"),
             "{err}"
         );
         assert!(host.sent().is_empty());
@@ -6852,7 +6851,7 @@ mod windows_host_tests {
         let err =
             upgrade_entry_reporting_to(&opts, &row, &host, &path, &mut Vec::new()).unwrap_err();
         assert!(
-            err.to_string().contains("waits for Windows releases"),
+            err.to_string().contains("does not install onto Windows"),
             "{err}"
         );
         assert_eq!(host.sent(), ["uname -s -m", WINDOWS_PLATFORM_PROBE]);

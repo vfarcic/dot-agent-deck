@@ -268,8 +268,7 @@ pub(crate) const SITE_AUDIT: &[PermissionSite] = &[
              and follows a reparse point, so the same redirection shape is plausible and remains \
              unverified on Windows rather than known-absent. What narrows it is that creating a \
              reparse point needs Developer Mode or elevation, which an unelevated same-user \
-             attacker does not have by default (docs/develop/windows-symlinks.md), and that no \
-             Windows binaries are released",
+             attacker does not have by default (docs/develop/windows-symlinks.md)",
         ),
     },
     PermissionSite {

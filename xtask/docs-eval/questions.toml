@@ -111,6 +111,24 @@ none = []
 regex = []
 
 [[question]]
+id = "windows-01"
+page = "windows"
+question = "How do I install the native Windows preview of dot-agent-deck with Scoop?"
+all = ["scoop bucket add", "vfarcic/scoop-bucket", "scoop install dot-agent-deck"]
+any = []
+none = []
+regex = []
+
+[[question]]
+id = "windows-02"
+page = "windows"
+question = "On native Windows, my Claude Code card in dot-agent-deck shows no status. From which Claude Code version does it?"
+all = ["2.1.139"]
+any = []
+none = []
+regex = []
+
+[[question]]
 id = "keyboard-shortcuts-01"
 page = "keyboard-shortcuts"
 question = "In the dot-agent-deck TUI, which key switches to the next tab even while I'm typing in a pane?"

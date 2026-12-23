@@ -303,10 +303,8 @@ fn task_present() -> bool {
         .unwrap_or(false)
 }
 
-/// The assets of a release that has Windows builds, each with the digit its
-/// fake SHA-256 repeats: the deck for six platforms, and the collector for the
-/// two Linux ones. release.yml builds no Windows ones yet (PRD #164), so these
-/// tests are what runs the Scoop tasks today.
+/// The assets of a release, each with the digit its fake SHA-256 repeats: the
+/// deck for six platforms, and the collector for the two Linux ones.
 const RELEASE_ASSETS: [(&str, &str); 8] = [
     ("darwin-arm64", "1"),
     ("darwin-amd64", "2"),

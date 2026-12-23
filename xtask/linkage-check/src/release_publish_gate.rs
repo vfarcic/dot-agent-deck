@@ -99,6 +99,8 @@ fn full_release() -> Vec<(String, String)> {
         "dot-agent-deck-linux-arm64",
         "dot-agent-deck-darwin-amd64",
         "dot-agent-deck-darwin-arm64",
+        "dot-agent-deck-windows-amd64.exe",
+        "dot-agent-deck-windows-arm64.exe",
         "dot-agent-deck-collector-linux-amd64",
         "dot-agent-deck-collector-linux-arm64",
         "checksums.txt",

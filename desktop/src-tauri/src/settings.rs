@@ -1906,9 +1906,8 @@ enum ReadPurpose {
 ///
 /// The ownership clause is Unix-only and says so rather than pretending
 /// otherwise. Windows has no uid, the per-user ACL story is a different
-/// mechanism, `%LOCALAPPDATA%` is already per-user ACL'd, and no Windows
-/// binaries are released — the same reasoning `fsperm`'s own site audit records
-/// for the #669 symlink refusal having no Windows counterpart.
+/// mechanism, `%LOCALAPPDATA%` is already per-user ACL'd, and there is no
+/// desktop app for Windows (issue #2829).
 ///
 /// # What it does not buy
 ///
@@ -1998,8 +1997,8 @@ fn parent_error(reason: &str, parent: &Path) -> SettingsWriteError {
 /// the complaint fixes itself the next time the user changes a setting.
 ///
 /// Unix-only. On Windows the analogous question is a DACL comparison rather
-/// than a mode, `%LOCALAPPDATA%` is already per-user ACL'd, and no Windows
-/// binaries are released — the same boundary `fsperm`'s site audit draws.
+/// than a mode, `%LOCALAPPDATA%` is already per-user ACL'd, and there is no
+/// desktop app for Windows (issue #2829).
 #[cfg(unix)]
 fn warn_if_document_is_exposed(path: &Path, meta: &std::fs::Metadata) {
     use std::os::unix::fs::MetadataExt as _;
@@ -2661,7 +2660,7 @@ const TEMP_NAME_ATTEMPTS: usize = 8;
 ///    so this means either a `libc` dependency in a crate whose `src/` has none
 ///    (it is a `cfg(unix)` dev-dependency today, for one test) or `rustix`, on
 ///    a required, currently-clean `cargo audit` gate — and a Windows arm that
-///    no maintainer can test, since no Windows binaries are released.
+///    no maintainer can test, since there is no desktop app for Windows.
 ///
 /// Revisit it if this document ever holds real credential material, which is
 /// the thing PRD #803 M5's `SecretStore` seam exists to stop it doing.

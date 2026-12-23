@@ -287,7 +287,7 @@ fn remote_setup_008_a_powershell_host_is_refused_with_the_default_shell_remedy()
     host.assert_ssh_reaped();
 }
 
-/// Scenario: Run `remote add` against a Windows host with cmd.exe as its shell and no deck installed, so `where dot-agent-deck.exe` finds nothing. The deck refuses to install onto Windows, says installing waits for Windows releases, downloads nothing, installs no hooks and writes no deck list.
+/// Scenario: Run `remote add` against a Windows host with cmd.exe as its shell and no deck installed, so `where dot-agent-deck.exe` finds nothing. The deck says it does not install onto Windows from another machine, downloads nothing, installs no hooks and writes no deck list.
 #[spec("remote/setup/009")]
 #[test]
 fn remote_setup_009_a_windows_host_without_a_deck_is_refused_and_nothing_downloaded() {
@@ -311,8 +311,8 @@ fn remote_setup_009_a_windows_host_without_a_deck_is_refused_and_nothing_downloa
     let text = output_text(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("waits for Windows releases"),
-        "the refusal does not say installing waits for Windows releases\n{text}"
+        String::from_utf8_lossy(&output.stderr).contains("does not install onto Windows"),
+        "the refusal does not say the deck does not install onto Windows\n{text}"
     );
     host.assert_sent("where dot-agent-deck.exe", &text);
     host.assert_never_sent(

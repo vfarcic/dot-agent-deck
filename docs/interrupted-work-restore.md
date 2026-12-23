@@ -66,6 +66,8 @@ An agent started through a script or a command such as `devbox run`, which start
 - a script that sets its own `PATH`, or a wrapper that drops the arguments it is given;
 - a wrapper that starts the agent with a different home or configuration folder.
 
+On native Windows, an agent whose command line its batch file cannot pass on safely is not restored either: see [Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows).
+
 ### Warned while it runs
 
 When the deck can tell an agent was started in a way a restore cannot use, its row on the desktop dashboard, its pane header and its card in the TUI say so while it runs:

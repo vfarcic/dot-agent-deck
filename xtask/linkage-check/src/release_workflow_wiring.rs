@@ -3921,9 +3921,9 @@ fn windows_builds_published() -> bool {
         .unwrap_or_else(|| panic!("{DETECT_RS} has no `WINDOWS_BUILDS_PUBLISHED`"))
 }
 
-// The text that publishes Windows builds, as it goes back into the two
-// workflows (docs/develop/windows.md). The guards below run on it while nothing
-// is published, so what is added back is what they were written for.
+// The text that publishes Windows builds, as it is in the workflows while
+// `WINDOWS_BUILDS_PUBLISHED` is on (docs/develop/windows.md). While it is off,
+// the guards below run on the workflows with this text added.
 
 const WINDOWS_AMD64_LEG: &str = r#"          - target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -3966,6 +3966,12 @@ const SCOOP_STEPS: &str = r#"      - name: Generate Scoop manifest
         run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 "#;
 
+/// release-publish.yml is a called workflow, so it gets a secret only when it
+/// declares it and release.yml passes it. Without either line `task
+/// scoop-publish` finds no token, after the release and the formula are out.
+const SCOOP_SECRET_DECLARED: &str = "      SCOOP_BUCKET_TOKEN:\n        required: true\n";
+const SCOOP_SECRET_PASSED: &str = "      SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}\n";
+
 fn insert_after(text: &str, anchor: &str, added: &str) -> String {
     replace_once(text, anchor, &format!("{anchor}{added}"))
 }
@@ -4001,6 +4007,22 @@ fn with_scoop_steps(publish: &str) -> String {
     )
 }
 
+fn with_scoop_secret_declared(publish: &str) -> String {
+    insert_after(
+        publish,
+        "      HOMEBREW_TAP_TOKEN:\n        required: true\n",
+        SCOOP_SECRET_DECLARED,
+    )
+}
+
+fn with_scoop_secret_passed(release: &str) -> String {
+    insert_after(
+        release,
+        "      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}\n",
+        SCOOP_SECRET_PASSED,
+    )
+}
+
 fn with_windows_check_on_main(ci: &str) -> String {
     replace_once(
         ci,
@@ -4028,8 +4050,8 @@ fn published_workflows() -> (String, String, String) {
         return (release, publish, ci);
     }
     (
-        with_windows_build_step(&with_windows_legs(&release)),
-        with_scoop_steps(&publish),
+        with_scoop_secret_passed(&with_windows_build_step(&with_windows_legs(&release))),
+        with_scoop_steps(&with_scoop_secret_declared(&publish)),
         with_windows_check_on_main(&ci),
     )
 }
@@ -4048,6 +4070,8 @@ fn windows_publishing_pieces(release: &str, publish: &str, ci: &str) -> Vec<(&'s
             .values()
             .any(|block| code(block).contains(needle))
     };
+
+    let secret_passed = code(job(&all, "publish")).contains(SCOOP_SECRET_PASSED.trim());
 
     let ci = YamlLoader::load_from_str(ci).expect("ci.yml is valid YAML");
     let job = &ci[0]["jobs"]["build-windows-release"];
@@ -4077,6 +4101,14 @@ fn windows_publishing_pieces(release: &str, publish: &str, ci: &str) -> Vec<(&'s
         (
             "release-publish.yml's `task scoop-publish`",
             when_published("scoop-publish"),
+        ),
+        (
+            "release-publish.yml's `SCOOP_BUCKET_TOKEN` declaration",
+            publish.contains(SCOOP_SECRET_DECLARED),
+        ),
+        (
+            "release.yml's `SCOOP_BUCKET_TOKEN` for release-publish.yml",
+            secret_passed,
         ),
         (
             "ci.yml's `build-windows-release` on pushes to `main`",
@@ -4123,10 +4155,15 @@ fn a_partly_published_windows_build_is_rejected() {
     assert_windows_is_published_everywhere_or_nowhere(&release_on, &publish_on, &ci_on, true);
 
     let without = |text: &str, piece: &str| replace_once(text, piece, "");
-    let release_off = [WINDOWS_AMD64_LEG, WINDOWS_ARM64_LEG, WINDOWS_BUILD_STEP]
-        .iter()
-        .fold(release_on.clone(), |text, piece| without(&text, piece));
-    let publish_off = without(&publish_on, SCOOP_STEPS);
+    let release_off = [
+        WINDOWS_AMD64_LEG,
+        WINDOWS_ARM64_LEG,
+        WINDOWS_BUILD_STEP,
+        SCOOP_SECRET_PASSED,
+    ]
+    .iter()
+    .fold(release_on.clone(), |text, piece| without(&text, piece));
+    let publish_off = without(&without(&publish_on, SCOOP_STEPS), SCOOP_SECRET_DECLARED);
     let dispatch = "github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'\n";
     let on_main = "github.event_name != 'pull_request' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)\n";
     // `build-windows-release`'s condition is the one after its header.
@@ -4181,7 +4218,14 @@ fn a_partly_published_windows_build_is_rejected() {
         (
             "all but the Scoop steps".into(),
             release_on.clone(),
-            publish_off.clone(),
+            without(&publish_on, SCOOP_STEPS),
+            ci_on.clone(),
+            true,
+        ),
+        (
+            "all but the Scoop token's declaration".into(),
+            release_on.clone(),
+            without(&publish_on, SCOOP_SECRET_DECLARED),
             ci_on.clone(),
             true,
         ),
@@ -4190,6 +4234,7 @@ fn a_partly_published_windows_build_is_rejected() {
         ("x86_64 leg", WINDOWS_AMD64_LEG),
         ("ARM64 leg", WINDOWS_ARM64_LEG),
         ("build step", WINDOWS_BUILD_STEP),
+        ("Scoop token", SCOOP_SECRET_PASSED),
     ] {
         mixtures.push((
             format!("all but the {label}"),

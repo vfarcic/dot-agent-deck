@@ -16,14 +16,13 @@ use super::{DESKTOP_DEB_PACKAGE, Host};
 /// running on Windows was built by whoever runs it, so an upgrade names no file
 /// or package to get ([`InstallMethod::NoWindowsBuilds`]).
 ///
-/// `docs/develop/windows.md` lists what has to work before this is turned on,
-/// and the other files that change with it;
+/// `docs/develop/windows.md` lists the other files that change with it;
 /// `xtask/linkage-check/src/release_workflow_wiring.rs` fails while the release
-/// workflow says otherwise.
-pub const WINDOWS_BUILDS_PUBLISHED: bool = false;
+/// workflows say otherwise.
+pub const WINDOWS_BUILDS_PUBLISHED: bool = true;
 
-/// A platform the deck has release asset names for. A release carries the
-/// Windows ones only once [`WINDOWS_BUILDS_PUBLISHED`] is on.
+/// A platform a release ships assets for. The Windows ones are among them
+/// while [`WINDOWS_BUILDS_PUBLISHED`] is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     LinuxAmd64,
@@ -66,7 +65,7 @@ impl Platform {
     }
 
     /// The release asset holding the CLI binary. `release.yml`'s `build`
-    /// matrix (its Windows legs once [`WINDOWS_BUILDS_PUBLISHED`] is on) and
+    /// matrix (its Windows legs while [`WINDOWS_BUILDS_PUBLISHED`] is on) and
     /// `Taskfile.yml`'s Scoop manifest use the same names;
     /// `xtask/linkage-check/src/release_workflow_wiring.rs` reads them from
     /// this `match` and compares.

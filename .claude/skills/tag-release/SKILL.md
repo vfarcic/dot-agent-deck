@@ -6,7 +6,7 @@ user-invocable: true
 
 # Cut a release
 
-Propose a version from the changelog fragments, get the user to confirm it, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, docs.
+Propose a version from the changelog fragments, get the user to confirm it, then dispatch `.github/workflows/tag-release.yml`, which bumps the `flake.nix` pin, commits it to `main` and creates the tag. `release.yml` fires on that tag push and does everything after it — changelog, builds, GitHub Release, Homebrew, Scoop, docs.
 
 **You do not push to `main` and you do not create the tag by hand.** Both used to be steps in this skill, and both were a human pushing straight at a ruleset-protected branch: for an admin that succeeds, printing `remote: Bypassed rule violations for refs/heads/main`, which CLAUDE.md rule 8 names as worse than a rejection. Issue #1089 moved them into a workflow that pushes under the `RELEASE_TOKEN` admin PAT — the same sanctioned path `release.yml` and `docs-publish.yml` already use for their own direct pushes.
 
@@ -116,7 +116,7 @@ Run IDs increase, so "the lowest id greater than the one that existed before I d
 
 ### Then watch `release.yml` to the end
 
-**A tag is not a release.** The tag push starts `release.yml`, which builds, uploads every asset to a **draft** GitHub Release, and then, only once every CLI binary, desktop package, checksum manifest and attestation is in, publishes the release, the Homebrew formula and the docs through `release-publish.yml` (issue #2878). Until then no client and no `brew` can see the release. The release is done when that run has finished and its outcome has been read, not when the tag exists. Until then, report it to the user as in progress and name the run. Stopping at the tag leaves the "tag landed but `release.yml` failed" case below for whoever next notices a missing download.
+**A tag is not a release.** The tag push starts `release.yml`, which builds, uploads every asset to a **draft** GitHub Release, and then, only once every CLI binary, desktop package, checksum manifest and attestation is in, publishes the release, the Homebrew formula, the Scoop manifest and the docs through `release-publish.yml` (issue #2878). Until then no client and no `brew` can see the release. The release is done when that run has finished and its outcome has been read, not when the tag exists. Until then, report it to the user as in progress and name the run. Stopping at the tag leaves the "tag landed but `release.yml` failed" case below for whoever next notices a missing download.
 
 Find the run by its tag, not as the newest run: `release.yml` serialises on a `release` concurrency group, and it also runs from `workflow_dispatch`.
 
@@ -142,7 +142,7 @@ Then read the outcome:
 - **Every job `success`, and the Release published (`draft=false`):** the release is done. Report the Release URL and the run.
 - **`prepare`, `build` or `finalize` failed:** nothing shipped. The release is a draft at most (`finalize` creates it), or does not exist yet. Go to "If it fails halfway" below, choosing its branch by whether `prepare` finished.
 - **Desktop jobs (`desktop-bundle`, `desktop-sign`, `desktop-publish`) or `attest` failed, and `publish` with them:** nothing shipped; the release is a **draft**, and `publish`'s log ends with the gate's `REFUSE` line naming exactly what the draft lacks (CLAUDE.md rule 18). Report that line and the failed job's reason. If the cause is gone (runners are back, a flaky notarization), rerun the failed jobs (`gh run rerun "$rel" --failed`): the rerun uploads what was missing and `publish`, as a dependent, publishes everything. If a desktop platform cannot be built for this release, publishing without it is **the user's decision, never yours**: tell them the command, `gh workflow run release-publish.yml -f version=<X.Y.Z> -f leave_out=desktop-macos-arm64` (or `desktop-linux-amd64`, or both, comma-separated), what it costs (a desktop app on that platform cannot upgrade to this release, and the release notes say so), and let them run it.
-- **Only `publish` failed, after its gate printed `PUBLISH`:** the release is published, and the Homebrew formula or the docs did not follow. Rerun the failed jobs; publishing an already published release changes nothing, so the rerun only retries what failed.
+- **Only `publish` failed, after its gate printed `PUBLISH`:** the release is published, and the Homebrew formula, the Scoop manifest or the docs did not follow. Rerun the failed jobs; publishing an already published release changes nothing, so the rerun only retries what failed.
 
 `ci.yml` also runs against the tagged tree, because the pin commit deliberately carries no skip marker. A red there is worth surfacing even though nothing gates on it.
 

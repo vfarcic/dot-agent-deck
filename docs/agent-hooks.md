@@ -32,7 +32,7 @@ An agent already running when its hooks were installed may need a restart. If a 
 
 The hooks call the installed binary by its absolute path, so moving or deleting it breaks them until you install them again.
 
-**The copy must be one only you and root can change**: the file, every directory above it and any symlink on the way must belong to you or root, with no other account able to write to them (a group holding only you, macOS's `admin` group, and sticky directories such as `/tmp` are fine). A copy that fails is skipped; when none passes, `dot-agent-deck hooks install` fails naming the file or directory, for example that `/srv/tools` is writable by every account. Run `chmod go-w` on what it names, or install the deck in `~/.local/bin`, then install the hooks again.
+**The copy must be one only you and root can change**: the file, every directory above it and any symlink on the way must belong to you or root, with no other account able to write to them (a group holding only you, macOS's `admin` group, and sticky directories such as `/tmp` are fine). A copy that fails is skipped; when none passes, `dot-agent-deck hooks install` fails naming the file or directory, for example that `/srv/tools` is writable by every account. Run `chmod go-w` on what it names, or install the deck in `~/.local/bin`, then install the hooks again. On native Windows the copy must be one only you and administrators can change ([Windows → Who else can reach your deck](windows.md#who-else-can-reach-your-deck)).
 
 **With more than one copy installed** (for example Homebrew's and one in `~/.local/bin`):
 
@@ -98,7 +98,7 @@ An agent on the shared service shows `Add --standalone to the command or run ope
 
 ## Antigravity CLI
 
-The deck works with Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) on macOS and Linux, with a card, the statuses in [Session Statuses](session-management.md#which-agents-report-which-status), deck messages and delegated tasks in both clients. Gemini CLI is not supported.
+The deck works with Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`) on macOS and Linux (not tried yet on [native Windows](windows.md#which-agents-work-on-native-windows)), with a card, the statuses in [Session Statuses](session-management.md#which-agents-report-which-status), deck messages and delegated tasks in both clients. Gemini CLI is not supported.
 
 **Install it and sign in once yourself:**
 

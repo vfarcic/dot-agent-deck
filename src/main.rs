@@ -756,11 +756,9 @@ enum DaemonCmd {
         force: bool,
     },
     /// Run the daemon as a user service (systemd on Linux, launchd on
-    /// macOS), so it starts at login and comes back after a crash or an
-    /// upgrade. Starts it now unless a daemon is already running; never stops
-    /// one (PRD #143).
-    // On Windows it registers a Task Scheduler logon task (PRD #164). The help
-    // above says so once Windows builds are published (docs/develop/windows.md).
+    /// macOS, a Task Scheduler logon task on Windows), so it starts at login
+    /// and comes back after a crash or an upgrade. Starts it now unless a
+    /// daemon is already running; never stops one (PRD #143, PRD #164).
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.

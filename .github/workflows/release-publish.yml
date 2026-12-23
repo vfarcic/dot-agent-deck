@@ -1,8 +1,8 @@
 name: Release Publish
 
 # Publishes a release that `release.yml` uploaded as a draft, and only then the
-# channels that point at it: the Homebrew formula and the docs site. Issue
-# #2878.
+# channels that point at it: the Homebrew formula, the Scoop manifest and the
+# docs site. Issue #2878.
 #
 # Reached two ways:
 #
@@ -42,9 +42,11 @@ on:
         type: string
         default: ''
     # Declared rather than inherited, so the release path hands this workflow
-    # the three it reads and nothing else, never RELEASE_TOKEN (#514).
+    # the four it reads and nothing else, never RELEASE_TOKEN (#514).
     secrets:
       HOMEBREW_TAP_TOKEN:
+        required: true
+      SCOOP_BUCKET_TOKEN:
         required: true
       NETLIFY_AUTH_TOKEN:
         required: true
@@ -153,14 +155,14 @@ jobs:
           else
             echo "name=dot-agent-deck" >> "$GITHUB_OUTPUT"
           fi
-      # These two steps lead to the publishing token, so they are the
+      # These four steps lead to the publishing tokens, so they are the
       # highest-value sink for an injected value: bind both the version and the
       # channel name through `env:` and pass each `task` variable as a single
       # quoted argv element.
       #
-      # No Scoop manifest: it would point at a Windows download no release has
-      # (PRD #164), as every one published up to v0.52.3 did. `Taskfile.yml`
-      # keeps the two tasks for when there is one (docs/develop/windows.md).
+      # Homebrew before Scoop: generating the Scoop manifest fails when
+      # `checksums.txt` lacks either Windows `.exe`, and by then the release and
+      # the formula are out. The gate above refuses a draft without them.
       - name: Generate Homebrew formula
         env:
           RELEASE_VERSION: ${{ steps.gate.outputs.version }}
@@ -172,6 +174,17 @@ jobs:
           RELEASE_VERSION: ${{ steps.gate.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task homebrew-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
+      - name: Generate Scoop manifest
+        env:
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
+          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
+        run: task scoop-manifest "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
+      - name: Publish Scoop manifest
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          RELEASE_VERSION: ${{ steps.gate.outputs.version }}
+          CHANNEL_NAME: ${{ steps.channel.outputs.name }}
+        run: task scoop-publish "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
 
   # After the release, like the formula: the site documents what the release
   # ships, so it goes live when the release does.
@@ -184,8 +197,8 @@ jobs:
     permissions:
       contents: read
     # Exactly the two the callee declares, never `secrets: inherit`, which
-    # would also hand it the cross-repo HOMEBREW_TAP_TOKEN it never reads
-    # (#514).
+    # would also hand it the cross-repo HOMEBREW_TAP_TOKEN and
+    # SCOOP_BUCKET_TOKEN it never reads (#514).
     secrets:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
