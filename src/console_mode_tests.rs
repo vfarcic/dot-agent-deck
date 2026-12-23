@@ -292,7 +292,7 @@ mod pane_stand_in;
 mod ringing {
     use super::pane_stand_in::{self, COLS, Plays, ROWS};
     use super::*;
-    use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+    use crate::agent_pty::{AgentPtyRegistry, RingOutcome, SpawnOptions};
     use crate::event::AgentType;
 
     const PANE: &str = "console-mode-pane";
@@ -313,11 +313,11 @@ mod ringing {
     }
 
     impl Ringing {
-        fn start(helper: &FakeHelper) -> Self {
-            Self::start_in(tempfile::tempdir().expect("tempdir"), helper)
+        async fn start(helper: &FakeHelper) -> Self {
+            Self::start_in(tempfile::tempdir().expect("tempdir"), helper).await
         }
 
-        fn start_in(dir: tempfile::TempDir, helper: &FakeHelper) -> Self {
+        async fn start_in(dir: tempfile::TempDir, helper: &FakeHelper) -> Self {
             let registry = Arc::new(AgentPtyRegistry::new());
             registry.set_mode_reader_for_test(helper.reader());
             let module = module_path!().split_once("::").expect("a path").1;
@@ -346,7 +346,9 @@ mod ringing {
                 agent,
                 dir,
             };
-            ringing.until("the stand-in is ready", || ringing.file("ready").is_some());
+            ringing
+                .until("the stand-in is ready", || ringing.file("ready").is_some())
+                .await;
             ringing
         }
 
@@ -358,11 +360,11 @@ mod ringing {
             self.file("keys").unwrap_or_default()
         }
 
-        fn until(&self, what: &str, mut holds: impl FnMut() -> bool) {
+        async fn until(&self, what: &str, mut holds: impl FnMut() -> bool) {
             let deadline = Instant::now() + WAIT;
             while !holds() {
                 assert!(Instant::now() < deadline, "{what}: it never was");
-                std::thread::sleep(Duration::from_millis(20));
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
 
@@ -405,13 +407,15 @@ mod ringing {
     async fn nothing_is_typed_while_the_helper_fails_and_once_after_it_is_repaired() {
         for fails in FAILURES {
             let helper = FakeHelper::that(fails);
-            let ringing = Ringing::start(&helper);
-            ringing.until("the deck says why it does not type", || {
-                ringing
-                    .registry
-                    .doorbell_refusal(PANE, &ringing.agent, true)
-                    == Some("input_mode_unverified")
-            });
+            let ringing = Ringing::start(&helper).await;
+            ringing
+                .until("the deck says why it does not type", || {
+                    ringing
+                        .registry
+                        .doorbell_refusal(PANE, &ringing.agent, true)
+                        == Some("input_mode_unverified")
+                })
+                .await;
             let report = ringing.ring().await;
             assert!(
                 format!("{report:?}").contains("input_mode_unverified"),
@@ -425,7 +429,9 @@ mod ringing {
             ringing
                 .ring_until_typed(&format!("{fails:?}, repaired"))
                 .await;
-            ringing.until("the line was entered", || ringing.keys().contains('\r'));
+            ringing
+                .until("the line was entered", || ringing.keys().contains('\r'))
+                .await;
             let keys = ringing.keys();
             assert_eq!(
                 keys.matches(" inbox fetch").count(),
@@ -442,25 +448,24 @@ mod ringing {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nothing_is_typed_into_the_box_of_a_program_that_ended() {
         let helper = FakeHelper::that(Does::Raw);
-        let ringing = Ringing::start(&helper);
+        let ringing = Ringing::start(&helper).await;
         // The box takes the notice while the program runs.
         ringing.ring_until_typed("while it runs").await;
-        ringing.until("the line was entered", || ringing.keys().contains('\r'));
-        let before = ringing.keys();
+        ringing
+            .until("the line was entered", || ringing.keys().contains('\r'))
+            .await;
 
         std::fs::write(ringing.dir.path().join("end"), "").expect("end the program");
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let report = ringing.ring().await;
-            if report.outcome == crate::agent_pty::RingOutcome::NotOwner {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the pane outlived its program: {report:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        // Not before it is gone: until then the box is a live one's, and a
+        // ring may type into it.
+        ringing
+            .until("the pane ended with its program", || {
+                !ringing.registry.agent_is_live(&ringing.agent)
+            })
+            .await;
+        let before = ringing.keys();
+        let report = ringing.ring().await;
+        assert_eq!(report.outcome, RingOutcome::NotOwner, "{report:?}");
         assert_eq!(ringing.keys(), before);
     }
 
@@ -473,7 +478,7 @@ mod ringing {
             silent_after: Some(dir.path().join("keys")),
             ..FakeHelper::that(Does::Raw)
         };
-        let ringing = Ringing::start_in(dir, &helper);
+        let ringing = Ringing::start_in(dir, &helper).await;
         let report = ringing.ring_until_typed("a good helper").await;
         // An Enter on its way gets the time to arrive.
         tokio::time::sleep(Duration::from_secs(1)).await;
