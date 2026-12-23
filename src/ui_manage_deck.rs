@@ -1294,9 +1294,9 @@ mod tests {
     /// the deck stays, shows Substrate's reason and the command a Substrate
     /// owner runs, and never shows the deck's token.
     #[cfg(unix)]
-    #[spec("cluster/setup/090")]
+    #[spec("cluster/setup/093")]
     #[test]
-    fn setup_090_a_refused_delete_is_shown_with_its_reason_and_the_owner_s_command() {
+    fn setup_093_a_refused_delete_is_shown_with_its_reason_and_the_owner_s_command() {
         const TOKEN: &str =
             "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJkZWNrLWRlY2sifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ";
         let runtime = tokio::runtime::Runtime::new().unwrap();

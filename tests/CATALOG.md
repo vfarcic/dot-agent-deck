@@ -24067,14 +24067,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** mouse-wheel scrolling, or the desktop app's equivalent.
 - **Platform coverage:** mac+linux.
 
-##### cluster/setup/090 — A delete Substrate refuses is shown in the TUI with its reason and the owner's command.
+##### cluster/setup/093 — A delete Substrate refuses is shown in the TUI with its reason and the owner's command.
 - **Layer:** L1 (`src/ui_manage_deck.rs`, the deck's control API client against a stand-in server that refuses with `FailedPrecondition` and a reason).
 - **Agent:** none.
 - **Asserts:** the removal is incomplete; the result screen says the deck stays installed and shows Substrate's reason and `kubectl ate delete actor …`, and not the deck's token.
 - **Does not assert:** a real Substrate, or the client's later steps (`src/cluster_setup/manage.rs`'s stand-in tests).
 - **Platform coverage:** mac+linux.
 
-##### cluster/setup/091 — `D`, confirm and the result, in a terminal.
+##### cluster/setup/094 — `D`, confirm and the result, in a terminal.
 - **Layer:** L2 (lane 1, PTY + vt100 over the real binary's `connect`, a stand-in deck in a cluster reached through its link, stand-in `kubectl` and `helm`; `tests/e2e_cluster_deck.rs`).
 - **Agent:** none.
 - **Asserts:** `D` opens the confirmation naming the deck and saying every sandbox is deleted; `Enter` runs the removal, whose result shows each step done and that `Enter` leaves the TUI; `helm uninstall` ran and the deck is gone from this computer's list; `Enter` then ends the TUI.

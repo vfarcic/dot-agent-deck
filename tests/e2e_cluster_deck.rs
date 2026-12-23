@@ -602,9 +602,9 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
 }
 
 /// Scenario: Open a stand-in deck in a cluster with `connect team-deck` in a terminal, with stand-ins for `kubectl` that show it installed by Helm and for `helm`. Press `D`: the confirmation names the deck and says every sandbox is deleted. `Enter` runs the removal, whose result shows each step done, `helm uninstall` run and the deck gone from this computer's list, and `Enter` then leaves the TUI.
-#[spec("cluster/setup/091")]
+#[spec("cluster/setup/094")]
 #[test]
-fn setup_091_d_confirm_and_the_result_in_a_terminal() {
+fn setup_094_d_confirm_and_the_result_in_a_terminal() {
     use std::os::unix::fs::PermissionsExt as _;
     let deck = LinkedDeck::start();
     let root = deck.dir.path().to_path_buf();

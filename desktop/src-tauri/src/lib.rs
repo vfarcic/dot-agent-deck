@@ -2287,12 +2287,12 @@ async fn cluster_setup_deck_readiness(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    let entry = crate::settings::EndpointId::parse(&deck_id)
-        .ok()
-        .and_then(|id| match crate::cluster_decks::find(&id) {
+    let entry = crate::cluster_decks::ClusterDeckId::parse(&deck_id).and_then(|id| {
+        match crate::cluster_decks::find(&id) {
             Some(dot_agent_deck::daemon_client::Endpoint::Cluster(entry)) => Some(entry),
             _ => None,
-        });
+        }
+    });
     Ok(crate::cluster_setup::deck_readiness(&daemon.client, entry.as_ref()).await)
 }
 

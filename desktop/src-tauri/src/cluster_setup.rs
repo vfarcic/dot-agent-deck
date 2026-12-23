@@ -16,7 +16,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dot_agent_deck::deck_list::shown_field;
 use dot_agent_deck::cluster_deck_cli::Report;
 use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile, default_path};
 use dot_agent_deck::cluster_setup::form::{self, Contexts, Field, Refusal, SetupForm};
@@ -27,6 +26,7 @@ use dot_agent_deck::cluster_setup::readiness::{self, Readiness};
 use dot_agent_deck::cluster_setup::tools::{Tool, ToolState};
 use dot_agent_deck::cluster_setup::{self as setup, FoundDeck};
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
+use dot_agent_deck::deck_list::shown_field;
 use dot_agent_deck::substrate::check::PieceState;
 use dot_agent_deck::substrate::repository::holds_credential;
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
@@ -271,9 +271,9 @@ pub(crate) struct AddedDeck {
 fn added(entry: &ClusterDeckEntry) -> AddedDeck {
     AddedDeck {
         name: entry.name.clone(),
-        selection: crate::cluster_decks::endpoint_id(entry)
-            .map(|id| id.as_str().to_string())
-            .unwrap_or_default(),
+        selection: crate::cluster_decks::ClusterDeckId::of(entry)
+            .as_str()
+            .to_string(),
     }
 }
 
@@ -369,9 +369,7 @@ fn registered(name: &str) -> Result<ClusterDeckEntry, String> {
         .decks
         .into_iter()
         .find(|deck| deck.name == name)
-        .ok_or_else(|| {
-            format!("{} is not a deck on this computer", shown_field(name))
-        })
+        .ok_or_else(|| format!("{} is not a deck on this computer", shown_field(name)))
 }
 
 /// The words of a refusal of `form`'s fields, which never repeat a value.
