@@ -149,7 +149,7 @@ To send a unit you dispatched more work, a question or a correction, use `{bin} 
 ## Closing a unit
 When the user asks you to close units you dispatched, use `{bin} close <name>...`. `{bin} close --all` lists every unit you may close and closes nothing; `{bin} close --all --yes` then closes exactly what it listed. A name refused as ambiguous lists each matching unit's id; close the one meant with `{bin} close --unit-id <id>`. You can close only units you dispatched: never this pane, and never the units those units dispatched. A unit that has not reported back, or whose agent is still busy, is refused; tell the user, and pass --force only if they ask for it. Closing removes the unit's worktree when it has no uncommitted changes and keeps its branch, and leaves a --dir unit's directory in place; the command's output says what happened, so relay it. When to close is the user's decision, not yours.
 
-The deck may ask you for a fleet view, your picture of the work you are running and of what needs the user; when it does, its request says how to compose and send it.";
+The deck may ask you for a fleet view, your picture of the work you are running and of what needs the user; when it does, its request says how to compose and send it. It asks when the user opens the view, so send one only when it asks, or in answer to a press or a message from that view: do not keep it current while nobody has it open. Say anything urgent here, in this conversation, instead.";
 
 /// Issue #2663: the seed for the agent the desktop app (its **Add a deck**
 /// button and its New agent form's `add a deck` chip), the TUI's **Add a

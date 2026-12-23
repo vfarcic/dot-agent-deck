@@ -52,8 +52,22 @@ impl RefreshReport {
 pub enum InstallAttempt {
     /// The agent is not installed here, so there was nothing to update.
     Absent,
-    /// The install ran; `failed` says what it could not read or write.
-    Ran { failed: Vec<String> },
+    /// The install ran; `failed` says what it could not read or write, and
+    /// `notes` what it did differently than usual with the hooks still working.
+    Ran {
+        failed: Vec<String>,
+        notes: Vec<InstallNote>,
+    },
+}
+
+/// Something the user should hear about an install that did not fail (issue
+/// #2946: Claude Code's version could not be checked).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallNote {
+    /// A whole sentence or more, naming the agent.
+    pub text: String,
+    /// Whether the TUI says it as it starts too, not only `hooks refresh`.
+    pub at_startup: bool,
 }
 
 impl InstallAttempt {
@@ -62,18 +76,25 @@ impl InstallAttempt {
     pub fn of<T>(attempt: Option<Result<T, String>>) -> Self {
         match attempt {
             None => Self::Absent,
-            Some(Ok(_)) => Self::Ran { failed: Vec::new() },
-            Some(Err(why)) => Self::Ran { failed: vec![why] },
+            Some(Ok(_)) => Self::Ran {
+                failed: Vec::new(),
+                notes: Vec::new(),
+            },
+            Some(Err(why)) => Self::Ran {
+                failed: vec![why],
+                notes: Vec::new(),
+            },
         }
     }
 }
 
-/// One installed agent after its install: what the install could not do,
-/// and what its config names now (`None` when it could not be read).
+/// One installed agent after its install: what the install could not do, what
+/// else it has to say, and what its config names now (`None` when it could not be read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Installed {
     pub agent: AgentType,
     pub failed: Vec<String>,
+    pub notes: Vec<InstallNote>,
     pub pins: Option<Vec<HookPin>>,
 }
 
@@ -86,15 +107,16 @@ pub fn refresh() -> RefreshReport {
         .iter()
         .filter_map(|spec| match (spec.refresh_install?)() {
             InstallAttempt::Absent => None,
-            InstallAttempt::Ran { failed } => Some((spec, failed)),
+            InstallAttempt::Ran { failed, notes } => Some((spec, failed, notes)),
         })
         .collect();
     let deck = DeckIdentity::current(crate::hook_binary::process_resolution());
     let installed = ran
         .into_iter()
-        .map(|(spec, failed)| Installed {
+        .map(|(spec, failed, notes)| Installed {
             agent: spec.agent_type.clone(),
             failed,
+            notes,
             pins: spec.configured_pins.and_then(|read| read()),
         })
         .collect();
@@ -121,8 +143,8 @@ pub struct StartupNote {
 }
 
 /// Run every agent's startup install, as the TUI does when it starts, and say
-/// what the user should hear about it: `None` when it changed nothing and
-/// nothing failed.
+/// what the user should hear about it: `None` when it changed nothing, nothing
+/// failed and no install left a note for startup.
 ///
 /// Runs each agent's [`refresh_install`](crate::agent_registry::AgentSpec::refresh_install),
 /// which is its startup install reporting what it could not do, so a settings
@@ -133,6 +155,7 @@ pub fn startup_install() -> Option<StartupNote> {
     use crate::agent_registry::ALL;
     let mut changed = Vec::new();
     let mut failed = Vec::new();
+    let mut notes = Vec::new();
     for spec in ALL {
         let (attempt, wrote) = crate::agent_hook_config::noting_auto_install_changes(|| {
             match (spec.refresh_install, spec.startup_auto_install) {
@@ -150,23 +173,32 @@ pub fn startup_install() -> Option<StartupNote> {
                 (None, None) => InstallAttempt::Absent,
             }
         });
+        if let InstallAttempt::Ran { notes: said, .. } = &attempt {
+            notes.extend(
+                said.iter()
+                    .filter(|note| note.at_startup)
+                    .map(|note| note.text.clone()),
+            );
+        }
         match attempt {
-            InstallAttempt::Ran { failed: why } if !why.is_empty() => {
+            InstallAttempt::Ran { failed: why, .. } if !why.is_empty() => {
                 failed.push((spec.agent_type.clone(), why));
             }
             _ if wrote => changed.push(spec.agent_type.clone()),
             _ => {}
         }
     }
-    startup_note(&changed, &failed)
+    startup_note(&changed, &failed, &notes)
 }
 
 /// The note for a startup install that changed the hooks of the `changed`
-/// agents and could not update those in `failed`, with why. A failure is what
-/// the status line leads with, since it is the one the user has to act on.
+/// agents, could not update those in `failed`, with why, and has `notes` to
+/// tell. A failure is what the status line leads with, since it is the one the
+/// user has to act on, then a note; both are printed on exit.
 pub(crate) fn startup_note(
     changed: &[AgentType],
     failed: &[(AgentType, Vec<String>)],
+    notes: &[String],
 ) -> Option<StartupNote> {
     if let Some((agent, why)) = failed.first() {
         let first = could_not_update(agent, why);
@@ -179,7 +211,14 @@ pub(crate) fn startup_note(
             .map(|(agent, why)| could_not_update(agent, why))
             .collect();
         warnings.push(STARTUP_FIX.to_string());
+        warnings.extend(notes.iter().cloned());
         return Some(StartupNote { status, warnings });
+    }
+    if let Some(first) = notes.first() {
+        return Some(StartupNote {
+            status: first.clone(),
+            warnings: notes.to_vec(),
+        });
     }
     if changed.is_empty() {
         return None;
@@ -244,10 +283,12 @@ pub(crate) fn report(
     for Installed {
         agent,
         failed,
+        notes: said,
         pins,
     } in installed
     {
         let label = crate::hook_binary::agent_display_name(&agent);
+        notes.extend(said.into_iter().map(|note| text(note.text)));
         // A failed install says so even when the config still names this
         // copy: what it names is not what the install meant to write.
         if !failed.is_empty() {
@@ -402,7 +443,7 @@ fn repair_with(
         );
     }
     let attempt = install();
-    if let InstallAttempt::Ran { failed } = &attempt
+    if let InstallAttempt::Ran { failed, .. } = &attempt
         && !failed.is_empty()
     {
         tracing::warn!(
@@ -486,6 +527,7 @@ mod tests {
         Installed {
             agent,
             failed: Vec::new(),
+            notes: Vec::new(),
             pins: Some(pins),
         }
     }
@@ -509,9 +551,9 @@ mod tests {
     /// the status line names both and nothing is printed on exit.
     #[test]
     fn a_startup_install_that_changed_hooks_names_the_agents() {
-        assert_eq!(startup_note(&[], &[]), None);
+        assert_eq!(startup_note(&[], &[], &[]), None);
         assert_eq!(
-            startup_note(&[AgentType::ClaudeCode, AgentType::Codex], &[]),
+            startup_note(&[AgentType::ClaudeCode, AgentType::Codex], &[], &[]),
             Some(StartupNote {
                 status: "Installed or repaired the deck's hooks for Claude Code and Codex.".into(),
                 warnings: Vec::new(),
@@ -534,6 +576,7 @@ mod tests {
                 (AgentType::ClaudeCode, vec![malformed.to_string()]),
                 (AgentType::OpenCode, vec!["/p: denied.".to_string()]),
             ],
+            &[],
         )
         .expect("a failure is always a note");
         let claude = format!("Claude Code's hooks could not be updated: {malformed}.");
@@ -546,10 +589,52 @@ mod tests {
                 STARTUP_FIX.to_string(),
             ]
         );
-        let one = startup_note(&[], &[(AgentType::Devin, vec!["no\u{1b}[2J".to_string()])])
-            .expect("a failure is always a note");
+        let one = startup_note(
+            &[],
+            &[(AgentType::Devin, vec!["no\u{1b}[2J".to_string()])],
+            &[],
+        )
+        .expect("a failure is always a note");
         assert!(!one.status.contains('\u{1b}'), "{:?}", one.status);
         assert!(!one.status.contains("more"), "{:?}", one.status);
+    }
+
+    /// Scenario (issue #2946): the startup install could not check Claude
+    /// Code's version. The status line says so ahead of the agents whose hooks
+    /// changed, and it is printed on exit; beside a failure it is only printed
+    /// on exit. `hooks refresh` says it below the hooks' own line, and is ok:
+    /// the hooks work.
+    #[test]
+    fn an_install_note_is_told_at_startup_and_by_a_refresh_that_stays_ok() {
+        let said = "Claude Code's version could not be checked.".to_string();
+        let notes = std::slice::from_ref(&said);
+        assert_eq!(
+            startup_note(&[AgentType::Codex], &[], notes),
+            Some(StartupNote {
+                status: said.clone(),
+                warnings: vec![said.clone()],
+            })
+        );
+        let failed = startup_note(
+            &[],
+            &[(AgentType::Devin, vec!["denied".to_string()])],
+            notes,
+        )
+        .unwrap();
+        assert!(failed.status.starts_with("Devin's hooks could not"));
+        assert_eq!(failed.warnings.last(), Some(&said));
+
+        let mut claude = pins(AgentType::ClaudeCode, &[THIS]);
+        claude.notes = vec![InstallNote {
+            text: said.clone(),
+            at_startup: false,
+        }];
+        let report = run(vec![claude], &[]);
+        assert!(report.ok, "{report:?}");
+        let texts = report.render();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(texts[0].starts_with("Claude Code hooks now run this copy"));
+        assert_eq!(texts[1], said);
     }
 
     /// Scenario: after the startup install, Claude Code's and Codex's hooks
@@ -684,6 +769,7 @@ mod tests {
         let failed = |pins: Option<Vec<HookPin>>| Installed {
             agent: AgentType::ClaudeCode,
             failed: vec!["left /home/u/.claude/settings.json unchanged: bad JSON.".into()],
+            notes: Vec::new(),
             pins,
         };
         let on_this = pins(AgentType::ClaudeCode, &[THIS]).pins;
@@ -733,6 +819,7 @@ mod tests {
             vec![Installed {
                 agent: AgentType::ClaudeCode,
                 failed: Vec::new(),
+                notes: Vec::new(),
                 pins: None,
             }],
             &[],
@@ -751,12 +838,16 @@ mod tests {
         assert_eq!(InstallAttempt::of::<()>(None), InstallAttempt::Absent);
         assert_eq!(
             InstallAttempt::of(Some(Ok(()))),
-            InstallAttempt::Ran { failed: Vec::new() }
+            InstallAttempt::Ran {
+                failed: Vec::new(),
+                notes: Vec::new(),
+            }
         );
         assert_eq!(
             InstallAttempt::of::<()>(Some(Err("x".into()))),
             InstallAttempt::Ran {
-                failed: vec!["x".into()]
+                failed: vec!["x".into()],
+                notes: Vec::new(),
             }
         );
     }
@@ -822,6 +913,7 @@ mod tests {
             ran.set(ran.get() + 1);
             InstallAttempt::Ran {
                 failed: vec!["settings.json is not valid JSON".into()],
+                notes: Vec::new(),
             }
         };
         let never = |_: &str| false;
@@ -840,7 +932,8 @@ mod tests {
         assert_eq!(
             repair_with(&AgentType::ClaudeCode, || Some(Vec::new()), install, never),
             Some(InstallAttempt::Ran {
-                failed: vec!["settings.json is not valid JSON".into()]
+                failed: vec!["settings.json is not valid JSON".into()],
+                notes: Vec::new(),
             })
         );
         assert_eq!(
@@ -852,7 +945,8 @@ mod tests {
         assert_eq!(
             repair_with(&AgentType::ClaudeCode, || None, install, never),
             Some(InstallAttempt::Ran {
-                failed: vec!["settings.json is not valid JSON".into()]
+                failed: vec!["settings.json is not valid JSON".into()],
+                notes: Vec::new(),
             }),
             "a config that could not be read goes to the install, whose refusal says why"
         );

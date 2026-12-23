@@ -59,8 +59,10 @@ describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => 
     openFleet();
     const header = within(dispatcher()).getByTestId("fleet-view-header");
     expect(header.textContent).toMatch(/not answering/i);
-    expect(header.textContent).toMatch(new RegExp(`asked ${clockAt(ASKED_AT)}`, "i"));
+    expect(header.textContent).toMatch(new RegExp(`update requested ${clockAt(ASKED_AT)}`, "i"));
     expect(header.textContent).toMatch(new RegExp(`composed ${clockAt(COMPOSED_AT)}`, "i"));
+    /* Issue #2953 — the last version's age stays beside the request until the fresh one arrives. */
+    expect(within(header).getByTestId("fleet-view-age").textContent).not.toBe("");
     expect(within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT }).disabled).toBe(false);
   });
 
@@ -82,6 +84,8 @@ describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => 
       expect(runtime.requestFleetView).not.toHaveBeenCalled();
     } else {
       expect(within(dispatcher()).getByTestId("fleet-view-header").textContent).not.toMatch(/composed \d\d:/i);
+      /* Issue #2953 — with nothing to update yet, the line says a view was requested. */
+      expect(within(dispatcher()).getByTestId("fleet-view-header").textContent).toMatch(new RegExp(`view requested ${clockAt(ASKED_AT)}`, "i"));
       await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledWith(PANE, false));
     }
   });

@@ -573,6 +573,9 @@ pub struct TrustCheck {
     pub orchestration: String,
     pub roles: Vec<ApprovedRole>,
     pub verdict: TrustVerdict,
+    /// The text that was approved, when [`Self::verdict`] is
+    /// [`TrustVerdict::Changed`]: what a review compares `roles` with.
+    pub approved_roles: Option<Vec<ApprovedRole>>,
 }
 
 impl TrustCheck {
@@ -587,12 +590,17 @@ impl TrustCheck {
         let roles = role_texts(orchestration);
         let name = approval_name(&project, config_dir, &orchestration.name);
         let verdict = store.evaluate(&project, &name, &roles);
+        let approved_roles = match &verdict {
+            TrustVerdict::Changed { .. } => store.find(&project, &name).map(|a| a.roles.clone()),
+            TrustVerdict::Approved | TrustVerdict::NeverApproved => None,
+        };
         TrustCheck {
             project,
             config_dir: config_dir.to_path_buf(),
             orchestration: name,
             roles,
             verdict,
+            approved_roles,
         }
     }
 
@@ -1058,6 +1066,15 @@ pub struct ProjectTrustView {
     /// Roles the approval had that the orchestration no longer has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_roles: Vec<String>,
+    /// Issue #2936: the full text of every role as it was approved, in the
+    /// approval's order, when `state` is `changed`, so a client can show what
+    /// changed ([`crate::trust_diff::ReviewChange::of`]). Only shown: it is no
+    /// part of `digest` and nothing of it is approved. Additive and optional:
+    /// absent from a daemon older than the field and past
+    /// [`MAX_APPROVED_TEXT_BYTES`], and a client then shows the current text
+    /// alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_roles: Option<Vec<ApprovedRole>>,
     /// [`digest`] of the text in `roles`, for `project`/`orchestration`.
     pub digest: String,
     /// The [`crate::project_resolve::config_revision`] of the config bytes
@@ -1100,10 +1117,24 @@ impl TrustCheck {
                 TrustVerdict::Changed { removed, .. } => removed.clone(),
                 _ => Vec::new(),
             },
+            approved_roles: self
+                .approved_roles
+                .clone()
+                .filter(|roles| approved_text_fits(roles)),
             digest: self.digest(),
             config_revision: None,
         }
     }
+}
+
+/// The most approved text a [`ProjectTrustView`] carries, as JSON. The daemon
+/// reads a config of at most a megabyte, but `trust approve` can store a
+/// larger one, and a reply past the attach protocol's 16 MiB frame would leave
+/// the user with no review at all rather than one without a comparison.
+const MAX_APPROVED_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
+fn approved_text_fits(roles: &[ApprovedRole]) -> bool {
+    serde_json::to_vec(roles).is_ok_and(|json| json.len() <= MAX_APPROVED_TEXT_BYTES)
 }
 
 /// The names of every orchestration `config` declares, each once, in order.
@@ -1411,6 +1442,42 @@ prompt_template = "Be brief."
         };
         assert_eq!(roles, vec![("writer".into(), RoleChange::New)]);
         assert_eq!(removed, vec!["coder".to_string()]);
+    }
+
+    /// Issue #2936: a client is sent the approved text only when there is a
+    /// change to show, it is no part of the digest an approval carries, and a
+    /// view from a daemon that does not send it still reads.
+    #[test]
+    fn a_changed_view_carries_the_approved_text_outside_its_digest() {
+        let (_scratch, store, dir) = fixture();
+        assert_eq!(
+            inspect(&store, &dir, "team").unwrap().view().approved_roles,
+            None
+        );
+        approve_now(&store, &dir, "team");
+        let approved = inspect(&store, &dir, "team").unwrap();
+        assert_eq!(approved.view().approved_roles, None);
+        let path = dir.join(crate::project_config::CONFIG_FILE_NAME);
+        let text = std::fs::read_to_string(&path).unwrap();
+        write_config(&dir, &text.replacen("command = \"", "command = \"x ", 1));
+
+        let check = inspect(&store, &dir, "team").unwrap();
+        let view = check.view();
+        assert_eq!(view.approved_roles.as_deref(), Some(&approved.roles[..]));
+        assert_eq!(
+            view.digest,
+            digest(&check.project, &check.orchestration, &check.roles)
+        );
+        let mut json = serde_json::to_value(&view).unwrap();
+        json.as_object_mut().unwrap().remove("approved_roles");
+        let older: ProjectTrustView = serde_json::from_value(json).unwrap();
+        assert_eq!(older.approved_roles, None);
+        assert_eq!(older.digest, view.digest);
+
+        let mut huge = check;
+        huge.approved_roles.as_mut().unwrap()[0].prompt_template =
+            Some("x".repeat(MAX_APPROVED_TEXT_BYTES));
+        assert_eq!(huge.view().approved_roles, None);
     }
 
     #[test]

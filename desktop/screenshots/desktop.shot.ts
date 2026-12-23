@@ -1053,9 +1053,9 @@ desktopScenario("on-demand-stopped", async (page) => {
 // are `DOCS_TRUST_ROLES` in `desktop/src/data/fixture.ts`), opened by starting
 // it from the New agent dialog. A taller window than the other scenes, because
 // at the type scale's sizes (issue #2312) the review of four roles scrolls in a
-// 1280×800 one, and the image has to show every role, the removed one included.
-desktopScenario("project-trust", async (page) => {
-  await page.setViewportSize({ width: 1280, height: 1000 });
+// 1280×800 one, and the image has to show every change, the removed role included.
+async function changedReview(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 1240 });
   await projectInNewAgent(page, "&trust=changed");
   await page.getByTestId("new-agent-mode-orch:team").click();
   await page.getByTestId("new-agent-name").fill("team");
@@ -1064,10 +1064,25 @@ desktopScenario("project-trust", async (page) => {
   await expect(dialog).toBeVisible();
   await expect(page.getByTestId("project-trust-state")).toHaveText("changed since you approved it");
   await expect(page.getByTestId("project-trust-deck")).toBeVisible();
-  await expect(page.getByTestId("project-trust-role")).toHaveCount(3);
-  await expect(page.getByTestId("project-trust-removed")).toContainText("reviewer");
-  await expect(page.getByTestId("project-trust-removed")).toBeInViewport();
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
+  return dialog;
+}
+
+desktopScenario("project-trust", async (page) => {
+  await changedReview(page);
+  await expect(page.getByTestId("project-trust-summary")).toHaveText("1 command changed, 1 role added, 1 role removed, 1 prompt changed");
+  await expect(page.getByTestId("project-trust-role")).toHaveCount(2);
+  await expect(page.getByTestId("project-trust-removed")).toContainText("reviewer");
+  await expect(page.getByTestId("project-trust-unchanged")).toBeInViewport();
+});
+
+// Issue #2936 — the same review after Full text, as the TUI
+// `project-trust-full-text` image shows it after `f`.
+desktopScenario("project-trust-full-text", async (page) => {
+  const dialog = await changedReview(page);
+  await dialog.getByRole("button", { name: "Full text" }).click();
+  await expect(page.getByTestId("project-trust-role")).toHaveCount(3);
+  await expect(dialog.getByRole("button", { name: "Changes only" })).toBeVisible();
 });
 
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch
@@ -1764,6 +1779,37 @@ desktopScenario("fleet-view-page", async (page) => {
   await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
   await expect(dispatcher.getByTestId("fleet-view-age")).toHaveText("2m ago");
   await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
+});
+
+// The way in: the Dashboard's Table with the Fleet choice beside it, before
+// it is pressed (issue #2953).
+desktopScenario("fleet-view-switch", async (page) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toBeVisible();
+  await page.mouse.move(0, 0);
+});
+
+// Fleet just opened on a page three hours old: the last page stays, with its
+// age and that the deck asked the dispatcher for a fresh one (issue #2953).
+desktopScenario("fleet-view-update-requested", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  await page.evaluate(() => {
+    type Hook = { snapshot: () => { dispatchers: { askedAt?: string | null; view: { composedAt: string } | null }[] }; push: (views: unknown) => void };
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].view!.composedAt = "2026-09-01T09:00:00Z";
+    next.dispatchers[0].askedAt = "2026-09-01T12:00:00Z";
+    hook.push(next);
+  });
+  await expect(dispatcher.getByTestId("fleet-view-age")).toHaveText("3h ago");
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/update requested \d\d:\d\d/);
+  await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
 });
 
 // Merge #412 under keyboard focus: the dock under the page shows the exact

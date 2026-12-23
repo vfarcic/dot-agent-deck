@@ -549,6 +549,16 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "substrate",
+    // Issue #2936, argued rather than added quietly. `trust_diff` is the ONE
+    // comparison of an orchestration's text with the text that was approved,
+    // which the TUI's review and `trust approve` show too, so the clients say
+    // the same thing changed in the same words (CLAUDE.md rule 22); a
+    // desktop-side copy would be a second comparison of what a user approves.
+    // The desktop hands it the view the deck answered with. Checked against
+    // this rule's lines: it takes text and returns a value; it resolves no
+    // project, reads no file, and contains no FORBIDDEN_SYMBOL, project-state
+    // literal or `std::env::current_dir`.
+    "trust_diff",
     // PRD #1401, argued rather than added quietly. The desktop's Open in
     // browser hands the page to `system_browser::open_with_platform_opener`,
     // the same watched launch the TUI's `o` uses, so a platform opener that
