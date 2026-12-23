@@ -13,7 +13,7 @@ The program must be an agent of `src/agent_registry.rs`, by the last part of its
 - `npx`, `pnpx`, `bunx`, `pnpm dlx`, `yarn dlx`
 - `sh`, `bash`, `zsh`, `dash`, `ksh` or `ash` with `-c`
 
-The word right after a package runner (the third line) is a package. It must be one of the agents' own npm packages (`AGENT_PACKAGES`), with a version or tag (`@1.2.3`, `@latest`) or without:
+The word right after a package runner (the third line) must be one of two things: an agent's own program name (`npx claude`), or one of the agents' own npm packages (`AGENT_PACKAGES`), with a version or tag (`@1.2.3`, `@latest`) or without. Anything else is refused before it is read as a launcher or a path: another package, a repository (`example/env`), a directory (`./env`), an address, an archive, and a launcher's name (`npx env claude`), because what npm then runs is not in the command.
 
 | Agent | Package |
 |---|---|
@@ -25,9 +25,11 @@ The word right after a package runner (the third line) is a package. It must be 
 
 Each was looked up in the npm registry on 2026-12-23. Antigravity has no package there. Pi's former one, `@mariozechner/pi-coding-agent`, is deprecated and left out. What follows the package's `@` must be a version, a range or a tag: npm also takes another package there (`npm:other`), an address, a directory or an archive, and runs that instead.
 
-An agent's own program name is taken there too, without a version (`npx claude`), since `npx` runs the installed program of that name. Where none is installed, a runner downloads the npm package of that name, which for `claude`, `codex` and `pi` is not the agent's. That is the same limit as a file named after an agent that is something else. With a version it can only be that package, so `npx claude@1.2.3` is refused.
+An agent's own program name is taken without a version, since `npx` runs the installed program of that name. Where none is installed, a runner downloads the npm package of that name, which for `claude`, `codex` and `pi` is not the agent's. That is the same limit as a file named after an agent that is something else. With a version it can only be that package, so `npx claude@1.2.3` is refused.
 
-A program started directly, or named after `-p`/`--package`, must have an agent's program name: `@openai/codex` and `opencode-ai` are then programs the deck does not know. A word that starts with `@` is never read as a path, so `npx @example/env claude` is not `env` starting Claude Code.
+With `-p`/`--package` the package is the option's value and the word after the options is a program, which can come from that package. So each package named that way must be in the table, and the word an agent's program name: `npx -p @anthropic-ai/claude-code claude`.
+
+A program started directly must have an agent's program name too: `@openai/codex` and `opencode-ai` are then programs the deck does not know. A word that starts with `@` is never read as a path.
 
 Each launcher's options are listed in `launcher_end`; one that is not there is refused, because the reader cannot tell which word is the program. `env -S` is left out on purpose: env splits its argument by quoting, escapes and variables of its own.
 
