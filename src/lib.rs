@@ -318,6 +318,7 @@ mod test_paths;
 mod test_pty_wait;
 // PRD #1885: `dot-agent-deck trust list | approve | revoke`.
 pub mod trust_cli;
+pub mod trust_diff;
 pub mod trust_prompt;
 pub mod trust_requests;
 pub mod typed_delivery;
