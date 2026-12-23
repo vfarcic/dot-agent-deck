@@ -584,8 +584,9 @@ pub async fn cluster_setup_readiness(
     Ok(readiness_dto(&readiness, Some(&entry)))
 }
 
-/// Why the setup agent would refuse `command`, before it is started: the
-/// option that lets it run commands without asking, in the daemon's words.
+/// Why the daemon would refuse to start the setup agent with `command`,
+/// before it is asked, in its words: an option that lets the agent run
+/// commands without asking, or a program that is no agent it knows.
 #[tauri::command]
 pub fn cluster_setup_blanket_approval(
     webview: Webview,
@@ -708,12 +709,17 @@ mod tests {
             "{refusal}"
         );
         assert_eq!(blanket_refusal("claude"), None);
-        assert_eq!(blanket_refusal("cat"), None);
-        // A program it does not know, given an option: the daemon's own
-        // sentence for it, not the one for two commands.
-        let refusal = blanket_refusal("my-agent --yolo").unwrap();
-        assert!(refusal.contains("a launcher DOT Deck knows"), "{refusal}");
-        assert!(!refusal.contains("more than one command"), "{refusal}");
+        assert_eq!(blanket_refusal("devbox run claude"), None);
+        // A program that is no agent it knows, given an option or not: the
+        // daemon's own sentence for it, not the one for two commands.
+        for command in ["cat", "my-agent", "my-agent --yolo"] {
+            let refusal = blanket_refusal(command).unwrap();
+            assert!(
+                refusal.contains("is not an agent DOT Deck knows"),
+                "{command}: {refusal}"
+            );
+            assert!(!refusal.contains("more than one command"), "{refusal}");
+        }
     }
 
     fn piece(id: PieceId, state: PieceState, message: &str) -> CheckPiece {

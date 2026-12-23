@@ -11,8 +11,8 @@
 //! 2. **The setup agent** ([`crate::authoring_seeds::AuthoringKind::AddClusterDeck`])
 //!    works in a pane on this computer; the daemon refuses a start whose
 //!    command carries an option it knows lets the agent run commands without
-//!    asking, or that it cannot read as one plain agent command
-//!    ([`crate::blanket_approval`]).
+//!    asking, starts anything but an agent it knows, or cannot be read as one
+//!    plain agent command ([`crate::blanket_approval`]).
 //! 3. **The settings screen**, by hand: [`form`] holds its fields and checks,
 //!    [`tools`] says whether `kubectl` and `helm` are here, [`found_decks`]
 //!    lists the decks already in the cluster, and [`install`] runs the check,

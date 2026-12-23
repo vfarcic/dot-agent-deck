@@ -14451,7 +14451,9 @@ pub fn exec_profiled_recorder(script: &Path, bin: &str, record: &Path) -> String
 /// [`write_late_announcing_paste_agent`]'s prologue and genuine
 /// `SessionStart`, then [`PROFILED_AGENT`] in its `late` style as the
 /// reader. Answers the command to start, which names the profiled agent's
-/// path, and that path.
+/// path, and that path. The wrapper it starts is a file named `claude`, since
+/// the agent that sets up a deck in a cluster starts only as an agent the
+/// deck knows.
 #[cfg(unix)]
 #[allow(dead_code)]
 pub fn write_late_announcing_profiled_agent(
@@ -14477,11 +14479,13 @@ pub fn write_late_announcing_profiled_agent(
             bin = quote(bin),
         ),
     );
+    let agent = dir.join("claude");
+    std::fs::rename(&shell, &agent).expect("name the stand-in after an agent");
     // `exec` all the way down, so the pane's own process is the one that runs
     // the profiled agent's path.
     let command = format!(
         "exec {} {}",
-        quote(&shell.to_string_lossy()),
+        quote(&agent.to_string_lossy()),
         quote(&script.to_string_lossy())
     );
     (command, script)

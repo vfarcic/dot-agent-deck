@@ -14,8 +14,9 @@
  * button per agent, plus **Other…** for a typed command such as a launcher;
  * with none, an explanation, the installation docs and the manual routes.
  * Nothing starts until **Start the agent** is pressed. A start of the cluster
- * agent with an option that would let it run commands without asking is
- * greyed out before it is asked for, with the deck's reason, and the
+ * agent with an option that would let it run commands without asking, or
+ * with a program that is no agent the deck knows, is greyed out before it is
+ * asked for, with the deck's reason, and the
  * daemon's own refusal is shown if one comes.
  *
  * Once the daemon accepts a start, the dialog stays on it until the agent has

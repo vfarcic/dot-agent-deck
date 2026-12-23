@@ -9807,13 +9807,13 @@ async fn handle_connection(
             }
             // PRD #2662 M9d: the agent that sets up a deck in a cluster runs
             // the user's kubectl and helm, so it starts only with a command
-            // that keeps its CLI asking before each command, whichever client
-            // or kind field asked for it.
+            // that names an agent the deck knows and keeps its CLI asking
+            // before each command, whichever client or kind field asked for
+            // it. No command at all would start the user's shell.
             if authoring_kind.or(client_seeded_kind)
                 == Some(crate::authoring_seeds::AuthoringKind::AddClusterDeck)
-                && let Some(option) = command
-                    .as_deref()
-                    .and_then(|command| crate::blanket_approval::in_start(command, &env))
+                && let Some(option) =
+                    crate::blanket_approval::in_start(command.as_deref().unwrap_or_default(), &env)
             {
                 write_resp(
                     &mut stream,

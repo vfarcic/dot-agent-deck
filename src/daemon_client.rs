@@ -11612,8 +11612,16 @@ start = true
             .to_str()
             .expect("scratch paths are UTF-8")
             .to_string();
-        let start = |pane: &str| StartAgentOptions {
-            command: Some("/bin/sh".into()),
+        // A stand-in named after an agent: the one that sets up a deck in a
+        // cluster starts as nothing else, and would be refused for that first.
+        let agent = scratch.path().join("claude");
+        crate::test_isolation::write_script(&agent, "#!/bin/sh\nexec cat\n")
+            .expect("write the stand-in");
+        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("make the stand-in executable");
+        let agent = agent.to_str().expect("scratch paths are UTF-8");
+        let start = |command: &str, pane: &str| StartAgentOptions {
+            command: Some(command.into()),
             cwd: Some(hostile.clone()),
             env: vec![(crate::agent_pty::DOT_AGENT_DECK_PANE_ID.into(), pane.into())],
             ..StartAgentOptions::default()
@@ -11621,7 +11629,7 @@ start = true
 
         for kind in crate::authoring_seeds::AuthoringKind::ALL {
             let refusal = client
-                .start_authoring_agent(start("hostile-authoring-pane"), kind)
+                .start_authoring_agent(start(agent, "hostile-authoring-pane"), kind)
                 .await
                 .expect_err("a control-byte cwd is the daemon's refusal, not a withhold");
             assert!(
@@ -11636,7 +11644,7 @@ start = true
         );
 
         let id = client
-            .start_agent(start("hostile-plain-pane"))
+            .start_agent(start("/bin/sh", "hostile-plain-pane"))
             .await
             .expect("a plain start's cwd rules are unchanged");
         assert_eq!(
