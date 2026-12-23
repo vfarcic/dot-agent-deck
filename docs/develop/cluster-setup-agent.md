@@ -49,8 +49,45 @@ The package runners are `npx`, `pnpx`, `pnpm`, `yarn` and `bunx`. They take most
 
 `options` reads the words after the program and refuses the ones `rule` and `dangerously` name. An option's value is skipped, by the registry's own option lists (`option_value` in `src/agent_registry.rs`). A value that starts with a dash is skipped only for Claude Code, Pi and Antigravity, whose parsers take it; for the others it is read as an option, so `opencode --model --auto` is refused. Antigravity takes each option with one dash or two, and both are read. On Windows a program is known by its name in any case (`CLAUDE.EXE`).
 
+### Options that set or load settings
+
+An option that gives the agent settings, or says which are loaded and from where, is refused (`sets_or_loads_settings`), whatever its value unless the table gives one, with the same sentence as a program the deck does not know: DOT Deck does not read what it brings, and that can change what the agent asks about. "Not in its help" means that the installed CLI's parser accepts it and `--help` does not list it. Checked on 2026-12-23, on Linux.
+
+| Agent, version | Option | Why |
+|---|---|---|
+| Claude Code 2.1.357 | `--settings`, `--managed-settings` (not in its help) | settings, as JSON or a file |
+| | `--setting-sources` | leaves out settings files, and with them the `ask` and `deny` rules they hold; it cannot add one to what loads by default |
+| | `--project-config-root`, `--forward-home-settings` (neither in its help) | by their names, where project settings are read and whether the user's are passed on; what they do was not tried |
+| | `--agent`, `--agents` | an agent definition can carry `permissionMode`, hooks and MCP servers (its subagents page) |
+| | `--plugin-dir`, `--plugin-dir-no-mcp` (not in its help), `--plugin-url` | a plugin can carry hooks, and a `PreToolUse` hook can allow a command (its hooks page) |
+| | `--mcp-config` | a list of server programs, started without asking |
+| | `--permission-prompt-tool` | a tool answers the permission prompts instead of the person |
+| | `--add-dir` | loads that directory's skills, commands, subagents and enabled plugins (its permissions page) |
+| Codex 0.178 | `-c`/`--config`, `-p`/`--profile` | a setting, and a file of them; also joined (`-pwork`, `-p=work`) |
+| | `--enable`, `--disable` | a feature setting |
+| OpenCode 2.2.7 | `--agent` (of `mini` and `run`; 1.x takes it alone too) | an agent's definition can hold its own permissions |
+| Pi 1.10 | `--agent-dir` | the directory of its settings |
+| Devin 3000.11 | `--config` | its settings file |
+| | `--respect-workspace-trust false` | skips the check before it uses an untrusted directory |
+| Antigravity 1.5.23 | `--settings` | settings, as JSON or a file |
+| | `--agent` | an agent definition; what one can set was not checked |
+
+Options that pick a model, a prompt, a name or an output format are allowed. So are Pi's `--extension` and `--skill`: they load code and text rather than settings, and Pi asks before nothing in any case.
+
+### Other spellings
+
+Each parser was asked, with input it rejects, which forms it takes. None of the ones asked takes a shortened long option (`--prof`, `--perm`).
+
+- Claude Code: `--inherit-permission-mode` takes the values of `--permission-mode`, and `--enable-auto-mode` is accepted; neither is in its help.
+- Codex: `-s`/`--sandbox danger-full-access` runs commands without approval prompts, by its approvals page. A short option's value may be joined (`-anever`, `-a=never`). `--full-auto` is gone from 0.178 and stays refused for older versions.
+- OpenCode: `--yolo` and `--dangerously-skip-permissions` do what `--auto` does and are not in its help.
+- Devin: `yolo` and `bypass` are `dangerous`, `normal` is `auto`, `autonomous` exists beside `smart`, and each is taken in any case, in the option and in `DEVIN_PERMISSION_MODE`.
+- Antigravity: each option with one dash or two.
+- Pi: no refused option to spell another way, and it reads long options without `=`.
+
 ## What it does not see
 
 - The environment the daemon runs in or a start is given, but for `DEVIN_PERMISSION_MODE`, and a launcher's own configuration, such as the `devbox.json` of the current directory.
 - A shell alias or function, and a file named after an agent that is something else, including one that `PATH=…` in the command leads to.
-- An agent's own settings and profile files.
+- An agent's own settings and profile files, in the places it reads by itself, and a variable that moves them or holds settings, such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `OPENCODE_CONFIG_CONTENT`.
+- An option that connects the agent to a server with settings of its own: OpenCode's `--server` and Codex's `--remote`.

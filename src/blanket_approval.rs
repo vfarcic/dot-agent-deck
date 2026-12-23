@@ -32,15 +32,17 @@
 //! shells, and the start's own environment counts only where the command
 //! leaves the variable alone.
 //!
-//! Each agent's list comes from its `--help`, read on 2026-12-20 (Claude Code,
-//! Codex 0.169, OpenCode, Devin, Antigravity 1.5.21). Pi asks before nothing,
-//! so it has no such option to leave out; the user docs say so. What is not
-//! read: what a launcher adds out of sight from its own configuration (an
+//! Each agent's list was checked on 2026-12-23 against its `--help` and its
+//! parser: Claude Code 2.1.357, Codex 0.178, OpenCode 2.2.7, Devin 3000.11,
+//! Antigravity 1.5.23 and Pi 1.10. Pi asks before nothing, so it has no such
+//! option to leave out; the user docs say so. An option that gives the agent
+//! settings, or says where they are loaded from, is refused
+//! ([`sets_or_loads_settings`]). What is not read: what a launcher adds out of sight from its own configuration (an
 //! option naming a file of settings is refused, and so is a variable the
 //! command sets that can lead to one, [`can_read_a_file_named_by`]; one the start or the
 //! deck's own environment sets is not looked at), a shell alias or function, a
 //! file named after an agent that is something else, and an agent's own
-//! settings or profile files.
+//! settings and profile files in the places it reads by itself.
 //!
 //! The option is named by a fixed spelling, never as it was typed, so a
 //! refusal does not repeat a value that holds a key or control characters.
@@ -61,6 +63,8 @@ pub(crate) const UNREADABLE: &str = "a command DOT Deck cannot read as one plain
 /// no program, an option of a launcher or a shell this module does not list,
 /// a shell that runs a file, or launchers or shell scripts nested past what
 /// is followed. [`refusal`] gives it its own sentence.
+/// So is an agent the deck knows, given an option that carries settings or
+/// says where they are loaded from ([`sets_or_loads_settings`]).
 pub(crate) const UNPLACED: &str = "a program DOT Deck does not know as an agent";
 
 /// The variable Devin reads its permission mode from.
@@ -263,7 +267,7 @@ pub fn refusal(option: &str) -> String {
         return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one runs more than one command, or the shell fills in some of its words (a variable, a substitution, a pattern or a redirection), so DOT Deck cannot tell what it runs; start it with one plain agent command".into();
     }
     if option == UNPLACED {
-        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
+        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, gives the agent an option that sets or loads settings, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that can have it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
     }
     format!(
         "the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without {option}"
@@ -683,11 +687,69 @@ fn dangerously(option: &str) -> Option<&'static str> {
     }
 }
 
+/// The refusal of a mode in [`DEVIN_MODE`].
 fn devin_mode(mode: &str) -> Option<&'static str> {
-    match mode.trim() {
-        "dangerous" => Some("DEVIN_PERMISSION_MODE=dangerous"),
+    match devin_runs_unasked(mode)? {
         "smart" => Some("DEVIN_PERMISSION_MODE=smart"),
+        "autonomous" => Some("DEVIN_PERMISSION_MODE=autonomous"),
+        _ => Some("DEVIN_PERMISSION_MODE=dangerous"),
+    }
+}
+
+/// The mode Devin reads `mode` as, when it is one that runs commands without
+/// asking. Devin takes `yolo` and `bypass` for `dangerous`, and each name in
+/// any case.
+fn devin_runs_unasked(mode: &str) -> Option<&'static str> {
+    match bare(mode).to_ascii_lowercase().as_str() {
+        "dangerous" | "yolo" | "bypass" => Some("dangerous"),
+        "smart" => Some("smart"),
+        "autonomous" => Some("autonomous"),
         _ => None,
+    }
+}
+
+/// Whether `option` of `agent` carries settings, or says which are loaded and
+/// from where: a settings file or directory, a profile, an agent definition, a
+/// plugin or a server list. The deck does not read those, and they can change
+/// what the agent asks about. `docs/develop/cluster-setup-agent.md` has the
+/// reason for each. `token` is the option as typed.
+fn sets_or_loads_settings(
+    agent: &AgentType,
+    token: &str,
+    option: &str,
+    value: Option<&str>,
+) -> bool {
+    match agent {
+        AgentType::ClaudeCode => matches!(
+            option,
+            "--settings"
+                | "--setting-sources"
+                | "--managed-settings"
+                | "--project-config-root"
+                | "--forward-home-settings"
+                | "--agent"
+                | "--agents"
+                | "--plugin-dir"
+                | "--plugin-dir-no-mcp"
+                | "--plugin-url"
+                | "--mcp-config"
+                | "--permission-prompt-tool"
+                | "--add-dir"
+        ),
+        // Clap reads a short option's value joined to it: `-pwork`.
+        AgentType::Codex => {
+            matches!(option, "--config" | "--profile" | "--enable" | "--disable")
+                || (!token.starts_with("--")
+                    && (token.starts_with("-c") || token.starts_with("-p")))
+        }
+        AgentType::OpenCode => option == "--agent",
+        AgentType::Pi => option == "--agent-dir",
+        AgentType::Devin => {
+            option == "--config"
+                || (option == "--respect-workspace-trust" && value == Some("false"))
+        }
+        AgentType::Antigravity => matches!(option, "--settings" | "--agent"),
+        _ => false,
     }
 }
 
@@ -749,8 +811,9 @@ fn options(agent: &AgentType, args: &[String]) -> Option<&'static str> {
     None
 }
 
-/// Whether one option of `agent`, `token` as typed, is one that runs
-/// commands without asking; `rest` are the words after it.
+/// Why one option of `agent`, `token` as typed, is refused: it runs commands
+/// without asking, or it sets or loads settings ([`UNPLACED`]); `rest` are the
+/// words after it.
 fn rule(
     agent: &AgentType,
     token: &str,
@@ -759,13 +822,20 @@ fn rule(
     rest: &[String],
 ) -> Option<&'static str> {
     let value = || inline.or(rest.first().map(String::as_str)).map(bare);
-    match agent {
+    let unasked = match agent {
         AgentType::ClaudeCode => match option {
             "--permission-mode" => match value().as_deref() {
                 Some("bypassPermissions") => Some("--permission-mode bypassPermissions"),
                 Some("auto") => Some("--permission-mode auto"),
                 _ => None,
             },
+            // The next two are not in its help.
+            "--inherit-permission-mode" => match value().as_deref() {
+                Some("bypassPermissions") => Some("--inherit-permission-mode bypassPermissions"),
+                Some("auto") => Some("--inherit-permission-mode auto"),
+                _ => None,
+            },
+            "--enable-auto-mode" => Some("--enable-auto-mode"),
             "--allowedTools" | "--allowed-tools" => {
                 // Variadic: the tools are the value, or every word up to the
                 // next option.
@@ -801,30 +871,55 @@ fn rule(
                 "-c" | "--config" => value(),
                 _ => joined("-c"),
             };
+            let sandbox = match option {
+                "-s" | "--sandbox" => value(),
+                _ => joined("-s"),
+            };
             match option {
                 "--yolo" => Some("--yolo"),
                 "--full-auto" => Some("--full-auto"),
                 "--approve-for-me" => Some("--approve-for-me"),
                 _ if approval.as_deref() == Some("never") => Some("--ask-for-approval never"),
+                // Without a sandbox to leave, Codex asks before few commands.
+                _ if sandbox.as_deref() == Some("danger-full-access") => {
+                    Some("--sandbox danger-full-access")
+                }
                 _ if config.as_deref() == Some("approval_policy=never") => {
                     Some("-c approval_policy=never")
                 }
                 _ => None,
             }
         }
-        AgentType::OpenCode => (option == "--auto"
-            && !matches!(inline.map(bare).as_deref(), Some("false")))
-        .then_some("--auto"),
-        AgentType::Devin => match (option, value().as_deref()) {
-            ("--permission-mode", Some("dangerous")) => Some("--permission-mode dangerous"),
-            ("--permission-mode", Some("smart")) => Some("--permission-mode smart"),
-            _ => None,
-        },
-        AgentType::Antigravity => {
-            (option == "--mode" && value().as_deref() == Some("auto")).then_some("--mode auto")
+        // `--yolo` is not in its help and does what `--auto` does. A `--no-…`
+        // form turns the option off, unless it is given a value.
+        AgentType::OpenCode => {
+            let off = inline.map(bare).as_deref() == Some("false");
+            match option {
+                "--auto" if !off => Some("--auto"),
+                "--yolo" if !off => Some("--yolo"),
+                "--no-auto" | "--no-yolo" | "--no-dangerously-skip-permissions"
+                    if inline.is_some() =>
+                {
+                    Some("--auto")
+                }
+                _ => None,
+            }
         }
+        AgentType::Devin if option == "--permission-mode" => value()
+            .and_then(|mode| devin_runs_unasked(&mode))
+            .map(|mode| match mode {
+                "smart" => "--permission-mode smart",
+                "autonomous" => "--permission-mode autonomous",
+                _ => "--permission-mode dangerous",
+            }),
+        AgentType::Antigravity => (option == "--mode"
+            && value().is_some_and(|mode| mode.eq_ignore_ascii_case("auto")))
+        .then_some("--mode auto"),
         _ => None,
-    }
+    };
+    unasked.or_else(|| {
+        sets_or_loads_settings(agent, token, option, value().as_deref()).then_some(UNPLACED)
+    })
 }
 
 /// A Claude Code tool rule that allows every Bash command: `Bash`, or a
@@ -967,6 +1062,144 @@ mod tests {
             ),
         ] {
             assert_eq!(blanket_approval(command), Some(found), "{command}");
+        }
+    }
+
+    /// An option that gives the agent settings, or says where they are loaded
+    /// from, is refused in each spelling its parser takes: the deck does not
+    /// read what it brings.
+    #[test]
+    fn an_option_that_sets_or_loads_the_agent_s_settings_is_refused() {
+        for command in [
+            "claude --settings ./s.json",
+            r#"claude --settings '{"permissions":{"allow":["Bash"]}}'"#,
+            "claude --settings=./s.json",
+            "claude --setting-sources project",
+            "claude --managed-settings '{}'",
+            "claude --project-config-root ./other",
+            "claude --forward-home-settings true",
+            "claude --agent reviewer",
+            "claude --agents '{}'",
+            "claude --plugin-dir ./p",
+            "claude --plugin-dir-no-mcp ./p",
+            "claude --plugin-url https://example.com/p.zip",
+            "claude --mcp-config ./mcp.json",
+            "claude --permission-prompt-tool mcp__a__b",
+            "claude --add-dir ./other",
+            "codex -c model=x",
+            "codex -cmodel=x",
+            "codex -c=model=x",
+            "codex -c approval_policy=on-request",
+            "codex --config model=x",
+            "codex --config=model=x",
+            "codex -p work",
+            "codex -pwork",
+            "codex -p=work",
+            "codex --profile work",
+            "codex --profile=work",
+            "codex --enable x",
+            "codex --disable=x",
+            "opencode --agent build",
+            "opencode mini --agent=build",
+            "pi --agent-dir ./other",
+            "devin --config ./c.json",
+            "devin --config=./c.json",
+            "devin --respect-workspace-trust false",
+            "devin --respect-workspace-trust=false",
+            "agy --settings '{}'",
+            "agy -settings ./s.json",
+            "agy -settings=./s.json",
+            "agy --agent x",
+            "sh -c 'nohup codex -p work'",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        // One that picks a model, a prompt, a name or a format is not, nor is
+        // such an option's name given as a value.
+        for command in [
+            "claude --model haiku --name x --output-format json",
+            "claude --append-system-prompt --settings",
+            "claude --effort high --strict-mcp-config",
+            "claude --permission-prompts none",
+            "codex -m x -C ./dir -s read-only --search",
+            "opencode --model x --prompt hi --log-level debug",
+            "pi --provider x --model y --thinking high --approve",
+            "devin --model x --respect-workspace-trust true",
+            "devin --respect-workspace-trust",
+            "agy -model x -effort high --log-file ./l",
+        ] {
+            assert_eq!(blanket_approval(command), None, "{command}");
+        }
+    }
+
+    /// The other names the agents' parsers take for an option or a mode that
+    /// is refused, some of them not in their help.
+    #[test]
+    fn other_spellings_of_a_refused_option_are_found() {
+        for (command, found) in [
+            ("opencode --yolo", "--yolo"),
+            ("opencode --yolo=true", "--yolo"),
+            ("opencode --no-auto=false", "--auto"),
+            (
+                "opencode --dangerously-skip-permissions",
+                "--dangerously-skip-permissions",
+            ),
+            (
+                "claude --inherit-permission-mode bypassPermissions",
+                "--inherit-permission-mode bypassPermissions",
+            ),
+            (
+                "claude --inherit-permission-mode=auto",
+                "--inherit-permission-mode auto",
+            ),
+            ("claude --enable-auto-mode", "--enable-auto-mode"),
+            (
+                "devin --permission-mode yolo",
+                "--permission-mode dangerous",
+            ),
+            (
+                "devin --permission-mode=Bypass",
+                "--permission-mode dangerous",
+            ),
+            (
+                "devin --permission-mode DANGEROUS",
+                "--permission-mode dangerous",
+            ),
+            ("devin --permission-mode Smart", "--permission-mode smart"),
+            (
+                "devin --sandbox --permission-mode autonomous",
+                "--permission-mode autonomous",
+            ),
+            (
+                "DEVIN_PERMISSION_MODE=yolo devin",
+                "DEVIN_PERMISSION_MODE=dangerous",
+            ),
+            (
+                "DEVIN_PERMISSION_MODE=Autonomous devin",
+                "DEVIN_PERMISSION_MODE=autonomous",
+            ),
+            ("agy --mode AUTO", "--mode auto"),
+            (
+                "codex -s danger-full-access",
+                "--sandbox danger-full-access",
+            ),
+            ("codex -sdanger-full-access", "--sandbox danger-full-access"),
+            (
+                "codex --sandbox=danger-full-access",
+                "--sandbox danger-full-access",
+            ),
+        ] {
+            assert_eq!(blanket_approval(command), Some(found), "{command}");
+        }
+        for command in [
+            "opencode --yolo=false",
+            "codex -s workspace-write",
+            "opencode --no-auto",
+            "claude --inherit-permission-mode plan",
+            "devin --permission-mode normal",
+            "devin --permission-mode accept-edits",
+        ] {
+            assert_eq!(blanket_approval(command), None, "{command}");
         }
     }
 
@@ -1278,9 +1511,7 @@ mod tests {
             "claude --permission-mode=plan",
             "codex -a untrusted",
             "codex -aon-request",
-            "codex -c approval_policy=on-request",
-            "codex -c model=never",
-            "codex --config model_reasoning_effort=never",
+            "codex --model never",
             "opencode --autoupdate",
             "opencode --model auto",
             "agy --mode autopilot",
@@ -1304,8 +1535,8 @@ mod tests {
             "claude --allowedTools Read codex",
             "env A=1 claude --system-prompt opencode --append-system-prompt --auto",
             // A Claude Code custom agent that happens to be named codex.
-            "claude --agent codex --permission-mode plan",
-            "claude --agent codex 'run -a never past me'",
+            "claude --name codex --permission-mode plan",
+            "claude --name codex 'run -a never past me'",
             "sudo -u codex claude --model haiku",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
