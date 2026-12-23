@@ -603,6 +603,9 @@ pub enum BoxRead {
     NonEmpty,
     /// The export couldn't be read: the check saw nothing of the box.
     Unreadable,
+    /// PRD #2737: the helper ended with no answer from the daemon, which so
+    /// never read its export: nothing is known of the box.
+    Unanswered,
 }
 
 /// The most daemon reads of an `Armed` export kept for the epoch's
@@ -638,6 +641,9 @@ struct Live {
     /// When the deck may try a probe again (R2 §6.8, R5's continuing
     /// retries). Its `broken` bit is presentation only (O-20.6).
     schedule: Schedule,
+    /// Why the last attempt was refused
+    /// ([`GenerationInput::note_probe_refused`]).
+    refused: Option<&'static str>,
     /// The epoch the last op entering the input other than a deck job's
     /// moved it to (a person's key, an unnamed deck write): not
     /// an inferred edit (an unexplained pair or an external one), which can
@@ -972,9 +978,12 @@ impl Live {
     /// once: an `Armed` empty read that is the deck's own claim applies the
     /// observation and the schedule's empty, or, where the keymap is
     /// re-read at settlement ([`Self::recheck`], A-20d-1a), is parked for a
-    /// keymap read taken after this decision; another `Armed` is non-empty;
-    /// anything else, no decision included, is a failed check, counted
-    /// unless the probe's lapse was counted already (R-D-U2-02).
+    /// keymap read taken after this decision; another `Armed` is non-empty,
+    /// unless the observer saw that nobody answered its helper
+    /// ([`BoxRead::Unanswered`], PRD #2737): that is a failed check whose
+    /// wait an edit of the box ends too. Anything else, no decision
+    /// included, is a failed check. A failed check is counted unless the
+    /// probe's lapse was counted already (R-D-U2-02).
     fn settle_probe(
         &mut self,
         epoch: &mut InputEpoch,
@@ -1000,6 +1009,7 @@ impl Live {
             e0 = ?probe.e0,
             "probe settled"
         );
+        let unanswered = self.box_read_of(key) == Some(BoxRead::Unanswered);
         match (decision, read) {
             // Q35-21 (A-20d-1a): parked for a keymap read taken after it,
             // the observer's, which settles it under this lock.
@@ -1029,6 +1039,10 @@ impl Live {
             // check would see as little (an export on a filesystem the check
             // doesn't support stays so), so it is a timed recheck, as before
             // Q147b.
+            //
+            // PRD #2737: a check nobody answered saw nothing either, and the
+            // next one may well be answered. So it waits out a failure's
+            // step, unless the box is edited, which ends either wait.
             (Some(Decision::Armed), _) => {
                 let saw_box = self.box_read_of(key) != Some(BoxRead::Unreadable);
                 let from = match probe.e0 {
@@ -1037,7 +1051,14 @@ impl Live {
                     }
                     _ => epoch.epoch(),
                 };
-                self.schedule.non_empty(now, from);
+                if unanswered {
+                    if self.lapse_counted != Some(number) {
+                        self.schedule.failed(now);
+                    }
+                    self.schedule.until_edited(from);
+                } else {
+                    self.schedule.non_empty(now, from);
+                }
             }
             // R-D-U2-02: a probe whose lapse the schedule already counted
             // (`lapse_due`) was one attempt; its late failed check is that
@@ -1900,6 +1921,7 @@ impl GenerationInput {
             unexplained: std::collections::VecDeque::new(),
             forgotten: None,
             schedule: Schedule::default(),
+            refused: None,
             last_foreign_op: 0,
             probes: Vec::new(),
             reads: std::collections::VecDeque::new(),
@@ -2103,6 +2125,21 @@ impl GenerationInput {
         self.note_box_read(key, BoxRead::Unreadable);
     }
 
+    /// PRD #2737: helper `key` exited and all the evidence of it is read, so
+    /// when it decided `Armed` and the daemon noted no read of its export,
+    /// nobody answered it (it gives up after two seconds, which a starved
+    /// machine can take). Its probe then settles as a failed check, on the
+    /// schedule's pauses, not as a box read non-empty. Nothing for a helper
+    /// that was answered or decided otherwise.
+    pub fn note_unanswered(&self, key: RecordKey) {
+        let armed = self
+            .record(key)
+            .is_some_and(|r| r.decision == Some(Decision::Armed));
+        if armed && self.export_read(key).is_none() {
+            self.note_box_read(key, BoxRead::Unanswered);
+        }
+    }
+
     /// The daemon's latest read of `Armed` record `key`'s export, as the
     /// epoch's settlement will read it; `None` with none kept, or with no
     /// segments attached (revfence29 finding 6: what the observer's mapping
@@ -2132,23 +2169,65 @@ impl GenerationInput {
             .is_some_and(|live| live.parked.is_empty() && live.schedule.due(now, epoch))
     }
 
-    /// A due attempt failed at `now`: refused by admission, or its job
-    /// refused or failed at the writer.
+    /// A due attempt failed at `now`: its write failed, or its asker counts
+    /// it.
     pub fn probe_failed(&self, now: Instant) {
         if let Some(live) = self.state.lock_recovering().live.as_mut() {
             live.schedule.failed(now);
         }
     }
 
-    /// Admission refused a due attempt at `now` when it was scheduled only
-    /// because the frame didn't show the composer
-    /// ([`super::probe::Schedule::surface`], #2147): the next is due soon,
-    /// and only every [`super::probe::SURFACE_PER_FAILURE`]th in a row is a
-    /// failure.
-    pub fn probe_surface(&self, now: Instant) {
+    /// Admission refused a due attempt at `now` when it was scheduled
+    /// ([`super::probe::Schedule::scheduling_refused`]).
+    pub fn probe_scheduling_refused(&self, refusal: super::admission::Refusal, now: Instant) {
         if let Some(live) = self.state.lock_recovering().live.as_mut() {
-            live.schedule.surface(now);
+            live.schedule.scheduling_refused(refusal, now);
         }
+    }
+
+    /// A due attempt was refused at `now`, with nothing written, for
+    /// something that counts ([`super::probe::Schedule::refused`]).
+    pub fn probe_refused(&self, now: Instant) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.schedule.refused(now);
+        }
+    }
+
+    /// Whether the next attempt waits out a failure for the screen alone and
+    /// may be made early at `now`, if the screen shows the composer
+    /// ([`super::probe::Schedule::waits_for_screen`]).
+    pub fn probe_waits_for_screen(&self, now: Instant) -> bool {
+        self.state
+            .lock_recovering()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.parked.is_empty() && live.schedule.waits_for_screen(now))
+    }
+
+    /// The screen shows the composer again at `now`
+    /// ([`super::probe::Schedule::screen_returned`]).
+    pub fn probe_screen_returned(&self, now: Instant) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.schedule.screen_returned(now);
+        }
+    }
+
+    /// Keep `why` the last attempt was refused, for a typed press waiting on
+    /// the check to say in the log.
+    pub fn note_probe_refused(&self, why: &'static str) {
+        if let Some(live) = self.state.lock_recovering().live.as_mut() {
+            live.refused = Some(why);
+        }
+    }
+
+    /// Why the last attempt was refused; `None` once a later one was
+    /// admitted when it was scheduled.
+    pub fn probe_refused_why(&self) -> Option<&'static str> {
+        self.state
+            .lock_recovering()
+            .live
+            .as_ref()
+            .and_then(|live| live.refused)
     }
 
     /// Admission refused a due attempt at `now` only because the query-wait
@@ -2304,6 +2383,7 @@ impl GenerationInput {
             _ => return Err(segments::Refusal::Retired),
         };
         let number = live.segments.open_probe(held, now)?;
+        live.refused = None;
         let job = DeckJobId(number);
         live.probes.push(Probe {
             number,

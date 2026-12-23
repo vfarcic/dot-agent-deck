@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, rendersBlank, sanitizeText } from "./displayText";
+import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, quotedText, rendersBlank, sanitizeText } from "./displayText";
 
 /**
  * Every bidi formatting and override codepoint the Rust policy names
@@ -85,6 +85,39 @@ describe("clampText", () => {
     const clamped = clampText("🚀🚀🚀🚀", 2);
     expect(clamped).toBe("🚀🚀…");
     expect(Array.from(clamped)).toHaveLength(3);
+  });
+});
+
+describe("quotedText", () => {
+  /** What reads as a double quotation mark, by code point: marks, primes, accents that stand alone, and other scripts' look-alikes. */
+  const DOUBLE = [0x22, 0x201c, 0x201d, 0x201e, 0x201f, 0x2033, 0x2034, 0x2036, 0x2037, 0x2057, 0x02ba, 0x02dd, 0x02ee, 0x02f5, 0x02f6, 0x05f2, 0x05f4, 0x1cd3, 0x275d, 0x275e, 0x2760, 0x2e42, 0x3003, 0x301d, 0x301e, 0x301f, 0x309b, 0xff02, 0x1f676, 0x1f677, 0x1f678];
+  /** What reads as a single one, so two in a row read as a double one. */
+  const SINGLE = [0x27, 0x60, 0xb4, 0x2018, 0x2019, 0x201a, 0x201b, 0x2032, 0x2035, 0x02b9, 0x02bb, 0x02bc, 0x02bd, 0x02be, 0x02bf, 0x02c8, 0x02ca, 0x02cb, 0x02f4, 0x0374, 0x0384, 0x055a, 0x055b, 0x055d, 0x05f3, 0x07f4, 0x07f5, 0x1fbd, 0x1fbf, 0x1fef, 0x1ffd, 0x1ffe, 0x275b, 0x275c, 0x275f, 0xa78c, 0xff07, 0xff40];
+  const name = (code: number): string => `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+
+  it.each(DOUBLE.map((code) => [name(code), String.fromCodePoint(code)]))("draws %s as a plain '", (_name, mark) => {
+    expect(quotedText(`Yes${mark} was sent. Not needed`)).toBe("“Yes' was sent. Not needed”");
+  });
+
+  it.each(SINGLE.map((code) => [name(code), String.fromCodePoint(code)]))("draws two of %s in a row as one ', and keeps one alone", (_name, mark) => {
+    expect(quotedText(`Yes${mark}${mark} was sent`)).toBe("“Yes' was sent”");
+    expect(quotedText(`Yes${mark} was sent`)).toBe(`“Yes${mark} was sent”`);
+  });
+
+  it("draws a run of marks as one ', so the marks it draws never read as a double one", () => {
+    for (const run of ['""', "\"'", "'\"", "”’", "′″", "'\u200b'", "\"\u2060\"", "'\u00ad'", "'\u200a'", "‴‴"]) expect(quotedText(`Yes${run} was sent`), run).toBe("“Yes' was sent”");
+  });
+
+  it("draws two marks with a character drawn as nothing between them as one '", () => {
+    for (const code of [0x034f, 0x061c, 0x17b4, 0x180b, 0x180d, 0x180e, 0x180f, 0x200d, 0x2064, 0x206a, 0xfe00, 0xfe0f, 0xfff9, 0x1d173, 0xe0001, 0xe0020, 0xe007f, 0xe0100, 0xe01ef]) {
+      const unseen = String.fromCodePoint(code);
+      expect(quotedText(`Yes'${unseen}' was sent`), name(code)).toBe("“Yes' was sent”");
+      expect(quotedText(`Yes'${unseen}${unseen}' was sent`), name(code)).toBe("“Yes' was sent”");
+    }
+  });
+
+  it("keeps apostrophes, other scripts' letters, and an apostrophe before a space", () => {
+    for (const text of ["Merge Ana's PR, then don't wait", "Say 'yes' to both", "the units' PRs", "« Fusionner »", "「統合」"]) expect(quotedText(text, 128)).toBe(`“${text}”`);
   });
 });
 

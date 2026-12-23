@@ -3167,15 +3167,29 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The slack a bounded wait in these pins may run past its budget, for a
-    /// loaded box that schedules a thread late.
+    /// The slack a bounded wait in these pins may run past its budget on an
+    /// idle box, where a thread is still scheduled late now and then. The pins
+    /// in this file read it through [`tolerance`], which widens it with the
+    /// load; `inbox_prompt`'s pins still read it flat.
     #[cfg(unix)]
     pub(crate) const TOLERANCE: Duration = Duration::from_secs(2);
 
+    /// [`TOLERANCE`] widened in proportion to how contended the machine is
+    /// ([`crate::test_budget::load_scaled`]): it bounds overhead that must
+    /// end, a thread scheduled and work done past the wait, so it may grow
+    /// with the load. Measured: `claude_034`'s batch half, whose bound is its
+    /// wait plus `RECEIPTS_ANSWER_WAIT` plus this, took 7.99 s against 7.3 s
+    /// in a fast-tier run whose load context read STARVED (CPU stalled 74% of
+    /// the time, a load of 75 on 16 CPUs), and passed when rerun alone.
+    #[cfg(unix)]
+    fn tolerance() -> Duration {
+        crate::test_budget::load_scaled(TOLERANCE)
+    }
+
     /// Run `f` on a thread of its own and say how long it took, or `None` if
-    /// it has not come back ten seconds past `budget`. What these pins catch
-    /// is a call that blocks for good, which run inline would hang the test
-    /// instead of failing it.
+    /// it has not come back ten seconds past `budget`, widened with the load as
+    /// [`tolerance`] is. What these pins catch is a call that blocks for good,
+    /// which run inline would hang the test instead of failing it.
     #[cfg(unix)]
     pub(crate) fn timed<T: Send + 'static>(
         budget: Duration,
@@ -3187,7 +3201,8 @@ pub(crate) mod tests {
             let got = f();
             let _ = tx.send((started.elapsed(), got));
         });
-        rx.recv_timeout(budget + Duration::from_secs(10)).ok()
+        rx.recv_timeout(budget + crate::test_budget::load_scaled(Duration::from_secs(10)))
+            .ok()
     }
 
     /// Scenario: Point a one-shot's receipts question at a socket whose accept
@@ -3207,7 +3222,7 @@ pub(crate) mod tests {
             Connection::open_receipts_within(&path, "{}", CLAUDE, wait)
         })
         .expect("the gate is still parked in connect(2)");
-        assert!(took < wait + TOLERANCE, "the gate took {took:?}");
+        assert!(took < wait + tolerance(), "the gate took {took:?}");
         match listener.behaviour {
             QueueFull::Parks => assert!(matches!(opened, Opened::TimedOut), "{opened:?}"),
             QueueFull::Refuses => assert!(matches!(opened, Opened::Unreachable), "{opened:?}"),
@@ -3237,7 +3252,7 @@ pub(crate) mod tests {
             Connection::open_receipts_within(&path, &question, CLAUDE, wait)
         })
         .expect("the gate is still blocked writing its question");
-        assert!(took < wait + TOLERANCE, "the gate took {took:?}");
+        assert!(took < wait + tolerance(), "the gate took {took:?}");
         assert!(matches!(opened, Opened::TimedOut), "{opened:?}");
         drop(deck.join());
 
@@ -3257,7 +3272,7 @@ pub(crate) mod tests {
         })
         .expect("the batch is still blocked writing");
         assert!(
-            took < wait + RECEIPTS_ANSWER_WAIT + TOLERANCE,
+            took < wait + RECEIPTS_ANSWER_WAIT + tolerance(),
             "the batch took {took:?}"
         );
         assert!(
@@ -3336,7 +3351,7 @@ pub(crate) mod tests {
             )
         })
         .expect("the commit is still waiting");
-        assert!(took < wait + TOLERANCE, "the commit took {took:?}");
+        assert!(took < wait + tolerance(), "the commit took {took:?}");
         assert_eq!(committed, crate::inbox_prompt::Committed::TimedOut);
         let seen = deck.join().unwrap();
         assert_eq!(seen.len(), 1, "only the question: {seen:?}");
@@ -3406,7 +3421,7 @@ pub(crate) mod tests {
             Connection::open_receipts_within(&path, "{}", CLAUDE, wait)
         })
         .expect("the gate is still reading keepalives");
-        assert!(took < wait + TOLERANCE, "the gate took {took:?}");
+        assert!(took < wait + tolerance(), "the gate took {took:?}");
         assert!(matches!(opened, Opened::TimedOut), "{opened:?}");
         drop(opened);
         deck.join().unwrap();

@@ -340,9 +340,8 @@ pub struct TypedPressResult {
     pub wait_reason: Option<WaitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_reason: Option<FailReason>,
-    /// Exactly what is typed: the shown text, and for Fleet the
-    /// updated-view line after one newline
-    /// ([`crate::fleet_view_store::UPDATED_VIEW_LINE`]).
+    /// Exactly what is typed: the shown text, and for Fleet the press's or
+    /// the message's own line after one newline ([`typed_text`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_text: Option<String>,
     /// A refusal's code, one of the `CODE_*` constants.
@@ -483,15 +482,18 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
     Admission::Wait(reason)
 }
 
-/// The exact text a press types, from what its source shows: a Fleet
-/// control's or message's text followed by one newline and
-/// [`crate::fleet_view_store::UPDATED_VIEW_LINE`]; a card action's text as
-/// it is. No marker, no token, nothing the user was not shown.
+/// The exact text a press of something on a page types, or a message to a
+/// dispatcher with one, from what its source shows: the text, one newline and
+/// [`crate::fleet_view_store::PRESS_VIEW_LINE`] or
+/// [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]; a card action's text as it
+/// is. No marker, no token, nothing the user was not shown. A Fleet press or
+/// message the deck accepts gets the line that fits the view it holds
+/// ([`crate::fleet_view_store::ViewLine::under`]).
 pub fn typed_text(press: &PressSource, shown: &str) -> String {
+    use crate::fleet_view_store::ViewLine;
     match press {
-        PressSource::FleetControl { .. } | PressSource::FleetMessage { .. } => {
-            crate::fleet_view_store::with_updated_view_line(shown)
-        }
+        PressSource::FleetControl { .. } => ViewLine::PressPage.under(shown),
+        PressSource::FleetMessage { .. } => ViewLine::MessagePage.under(shown),
         PressSource::CardAction { .. } => shown.to_string(),
     }
 }
@@ -1559,6 +1561,34 @@ impl TypedDeliveryStore {
         out
     }
 
+    /// The generations whose next typed press waits and has none being typed
+    /// or posted to the inbox: the ones the doorbell's tick asks a redraw
+    /// for, as it does for queued mail, when their screen went unread after a
+    /// resize ([`crate::doorbell`]). A press of the native route is typed
+    /// into no screen, so it counts for nothing here.
+    pub fn awaiting_screen(&self) -> Vec<(String, String)> {
+        let inner = self.lock();
+        let mut waiting: Vec<(String, String)> = Vec::new();
+        let mut under_way = Vec::new();
+        for id in &inner.order {
+            let Some(d) = inner
+                .deliveries
+                .get(id)
+                .filter(|d| d.route == Route::Typed && !d.ended())
+            else {
+                continue;
+            };
+            let key = (d.pane_id.clone(), d.agent_id.clone());
+            if d.state != TypedState::Waiting {
+                under_way.push(key);
+            } else if !waiting.contains(&key) {
+                waiting.push(key);
+            }
+        }
+        waiting.retain(|key| !under_way.contains(key));
+        waiting
+    }
+
     /// Whether `agent_id`'s generation in `pane_id` has a press the deck
     /// still holds: the doorbell does not ring it meanwhile (typed presses go
     /// first). A native press already handed over is the inbox's message
@@ -2161,7 +2191,7 @@ pub fn accepted_typed(request_id: &str, delivery: &Delivery) -> TypedPressResult
 mod tests {
     use super::*;
     use crate::event::AgentType;
-    use crate::fleet_view_store::{MESSAGE_MARKER, UPDATED_VIEW_LINE};
+    use crate::fleet_view_store::{MESSAGE_MARKER, MESSAGE_VIEW_LINE, PRESS_VIEW_LINE};
 
     fn idle_empty() -> AdmissionFacts {
         AdmissionFacts {
@@ -2309,10 +2339,13 @@ mod tests {
     }
 
     #[test]
-    fn fleet_text_gets_the_updated_view_line_and_no_marker() {
-        for press in [control("Merge #41"), message("Merge #41")] {
+    fn fleet_text_gets_its_own_view_line_and_no_marker() {
+        for (press, line) in [
+            (control("Merge #41"), PRESS_VIEW_LINE),
+            (message("Merge #41"), MESSAGE_VIEW_LINE),
+        ] {
             let typed = typed_text(&press, "Merge #41\nthen tag");
-            assert_eq!(typed, format!("Merge #41\nthen tag\n{UPDATED_VIEW_LINE}"));
+            assert_eq!(typed, format!("Merge #41\nthen tag\n{line}"));
             assert!(!typed.contains(MESSAGE_MARKER), "{typed}");
         }
     }
@@ -2439,6 +2472,33 @@ mod tests {
                 ("p".to_string(), "2".to_string())
             ]
         );
+    }
+
+    /// PR #2918: a generation's screen is asked for only while its next
+    /// typed press waits with none under way: not before a press, not while
+    /// one is typed or posted to the inbox, though a later one waits behind
+    /// it, not for a press handed to an agent's integration, and not for
+    /// another generation in the pane.
+    #[test]
+    fn a_screen_is_awaited_only_by_a_waiting_typed_press() {
+        let store = TypedDeliveryStore::default();
+        let key = |agent: &str| ("p".to_string(), agent.to_string());
+        assert_eq!(store.awaiting_screen(), []);
+        let first = store.enqueue("p", "1", "x".into(), None).unwrap();
+        let second = store.enqueue("p", "1", "y".into(), None).unwrap();
+        assert_eq!(store.awaiting_screen(), [key("1")]);
+        assert!(store.start_typing(&first.id));
+        assert_eq!(store.awaiting_screen(), [], "one is being typed");
+        store.back_to_waiting(&first.id, WaitReason::AgentBusy);
+        assert_eq!(store.awaiting_screen(), [key("1")]);
+        store.finish(&first.id, TypedState::Delivered, None);
+        assert_eq!(store.awaiting_screen(), [key("1")], "the second waits");
+        store.cancel(&second.id).unwrap();
+        assert_eq!(store.awaiting_screen(), []);
+        store
+            .enqueue_native("p", "2", "z".into(), None, post())
+            .unwrap();
+        assert_eq!(store.awaiting_screen(), [], "typed into no screen");
     }
 
     #[test]

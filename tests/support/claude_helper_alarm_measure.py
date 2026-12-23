@@ -36,6 +36,8 @@ import sys
 import termios
 import time
 
+from installed_program import installed
+
 TRIALS = 10
 NOTICE = b'dot-agent-deck: the deck was checking this input box.'
 # Claude's own line when the editor it ran ends badly, naming the signal or
@@ -277,7 +279,7 @@ def main():
     out = Path(out)
     home = Path(os.environ['HOME']).resolve()
     assert home.name == 'home' and home.parent == Path.cwd().resolve(), 'requires TuiDeck private HOME'
-    binary = Path(shutil.which('claude')).resolve(strict=True)
+    binary = installed('claude')
     # Whichever Claude Code `claude` resolves to (issue #2146): its release
     # and SHA-256 are recorded, and the run fails if it changes meanwhile.
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()

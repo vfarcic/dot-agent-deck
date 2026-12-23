@@ -1,0 +1,90 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 24,
+  "cols": 80,
+  "read_lens": [
+    187,
+    13,
+    6,
+    24,
+    16,
+    1010,
+    20,
+    96,
+    21,
+    517,
+    528,
+    1358,
+    1364
+  ],
+  "points": {
+    "empty": 1393,
+    "typed": 1910,
+    "cleared": 2438,
+    "mark:nudged": 2438,
+    "nudged": 3796,
+    "mark:restored": 3796,
+    "restored": 5160
+  },
+  "edges": [
+    {
+      "off": 2438,
+      "rows": 24,
+      "cols": 79
+    },
+    {
+      "off": 3796,
+      "rows": 24,
+      "cols": 80
+    }
+  ],
+  "lines": [
+    "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "original_trace_sha256": "c204bd50a702cb411718f8f09287d76e6ec58fd16e976ca6cf6dd75b2d59e8c6",
+    "replaced": 3
+  },
+  "source_capture": "dad-claude-release-measure-jfqcBo",
+  "release": "2.1.353",
+  "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "trace_sha256": "79d6d7d38547a084fb002a0a509bc74e8cf49560ee8b22e40dee1fee3c762b17",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "1bf69b44d2a6090353c2286968a496aa81805ab9d50b53341dbc9039deda18b8",
+  "captured_on": "2026-12-20",
+  "blocked_submissions": 0,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 2981544019308496,
+      "send": "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch",
+      "off": 1393
+    },
+    {
+      "t": 2981544532124286,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 1910
+    },
+    {
+      "t": 2981545049158161,
+      "resize": [
+        24,
+        79
+      ],
+      "off": 2438
+    },
+    {
+      "t": 2981546049804042,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 3796
+    }
+  ]
+}

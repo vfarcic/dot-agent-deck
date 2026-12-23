@@ -7308,8 +7308,9 @@ mod tests {
     /// Issue #1981 M7 review: the daemon shuts down while a post waits in
     /// its orchestrator's run, prepared and never opened. The hand-off is
     /// not lost: it ends `daemon_shutdown`, naming the run, with no run span
-    /// to parent it.
-    #[tokio::test]
+    /// to parent it. On a paused clock, for the reason
+    /// `a_status_broadcast_before_shutdown_survives` gives.
+    #[tokio::test(start_paused = true)]
     async fn shutdown_ends_a_post_waiting_on_a_prepared_run() {
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (_tx, events) = broadcast::channel::<BroadcastMsg>(16);

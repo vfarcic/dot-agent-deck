@@ -520,7 +520,7 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     expect(button().disabled).toBe(true);
   });
 
-  /// Scenario: a press's answer is lost, so its item says it may have been sent. The dispatcher then sends a new view that reuses the button's component id and text. The new view's button shows no warning and can be pressed.
+  /// Scenario: a press's answer is lost, so its item says it may have been sent. The dispatcher then sends a new view that gives the button's component id to a button with another text. That button shows no warning and can be pressed.
   it("a replacement view reusing a component id shows no old press's warning", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
@@ -530,10 +530,10 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
 
     const replaced = fleetViews() as FleetViews;
-    replaced.dispatchers[0].view = { ...replaced.dispatchers[0].view!, viewId: `${VIEW_ID}-next`, revision: 8 };
+    replaced.dispatchers[0].view = { ...replaced.dispatchers[0].view!, viewId: `${VIEW_ID}-next`, revision: 8, messages: messagesWith([{ id: "send-control", component: "PromptButton", agent: "dispatcher", text: "Hold it instead" }]) };
     rerenderWith(drawn, runtime, replaced);
     await waitFor(() => expect(uncertainLine()).toBeNull());
-    expect(button().disabled).toBe(false);
+    expect(within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: "Hold it instead" }).disabled).toBe(false);
   });
 
 });
@@ -571,7 +571,7 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button until the next view revision; nothing is sent again.
+  /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button in that view; a next view that lists the press delivered frees it, and one that lists nothing of it does not, because the deck may have dropped it unsettled. Nothing is sent again.
   it("a successful Check again holds the ordinary button until a newer view even without a delivery listing", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
@@ -587,9 +587,17 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(button()).toHaveAttribute("aria-pressed", "true");
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
     const updated = fleetViews();
+    const pressed = runtime.sendFleetControl.mock.calls[0][0] as { requestId: string; text: string };
     updated.dispatchers[0].view!.revision += 1;
-    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: updated } } as never} onNavigate={() => undefined} />);
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    const show = (views: FleetViews) => drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: views } } as never} onNavigate={() => undefined} />);
+    show(updated);
+    expect(button(), "nothing says whether it reached the dispatcher (PRD #2737, issue #2876)").toBeDisabled();
+    const delivered = structuredClone(updated);
+    delivered.dispatchers[0].deliveries = [{ requestId: pressed.requestId, sourceComponentId: "send-control", text: pressed.text, sentAt: SENT_AT, state: "delivered" }];
+    show(delivered);
     expect(button()).toBeEnabled();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
   /// Scenario: a press's answer is lost. The user checks with the dispatcher and chooses "I checked, clear this": the unconfirmed line goes, the button works again, and nothing is sent.

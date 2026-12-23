@@ -63,6 +63,7 @@ fn measure(mode: &str, wait: Duration) -> Option<Capture> {
         .keep();
     let output = root.join("capture");
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    installed::write_lookup(&root);
     let script = root.join("claude_editor_measure.py");
     std::fs::write(&script, include_str!("support/claude_editor_measure.py")).unwrap();
     let command = format!("exec python3 {} {mode} {}", quote(&script), quote(&output));

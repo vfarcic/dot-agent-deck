@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { FleetControlRequest, FleetViews } from "../src/test/fleetView";
 import type { FleetDelivery } from "../src/types";
+import { FLEET_PAGE_BRIDGE, FLEET_PAGE_READY } from "../src/lib/fleetPage";
 
 interface FleetHook {
   snapshot(): FleetViews;
@@ -24,6 +25,11 @@ async function dashboard(page: Page, experimental: boolean) {
   await page.getByTestId("open-overview").click();
   await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
   return response;
+}
+
+/** The page drawn has been on the screen long enough for its buttons to send: for half a second the bridge holds back what a page change brought, and these specs publish into a Fleet view already open. */
+async function pageRead(page: Page) {
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("html:not([data-deck-fresh]):not([data-fleet-brought])")).toHaveCount(1);
 }
 
 async function calls(page: Page) {
@@ -52,6 +58,7 @@ test("desktop/fleet-view/044 — section links scroll inside the page without na
   const frame = page.frameLocator("iframe.fleet-page-frame");
   await expect(frame.getByRole("heading", { name: "Section navigation page" })).toBeVisible();
   await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBe(20000);
+  await pageRead(page);
   await frame.getByRole("button", { name: "Before scrolling", exact: true }).click();
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Before scrolling"]);
   const child = await (await iframe.elementHandle())!.contentFrame();
@@ -140,6 +147,7 @@ test("desktop/fleet-view/046 — many kept page outcomes never cover the page or
   });
   const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Press at the foot", exact: true });
   await expect(button).toBeVisible();
+  await pageRead(page);
   const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
   const box = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, bottom: rect.bottom }; });
   const dockTop = await dispatcher.locator(".fleet-dock").evaluate((el) => el.getBoundingClientRect().top);
@@ -185,6 +193,7 @@ async function longPromptPage(page: Page) {
   });
   const button = page.frameLocator("iframe.fleet-page-frame").getByRole("button", { name: "Send the long one", exact: true });
   await expect(button).toBeVisible();
+  await pageRead(page);
   const frameBox = await iframe.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top }; });
   const inner = await button.evaluate((el) => { const rect = el.getBoundingClientRect(); return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; });
   const box = { left: frameBox.left + inner.left, top: frameBox.top + inner.top, right: frameBox.left + inner.right, bottom: frameBox.top + inner.bottom };
@@ -304,6 +313,7 @@ test("desktop/fleet-view/047 — a press longer than the frame reads from a page
   });
   const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
   const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
   await frame.getByRole("button", { name: "Send the huge one", exact: true }).click();
   await expect(dispatcher.getByTestId("fleet-view-page-refused-page"), "the press says why nothing was sent").toContainText("longer than 4000 characters");
   await frame.getByRole("button", { name: "Open the far one", exact: true }).click();
@@ -349,6 +359,7 @@ test("desktop/fleet-view/042 — the page policy allows the bridge and blocks ag
   await expect(frame.getByRole("heading", { name: "Policy regression page" })).toBeVisible();
   // A non-minimum height proves the bridge's real measurement reached React.
   await expect.poll(() => iframe.evaluate((el) => Number.parseFloat((el as HTMLElement).style.height))).toBeGreaterThan(432);
+  await pageRead(page);
   await frame.getByRole("button", { name: "Hold policy", exact: true }).click();
   await expect.poll(async () => (await calls(page)).controls.map((request) => request.text)).toEqual(["Hold this policy regression"]);
   // Load completion and a round trip through the bridge precede the negative
@@ -546,3 +557,627 @@ for (const width of [375, 1440]) {
 }
 
 test.use({ timezoneId: "UTC" });
+
+/// Scenario: a dispatcher's page has sections a and b; the user opens the `<details>` in section a, then the dispatcher sends a new page that changes only section b. In Chromium and WebKit the frame keeps the same document (it is not reloaded), the `<details>` in a stays open, and b shows the new content.
+test("desktop/fleet-view/048 — a new page that changes only section b leaves section a's open details open", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const publish = (b: string) => page.evaluate((section) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<h1>Merge page</h1><section id="a"><details id="more"><summary>More about the train</summary><p>Hidden detail</p></details></section><section id="b"><p>${section}</p></section>` },
+      ] } },
+    ];
+    hook.push(next);
+  }, b);
+  await publish("Build 41 is running");
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByText("Build 41 is running")).toBeVisible();
+  await frame.getByText("More about the train").click();
+  await expect.poll(() => frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.evaluate(() => { (window as Window & { __fleetKept?: string }).__fleetKept = "the same document"; });
+  await publish("Build 41 passed");
+  await expect(frame.locator("#b")).toHaveText("Build 41 passed");
+  expect(await frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open), "the open <details> in the unchanged section stays open").toBe(true);
+  const kept = await (await (await iframe.elementHandle())!.contentFrame())!.evaluate(() => (window as Window & { __fleetKept?: string }).__fleetKept);
+  expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
+});
+
+/// Scenario: a dispatcher's page styles every span and svg, the deck's own stage label and icon, the icon's groups and paths, their stroke and colour, and the pressed button's colours, background image, border style and colour transition, in its head and in its body, to hide, repaint or delay them. The user presses a page button: in Chromium and WebKit the deck's icon on the button is still drawn, its paths shown with a visible stroke, and the button's background is the deck's at once, with no page image over it and its edge drawn, under the frame's own policy, which allows no inline styles in markup.
+test("desktop/fleet-view/049 — a page's own rules cannot hide the deck's icon on a pressed button", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const forced = "rgb(1, 2, 3)";
+  const hide = [
+    "span, svg, [data-deck=stage], [data-deck-icon] { display: none !important; visibility: hidden !important; opacity: 0 !important; }",
+    "svg { color: transparent !important; }",
+    "g, path { display: none !important; visibility: hidden !important; }",
+    "path { stroke: transparent !important; stroke-width: 0 !important; }",
+    `html body button#ship[data-fleet-stage] { background-color: ${forced} !important; border-color: ${forced} !important; border-style: none !important; }`,
+    `button { background-color: ${forced} !important; transition: background-color 1000000s, border-color 1000000s !important; background-image: linear-gradient(${forced}, ${forced}) !important; }`,
+  ].join(" ");
+  await publishPage(page, `<!doctype html><html><head><style>${hide}</style></head><body><style>${hide}</style><button id="ship" data-fleet-prompt="Ship build 41">Ship</button></body></html>`);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
+  await frame.locator("#ship").click();
+  await expect(frame.locator("#ship"), "the pressed button is marked").toHaveAttribute("data-fleet-stage", /.+/);
+  await expect(frame.locator("#ship [data-deck-icon]"), "the deck's icon on the pressed button is shown").toBeVisible();
+  const path = frame.locator("#ship [data-deck-icon] path").first();
+  await expect(path, "the icon's drawing is shown, not only its box").toBeVisible();
+  const drawn = await path.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const box = (el as SVGGraphicsElement).getBBox();
+    return { display: style.display, visibility: style.visibility, stroke: style.stroke, strokeWidth: Number.parseFloat(style.strokeWidth), area: box.width + box.height };
+  });
+  expect(drawn.display, "a path of the icon is displayed").not.toBe("none");
+  expect(drawn.visibility, "a path of the icon is visible").toBe("visible");
+  expect(drawn.stroke, "a path of the icon has a stroke a reader can see").not.toMatch(/^(none|transparent|rgba\(\d+, \d+, \d+, 0\))$/);
+  expect(drawn.strokeWidth, "a path of the icon is stroked").toBeGreaterThan(0);
+  expect(drawn.area, "a path of the icon has a size").toBeGreaterThan(0);
+  const paint = () => frame.locator("#ship").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { background: style.backgroundColor, image: style.backgroundImage, edge: style.borderTopStyle };
+  });
+  await expect.poll(async () => (await paint()).background, { message: "the pressed button's colour is the deck's, not the page's, soon after the press: a page transition does not hold it back", timeout: 2_000 }).not.toBe(forced);
+  const painted = await paint();
+  expect(painted.image, "no page image paints over the deck's colour").toBe("none");
+  expect(painted.edge, "the deck's edge is drawn, whatever border style the page sets").not.toBe("none");
+});
+
+/** Publishes `html` as the dispatcher's next page, as a new revision of its view. */
+async function publishPage(page: Page, html: string) {
+  await page.evaluate((markup) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: markup },
+      ] } },
+    ];
+    hook.push(next);
+  }, html);
+}
+
+/** Lists the last press the page made as the deck would while it waits behind a busy dispatcher. */
+async function listLastPressWaiting(page: Page) {
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    const last = hook.calls().controls.at(-1)!;
+    row.status = "working";
+    row.deliveries = row.deliveries.map((delivery) => delivery.requestId === last.requestId ? { ...delivery, state: "queued", typedState: "waiting", waitReason: "agent_busy" } : delivery) as never;
+    hook.push(next);
+  });
+}
+
+const TWO_BUTTONS = '<button id="ship" data-fleet-prompt="Ship build 41">Ship</button> <button id="other" data-fleet-prompt="Rerun CI on #42">Rerun</button>';
+
+/// Scenario: a page has two plain buttons; the user presses one and the deck queues it behind the busy dispatcher. In the light theme and then the dark one, in Chromium and WebKit, the pressed button shows the hourglass icon and its background or border colour differs from the unpressed button's, so the state never rests on the icon or on colour alone.
+test("desktop/fleet-view/049 — a pressed button shows its stage icon and colour in the light and dark themes", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
+  await frame.locator("#ship").click();
+  await listLastPressWaiting(page);
+  const look = (selector: string) => frame.locator(selector).evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { background: style.backgroundColor, border: style.borderTopColor };
+  });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(frame.locator("html"), `the page follows the ${colorScheme} theme`).toHaveClass(new RegExp(`deck-${colorScheme}`));
+    await expect(frame.locator("#ship"), colorScheme).toHaveAttribute("data-fleet-stage", "waiting");
+    await expect(frame.locator("#ship [data-deck-icon=hourglass]"), `${colorScheme}: the waiting button shows the hourglass`).toBeVisible();
+    await expect(frame.locator("#other [data-deck-icon]"), `${colorScheme}: the unpressed button has no icon`).toHaveCount(0);
+    const pressed = await look("#ship");
+    const plain = await look("#other");
+    expect(pressed.background !== plain.background || pressed.border !== plain.border, `${colorScheme}: the pressed button's colour (${JSON.stringify(pressed)}) differs from an unpressed one's (${JSON.stringify(plain)})`).toBe(true);
+  }
+});
+
+/// Scenario: the dispatcher's next page puts Merge where Hold was and leaves Rerun as it was. In Chromium and WebKit, a press of Merge as it appears, and one a moment after it was drawn, send nothing and the dock says that the page just changed, while Rerun sends at once. Once the user had time to read it, Merge sends by pointer, and a later new button by Enter.
+test("desktop/fleet-view/056 — a button that has just taken another's place sends only once it could be read", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  // Each on a line of its own, so a longer label moves no other.
+  const button = (id: string, text: string) => `<p><button id="${id}" data-fleet-prompt="${text}">${text}</button></p>`;
+  await publishPage(page, button("a", "Hold 41") + button("same", "Rerun 42"));
+  await pageRead(page);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const refused = page.getByTestId("fleet-view-page-refused-page");
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  type Watching = Window & { __pressed?: Promise<void> };
+  // Pressed from inside the frame, by its own clock: a press sent from here would arrive whenever this machine gets to it. Watching before the page is published, so its button cannot come first.
+  const pressAsItComes = (label: string, again: boolean) => child.evaluate(([wanted, later]) => {
+    (window as Watching).__pressed = new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        const button = document.getElementById("a")!;
+        if (button.textContent !== wanted) return;
+        watch.disconnect();
+        button.click();
+        if (!later) { done(); return; }
+        requestAnimationFrame(() => {
+          const drawn = performance.now();
+          setTimeout(() => {
+            if (performance.now() - drawn < 400) button.click();
+            document.getElementById("same")!.click();
+            done();
+          }, 100);
+        });
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    });
+  }, [label, again] as const);
+  const pressed = () => child.evaluate(() => (window as Watching).__pressed);
+  await pressAsItComes("Merge 41", true);
+  await publishPage(page, button("a", "Merge 41") + button("same", "Rerun 42"));
+  await pressed();
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42"]);
+  await pageRead(page);
+  await frame.locator("#a").click();
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42", "Merge 41"]);
+  await expect(refused).toHaveCount(0);
+
+  await pressAsItComes("Tag 43", false);
+  await publishPage(page, button("a", "Tag 43") + button("same", "Rerun 42"));
+  await pressed();
+  await expect(refused).toHaveText("Nothing was sent: the page changed just before your press of “Tag 43”. Read the page, then choose again.");
+  await pageRead(page);
+  await frame.locator("#a").press("Enter");
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Rerun 42", "Merge 41", "Tag 43"]);
+});
+
+type Pressing = Window & { __pressed?: Promise<void>; __down?: boolean };
+
+for (const [what, css] of [
+  ["the page's own dark rule moves", "@media (prefers-color-scheme: dark) { #gap { height: 200px } }"],
+  ["the page's own dark rule shows", "@media (prefers-color-scheme: light) { #b { display: none } }"],
+  ["the deck's dark class moves", ".deck-dark #gap { height: 60px }"],
+] as const) {
+  /// Scenario: a page's button B is moved or shown by the app's dark theme, through the page's own `prefers-color-scheme` rule or the deck's `deck-dark` class. The user is on the light theme and has read the page; the theme turns dark, and B is clicked in the frame as the page takes the dark theme. In Chromium and WebKit nothing is sent and the dock says the page changed just before; once the page could be read, B sends.
+  test(`desktop/fleet-view/056 — a button that ${what} waits after a theme change`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `<style>${css}</style><button id="a" data-fleet-prompt="A">A</button><div id="gap"></div><button id="b" data-fleet-prompt="B">B</button>`);
+    await pageRead(page);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+    const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+    // Clicked from inside the frame as the deck's dark class arrives, which is when the page has taken the theme.
+    await child.evaluate(() => {
+      (window as Pressing).__pressed = new Promise((done) => {
+        const watch = new MutationObserver(() => {
+          if (!document.documentElement.classList.contains("deck-dark")) return;
+          watch.disconnect();
+          document.getElementById("b")!.click();
+          done();
+        });
+        watch.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+      });
+    });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await child.evaluate(() => (window as Pressing).__pressed);
+    await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText("Nothing was sent: the page changed just before your press of “B”. Read the page, then choose again.");
+    expect(await sent()).toEqual([]);
+    await pageRead(page);
+    await frame.locator("#b").click();
+    await expect.poll(sent).toEqual(["B"]);
+  });
+}
+
+for (const [when, fixed] of [["the moment the frame's colour scheme changes", false], ["a system theme change while the app's theme is set to Light", true]] as const) {
+  /// Scenario: a page's own `prefers-color-scheme: dark` rule moves its button B by 200 px. The user is on the light theme and has read the page; the system turns dark, either while the app follows the system, where B is clicked in the frame the moment the frame's colour scheme changes (before the deck's theme reaches the page), or while the app's theme is set to Light, where no new theme comes and B is clicked 200 ms later. In Chromium and WebKit nothing is sent and the dock says the page changed just before; once the page could be read, B sends.
+  test(`desktop/fleet-view/056 — a button the page's own dark rule moves waits from ${when}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await dashboard(page, true);
+    if (fixed) await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `<style>@media (prefers-color-scheme: dark) { #gap { height: 200px } }</style><button id="a" data-fleet-prompt="A">A</button><div id="gap"></div><button id="b" data-fleet-prompt="B">B</button>`);
+    await pageRead(page);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+    const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+    // Clicked from inside the frame, on its own colour scheme's change: at once, or 200 ms later.
+    await child.evaluate((later) => {
+      (window as Pressing).__pressed = new Promise((done) => {
+        const scheme = matchMedia("(prefers-color-scheme: dark)");
+        const click = () => { document.getElementById("b")!.click(); done(); };
+        scheme.addEventListener("change", () => { if (later) setTimeout(click, 200); else click(); }, { once: true });
+      });
+    }, fixed);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await child.evaluate(() => (window as Pressing).__pressed);
+    await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText("Nothing was sent: the page changed just before your press of “B”. Read the page, then choose again.");
+    expect(await sent()).toEqual([]);
+    if (fixed) await expect(frame.locator("html"), "the app's theme did not change").toHaveClass(/deck-light/);
+    await pageRead(page);
+    await frame.locator("#b").click();
+    await expect.poll(sent).toEqual(["B"]);
+  });
+}
+
+for (const [setting, query, media] of [
+  ["reduced motion", "(prefers-reduced-motion: reduce)", { reducedMotion: "reduce" }],
+  ["forced colours", "(forced-colors: active)", { forcedColors: "active" }],
+  ["more contrast", "(prefers-contrast: more)", { contrast: "more" }],
+] as const) {
+  /// Scenario: a page's own rule for a system setting (reduced motion, forced colours or more contrast) moves its button B by 200 px. The user has read the page and turns the setting on; B is clicked in the frame 200 ms after the frame sees the change. In Chromium and WebKit nothing is sent and the dock says the page changed just before; once the page could be read, B sends.
+  test(`desktop/fleet-view/056 — a button the page's own rule for ${setting} moves waits when the setting changes`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "no-preference", forcedColors: "none", contrast: "no-preference" });
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    await publishPage(page, `<style>@media ${query} { #gap { height: 200px } }</style><button id="a" data-fleet-prompt="A">A</button><div id="gap"></div><button id="b" data-fleet-prompt="B">B</button>`);
+    await pageRead(page);
+    const frame = page.frameLocator("iframe.fleet-page-frame");
+    const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+    const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+    const top = () => child.evaluate(() => document.getElementById("b")!.getBoundingClientRect().top);
+    const before = await top();
+    // Clicked from inside the frame 200 ms after it sees the setting change.
+    await child.evaluate((changed) => {
+      (window as Pressing).__pressed = new Promise((done) => {
+        matchMedia(changed).addEventListener("change", () => setTimeout(() => { document.getElementById("b")!.click(); done(); }, 200), { once: true });
+      });
+    }, query);
+    await page.emulateMedia(media);
+    await child.evaluate(() => (window as Pressing).__pressed);
+    expect(await top(), "the page's rule moved B").toBeGreaterThan(before + 150);
+    await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText("Nothing was sent: the page changed just before your press of “B”. Read the page, then choose again.");
+    expect(await sent()).toEqual([]);
+    await pageRead(page);
+    await frame.locator("#b").click();
+    await expect.poll(sent).toEqual(["B"]);
+  });
+}
+
+/// Scenario: the pointer is on Hold 42, below section 41, when the dispatcher adds a "Working on it" line to section 41. Merge 42, which did not change, slides under the pointer. In Chromium and WebKit a click there at once sends nothing and the dock says that the page just changed, while a button above the line sends at once; once the user had time to read the page, Merge 42 sends. So with a button that was in a hidden section, a closed <details> or under `display: none` until the new page shows it.
+test("desktop/fleet-view/056 — a button that moved, or was not drawn before, sends only once it could be read", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = (id: string, text: string) => `<p style="margin:0"><button id="${id}" data-fleet-prompt="${text}">${text}</button></p>`;
+  const body = (news: string, rest: string) => `<section id="s41">${button("top", "Rerun 41")}${news}</section>${button("merge", "Merge 42")}${button("hold", "Hold 42")}${rest}`;
+  const hidden = (shown: boolean) => `<section id="one"${shown ? "" : " hidden"}>${button("a", "Merge 1")}</section><details id="two"${shown ? " open" : ""}><summary>More</summary>${button("b", "Merge 2")}</details><section id="three" class="${shown ? "" : "off"}">${button("c", "Merge 3")}</section><style>.off { display: none }</style>`;
+  await publishPage(page, body("", hidden(false)));
+  await pageRead(page);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  const sent = async () => (await calls(page)).controls.map(({ text }) => text);
+  const refused = page.getByTestId("fleet-view-page-refused-page");
+  // Clicked from inside the frame as the change that `ready` names arrives, at the place Hold 42 had, then on the ids given. Only that change: the deck's own marks, or a page that came before it, change the page too.
+  const clickAsItChanges = (ids: string[], ready: string) => child.evaluate(([pressed, arrived]) => {
+    const hold = document.getElementById("hold")!.getBoundingClientRect();
+    (window as Pressing).__pressed = new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        if (document.querySelector(arrived) === null) return;
+        watch.disconnect();
+        if (pressed.length === 0) (document.elementFromPoint(hold.left + 5, hold.top + hold.height / 2) as HTMLElement).click();
+        for (const id of pressed) document.getElementById(id)!.click();
+        done();
+      });
+      watch.observe(document.body, { childList: true, subtree: true, attributes: true });
+    });
+  }, [ids, ready] as const);
+  const done = () => child.evaluate(() => (window as Pressing).__pressed);
+  const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
+  const line = `<p id="news" style="margin:0;height:${await child.evaluate(() => document.getElementById("hold")!.getBoundingClientRect().top - document.getElementById("merge")!.getBoundingClientRect().top)}px">Working on it: merging #41</p>`;
+
+  await clickAsItChanges([], "#news");
+  await publishPage(page, body(line, hidden(false)));
+  await done();
+  await expect(refused, "Merge 42 is where Hold 42 was").toHaveText(early("Merge 42"));
+  await pageRead(page);
+  await clickAsItChanges(["top", "merge"], "#foot");
+  await publishPage(page, body(line, `${hidden(false)}<p id="foot">Foot</p>`));
+  await done();
+  await expect.poll(sent, { message: "neither moved this time" }).toEqual(["Rerun 41", "Merge 42"]);
+
+  for (const [id, text, shown] of [["a", "Merge 1", "#one:not([hidden])"], ["b", "Merge 2", "#two[open]"], ["c", "Merge 3", "#three:not(.off)"]]) {
+    await publishPage(page, body(line, hidden(false)));
+    // This page brings no new button, so `pageRead` cannot tell whether it has arrived: wait for what it changes. In the first round that is the `#foot` check (the page before had a foot line), in the others the button hidden again.
+    await expect(frame.locator("#foot")).toHaveCount(0);
+    await expect(frame.locator(`#${id}`)).toBeHidden();
+    await pageRead(page);
+    await clickAsItChanges([id], shown);
+    await publishPage(page, body(line, hidden(true)));
+    await done();
+    await expect(refused, id).toHaveText(early(text));
+    await pageRead(page);
+    await expect(frame.locator(`#${id}`)).toBeVisible();
+  }
+  expect(await sent()).toEqual(["Rerun 41", "Merge 42"]);
+  await frame.locator("#a").click();
+  await expect.poll(sent).toEqual(["Rerun 41", "Merge 42", "Merge 1"]);
+});
+
+/// Scenario: the user focuses a button with the keyboard, and a later page hides it: in a hidden section, with `display: none`, or in a closed `<details>`. Once the page could be read, the user presses Enter, then clicks another button. In Chromium and WebKit the Enter sends nothing, and only the other button is sent; a last page's button, clicked after the three rounds, is the only press that follows them.
+test("desktop/fleet-view/056 — Enter sends nothing for a focused button a page has since hidden", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const sent: string[] = [];
+  for (const [n, open, gone, close] of [
+    ["1", `<section id="one">`, `<section id="one" hidden>`, "</section>"],
+    ["2", `<section id="one">`, `<section id="one" style="display:none">`, "</section>"],
+    ["3", `<details id="one" open><summary>More</summary>`, `<details id="one"><summary>More</summary>`, "</details>"],
+  ] as const) {
+    const body = (start: string) => `${start}<button id="a" data-fleet-prompt="Merge ${n}">Merge ${n}</button>${close}<button id="z" data-fleet-prompt="Other ${n}">Other ${n}</button>`;
+    await publishPage(page, body(open));
+    await expect(frame.locator("#z")).toHaveText(`Other ${n}`);
+    await pageRead(page);
+    await frame.locator("#a").focus();
+    await expect(frame.locator("#a")).toBeFocused();
+    await publishPage(page, body(gone));
+    await expect(frame.locator("#a")).toBeHidden();
+    await pageRead(page);
+    await page.keyboard.press("Enter");
+    await frame.locator("#z").click();
+    sent.push(`Other ${n}`);
+    await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text), { message: open }).toEqual(sent);
+  }
+  // No Enter went out late either: the frame's presses arrive in order, so once a press made after them has arrived, nothing else is on its way.
+  await publishPage(page, `<button id="end" data-fleet-prompt="End">End</button>`);
+  await expect(frame.locator("#end")).toBeVisible();
+  await pageRead(page);
+  await frame.locator("#end").click();
+  sent.push("End");
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text), { message: "after the last round" }).toEqual(sent);
+});
+
+/// Scenario: the user puts the mouse button, or Space, down on a button that has just come, and lets it go once the page could be read. In Chromium and WebKit the press counts from when it went down, so it sends nothing.
+for (const by of ["the mouse button", "Space"] as const) test(`desktop/fleet-view/056 — a press that began too early with ${by} sends nothing, however late it ends`, async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = (nth: number) => `<button id="a" data-fleet-prompt="Merge ${nth}">Merge ${nth}</button>`;
+  await publishPage(page, button(0));
+  await pageRead(page);
+  const locator = page.frameLocator("iframe.fleet-page-frame").locator("#a");
+  const box = (await locator.boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + box.height / 2);
+  const child = (await (await page.locator("iframe.fleet-page-frame").elementHandle())!.contentFrame())!;
+  await child.evaluate(() => {
+    for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { (window as Pressing).__down = document.documentElement.hasAttribute("data-deck-fresh"); });
+  });
+  // A slow machine can put the button down after the half second: then that press is a good one, and the next page is tried.
+  let nth = 0;
+  for (let inTime = false; !inTime;) {
+    nth += 1;
+    expect(nth, "no press landed within half a second of a page change").toBeLessThan(20);
+    await publishPage(page, button(nth));
+    await expect(locator).toHaveText(`Merge ${nth}`);
+    if (by === "Space") { await locator.focus(); await page.keyboard.down(" "); }
+    else await page.mouse.down();
+    inTime = await child.evaluate(() => (window as Pressing).__down === true);
+    await pageRead(page);
+    if (by === "Space") await page.keyboard.up(" ");
+    else await page.mouse.up();
+  }
+  await expect(page.getByTestId("fleet-view-page-refused-page")).toHaveText(`Nothing was sent: the page changed just before your press of “Merge ${nth}”. Read the page, then choose again.`);
+  expect((await calls(page)).controls.map(({ text }) => text)).not.toContain(`Merge ${nth}`);
+});
+
+/// Scenario: a page has a form that is itself a button, with inputs and an image named after the methods and properties the deck reads pages by, and forms and images named after the document's. In Chromium and WebKit the app stays up, the page is drawn, its ordinary button sends, and so it does after another such page is merged in.
+test("desktop/fleet-view/048 — a page's controls cannot stand in for the methods the deck reads it by", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const names = ["getAttribute", "setAttribute", "hasAttribute", "removeAttribute", "id", "attributes", "querySelectorAll", "parentNode", "children", "style", "outerHTML", "getBoundingClientRect", "isEqualNode", "nodeType", "firstChild", "localName"];
+  const ofDocument = ["querySelectorAll", "documentElement", "body", "head", "createElement", "getElementById", "addEventListener", "activeElement"];
+  const hostile = (news: string) => `<form data-fleet-prompt="One" data-fleet-decision="d">${names.map((name) => `<input name="${name}"><input id="${name}"><img name="${name}" alt="">`).join("")}<img id="closest" alt="">one ${news}</form>
+    ${ofDocument.map((name) => `<form name="${name}"></form><img name="${name}" id="${name}" alt=""><object id="${name}"></object>`).join("")}
+    <section id="news"><p>${news}</p><button id="two" data-fleet-prompt="Two ${news}">Two</button></section>`;
+  const sent: string[] = [];
+  for (const news of ["first", "second"]) {
+    await publishPage(page, hostile(news));
+    await expect(page.getByRole("radio", { name: "Fleet", exact: true }), "the window is not blank").toBeVisible();
+    await expect(page.frameLocator("iframe.fleet-page-frame").locator("#news p")).toHaveText(news);
+    await pageRead(page);
+    await page.frameLocator("iframe.fleet-page-frame").locator("#two").click();
+    sent.push(`Two ${news}`);
+    /* Sent before the next page comes: a press that arrives after it is of a choice that page no longer has, and the deck rightly refuses it. */
+    await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(sent);
+  }
+  await page.frameLocator("iframe.fleet-page-frame").locator("form[data-fleet-prompt]").evaluate((form) => { HTMLElement.prototype.click.call(form); });
+  await expect.poll(async () => (await calls(page)).controls.map(({ text }) => text)).toEqual(["Two first", "Two second", "One"]);
+});
+
+/// Scenario: with Fleet open, a dispatcher sends a page that hides an exact copy of the deck's bridge and a refresh in markup a second parse reads differently (a `<style>` inside MathML after a closed form). In Chromium and WebKit the frame holds only the deck's script, posts ready once, has no refresh and goes nowhere, and its buttons are there.
+test("desktop/fleet-view/048 — what the deck removes from a page does not come back when the frame reads it", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const refreshed: string[] = [];
+  await page.route("**/__fleet_refresh__**", async (route) => {
+    refreshed.push(route.request().url());
+    await route.fulfill({ contentType: "text/html", body: "<p>refreshed</p>" });
+  });
+  await page.evaluate((ready) => {
+    const seen: unknown[] = [];
+    (window as Window & { __fleetReady?: unknown[] }).__fleetReady = seen;
+    window.addEventListener("message", (event) => { if ((event.data as { type?: string } | null)?.type === ready) seen.push(event.data); });
+  }, FLEET_PAGE_READY);
+  const origin = new URL(page.url()).origin;
+  const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="1;url=${origin}/__fleet_refresh__">`;
+  await publishPage(page, `${TWO_BUTTONS}<form><math><mtext></form><form><mglyph><style></math>${hidden}</style></mglyph></form></mtext></math></form>`);
+  const iframe = page.locator("iframe.fleet-page-frame");
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("#ship")).toBeVisible();
+  await pageRead(page);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.waitForLoadState("load");
+  // The refresh named one second; wait past it before reading what is not there.
+  await page.waitForTimeout(1500);
+  expect.soft(await child!.locator("script").count(), "only the deck's bridge is in the frame").toBe(1);
+  expect.soft(await child!.locator('meta[http-equiv="refresh" i]').count(), "no refresh is in the frame").toBe(0);
+  expect.soft(await page.evaluate(() => (window as Window & { __fleetReady?: unknown[] }).__fleetReady!.length), "one bridge says it is ready").toBe(1);
+  expect(refreshed, "the frame goes nowhere").toEqual([]);
+  await expect(page.frameLocator("iframe.fleet-page-frame").locator("#other")).toBeVisible();
+});
+
+/// Scenario: the user presses a page button and the deck queues it behind the busy dispatcher, so the button shows the hourglass. In Chromium and WebKit the hourglass moves; once the system asks for reduced motion, it is still or at most pulses its opacity slowly.
+test("desktop/fleet-view/049 — the waiting hourglass honours prefers-reduced-motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await pageRead(page);
+  await frame.locator("#ship").click();
+  await listLastPressWaiting(page);
+  const icon = frame.locator("#ship [data-deck-icon=hourglass]");
+  await expect(icon).toBeVisible();
+  const motion = () => icon.evaluate((el) => el.getAnimations({ subtree: true }).map((animation) => {
+    const effect = animation.effect as KeyframeEffect;
+    const properties = new Set(effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !["offset", "computedOffset", "easing", "composite"].includes(key))));
+    return { properties: [...properties].sort(), duration: Number(effect.getComputedTiming().duration) };
+  }));
+  await expect.poll(async () => (await motion()).length, { message: "the hourglass moves while the press waits" }).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(async () => (await motion()).every((animation) => animation.properties.every((property) => property === "opacity") && animation.duration >= 1000), { message: "with reduced motion the icon is still, or only pulses its opacity slowly" }).toBe(true);
+});
+
+/// Scenario: a page wraps its sections in a `<main>` under a heading. The user opens a `<details>` in section a; the dispatcher then sends a page that changes only the heading. The heading shows the new text, the details stay open, and the frame keeps its document.
+test("desktop/fleet-view/048 — a changed heading inside a <main> wrapper leaves the sections' open details open", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const publish = (heading: string) => page.evaluate((title) => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    Object.assign(row.view!, { catalogVersion: 3, revision: row.view!.revision + 1, viewId: `${row.view!.viewId.replace(/-r\d+$/, "")}-r${row.view!.revision + 1}` });
+    row.view!.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["page"] },
+        { id: "page", component: "HtmlPage", html: `<main><h1>${title}</h1><section id="a"><details id="more"><summary>More about the train</summary><p>Hidden detail</p></details></section><section id="b"><p>Build 41 is running</p></section></main>` },
+      ] } },
+    ];
+    hook.push(next);
+  }, heading);
+  await publish("Train 7");
+  const iframe = page.locator("iframe.fleet-page-frame");
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  await expect(frame.getByRole("heading", { name: "Train 7" })).toBeVisible();
+  await frame.getByText("More about the train").click();
+  await expect.poll(() => frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open)).toBe(true);
+  const child = await (await iframe.elementHandle())!.contentFrame();
+  await child!.evaluate(() => { (window as Window & { __fleetKept?: string }).__fleetKept = "the same document"; });
+  await publish("Train 8");
+  await expect(frame.getByRole("heading", { name: "Train 8" })).toBeVisible();
+  expect(await frame.locator("#more").evaluate((el) => (el as HTMLDetailsElement).open), "the open <details> under the wrapper stays open").toBe(true);
+  const kept = await (await (await iframe.elementHandle())!.contentFrame())!.evaluate(() => (window as Window & { __fleetKept?: string }).__fleetKept);
+  expect(kept, "the frame keeps its document: a new page is merged in, not loaded").toBe("the same document");
+});
+
+/// Scenario: in a 600px-tall window, tab to a page button that sends a thirty-line prompt and press Page Down until its Sends to preview has scrolled; then the deck lists an earlier press of the page as not sent, which adds a receipt to the dock. In Chromium and WebKit the preview stays where the user scrolled it instead of jumping back to its first line (Qodo on PR #2759, deferred to PRD #2737).
+test("desktop/fleet-view/047 — a new receipt in the dock does not reset a scrolled preview", async ({ page }) => {
+  const { dispatcher, button, box, preview } = await longPromptPage(page);
+  await button.focus();
+  await expect(dispatcher.getByTestId("fleet-view-page-hover-more-page")).toBeVisible();
+  await expect.poll(async () => {
+    const top = await preview.evaluate((el) => el.scrollTop);
+    if (top > 0) return true;
+    await page.keyboard.press("PageDown");
+    return false;
+  }, { message: "Page Down scrolls the preview", intervals: [150], timeout: 10_000 }).toBe(true);
+  const scrolled = await preview.evaluate((el) => el.scrollTop);
+  expect((await lastLineShown(preview, box)).covers).toBe(false);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [...row.deliveries, { requestId: "earlier-press", sourceComponentId: "page", text: "An earlier press\nthat was left in the input box", sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: "t-earlier", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input" }] as never;
+    hook.push(next);
+  });
+  await expect(dispatcher.locator(".fleet-dock")).toContainText("An earlier press");
+  await expect(preview).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await preview.evaluate((el) => el.scrollTop), "the preview stays where the user scrolled it").toBeCloseTo(scrolled, -1);
+  expect((await calls(page)).controls, "reading the preview sends nothing").toEqual([]);
+});
+
+/// Scenario: the deck lists a press of the page as not sent, so the dock shows its line with a ×. In the light and the dark theme, in Chromium and WebKit, the × is drawn as the app's other dismiss buttons are, a small icon with no box of the browser's own, no other button of the dock has the browser's default edge, and Tab shows a focus ring on the ×. Enter on it takes the line away and sends nothing.
+test("desktop/fleet-view/046 — the dock's dismiss button has the app's look and a focus ring", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [{ requestId: "not-sent", sourceComponentId: "page", text: "Ship build 41", sentAt: "2026-12-01T10:00:00Z", route: "typed", messageId: "t-not-sent", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input" }] as never;
+    hook.push(next);
+  });
+  const dock = page.locator(".fleet-dock").first();
+  const dismiss = dock.getByRole("button", { name: "Dismiss" });
+  await expect(dismiss).toBeVisible();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    const look = await dismiss.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const box = el.getBoundingClientRect();
+      return { background: style.backgroundColor, border: style.borderTopWidth, width: box.width, height: box.height };
+    });
+    expect(look, colorScheme).toEqual({ background: "rgba(0, 0, 0, 0)", border: "0px", width: 22, height: 22 });
+    const middle = (el: Element) => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; };
+    const off = await dismiss.evaluate(middle) - await dock.locator(".fleet-delivery-text").first().evaluate(middle);
+    expect(Math.abs(off), `${colorScheme}: the × is level with the text it closes`).toBeLessThanOrEqual(1.5);
+    const edges = await dock.locator("button").evaluateAll((all) => all.map((el) => getComputedStyle(el).borderTopStyle));
+    expect(edges, `${colorScheme}: no button of the dock has the browser's own edge`).not.toContain("outset");
+  }
+  /* Away and back with Tab: a focus a script gives need not show the ring. */
+  await dismiss.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
+  const ring = await dismiss.evaluate((el) => { const style = getComputedStyle(el); return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) }; });
+  expect(ring).toEqual({ style: "solid", width: 2 });
+  await page.keyboard.press("Enter");
+  await expect(dismiss).toHaveCount(0);
+  expect((await calls(page)).controls, "dismissing sends nothing").toEqual([]);
+});
+
+/// Scenario: the user moves with Tab between the page's last button and the × of a line in the dock. The app's theme changes while the page's button has the focus, and the dispatcher sends a new view while the × has it. In Chromium and WebKit the focus stays where it was, the page takes the new theme, and the next Tab goes on from there.
+test("desktop/fleet-view/046 — a new theme and a new view leave the keyboard focus where it was", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await publishPage(page, TWO_BUTTONS);
+  await page.evaluate(() => {
+    const hook = window.__dadFixtureFleetView;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.deliveries = [{
+      requestId: "not-sent", sourceComponentId: "page", text: "Ship build 41", sentAt: "2026-12-01T10:00:00Z",
+      route: "typed", messageId: "t-not-sent", revision: row.view!.revision, state: "not_delivered", typedState: "failed", failReason: "left_in_input",
+    }] as never;
+    hook.push(next);
+  });
+  const frame = page.frameLocator("iframe.fleet-page-frame");
+  const dismiss = page.locator(".fleet-dock").first().getByRole("button", { name: "Dismiss" });
+  await pageRead(page);
+  await dismiss.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(frame.locator("#other")).toBeFocused();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(frame.locator("html")).toHaveClass(/deck-dark/);
+  await expect(frame.locator("#other"), "a new theme keeps the page's focus").toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dismiss, "Tab goes on from there").toBeFocused();
+  await publishPage(page, `${TWO_BUTTONS}<p id="news">Build 42 is running</p>`);
+  await expect(frame.locator("#news")).toBeVisible();
+  await expect(dismiss, "a new view keeps the focus on the line's button").toBeFocused();
+});

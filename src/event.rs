@@ -5064,6 +5064,12 @@ pub struct HookCapabilitiesReply {
     /// The CLI sends a view only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view: Option<u32>,
+    /// PRD #2737: this daemon takes a [`FleetViewSendRequest`] of every
+    /// [`FleetViewSendKind`] (section updates, replies, reading the held
+    /// view) at this version ([`FLEET_VIEW_UPDATES`]). The CLI sends any kind
+    /// but a whole view only on the connection whose answer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view_updates: Option<u32>,
     /// Issue #929: this daemon answers [`DaemonMessage::Instance`] at this
     /// version ([`ON_DEMAND_INSTANCES`]). The CLI sends `instance list` or
     /// `instance close` only on the connection whose answer named it.
@@ -5106,6 +5112,11 @@ pub const AGENT_CARD: u32 = 1;
 /// speaks. A sender requires equality ([`HookCapabilitiesReply::fleet_view`]),
 /// never `>=`.
 pub const FLEET_VIEW: u32 = 1;
+
+/// PRD #2737: the version of [`FleetViewSendKind`]'s section updates,
+/// replies and reads this build speaks. A sender requires equality
+/// ([`HookCapabilitiesReply::fleet_view_updates`]), never `>=`.
+pub const FLEET_VIEW_UPDATES: u32 = 1;
 
 /// Issue #929: the version of [`DaemonMessage::Instance`] this build speaks.
 /// A sender requires equality
@@ -5217,9 +5228,44 @@ pub struct FleetViewSendRequest {
     /// The view as the dispatcher wrote it: a JSON array of A2UI messages,
     /// as text, so the daemon checks the bytes it was sent
     /// ([`crate::fleet_view::validate_view`]). Withheld from the daemon's log
-    /// like a card report.
+    /// like a card report. PRD #2737: for [`FleetViewSendKind::Sections`] the
+    /// HTML of the sections, for [`FleetViewSendKind::Reply`] the reply's
+    /// text, and empty for [`FleetViewSendKind::Get`].
     pub fleet_view: String,
     pub timestamp: DateTime<Utc>,
+    /// PRD #2737: what is sent; a whole view when absent. Any other kind is
+    /// sent only on a connection whose [`HookCapabilitiesReply`] also named
+    /// [`FLEET_VIEW_UPDATES`], so a daemon that would read it as a whole view
+    /// is never sent one.
+    #[serde(default, skip_serializing_if = "FleetViewSendKind::is_view")]
+    pub kind: FleetViewSendKind,
+    /// PRD #2737: for a reply, the id of the press or message it answers
+    /// (a delivery's `request_id`), when the dispatcher names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<String>,
+}
+
+/// PRD #2737: what a [`FleetViewSendRequest`] carries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetViewSendKind {
+    /// A whole view, replacing the last one (`fleet send --file`).
+    #[default]
+    View,
+    /// Sections of the stored page, each replacing the element with its
+    /// `id` (`fleet send --sections`).
+    Sections,
+    /// A reply to the user, kept beside the view (`fleet send --reply`).
+    Reply,
+    /// Read the view the deck holds for the sender (`fleet get`); answered
+    /// with [`FleetViewSendReply::view`].
+    Get,
+}
+
+impl FleetViewSendKind {
+    pub fn is_view(&self) -> bool {
+        *self == FleetViewSendKind::View
+    }
 }
 
 /// PRD #2557: the answer to a [`FleetViewSendRequest`].
@@ -5237,6 +5283,10 @@ pub struct FleetViewSendReply {
     /// component or message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
+    /// PRD #2737: the answer to [`FleetViewSendKind::Get`], the view the
+    /// deck holds for the sender. Boxed: every other answer carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<Box<crate::fleet_view_store::FleetViewSnapshot>>,
 }
 
 impl FleetViewSendReply {

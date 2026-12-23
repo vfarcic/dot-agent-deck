@@ -588,10 +588,10 @@ impl Frame {
     /// The empty ready composer and no dialog (step 2).
     ///
     /// The screen and the box's input epoch both have to say so (R6-4,
-    /// Q35-21). A composer counts while its placeholder shows, or while it
-    /// is blank with the cursor where an empty one keeps it and nothing
-    /// hidden in its region, and only while the epoch says nothing touched
-    /// the box since it was last observed empty: spaces with the cursor
+    /// Q35-21). A composer counts while its placeholder shows or while it is
+    /// blank, with the cursor where an empty one keeps it and nothing hidden
+    /// in its region, and only while the epoch says nothing touched the box
+    /// since it was last observed empty: spaces with the cursor
     /// moved back to the start draw exactly the empty composer, and a
     /// placeholder on screen can predate the keys that replaced it. Three
     /// things make a touched box untouched again: a check that reads it
@@ -600,11 +600,28 @@ impl Frame {
     /// an empty box. Both lines go through the ring's reconcile
     /// (`GenerationInput::reconcile_ring`: R3 §3.5 for the submitted line,
     /// the Q35-21 ruling for the withdrawn one).
+    ///
+    /// The placeholder needs the cursor too (PR #2918's audit, F1): an agent
+    /// that drew on the main screen and ended by a signal leaves its box
+    /// there, placeholder included, and the shell that takes the keys has its
+    /// cursor elsewhere.
     pub fn empty_and_ready(&self) -> bool {
         !self.touched
             && self.dialog.is_none()
             && self.composer.as_ref().is_some_and(|c| {
-                c.placeholder || (!c.hidden && c.text.is_empty() && c.cursor_at_end)
+                !c.hidden && c.cursor_at_end && (c.placeholder || c.text.is_empty())
+            })
+    }
+
+    /// After the deck's own Enter: the box drawn empty again, the cursor
+    /// where an empty box keeps it, on a clean screen with no dialog. As
+    /// [`Self::empty_and_ready`] says, a placeholder needs the cursor too
+    /// (PR #2918).
+    pub fn submitted_empty(&self) -> bool {
+        self.clean
+            && self.dialog.is_none()
+            && self.composer.as_ref().is_some_and(|c| {
+                !c.hidden && c.cursor_at_end && (c.placeholder || c.text.is_empty())
             })
     }
 
@@ -627,8 +644,15 @@ impl Frame {
         })
     }
 
+    /// The placeholder in a box whose cursor is where an empty one keeps
+    /// it: a box an ended agent left on the screen keeps the placeholder
+    /// with the cursor elsewhere (PR #2918).
     fn placeholder_empty(&self) -> bool {
-        self.dialog.is_none() && self.composer.as_ref().is_some_and(|c| c.placeholder)
+        self.dialog.is_none()
+            && self
+                .composer
+                .as_ref()
+                .is_some_and(|c| c.placeholder && c.cursor_at_end)
     }
 }
 
@@ -2486,6 +2510,28 @@ mod gap_withdrawal_tests {
                 hidden: false,
             }),
             ..Frame::default()
+        }
+    }
+
+    /// PR #2918: the readers after typing, a withdrawal's check that the
+    /// box is empty again and a typed press's check that it was submitted,
+    /// take the placeholder, and an empty box, only with the cursor where an
+    /// empty box keeps it.
+    #[test]
+    fn the_readers_after_typing_ask_for_the_cursor_in_the_box() {
+        for (placeholder, text) in [(true, "Try \"fix the bug\""), (false, "")] {
+            let mut frame = composer(text, placeholder);
+            assert!(frame.submitted_empty(), "{text:?}");
+            assert_eq!(frame.placeholder_empty(), placeholder, "{text:?}");
+            frame.composer.as_mut().unwrap().cursor_at_end = false;
+            assert!(
+                !frame.submitted_empty(),
+                "submitted, cursor elsewhere: {text:?}"
+            );
+            assert!(
+                !frame.placeholder_empty(),
+                "withdrawn, cursor elsewhere: {text:?}"
+            );
         }
     }
 

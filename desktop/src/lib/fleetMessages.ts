@@ -1,9 +1,12 @@
 import type { FleetMessageState, FleetSentMessage, FleetSentOutcome } from "../components/FleetView";
-import type { FleetViews } from "../types";
+import type { FleetDelivery, FleetViews } from "../types";
+import { sameFleetOutcome } from "./fleetNotSent";
 
 /** Issue #2616 — one dispatcher's message field: what is typed, and its sends' state. */
 export interface FleetMessageEntry extends FleetMessageState {
   draft: string;
+  /** PRD #2737 (issue #2876) — the message whose answer is awaited: it may already have reached the dispatcher when that stops ({@link fleetMessagesOpen}). */
+  inFlight?: { requestId: string; text: string };
   /** Issue #2616 (review round 4, R4-B1) — the request whose text `recover` offers, so a later listing showing that request delivered withdraws the offer. */
   recoverRequestId?: string;
 }
@@ -33,16 +36,29 @@ export function followAlso(followed: readonly FleetSentMessage[] | undefined, se
 }
 
 /** Issue #2616 (review round 4, R4-B1) — the definitive outcome a delivery listing states, or `undefined` while it is still on its way. */
-function listedOutcome(delivery: { state: string; sentAt: string; detail?: string }): FleetSentOutcome | undefined {
-  if (delivery.state !== "delivered" && delivery.state !== "not_delivered") return undefined;
-  return { state: delivery.state, sentAt: delivery.sentAt, ...(delivery.detail !== undefined ? { detail: delivery.detail } : {}) };
+function listedOutcome({ state, sentAt, detail, route, inboxReason, typedState, failReason }: FleetDelivery): FleetSentOutcome | undefined {
+  if (state !== "delivered" && state !== "not_delivered") return undefined;
+  return { state, sentAt, ...(detail !== undefined ? { detail } : {}), ...(route !== undefined ? { route } : {}), ...(inboxReason !== undefined ? { inboxReason } : {}), ...(typedState !== undefined ? { typedState } : {}), ...(failReason !== undefined ? { failReason } : {}) };
 }
-
-const sameOutcome = (a: FleetSentOutcome | undefined, b: FleetSentOutcome) => a !== undefined && a.state === b.state && a.sentAt === b.sentAt && a.detail === b.detail;
 
 /** The key of one dispatcher's field: its deck, pane and agent, and the daemon process that listed it (audit round 2, N1). */
 export function fleetMessageKey(deckId: string, pane: string, agentId: string, incarnation: string | undefined): string {
   return `${deckId}\u0000${pane}\u0000${agentId}\u0000${incarnation ?? ""}`;
+}
+
+/**
+ * PRD #2737 (issue #2876) — the messages of one field that may have reached its dispatcher and that no listing settled:
+ * the one whose answer is awaited, and each followed one with no outcome, whether its answer was lost or the deck took it
+ * and has not listed it delivered or not delivered since.
+ */
+export function fleetMessagesOpen(entry: FleetMessageEntry): { requestId: string; text: string }[] {
+  return [...(entry.sent ?? []).filter((sent) => sent.outcome === undefined), ...(entry.inFlight !== undefined ? [entry.inFlight] : [])];
+}
+
+/** What a {@link fleetMessageKey} names. */
+export function fleetMessageOwner(key: string): { deckId: string; pane: string; agentId: string; incarnation: string } {
+  const [deckId, pane, agentId, incarnation] = key.split("\u0000");
+  return { deckId, pane, agentId, incarnation };
 }
 
 /**
@@ -73,7 +89,7 @@ export function fleetMessageKey(deckId: string, pane: string, agentId: string, i
 function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessageEntry>, fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>): ReadonlyMap<string, FleetMessageEntry> {
   let next: Map<string, FleetMessageEntry> | undefined;
   for (const [key, entry] of current) {
-    const [deckId, pane, agentId, incarnation] = key.split("\u0000");
+    const { deckId, pane, agentId, incarnation } = fleetMessageOwner(key);
     const listedBy = fleetViews?.[deckId]?.incarnation;
     if ((decks !== undefined && !decks.has(deckId)) || (listedBy !== undefined && listedBy !== incarnation)) {
       next ??= new Map(current);
@@ -112,7 +128,7 @@ function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessageEntry>,
         }
         /* The latest definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1), while a later listing still corrects it (round 4, R4-B1). */
         const outcome = listedOutcome(delivery);
-        if (outcome !== undefined && !sameOutcome(now.outcome, outcome)) now = { ...now, outcome };
+        if (outcome !== undefined && !sameFleetOutcome(now.outcome, outcome)) now = { ...now, outcome };
       }
       /* Delivered after all (round 4, R4-B1): the offer to restore this same request is withdrawn; what the field holds stays. */
       if (now.outcome?.state === "delivered" && changed.recoverRequestId === now.requestId) {

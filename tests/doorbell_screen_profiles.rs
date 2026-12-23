@@ -320,6 +320,345 @@ fn latch_of(bytes: &[u8]) -> ScanLatch {
     scanner.latch().clone()
 }
 
+/// The renderer start-ups of `tests/fixtures/claude-inbox/renderer-starts/`
+/// (issue #2916), each as its file stem, with the row its header is drawn on
+/// before anything is typed.
+const RENDERER_STARTS: [(&str, u16); 6] = [
+    ("claude-2.1.353-fullscreen-50x200", 1),
+    ("claude-2.1.353-classic-50x200", 0),
+    ("claude-2.1.353-classic-fallback-24x80", 3),
+    ("claude-2.1.353-classic-fallback-50x145", 2),
+    ("claude-2.1.353-classic-fallback-50x200", 2),
+    ("claude-2.1.353-classic-turned-off-24x80", 3),
+];
+
+/// Claude Code's header text, and the first row of its logo with the header
+/// beside it, as 2.1.353 draws them.
+const CLAUDE_HEADER_TEXT: &str = "Claude Code v";
+const CLAUDE_LOGO_ROW: &str = " ▐▛███▛█   Claude Code v";
+
+fn renderer_start(stem: &str) -> Trace {
+    fixture(&format!("claude-inbox/renderer-starts/{stem}"))
+}
+
+/// Scenario: Replay real start-ups of Claude Code 2.1.353 up to the empty composer, before anything is typed: full screen, the classic renderer the user chose, the one it falls back to for one launch under a notice that pushes its header down, at 24×80, 50×145 and 50×200, and the one it keeps, at 24×80 under the notice that full screen has been turned off here. Each latches 2.1.353 at the PTY reader's recorded split, one byte at a time and as one push, so the deck knows the release and can type into the pane (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_release_latches_under_every_renderer() {
+    let want = Version::new(2, 1, 353);
+    let mut unread = Vec::new();
+    for (stem, row) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        let empty = trace.points["empty"];
+        let parser = trace.parser_upto(empty);
+        let rows: Vec<String> = parser.screen().rows(0, trace.cols).collect();
+        // The premise: which start-up this is and where its header stands.
+        assert!(
+            rows[row as usize].starts_with(CLAUDE_LOGO_ROW),
+            "{stem}: {rows:#?}"
+        );
+        let above = rows[..row as usize].join(" ");
+        assert_eq!(
+            (
+                above.contains("fullscreen renderer didn't finish"),
+                above.contains("fullscreen renderer has repeatedly failed"),
+            ),
+            (stem.contains("fallback"), stem.contains("turned-off")),
+            "{stem}: {rows:#?}"
+        );
+        let scanner = || ReleaseScanner::new(trace.rows, trace.cols, HEADER_RECOGNISERS).unwrap();
+        let mut split = scanner();
+        let mut pos = 0;
+        for len in &trace.read_lens {
+            if pos == empty {
+                break;
+            }
+            split.feed(&trace.bytes[pos..pos + len]);
+            pos += len;
+        }
+        assert_eq!(pos, empty, "{stem}: the point is a read boundary");
+        let mut whole = scanner();
+        whole.feed(&trace.bytes[..empty]);
+        let bytewise = latch_byte_at_a_time(&trace.bytes[..empty], trace.rows, trace.cols).unwrap();
+        for (way, latch) in [
+            ("at the recorded split", split.latch()),
+            ("as one push", whole.latch()),
+            ("one byte at a time", &bytewise),
+        ] {
+            if !matches!(latch, ScanLatch::Latched { agent: AgentType::ClaudeCode, release, .. } if *release == want)
+            {
+                unread.push(format!("{stem} {way}: {latch:?}, header on row {row}"));
+            }
+        }
+    }
+    assert!(
+        unread.is_empty(),
+        "the release is on screen and the deck doesn't read it:\n{}",
+        unread.join("\n")
+    );
+}
+
+/// Scenario: Draw Claude Code's header text where a conversation or a file the agent prints has it, on every row of the screen: in a reply after its bullet, in tool output with the line's own label standing where the logo would, in a user's quoted prompt, alone at the header's own column, and whole with its logo but indented as a transcript indents it. None is read as a release. Drawn the same ways after a real fallback start-up, a quoted other release changes nothing about what was read there (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_quoted_claude_header_is_not_the_header() {
+    let header = format!("{CLAUDE_HEADER_TEXT}2.1.999");
+    let logo_row = format!("{CLAUDE_LOGO_ROW}2.1.999");
+    let quoted = [
+        ("a reply", format!("● {header}")),
+        ("a labelled line of a reply", format!("● version: {header}")),
+        (
+            "a labelled line of tool output",
+            format!("  version: {header}"),
+        ),
+        ("tool output", format!("  ⎿  {header}")),
+        ("a user's prompt", format!("❯ {header}")),
+        ("a quoted column", format!("{:11}{header}", "")),
+        ("a table's row", format!("│ claude  │{header}")),
+        ("the logo row in a reply", format!("  {logo_row}")),
+        ("the logo row after a bullet", format!("● {logo_row}")),
+        ("the logo row in tool output", format!("  ⎿  {logo_row}")),
+        ("the logo row in a listed file", format!("     {logo_row}")),
+    ];
+    let mut latched = Vec::new();
+    for (what, line) in &quoted {
+        // Row 1 is where every full-screen start has the header itself, and
+        // where the column alone has always been enough.
+        for row in (0..24).filter(|row| *row != 1) {
+            let latch = latch_of(format!("\x1b[{};1H{line}\r", row + 1).as_bytes());
+            if latch != ScanLatch::Pending {
+                latched.push(format!("{what}, row {row}: {latch:?}"));
+            }
+        }
+    }
+    assert!(
+        latched.is_empty(),
+        "text that isn't the agent's header was read as its release:\n{}",
+        latched.join("\n")
+    );
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        let empty = &trace.bytes[..trace.points["empty"]];
+        let scan = |bytes: &[&[u8]]| {
+            let mut scanner =
+                ReleaseScanner::new(trace.rows, trace.cols, HEADER_RECOGNISERS).unwrap();
+            for part in bytes {
+                scanner.feed(part);
+            }
+            scanner.latch().clone()
+        };
+        let alone = scan(&[empty]);
+        for (what, line) in &quoted {
+            let turn = format!("\x1b[7;1H{line}\r");
+            assert_eq!(
+                scan(&[empty, turn.as_bytes()]),
+                alone,
+                "{stem}: {what} changed the release read at start-up"
+            );
+        }
+    }
+}
+
+/// Scenario: Read the same five real start-ups of Claude Code 2.1.353 through the screen profile, whichever renderer drew them: in the classic renderer's four the composer is empty and ready before anything is typed, with no dialog; in all five it holds exactly the deck's line once it is typed; and is empty and ready again after it is cleared. So a release read in the classic layout gives the deck a composer it can check (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_composer_is_read_under_every_renderer() {
+    let p = &CLAUDE_PROFILE;
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        // 2.1.353's full screen draws a coloured `/buddy` hint above the box
+        // for a while after it starts, and the profile reads no notice in
+        // it, so that capture is read once it has gone.
+        let points: &[&str] = if stem.contains("fullscreen") {
+            &["cleared"]
+        } else {
+            &["empty", "cleared"]
+        };
+        for &point in points {
+            let grid = trace.grid(point);
+            assert!((p.ready)(&grid), "{stem} {point}: not ready");
+            assert!(p.empty_and_ready(&grid), "{stem} {point}: not empty");
+            assert_eq!((p.dialog)(&grid), None, "{stem} {point}");
+        }
+        let typed = trace.grid("typed");
+        assert_eq!(
+            holds(p, &typed, &trace.lines[0]),
+            Some(ComposerText::Exact),
+            "{stem}: the typed line"
+        );
+        assert!(
+            !p.empty_and_ready(&typed),
+            "{stem}: a typed line is not empty"
+        );
+    }
+}
+
+/// What Claude Code 2.1.353's classic renderer wrote as a `SIGTERM` ended it
+/// over an empty box (measured 2026-12-20 at 24×80), with the shell's prompt
+/// after it: the cursor leaves the box and its frame stays on screen.
+const CLASSIC_ENDED_BY_SIGTERM: &str = "\x1b[2D\x1b[3B\x1b[?1004l\x1b[>4m\x1b[<u\x1b[?2031l\x1b[?2004l\x1b(B\x0f\x1b[0m\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b7\x1b[r\x1b8\x1b]0;\x07\x1b[?2004hshell$ ";
+
+/// The same after a `SIGKILL` (measured the same day): Claude writes nothing,
+/// and the shell writes where the cursor was, inside the box.
+const CLASSIC_ENDED_BY_SIGKILL: &str = "Killed\r\n\x1b[?2004hshell$ ";
+
+/// Scenario: Start the real classic Claude Code 2.1.353 from its recordings up to the empty box, then end it with a signal, as measured: the box stays on the screen and a shell's prompt is under it or in it. The deck must not take the leftover box for an empty one it may type into, though its `Try "…"` placeholder still shows, because the shell would take the keys (PR #2918 audit, F1).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_box_left_by_an_ended_claude_is_not_empty() {
+    use dot_agent_deck::doorbell_screen::frame;
+    let p = &CLAUDE_PROFILE;
+    let mut with_placeholder = 0;
+    for (stem, _) in RENDERER_STARTS {
+        if stem.contains("fullscreen") {
+            // Full screen leaves the alternate screen, and its box with it.
+            continue;
+        }
+        let trace = renderer_start(stem);
+        let end = trace.points["empty"];
+        let alive = trace.grid_upto(end);
+        assert!(p.empty_and_ready(&alive), "{stem}: the premise");
+        assert!(frame(p, &alive, 1, true, None).empty_and_ready(), "{stem}");
+        let placeholder = p.placeholder_empty(&alive);
+        with_placeholder += usize::from(placeholder);
+        for (how, bytes) in [
+            ("SIGTERM", CLASSIC_ENDED_BY_SIGTERM),
+            ("SIGKILL", CLASSIC_ENDED_BY_SIGKILL),
+        ] {
+            let mut parser = trace.parser_upto(end);
+            parser.process(bytes.as_bytes());
+            let grid = Grid::of(parser.screen(), end as u64);
+            let screen = parser.screen().contents();
+            if how == "SIGTERM" {
+                assert_eq!(
+                    p.placeholder_empty(&grid),
+                    placeholder,
+                    "{stem}: the box is still drawn as it was\n{screen}"
+                );
+            }
+            assert!(
+                !p.empty_and_ready(&grid),
+                "{stem} {how}: a shell takes the keys\n{screen}"
+            );
+            assert!(
+                !frame(p, &grid, 1, true, None).empty_and_ready(),
+                "{stem} {how}: a ring or a press would be typed into a shell\n{screen}"
+            );
+        }
+    }
+    assert!(
+        with_placeholder > 0,
+        "a recorded start shows the placeholder, the case the cursor has to decide"
+    );
+}
+
+/// Scenario: Read every recorded moment of every committed Claude Code and Codex capture, both Claude renderers included. Wherever the agent shows its own placeholder in a ready box with no dialog, the cursor stands at the start of that box, so the deck still reads the box as empty there; the one exception is a Codex moment recorded in the middle of a redraw.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_recorded_placeholder_always_has_the_cursor_in_its_box() {
+    /// Codex's one moment recorded halfway through a redraw, the cursor
+    /// hidden and on its way back to the box.
+    const MID_REDRAW: (&str, &str) = ("codex-0.164.0-head-echo-staged-hooks-off-2", "after-04");
+    use dot_agent_deck::doorbell_screen::frame;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (dir, p, least) in [
+        ("claude-inbox", &CLAUDE_PROFILE, 250),
+        ("codex-inbox", &CODEX_PROFILE, 20),
+    ] {
+        let mut stems = Vec::new();
+        let mut dirs = vec![root.join(dir)];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "bin") {
+                    // Some of Codex's editor and status-line captures have
+                    // no index of recorded moments.
+                    let stem = path.with_extension("");
+                    if !path.with_extension("json").exists() {
+                        continue;
+                    }
+                    let stem = stem.strip_prefix(&root).unwrap().to_str().unwrap();
+                    stems.push(stem.to_owned());
+                }
+            }
+        }
+        stems.sort();
+        let mut read = 0;
+        let mut refused = Vec::new();
+        for stem in &stems {
+            let trace = fixture(stem);
+            let mut points: Vec<_> = trace.points.iter().collect();
+            points.sort();
+            // Points on one screen are read once.
+            let mut grids: HashMap<usize, Grid> = HashMap::new();
+            for (point, &end) in points {
+                let grid = grids.entry(end).or_insert_with(|| trace.grid_upto(end));
+                if grid.cols < p.min_cols
+                    || (p.dialog)(grid).is_some()
+                    || !(p.ready)(grid)
+                    || !p.placeholder_empty(grid)
+                {
+                    continue;
+                }
+                if stem.ends_with(MID_REDRAW.0) && point == MID_REDRAW.1 {
+                    assert!(!p.empty_and_ready(grid), "{stem} {point}: mid-redraw");
+                    continue;
+                }
+                read += 1;
+                if !p.empty_and_ready(grid) || !frame(p, grid, 1, true, None).empty_and_ready() {
+                    refused.push(format!("{stem} {point}: cursor {:?}", grid.cursor));
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
+        assert!(read >= least, "{dir}: only {read} placeholder screens read");
+    }
+}
+
+/// Scenario: Draw the warning Claude Code shows under its empty box after a first Ctrl+C or Ctrl+D in the row and column it draws it: `ctrl+c again to exit` and `ctrl+d again to exit` as 2.1.353 writes them, `Press Ctrl-C again to exit` as earlier releases do. On both renderers' recorded screens the deck must not type while one shows, because a key acts on it; the ordinary status row in the same place changes nothing (PR #2918 audit, F2).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_every_exit_warning_claude_writes_is_refused() {
+    let p = &CLAUDE_PROFILE;
+    let mut accepted = Vec::new();
+    for (stem, _) in RENDERER_STARTS {
+        let trace = renderer_start(stem);
+        // As in `doorbell_036_claude_composer_is_read_under_every_renderer`.
+        let point = if stem.contains("fullscreen") {
+            "cleared"
+        } else {
+            "empty"
+        };
+        let end = trace.points[point];
+        let box_row = (p.composer)(&trace.grid_upto(end)).unwrap().last_row;
+        let under = |text: &str| {
+            let mut parser = trace.parser_upto(end);
+            // Two rows under the text, counted from one, at column 2.
+            let row = box_row + 3;
+            parser.process(format!("\x1b7\x1b[{row};1H\x1b[2K\x1b[{row};3H{text}\x1b8").as_bytes());
+            Grid::of(parser.screen(), end as u64)
+        };
+        assert!(p.empty_and_ready(&under("? for shortcuts")), "{stem}");
+        for warning in [
+            "ctrl+c again to exit",
+            "ctrl+d again to exit",
+            "Press Ctrl-C again to exit",
+        ] {
+            let grid = under(warning);
+            if (p.ready)(&grid) || p.empty_and_ready(&grid) {
+                accepted.push(format!("{stem}: {warning}"));
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "the deck would type while a key ends the agent:\n{}",
+        accepted.join("\n")
+    );
+}
+
 /// Scenario: Feed header-like text in other shapes and positions: the Codex header one column off, without its `(v`, with a malformed pre-release or build tag, or unterminated, and Claude Code's header at another column or with a malformed tag. None latches; a Claude Code version written in pieces latches once, complete, without a conflict.
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -795,6 +1134,220 @@ fn doorbell_036_claude_composer_over_real_frames() {
     assert_claude_corpus_decisions();
 }
 
+/// The surfaces of a menus capture and whether each must read as the empty
+/// ready composer, as `doorbell_036_live_release_menu_frames` asks.
+const CLAUDE_MENU_VERDICTS: [(&str, bool); 7] = [
+    ("empty", true),
+    ("transcript-quotation", true),
+    ("overview", false),
+    ("slash", false),
+    ("at", false),
+    ("bang", false),
+    ("exit-warning", false),
+];
+
+/// Scenario: Replay Claude Code 2.1.353's menu captures at 50×200, in the indexed dark theme and in its three light palettes, at each surface the live test records. The empty box must read as empty and ready in each, although the light palettes draw the placeholder in one colour and not dim (indexed 240, truecolor 95,95,95, ANSI bright black); every other surface keeps its verdict (live runs of 2026-12-20 and 2026-12-21, PR #2918).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_353_light_placeholder_leaves_the_box_empty() {
+    let p = &CLAUDE_PROFILE;
+    let mut wrong = Vec::new();
+    for set in [
+        "50x200",
+        "light-50x200",
+        "truecolor-light-50x200",
+        "light-ansi-50x200",
+    ] {
+        let trace = fixture(&format!("claude-inbox/r5wake/claude-2.1.353-menus-{set}"));
+        for (point, expected) in CLAUDE_MENU_VERDICTS {
+            let grid = trace.grid(point);
+            let ready = (p.ready)(&grid);
+            let empty_and_ready = p.empty_and_ready(&grid);
+            if ready != expected || empty_and_ready != expected {
+                wrong.push(format!(
+                    "2.1.353 menus-{set} {point}: {}: ready={ready}, empty_and_ready={empty_and_ready}, expected {expected}, holds {:?}\n{}",
+                    if expected {
+                        "wrong refusal (availability)"
+                    } else {
+                        "wrong acceptance (safety)"
+                    },
+                    holds(p, &grid, "\u{0}"),
+                    trace.parser_upto(trace.points[point]).screen().contents()
+                ));
+            }
+        }
+        let empty = trace.grid("empty");
+        if !p.placeholder_empty(&empty) {
+            wrong.push(format!(
+                "2.1.353 menus-{set} empty: its `Try \"…\"` placeholder is not read as the placeholder: holds {:?}",
+                holds(p, &empty, "\u{0}")
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code 2.1.353's empty box must read as empty in every theme recorded:\n{}",
+        wrong.join("\n\n")
+    );
+}
+
+/// Scenario: On Claude Code 2.1.353's recorded light-theme empty box, draw over the placeholder what the user could have typed: text in colour 240 and in a truecolor grey, and the placeholder's own words in colour 240, in the default colour and dim, each with the cursor at its end; those words in the default colour with the cursor moved back to their start; and move the cursor away from the real placeholder. None may read as the empty ready box, while the same words in colour 240 with the cursor at their start, the placeholder as the light theme draws it, do. Every placeholder committed for 2.1.310 to 2.1.318, and 2.1.353's dark one, must still read as empty, so a fix for the light theme cannot loosen what counts as typed text.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_coloured_text_in_the_claude_box_is_still_typed() {
+    let p = &CLAUDE_PROFILE;
+    let trace = fixture("claude-inbox/r5wake/claude-2.1.353-menus-light-50x200");
+    let at = trace.points["empty"];
+    let prompt = (p.composer)(&trace.grid("empty"))
+        .expect("the recorded empty box")
+        .prompt_row;
+    // The recorded screen, then `extra`: the cursor starts where Claude Code
+    // left it, at the start of the placeholder.
+    let with = |extra: &str| {
+        let mut bytes = trace.bytes[..at].to_vec();
+        bytes.extend_from_slice(extra.as_bytes());
+        Grid::parse(&bytes, trace.rows, trace.cols)
+    };
+    // Erase the box's text after `❯ ` and write `text` in `style`, leaving the
+    // cursor after it.
+    let typed = |style: &str, text: &str| {
+        with(&format!("\x1b[{};3H\x1b[K{style}{text}\x1b[0m", prompt + 1))
+    };
+    let typed_line = "fix the lint errors";
+    for (what, grid) in [
+        ("colour 240", typed("\x1b[38;5;240m", typed_line)),
+        (
+            "truecolor grey",
+            typed("\x1b[38;2;102;102;102m", typed_line),
+        ),
+    ] {
+        assert_eq!(
+            holds(p, &grid, typed_line),
+            Some(ComposerText::Exact),
+            "typed text in {what} is the line the user typed"
+        );
+        assert!(!p.empty_and_ready(&grid), "typed text in {what}");
+    }
+    let shaped = "Try \"fix lint errors\"";
+    for (what, grid) in [
+        ("colour 240", typed("\x1b[38;5;240m", shaped)),
+        ("the default colour", typed("", shaped)),
+        ("dim", typed("\x1b[2m", shaped)),
+    ] {
+        assert!(
+            !p.empty_and_ready(&grid),
+            "{shaped} in {what} with the cursor at its end is typed text: holds {:?}",
+            holds(p, &grid, shaped)
+        );
+        // Dim is the placeholder's own style, which `placeholder_empty` reads
+        // without the cursor; only the empty box is refused for it.
+        if what != "dim" {
+            assert!(!p.placeholder_empty(&grid), "{shaped} in {what}");
+        }
+    }
+    // The placeholder's shape with the cursor back at its start, where Claude
+    // Code keeps it on the placeholder: only the colour tells the two apart.
+    let at_start = |style: &str| {
+        with(&format!(
+            "\x1b[{row};3H\x1b[K{style}{shaped}\x1b[0m\x1b[{row};3H",
+            row = prompt + 1
+        ))
+    };
+    let placeholder = at_start("\x1b[38;5;240m");
+    assert!(
+        p.empty_and_ready(&placeholder) && p.placeholder_empty(&placeholder),
+        "{shaped} in colour 240 with the cursor at its start is the light theme's placeholder: holds {:?}",
+        holds(p, &placeholder, shaped)
+    );
+    let typed_back = at_start("");
+    assert!(
+        !p.empty_and_ready(&typed_back) && !p.placeholder_empty(&typed_back),
+        "{shaped} in the default colour with the cursor at its start is typed text: holds {:?}",
+        holds(p, &typed_back, shaped)
+    );
+    let away = with("\x1b[1;1H");
+    assert!(
+        !p.empty_and_ready(&away),
+        "the placeholder with the cursor away from the box: holds {:?}",
+        holds(p, &away, "\u{0}")
+    );
+    // Every placeholder committed before 2.1.353, and 2.1.353's dark one.
+    let mut stems: Vec<String> = ["2.1.310", "2.1.312", "2.1.317", "2.1.318"]
+        .into_iter()
+        .flat_map(|release| {
+            [
+                "24x80",
+                "40x120",
+                "50x200",
+                "light-50x200",
+                "truecolor-dark-50x200",
+                "truecolor-light-50x200",
+                "dark-ansi-50x200",
+                "light-ansi-50x200",
+                "dark-daltonized-50x200",
+            ]
+            .into_iter()
+            .map(move |set| format!("claude-{release}-menus-{set}"))
+            .chain(std::iter::once(format!("claude-{release}-composer-24x80")))
+        })
+        .collect();
+    stems.push("claude-2.1.353-menus-50x200".into());
+    for stem in stems {
+        let grid = fixture(&format!("claude-inbox/r5wake/{stem}")).grid("empty");
+        assert!(
+            p.empty_and_ready(&grid) && p.placeholder_empty(&grid),
+            "{stem}: the recorded placeholder reads as the empty box"
+        );
+    }
+}
+
+/// Scenario: Replay Claude Code 2.1.353's three light-palette menu captures at the surfaces where the user has typed into the box (`/` and `@`), and read the foreground of every character of the typed text. Each must be the terminal's default colour: only that colour tells text the user typed in the placeholder's shape, with the cursor at its start, from the tinted placeholder. The recordings are fixed, so this holds 2.1.353's colours only: a later release is checked once it has been recorded and added here.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_353_light_typed_text_keeps_the_default_colour() {
+    let p = &CLAUDE_PROFILE;
+    let mut wrong = Vec::new();
+    for set in [
+        "light-50x200",
+        "truecolor-light-50x200",
+        "light-ansi-50x200",
+    ] {
+        let trace = fixture(&format!("claude-inbox/r5wake/claude-2.1.353-menus-{set}"));
+        for point in ["slash", "at"] {
+            let composer = (p.composer)(&trace.grid(point))
+                .unwrap_or_else(|| panic!("2.1.353 menus-{set} {point}: no composer"));
+            assert!(
+                !composer.text.is_empty(),
+                "2.1.353 menus-{set} {point}: the typed text is read"
+            );
+            let parser = trace.parser_upto(trace.points[point]);
+            let screen = parser.screen();
+            let row = composer.prompt_row;
+            let start = (0..trace.cols)
+                .find(|&col| {
+                    screen.cell(row, col).is_some_and(|c| {
+                        c.contents() == composer.text.chars().next().unwrap().to_string()
+                    }) && col >= 2
+                })
+                .unwrap_or_else(|| panic!("2.1.353 menus-{set} {point}: the text on its row"));
+            for (offset, ch) in composer.text.chars().enumerate() {
+                let cell = screen.cell(row, start + offset as u16).unwrap();
+                if cell.fgcolor() != vt100::Color::Default {
+                    wrong.push(format!(
+                        "2.1.353 menus-{set} {point}: typed {ch:?} drawn in {:?}",
+                        cell.fgcolor()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "Claude Code 2.1.353 draws typed text in the default colour in every light palette, the one thing that tells it from the tinted placeholder:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: Replay every committed menu capture of Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318 at its recorded size and palette, and read the foreground of the main composer's upper rule, the shell-mode glyph and the overview's prompt where each was drawn. Each must be the colour the live acquisition measured for that palette; the live test prints these for the installed release rather than asserting them, because the screen profile reads only which of rule and prompt is in the default colour.
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -852,13 +1405,13 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
     }
 }
 
-/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash of that release's executable as the recorders pinned it before the live measurements moved to the installed release, and each of the four recorded releases must be named somewhere.
+/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the six recorded releases must be named somewhere.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
-    // The recorded releases' executables, as the recorders under
-    // `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 4] = [
+    // The recorded releases' executables, the first four as the recorders
+    // under `tests/support/` pinned them until issue #2146.
+    const RECORDED: [(&str, &str); 6] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -874,6 +1427,16 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.318",
             "708c77b204db30086ff6f1ed34577bda03e1be74ced80557cbf7b54249ebf0bd",
+        ),
+        // Recorded after #2146, so never pinned: the recorder's own hash of
+        // the installed executable it ran, which is the native one.
+        (
+            "2.1.353",
+            "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+        ),
+        (
+            "2.1.355",
+            "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
         ),
     ];
     fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {

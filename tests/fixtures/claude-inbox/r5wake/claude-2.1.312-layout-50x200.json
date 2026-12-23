@@ -458,6 +458,11 @@
       "cols": 200
     }
   ],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "ebf4b2f24f7983a12436cb08c9835a1e34832e37addcbd266ba6138febd5bb7c",
+    "plan_replaced": 1
+  },
   "lines": [
     "(zarwir) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch",
     "(rzffia) dot-agent-deck: message m-q65abcde-0000000000000002 waiting, run: dot-agent-deck inbox fetch",
