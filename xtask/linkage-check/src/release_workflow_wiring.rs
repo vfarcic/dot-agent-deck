@@ -4216,6 +4216,13 @@ fn a_partly_published_windows_build_is_rejected() {
             false,
         ),
         (
+            "all but CI on `main`".into(),
+            release_on.clone(),
+            publish_on.clone(),
+            ci_off.clone(),
+            true,
+        ),
+        (
             "all but the Scoop steps".into(),
             release_on.clone(),
             without(&publish_on, SCOOP_STEPS),

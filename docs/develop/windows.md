@@ -1,6 +1,6 @@
 # Native Windows
 
-The command-line deck (the TUI, the daemon and the CLI) builds, runs and is tested on Windows, and every release publishes it as a **preview**: `dot-agent-deck-windows-amd64.exe`, `dot-agent-deck-windows-arm64.exe` and a Scoop manifest that installs them. What users are told is on [Windows](../windows.md). The maintainer decided on 2026-12-16, for PRD [#164](https://github.com/vfarcic/dot-agent-deck/issues/164), to keep the code unpublished until a pull request of its own turned publishing on; this page records [what is still open](#what-is-open).
+The command-line deck (the TUI, the daemon and the CLI) builds, runs and is tested on Windows, and releases cut since publishing was turned on carry it as a **preview**: `dot-agent-deck-windows-amd64.exe`, `dot-agent-deck-windows-arm64.exe` and a Scoop manifest that installs them. v0.52.4 and earlier have none of these. What users are told is on [Windows](../windows.md). The maintainer decided on 2026-12-16, for PRD [#164](https://github.com/vfarcic/dot-agent-deck/issues/164), to keep the code unpublished until a pull request of its own turned publishing on; this page records [what is still open](#what-is-open).
 
 ## What publishing is made of
 
@@ -14,7 +14,9 @@ The command-line deck (the TUI, the daemon and the CLI) builds, runs and is test
 
 `windows_builds_are_published_everywhere_or_nowhere` in `xtask/linkage-check/src/release_workflow_wiring.rs` fails when the switch, the legs, the Scoop steps, their secret and the CI job do not agree, and `release_gate_008` when the gate and the release's matrix do not. The user docs follow the switch by hand.
 
-**The Scoop manifest in the bucket.** Releases up to v0.52.3 updated `vfarcic/scoop-bucket`, each time naming a Windows file that release did not have, so `scoop install dot-agent-deck` failed. Since PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857) releases left it alone. The first release with Windows builds replaces it: a stable release the `dot-agent-deck` manifest, a pre-release `dot-agent-deck-beta`.
+**The Scoop manifest in the bucket.** Releases up to v0.52.3 updated `vfarcic/scoop-bucket`, each time naming a Windows file that release did not have, so `scoop install dot-agent-deck` failed. PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857) stopped that, and both manifests were removed from the bucket on 2026-12-17. The first stable release with Windows builds creates `dot-agent-deck` again, and the first pre-release `dot-agent-deck-beta`.
+
+**Make the first release with Windows builds a stable one.** Publishing any release, a pre-release included, also puts the docs of `main` on the site, and so does `/publish-docs`. Until a stable release has Windows builds, the [Windows page](../windows.md) would tell users to run `scoop install dot-agent-deck` and to download the `.exe` from the latest release, and both would fail.
 
 ## Try a Windows build
 
@@ -135,4 +137,4 @@ Not checked yet, so a release publishes the preview without it:
 
 - **Fast Startup**, on a PC, since a cloud machine does not have it: which agents come back after "Shut down".
 - **The VM checklist**, repeated by a person on Windows 11. It is in the body of PR [#2908](https://github.com/vfarcic/dot-agent-deck/pull/2908), which brought remote machines, Codex and Antigravity to Windows. Four of its items read differently now: closing the terminal leaves Codex running, as the desktop checklist says and item 10 does not; item 15 records `windows-amd64`, not `windows`; item 26 reads six SKIP, not seven; and in item 40 `remote add` gives up after the 10 seconds ssh may take to connect, while the overall time limit is `connect`'s and `remote doctor`'s.
-- **The desktop checklist**, repeated by a person on Windows 11. It is in the body of PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857), under "For a person with a Windows desktop". Its items marked (later) need a published release, so a pre-release is the way to do those. Claude Code's card can stay on Thinking after `Esc`, which is no Windows defect: it does so on Linux too ([#2944](https://github.com/vfarcic/dot-agent-deck/issues/2944)).
+- **The desktop checklist**, repeated by a person on Windows 11. It is in the body of PR [#2857](https://github.com/vfarcic/dot-agent-deck/pull/2857), under "For a person with a Windows desktop". Its items marked (later) need a published release. Do them on the first stable release with Windows builds, or on a pre-release after it, not on a pre-release before it ([why](#what-publishing-is-made-of)). Claude Code's card can stay on Thinking after `Esc`, which is no Windows defect: it does so on Linux too ([#2944](https://github.com/vfarcic/dot-agent-deck/issues/2944)).

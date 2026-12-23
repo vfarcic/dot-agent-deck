@@ -2,7 +2,7 @@
 
 DOT Deck's terminal UI, daemon and CLI now run natively on Windows, on x86_64 and ARM64, as a **preview**: the builds are tested automatically and the main parts were tried on a Windows machine, but nobody has used them for daily work yet. WSL stays the fully supported way to run the deck on Windows, and there is no desktop app for Windows.
 
-Install with Scoop, which failed until now because the manifest named a Windows download no release had:
+Install with Scoop:
 
 ```powershell
 scoop bucket add vfarcic https://github.com/vfarcic/scoop-bucket

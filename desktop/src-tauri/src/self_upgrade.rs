@@ -777,7 +777,7 @@ mod tests {
             )
         }
 
-        // Used only by Unix-gated tests: native Windows is unsupported (#164).
+        // Used only by Unix-gated tests: there is no desktop app for Windows (#2829).
         #[cfg(unix)]
         fn link(mut self, from: &str, to: &str) -> Self {
             self.links.insert(PathBuf::from(from), PathBuf::from(to));
@@ -990,7 +990,7 @@ mod tests {
             .collect()
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_001_deb_app_with_pkexec_installs_behind_the_prompt() {
@@ -1011,7 +1011,7 @@ mod tests {
         assert_eq!(dto.cli, None);
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_002_deb_app_without_pkexec_shows_the_apt_command() {
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(dto.latest, "0.47.0");
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_008_homebrew_cli_beside_the_app_is_brew_upgraded() {
@@ -1127,7 +1127,7 @@ mod tests {
         );
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_009_writable_local_bin_cli_is_replaced_in_place() {
@@ -1143,7 +1143,7 @@ mod tests {
         assert!(commands(&cli.lines).is_empty());
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_010_unwritable_cli_on_linux_raises_the_password_prompt() {
@@ -1161,7 +1161,7 @@ mod tests {
         assert!(commands(&cli.lines).is_empty());
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_011_unwritable_cli_on_macos_shows_the_command() {
@@ -1180,7 +1180,7 @@ mod tests {
         );
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_012_nix_cli_is_notify_only() {
@@ -1198,7 +1198,7 @@ mod tests {
         assert!(texts(&cli.lines).join("\n").contains("Installed with Nix"));
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_013_source_built_cli_is_notify_only() {
@@ -1221,7 +1221,7 @@ mod tests {
         assert_eq!(dto.cli, None);
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_015_cli_behind_an_up_to_date_app_is_left_to_the_local_daemon() {
@@ -1425,7 +1425,7 @@ mod tests {
         assert!(commands(&dto.lines).is_empty());
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_019_dto_is_camel_case_for_the_webview() {
@@ -1447,7 +1447,7 @@ mod tests {
         assert_eq!(copy, SelfCopy::Cli);
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_020_upgrade_carries_out_only_a_checked_actionable_plan() {
@@ -1739,7 +1739,7 @@ mod tests {
         );
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_027_a_beta_formula_cli_is_offered_only_a_prerelease_and_told_to_switch() {
@@ -2538,7 +2538,7 @@ mod tests {
         }
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_040_every_cli_install_method_beside_the_dmg_app() {
@@ -2628,7 +2628,7 @@ mod tests {
         );
     }
 
-    // Unix install layout: native Windows is unsupported (#164).
+    // Unix install layout: there is no desktop app for Windows (#2829).
     #[cfg(unix)]
     #[test]
     fn self_upgrade_041_every_cli_install_method_beside_the_deb_app() {
