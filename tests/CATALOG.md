@@ -20812,7 +20812,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/request/007 — An open tells the dispatcher which version the user sees and how old it is.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_007_an_open_names_the_version_on_screen_and_its_age`).
 - **Agent:** recording stand-in dispatcher.
-- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3, two opens of an aged revision 2 send one request naming revision 2 and its age; the listing keeps revision 2, its composed_at and the request's asked_at until revision 3 is stored, which clears asked_at.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3, two opens of an aged revision 2 send one request naming revision 2, when it was sent and its age as of the request; the listing keeps revision 2, its composed_at and the request's asked_at until revision 3 is stored, which clears asked_at.
 - **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the request.
 - **Platform coverage:** mac+linux.
 

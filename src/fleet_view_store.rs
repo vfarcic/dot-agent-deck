@@ -271,25 +271,30 @@ pub fn catch_up_text(section: &str, seen: Option<Seen>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     pub revision: u64,
-    /// How long ago the deck accepted it.
+    /// When the deck accepted it.
+    pub at: DateTime<Utc>,
+    /// How old it was when the request was made.
     pub age: Duration,
 }
 
 impl Seen {
     /// The clause a request carries after "opened the fleet view": nothing
-    /// for a dispatcher that has sent no view.
+    /// for a dispatcher that has sent no view. A busy dispatcher may read it
+    /// much later, so the time is given in full and the age is as of the
+    /// request.
     fn shown(seen: Option<Seen>) -> String {
         seen.map_or_else(String::new, |seen| {
             format!(
-                " and sees revision {}, sent {}",
+                " and sees revision {}, sent {}, {} before this request",
                 seen.revision,
+                seen.at.format("%Y-%m-%dT%H:%MZ"),
                 age_words(seen.age)
             )
         })
     }
 }
 
-/// `age` in one whole unit, rounded down: `40 seconds ago`, `3 hours ago`.
+/// `age` in one whole unit, rounded down: `40 seconds`, `3 hours`.
 fn age_words(age: Duration) -> String {
     let secs = age.as_secs();
     let (count, unit) = match secs {
@@ -299,7 +304,7 @@ fn age_words(age: Duration) -> String {
         _ => (secs / 86_400, "day"),
     };
     let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{plural} ago")
+    format!("{count} {unit}{plural}")
 }
 
 /// The longest section id [`catch_up_text`] names.
@@ -693,18 +698,50 @@ impl Slot {
             .as_ref()
             .filter(|a| now.saturating_duration_since(a.when) < timeout)
     }
+}
 
-    /// Issue #2953: the unanswered request, at any age, that `states` shows
-    /// still queued in the dispatcher's inbox: a dispatcher busy past the
-    /// answer timeout answers the one it has, and a second would cost it
-    /// another turn.
-    fn untaken(&self, states: &HashMap<String, (String, Option<String>)>) -> Option<&Asked> {
-        self.asked.as_ref().filter(|a| {
-            states
-                .get(&a.message_id)
-                .is_some_and(|(state, _)| state == "queued")
-        })
+/// Issue #2953: whether an unanswered request in `state`, with the inbox's
+/// `attention` flag, can still reach the dispatcher on its own: queued, or
+/// held by the agent's integration behind the turn it is in, however long
+/// (`HeldLong`). Such a request is not sent again by an open, because a
+/// dispatcher busy past the answer timeout answers the one it has, and a
+/// second would cost it another turn. One the deck lost track of, or that an
+/// idle agent has sat on, may never arrive, so an open asks again.
+fn can_still_arrive(
+    state: crate::inbox::StateName,
+    attention: Option<crate::inbox_display::AttentionKind>,
+) -> bool {
+    use crate::inbox::StateName;
+    use crate::inbox_display::AttentionKind;
+    match state {
+        StateName::Queued => true,
+        StateName::Fetched | StateName::Claimed => {
+            matches!(attention, None | Some(AttentionKind::HeldLong))
+        }
+        StateName::Acknowledged | StateName::Undeliverable => false,
     }
+}
+
+/// [`can_still_arrive`] for message `message_id` of `agent_id` in `pane_id`,
+/// read from the inbox now; `false` once the inbox no longer keeps it.
+fn request_can_still_arrive(
+    registry: &AgentPtyRegistry,
+    pane_id: &str,
+    agent_id: &str,
+    message_id: &str,
+) -> bool {
+    let inbox = registry.inbox();
+    let Some((state, _)) = inbox.message_state(pane_id, message_id) else {
+        return false;
+    };
+    let attention = inbox
+        .summary(pane_id, agent_id)
+        .notices
+        .attention
+        .into_iter()
+        .find(|item| item.message_id == message_id)
+        .map(|item| item.kind);
+    can_still_arrive(state, attention)
 }
 
 /// What a control's request id was used for, so a retry is recognised.
@@ -1463,7 +1500,7 @@ fn delivery_states(
         .lock()
         .slots
         .iter()
-        .filter(|(_, s)| !s.deliveries.is_empty() || s.asked.is_some())
+        .filter(|(_, s)| !s.deliveries.is_empty())
         .map(|(pane, s)| (pane.clone(), s.agent_id.clone()))
         .collect();
     if wanted.is_empty() {
@@ -1593,9 +1630,9 @@ fn row_hash(row: &FleetDispatcher) -> u64 {
 /// `request-fleet-view`: ask the dispatcher in `pane_id` for a view, only if
 /// `force`, or it has none, or its view is older than [`max_age`] — and in
 /// every case only when no request younger than [`answer_timeout`] is still
-/// unanswered. Without `force`, a request of any age it has not taken from
-/// its inbox yet dedupes too. With [`control`] and [`message`], the code paths that send an
-/// agent anything for this feature.
+/// unanswered. Without `force`, a request of any age that can still reach it
+/// dedupes too ([`can_still_arrive`]). With [`control`] and [`message`], the
+/// code paths that send an agent anything for this feature.
 ///
 /// Issue #2616: `catalog_version` is the catalog version the asking app
 /// draws (none: [`crate::fleet_view::CATALOG_VERSION_FIRST`]; past this
@@ -1619,7 +1656,7 @@ pub async fn request(
         .take_turn(deadline)
         .await
         .map_err(DeckReadStalled::refusal)?;
-    let (deck, states) = bounded_gather(deadline, gather_with_deliveries(registry, state))
+    let deck = bounded_gather(deadline, gather(registry, state))
         .await
         .map_err(DeckReadStalled::refusal)?;
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
@@ -1627,6 +1664,18 @@ pub async fn request(
     };
     let agent_id = dispatcher.agent_id.clone();
     let now = Instant::now();
+    // Refresh past the timeout asks again whatever the first request's state:
+    // it is the user's way out when that one never reaches the agent. Read
+    // before the store's lock; the turn keeps the slot's request as it is.
+    let asked_message = store
+        .lock()
+        .slot(pane_id, &agent_id)
+        .asked
+        .as_ref()
+        .filter(|_| !force)
+        .map(|a| a.message_id.clone());
+    let still_arriving =
+        asked_message.is_some_and(|id| request_can_still_arrive(registry, pane_id, &agent_id, &id));
     let (version, catch_up, seen) = {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
@@ -1636,11 +1685,9 @@ pub async fn request(
         if slot.asked.is_some() {
             slot.negotiate(requested);
         }
-        // Refresh past the timeout asks again even so: it is the user's way
-        // out when the first request never reached the agent.
         let pending = slot
             .outstanding(now, answer_timeout())
-            .or_else(|| slot.untaken(&states).filter(|_| !force));
+            .or_else(|| slot.asked.as_ref().filter(|_| still_arriving));
         if let Some(outstanding) = pending {
             return Ok(FleetViewRequestResult {
                 asked: false,
@@ -1677,6 +1724,7 @@ pub async fn request(
             .and_then(|v| v.view.page_section.clone());
         let seen = slot.view.as_ref().map(|v| Seen {
             revision: v.revision,
+            at: v.accepted_at,
             age: now.saturating_duration_since(v.accepted),
         });
         (version, catch_up, seen)
@@ -2947,12 +2995,34 @@ mod tests {
             slot.outstanding(t0 + Duration::from_secs(5), timeout)
                 .is_none()
         );
-        // Issue #2953: whatever its age, a request still in the inbox is
-        // untaken; one the dispatcher took and never answered is not.
-        assert!(slot.untaken(&HashMap::new()).is_none());
-        for (state, dedupes) in [("queued", true), ("delivered", false)] {
-            let states = HashMap::from([("m-1".to_string(), (state.to_string(), None))]);
-            assert_eq!(slot.untaken(&states).is_some(), dedupes, "{state}");
+    }
+
+    /// Issue #2953: an open does not repeat a request that can still arrive,
+    /// also one an agent's integration has held for over an hour, and does
+    /// repeat one that may not or that was taken and never answered.
+    #[test]
+    fn a_request_dedupes_opens_while_it_can_still_arrive() {
+        use crate::inbox::StateName;
+        use crate::inbox_display::AttentionKind;
+        for (state, attention, arrives) in [
+            (StateName::Queued, None, true),
+            (StateName::Fetched, None, true),
+            (StateName::Fetched, Some(AttentionKind::HeldLong), true),
+            (StateName::Fetched, Some(AttentionKind::NotStarted), false),
+            (StateName::Fetched, Some(AttentionKind::Uncertain), false),
+            (
+                StateName::Fetched,
+                Some(AttentionKind::OutOfAttempts),
+                false,
+            ),
+            (StateName::Acknowledged, None, false),
+            (StateName::Undeliverable, None, false),
+        ] {
+            assert_eq!(
+                can_still_arrive(state, attention),
+                arrives,
+                "{state} {attention:?}"
+            );
         }
     }
 
@@ -2964,24 +3034,27 @@ mod tests {
         let seen = |secs| {
             Some(Seen {
                 revision: 4,
+                at: "2026-12-23T09:00:12Z".parse().unwrap(),
                 age: Duration::from_secs(secs),
             })
         };
         for (secs, words) in [
-            (0, "0 seconds ago"),
-            (59, "59 seconds ago"),
-            (60, "1 minute ago"),
-            (3_599, "59 minutes ago"),
-            (3 * 3_600 + 5, "3 hours ago"),
-            (86_400, "1 day ago"),
-            (3 * 86_400, "3 days ago"),
+            (0, "0 seconds"),
+            (59, "59 seconds"),
+            (60, "1 minute"),
+            (3_599, "59 minutes"),
+            (3 * 3_600 + 5, "3 hours"),
+            (86_400, "1 day"),
+            (3 * 86_400, "3 days"),
         ] {
             for text in [
                 request_text(3, seen(secs)),
                 catch_up_text("release-train", seen(secs)),
             ] {
                 assert!(
-                    text.contains(&format!("sees revision 4, sent {words}")),
+                    text.contains(&format!(
+                        "sees revision 4, sent 2026-12-23T09:00Z, {words} before this request"
+                    )),
                     "{text}"
                 );
                 assert!(text.len() < 1024, "{text}");

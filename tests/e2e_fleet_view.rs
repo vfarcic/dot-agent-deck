@@ -2222,7 +2222,7 @@ fn fleet_view_request_007_an_open_names_the_version_on_screen_and_its_age() {
         .unwrap_or_else(|| panic!("the request names the version on screen: {text}"))
         .1;
     assert!(
-        age.split_once(" ago")
+        age.split_once(" before this request")
             .is_some_and(|(age, _)| age.ends_with(" seconds") || age.contains(" minute")),
         "the request says how old that version is: {text}"
     );
