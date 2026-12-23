@@ -1011,6 +1011,14 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
     })
 }
 
+/// Whether `row`, where the terminal's cursor is, is one a shell left it on:
+/// a prompt, which starts in the first column, or an empty row. Claude Code
+/// indents its status row by two blanks in the Windows recordings.
+fn shell_row(grid: &Grid, row: u16) -> bool {
+    grid.row_extent(row) == 0
+        || (0..2).any(|col| grid.cell(row, col).is_some_and(|cell| !cell.blank()))
+}
+
 /// Where Claude Code paints a cursor of its own in the box, from `prompt_row`
 /// to the rule at `close`, while it hides the terminal's: 2.1.353 did so in
 /// each settled state recorded in a Windows pane (PRD #2828). It is one blank
@@ -1022,15 +1030,18 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
 /// `None` too when a shell has written under the box, which a killed Claude
 /// Code leaves on the screen with its cursor still hidden (PR #2945). Claude
 /// Code parks the terminal's cursor nowhere: it stays where the last draw
-/// ended, in the recordings in the status row, at the right edge of a row, or
-/// in the header. A shell's prompt after a line break leaves it below the
-/// status row and short of the right edge, which no recording does. A prompt
-/// with no line break before it, or written above the box, is not told from
-/// Claude Code's own drawing here.
+/// ended, in the recordings in the status row, often halfway along it, at the
+/// right edge of a row, or in the header. A status line of the user's own
+/// moves the status row further down, so below the first row under the box
+/// what stands on the cursor's row decides ([`shell_row`]). A prompt with no
+/// line break before it, or written above the box, is not told from Claude
+/// Code's own drawing here; such a frame is typed into only where a shell
+/// that reads single keys outlives Claude Code in the pane
+/// (`docs/develop/doorbell-admission.md`).
 fn claude_painted_cursor(grid: &Grid, prompt_row: u16, close: u16) -> Option<(u16, u16)> {
     let (row, col) = grid.cursor;
-    let under_the_status_row = row > close + 1 && col + 1 < grid.cols;
-    if !grid.cursor_hidden || under_the_status_row {
+    let shells = row > close + 1 && col + 1 < grid.cols && shell_row(grid, row);
+    if !grid.cursor_hidden || shells {
         return None;
     }
     let mut inverse = (prompt_row..close).flat_map(|r| {
@@ -2990,19 +3001,23 @@ mod painted_cursor_tests {
         assert!(!at_end(&format!("hello there{PAINTED}"), SHOWN));
     }
 
-    /// A status line of the user's own adds a row under the box, and a draw
-    /// that ends there leaves the terminal's cursor at its right edge.
+    /// A status line of the user's own adds a row under the box, and the last
+    /// draw can end halfway along the row below it, as it does in the
+    /// recordings with one row. A shell's prompt there starts at the edge.
     #[test]
-    fn a_cursor_under_the_status_row_is_claudes_only_at_the_right_edge() {
+    fn a_cursor_under_two_status_rows_is_claudes_until_a_shell_writes() {
         let rule = "─".repeat(80);
-        let ready = |col: u16| {
+        let ready = |after: &str| {
             let bytes = format!(
-                "{HIDDEN}\x1b[6;1H{rule}\x1b[7;1H❯\u{a0}{PAINTED}\x1b[8;1H{rule}\x1b[9;3Hmy status\x1b[10;3H? for shortcuts\x1b[10;{col}H"
+                "{HIDDEN}\x1b[4;1H{rule}\x1b[5;1H❯\u{a0}{PAINTED}\x1b[6;1H{rule}\x1b[7;3Hmy status\x1b[8;3H? for shortcuts{after}"
             );
             CLAUDE_PROFILE.empty_and_ready(&Grid::parse(bytes.as_bytes(), 10, 80))
         };
-        assert!(ready(80));
-        assert!(!ready(18), "where a shell's prompt would end");
+        assert!(ready(""), "the draw ended after the last word");
+        assert!(ready("\x1b[8;80H"), "at the right edge");
+        for shell in ["\r\n", "\r\n$ ", "\r\n~\r\n$ ", "\r\nPS C:\\work> "] {
+            assert!(!ready(shell), "after {shell:?}");
+        }
     }
 
     #[test]

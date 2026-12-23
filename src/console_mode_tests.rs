@@ -436,6 +436,34 @@ mod ringing {
         }
     }
 
+    /// PR #2945: a program that was killed leaves its empty box on the screen,
+    /// and here the console still reads single keys as far as the helper says.
+    /// The pane went with its program, so nothing is typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_typed_into_the_box_of_a_program_that_ended() {
+        let helper = FakeHelper::that(Does::Raw);
+        let ringing = Ringing::start(&helper);
+        // The box takes the notice while the program runs.
+        ringing.ring_until_typed("while it runs").await;
+        ringing.until("the line was entered", || ringing.keys().contains('\r'));
+        let before = ringing.keys();
+
+        std::fs::write(ringing.dir.path().join("end"), "").expect("end the program");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let report = ringing.ring().await;
+            if report.outcome == crate::agent_pty::RingOutcome::NotOwner {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the pane outlived its program: {report:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(ringing.keys(), before);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_enter_follows_the_line_when_the_helper_stops_answering() {
         // It goes quiet once the whole line has reached the agent, which draws

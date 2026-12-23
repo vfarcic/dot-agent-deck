@@ -383,7 +383,8 @@ mod windows {
     /// start.
     /// A file `raw` or `edits-lines` put there sets the input mode, and is
     /// gone once it is set; a file `run`, a JSON list, has it run the deck with
-    /// those arguments, and how that went is in `ran`.
+    /// those arguments, and how that went is in `ran`; a file `end` ends it at
+    /// once, its box still drawn.
     pub fn be_an_agent() {
         let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) else {
             return;
@@ -429,6 +430,10 @@ mod windows {
                     console.edit_lines(on);
                     std::fs::remove_file(dir.join(name)).expect("take the order");
                 }
+            }
+            if dir.join("end").exists() {
+                // As a kill ends it: the screen stays as it is.
+                std::process::exit(1);
             }
             run_an_order(&dir);
             let (keys, resized) = console.keys();
