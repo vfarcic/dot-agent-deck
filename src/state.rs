@@ -25108,6 +25108,7 @@ mod tests {
                 &[],
                 None,
                 Some(CommandWrapper::CodexLinuxSandbox),
+                &std::collections::HashSet::new(),
             )
             .expect("the agent is in the table")
         };

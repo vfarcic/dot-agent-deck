@@ -48,6 +48,7 @@
 //! nothing has one, so nothing is re-rooted there either.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 
 /// One row of the process table: the facts the descendant scan needs about a
 /// single process.
@@ -520,6 +521,12 @@ const CODEX_LINUX_SANDBOX_PROGRAM: &str = "codex-linux-sandbox";
 /// sandbox — measured as the last word before the `--` that starts the command.
 const CODEX_APPLY_SECCOMP_THEN_EXEC: &str = "--apply-seccomp-then-exec";
 
+/// Issue #2950: an option Codex 0.178.0 puts, once or more, between the inner
+/// stage's program word and `--sandbox-policy-cwd` (measured:
+/// `codex-linux-sandbox --launcher-statm-fd=10 --launcher-statm-fd=9
+/// --sandbox-policy-cwd …`). Skipped when a stage is read; 0.164.0 had none.
+const CODEX_LAUNCHER_STATM_FD: &str = "--launcher-statm-fd=";
+
 /// Which stage of Codex's Linux sandbox a sampled command line is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodexSandboxStage {
@@ -532,7 +539,8 @@ enum CodexSandboxStage {
 /// Issue #1757: read `command_line` (a sampled command line, `ps` joining argv
 /// with spaces) as a stage of Codex's Linux sandbox, by words in fixed
 /// positions, never substrings: the program word's file name exactly
-/// [`CODEX_LINUX_SANDBOX_PROGRAM`], the next word `--sandbox-policy-cwd`, and a
+/// [`CODEX_LINUX_SANDBOX_PROGRAM`], the next word (after any
+/// [`CODEX_LAUNCHER_STATM_FD`] options) `--sandbox-policy-cwd`, and a
 /// standalone `--` with a command after it. The inner stage is the one whose
 /// last word before that `--` is [`CODEX_APPLY_SECCOMP_THEN_EXEC`]; the outer
 /// stage carries that word nowhere before it. Anything else — unread, another
@@ -540,11 +548,18 @@ enum CodexSandboxStage {
 /// can shift the words; such a misreading can only fail to recognise a chain,
 /// which leaves its sessions counted (visible) rather than hiding one.
 fn codex_sandbox_stage(command_line: &CommandLine) -> Option<CodexSandboxStage> {
-    let words: Vec<&str> = command_line.read()?.split_whitespace().collect();
+    let mut words: Vec<&str> = command_line.read()?.split_whitespace().collect();
     if words.first().and_then(|program| program.rsplit('/').next())
         != Some(CODEX_LINUX_SANDBOX_PROGRAM)
-        || words.get(1) != Some(&"--sandbox-policy-cwd")
     {
+        return None;
+    }
+    let launcher_options = words[1..]
+        .iter()
+        .take_while(|word| word.starts_with(CODEX_LAUNCHER_STATM_FD))
+        .count();
+    words.drain(1..1 + launcher_options);
+    if words.get(1) != Some(&"--sandbox-policy-cwd") {
         return None;
     }
     let separator = words.iter().position(|word| *word == "--")?;
@@ -577,7 +592,7 @@ pub fn qualifying_command_sessions_in_pane(
     server: Option<AgentServer>,
     wrapper: Option<CommandWrapper>,
 ) -> Option<HashSet<i32>> {
-    command_sessions_in_pane(table, root_pid, shapes, server, wrapper)
+    command_sessions_in_pane(table, root_pid, shapes, server, wrapper, &HashSet::new())
         .map(|sessions| sessions.commands())
 }
 
@@ -602,14 +617,20 @@ pub fn qualifying_command_sessions_in_pane(
 /// which is not a boundary and whose command line is not read, is checked by
 /// its position in the tree alone. That is why a match is trusted for the
 /// displayed count only ([`CommandWrapper::CodexLinuxSandbox`]).
+///
+/// Issue #2950: `codex_daemons` are the pids of this pane's Codex app-server
+/// daemon ([`codex_app_server_daemon_candidates`], each confirmed by its
+/// executable). They are part of the agent, so neither they nor anything in
+/// their sessions is a command, and a command detached below one still counts.
 pub fn command_sessions_in_pane(
     table: &[ProcessInfo],
     root_pid: i32,
     shapes: &[ShellToolShape],
     server: Option<AgentServer>,
     wrapper: Option<CommandWrapper>,
+    codex_daemons: &HashSet<i32>,
 ) -> Option<CommandSessions> {
-    let walk = walk_with_reference_session(table, root_pid, server)?;
+    let walk = walk_with_reference_session(table, root_pid, server, codex_daemons)?;
     let sessions = qualifying_sessions_of_walk(&walk, table, root_pid, shapes);
     let same_command = match wrapper {
         Some(CommandWrapper::CodexLinuxSandbox) => {
@@ -789,7 +810,7 @@ fn qualifying_sessions_of_walk(
 /// what keeps those two sets identical rather than merely intended to be.
 pub fn detached_descendants(table: &[ProcessInfo], root_pid: i32) -> Option<Vec<i32>> {
     Some(
-        walk_with_reference_session(table, root_pid, None)?
+        walk_with_reference_session(table, root_pid, None, &HashSet::new())?
             .into_iter()
             // A row whose session id could not be read is unclassifiable, not
             // "different" — counting it as different would turn an exit racing
@@ -885,6 +906,120 @@ pub fn is_opencode_process_daemon_command(command_line: &str) -> bool {
 /// measured on 2.3.2 (`~/.cache/opencode/bin/opencode-pty/<ver>/opencode-pty`).
 pub const OPENCODE_PROCESS_DAEMON: &str = "opencode-pty";
 
+/// Issue #2950: the two processes of a Codex home's app-server daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexDaemonRole {
+    /// `codex app-server --listen unix:// … --managed-daemon`, which runs the
+    /// turns, and so the commands, of every Codex attached to it.
+    Server,
+    /// `codex app-server daemon pid-update-loop`, which updates the server and
+    /// then starts the new one as its own child.
+    Updater,
+}
+
+/// Issue #2950: read `command_line`, a sampled command line, as one of the two
+/// processes of Codex's app-server daemon, as measured on 0.178.0 and 0.180.0.
+/// The program is everything before the first ` app-server `, so a home with a
+/// space in its path still reads. The command line alone exempts nothing: see
+/// [`codex_app_server_daemon_candidates`].
+fn codex_daemon_role(command_line: &CommandLine) -> Option<CodexDaemonRole> {
+    let (program, arguments) = command_line.read()?.split_once(" app-server ")?;
+    if !is_codex_app_server_daemon_executable(Path::new(program)) {
+        return None;
+    }
+    let words: Vec<&str> = arguments.split_whitespace().collect();
+    if words == ["daemon", "pid-update-loop"] {
+        Some(CodexDaemonRole::Updater)
+    } else if words.starts_with(&["--listen", "unix://"]) && words.contains(&"--managed-daemon") {
+        Some(CodexDaemonRole::Server)
+    } else {
+        None
+    }
+}
+
+/// Issue #2950: whether `path` is the `codex` a Codex home keeps for its
+/// app-server daemon: `<home>/packages/app-server-daemon/releases/<release>/bin/codex`.
+/// Asked of a process's executable as the system reports it, where Linux adds
+/// ` (deleted)` once an update has removed the release a process still runs.
+pub fn is_codex_app_server_daemon_executable(path: &Path) -> bool {
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    let mut parts = path.rsplit('/');
+    parts.next() == Some("codex")
+        && parts.next() == Some("bin")
+        && parts.next().is_some_and(|release| !release.is_empty())
+        && parts.next() == Some("releases")
+        && parts.next() == Some("app-server-daemon")
+        && parts.next() == Some("packages")
+}
+
+/// Issue #2950: the processes below `root_pid` that have the place and the
+/// command line of the agent's own Codex app-server daemon. The caller must
+/// still confirm each one's executable
+/// ([`is_codex_app_server_daemon_executable`]) before it passes them to
+/// [`command_sessions_in_pane`], because any program can carry any command
+/// line; one whose executable cannot be read stays counted (visible).
+///
+/// Measured on Codex 0.178.0 (Linux, 2026-12-23): a Codex started with no `-c`
+/// override, which is how a launcher starts it (the deck's wrapper adds its
+/// embedded-mode pair only when it starts Codex itself, issue #2002), starts
+/// the server and the updater as two direct children, each leading a session
+/// of its own with no terminal. To the structural test both are running
+/// commands, for as long as Codex lives. The commands Codex runs are the
+/// server's children, each in a session of its own, and its
+/// `codex-code-mode-host` stays in the server's session. So the walk re-roots
+/// at both processes, and a command below the server still counts.
+///
+/// The place: a session leader whose parent is in the session its branch is
+/// compared against, as the agent starts it, or whose parent is such an
+/// updater, which starts the server again after an update. A daemon that a
+/// command started is below that command's session, so it is not one of these.
+///
+/// The server is one per Codex home, so a second Codex on the same home starts
+/// none and its commands run below the first one's server: they count for the
+/// first one's pane, and for no pane once the first Codex has exited and the
+/// server has been reparented. The process table does not say which Codex a
+/// command belongs to.
+///
+/// Both processes are session boundaries of the plain walk, so their command
+/// lines are read whenever the pane is sampled (issue #862).
+pub fn codex_app_server_daemon_candidates(table: &[ProcessInfo], root_pid: i32) -> Vec<i32> {
+    // Nearly every sample has none, and then there is nothing to walk for.
+    if !table
+        .iter()
+        .any(|row| codex_daemon_role(&row.command_line).is_some())
+    {
+        return Vec::new();
+    }
+    let Some(walk) = walk_with_reference_session(table, root_pid, None, &HashSet::new()) else {
+        return Vec::new();
+    };
+    let session_of: HashMap<i32, i32> = table.iter().map(|row| (row.pid, row.session_id)).collect();
+    let mut updaters: HashSet<i32> = HashSet::new();
+    let mut found = Vec::new();
+    // Breadth first, so an updater is seen before the server it started.
+    for walked in walk {
+        let row = walked.row;
+        if !walked.is_detached()
+            || !row.session_leader
+            || !(session_of.get(&row.ppid) == Some(&walked.reference)
+                || updaters.contains(&row.ppid))
+        {
+            continue;
+        }
+        let Some(role) = codex_daemon_role(&row.command_line) else {
+            continue;
+        };
+        if role == CodexDaemonRole::Updater {
+            updaters.insert(row.pid);
+        }
+        found.push(row.pid);
+    }
+    found
+}
+
 /// One row of a pane's walk ([`walk_with_reference_session`]).
 #[derive(Debug, Clone, Copy)]
 struct Walked<'a> {
@@ -943,13 +1078,17 @@ impl Walked<'_> {
 /// name the server and the daemon only after it, and a command whose key
 /// changed would read as a new command first seen after its turn.
 ///
+/// Issue #2950: the walk also re-roots at each pid in `codex_daemons`, the
+/// pane's own Codex app-server daemon ([`codex_app_server_daemon_candidates`]).
+///
 /// Same visited-set walk as [`descendants`], for the same reason: it must
 /// terminate on a cycle.
-fn walk_with_reference_session(
-    table: &[ProcessInfo],
+fn walk_with_reference_session<'t>(
+    table: &'t [ProcessInfo],
     root_pid: i32,
     server: Option<AgentServer>,
-) -> Option<Vec<Walked<'_>>> {
+    codex_daemons: &HashSet<i32>,
+) -> Option<Vec<Walked<'t>>> {
     let session_of: HashMap<i32, i32> = if server.is_some() {
         table.iter().map(|row| (row.pid, row.session_id)).collect()
     } else {
@@ -1006,7 +1145,12 @@ fn walk_with_reference_session(
             } else {
                 parent_command
             };
-            let reference = if is_server || is_named_daemon || is_nested_terminal_session(kid) {
+            let is_codex_daemon = codex_daemons.contains(&kid.pid) && kid.session_id > 0;
+            let reference = if is_server
+                || is_named_daemon
+                || is_codex_daemon
+                || is_nested_terminal_session(kid)
+            {
                 kid.session_id
             } else {
                 reference
@@ -1068,7 +1212,7 @@ pub fn shell_tool_candidates(table: &[ProcessInfo], root_pid: i32) -> Option<Vec
         // The plain walk, never re-rooted at an agent's server: this set is
         // whose command lines get read, and the server's must be among them
         // for `qualifying_command_sessions_with_server` to recognise it.
-        walk_with_reference_session(table, root_pid, None)?
+        walk_with_reference_session(table, root_pid, None, &HashSet::new())?
             .into_iter()
             .filter(Walked::is_detached)
             .map(|walked| walked.row)

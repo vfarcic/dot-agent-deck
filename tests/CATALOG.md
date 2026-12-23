@@ -4381,6 +4381,21 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** how much wall time either sample takes, or that any particular `/proc` file was or was not opened — the timing and `strace` evidence for why this matters lives in [`prds/done/386-descendant-scan-shell-activity-signal.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/386-descendant-scan-shell-activity-signal.md) (M5) and in the doc comment on `PS_TABLE_ARGS`, not in an assertion, because a threshold here would be a flake generator on a loaded machine (PRD #386's Test Plan says so about M5 explicitly). Also does not assert anything about the daemon's poll task or a real agent.
 - **Platform coverage:** mac+linux (real-process assertion; not run on Windows, where `process_table()` is unconditionally `None`).
 
+##### status/shell-activity/009 — A real Codex behind a launcher, with the deck's hooks untrusted and Codex's shared app-server daemon running, reads Idle at its empty input box before any prompt (issue #2950).
+- **Layer:** L2 real agent, PTY-attached (`e2e_shell_activity_real_agent.rs`, lane 2; e2e + e2e-live + Unix).
+- **Agent:** real interactive Codex on the harness's cheap test model, spawned through Ctrl+N as `dot-agent-deck wrap --agent codex -- sh -c 'PATH=… exec codex …'` with no `codex` on the deck's own `PATH` (the `devbox run` shape), so the wrapper cannot record hook trust; developer credentials required, no prompt is sent.
+- **Asserts:** the premise that Codex's app-server daemon runs below the deck; after Codex's hooks review is skipped with Esc, the rendered card does not read Working for 12 s, settles on Idle, and the daemon sent no `ShellBusy` for the pane. It allows the Thinking an untrusted Codex shows while it redraws.
+- **Does not assert:** a trusted Codex behind a launcher (`status/waiting/024`), a second Codex sharing the daemon, desktop.
+- **Verified load-bearing:** red before the fix on Codex 0.178.0 (2026-12-23): the card read Working, with `ShellBusy` sent again right after Codex's output went quiet.
+- **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
+
+##### status/shell-activity/010 — Codex's app-server daemon and its updater are part of the agent, and a command below the server still counts (issue #2950).
+- **Layer:** pure-data unit (`tests/shell_activity.rs`, fast tier).
+- **Agent:** none; a process table shaped like the one measured on codex-cli 0.178.0 (Linux, 2026-12-23).
+- **Asserts:** the server and the updater, each a session leader and a child of the agent, are recognised, their command lines are ones the sampler already reads, and once passed as confirmed neither counts; with none confirmed both count; a sandboxed command below the server counts as one command with both its sessions kept raw; a server started by the updater is recognised; with a second Codex on the same home, a command below the shared server counts for the pane whose Codex started it and not for the second one; the same command lines below another command are not; a command line that differs in the program's path, the listen address, the `--managed-daemon` flag or a trailing word is not, nor is one that was not read; the executable check accepts the managed path, also with Linux's ` (deleted)`, and no other.
+- **Does not assert:** the executable of a live process (`agent_pty::tests::a_codex_daemon_command_line_is_confirmed_by_its_executable` for the decision, `codex/status/004` for a real one).
+- **Platform coverage:** mac+linux+windows.
+
 #### status/subagent
 
 ##### status/subagent/001 — A background subagent's tool call after the turn went Idle leaves the card Idle, even when it never gets a `PostToolUse` (issue #1354).
@@ -4756,6 +4771,8 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** a command carried over from an earlier turn (`status/waiting/007`), Codex without a sandbox, macOS's sandbox, desktop.
 - **Found and fixed (Codex 0.164.0, 2026-11-11):** the card first read Waiting with `Background: 2 commands` for the one command: on Linux Codex runs it under `codex-linux-sandbox` in a session of its own, and the bubblewrap inside that starts a second session for the command. On a Codex pane the scan now counts that measured wrapper chain as one command (`status/waiting/025`); the test passes locally.
 - **Observed (Codex 0.164.0, `gpt-5.6-luna`, 2026-11-11):** Codex does not start a turn when the background command finishes: the only event after the exit is the daemon's `ShellIdle` with an empty aggregate, and no Thinking or tool call followed within 45 s of the card settling on Idle.
+- **Second case (issue #2950):** `status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting` starts Codex as `dot-agent-deck wrap --agent codex -- sh -c 'exec codex …'` with no `-c` override, so Codex starts its shared app-server daemon; the card reads Idle for 5 s before the prompt, then the same flow. Red before the fix on 0.178.0 (2026-12-23): `Background: 4 commands` for the one command, two of them the daemon's processes.
+- **Found and fixed (Codex 0.178.0, 2026-12-23):** the direct case read `Background: 2 commands` again, because Codex now puts `--launcher-statm-fd=<n>` options before `--sandbox-policy-cwd` in the sandbox's inner stage, which the scan did not recognise.
 - **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
 
 ##### status/waiting/025 — On a Codex pane, Codex's two-session Linux sandbox counts as one command, and only the measured wrapper chain is collapsed in the displayed count (issue #1757).
@@ -11885,6 +11902,14 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Asserts:** the card reads Idle after the boot paint has gone quiet (held for 2 s), Thinking during the second burst, and Idle again after it. RED with the wrapper's quiet-output tick disabled (Thinking for good after the second burst), and with the detector not marked quiet on the wrapper's output-settled start (no Thinking for the second burst).
 - **Does not assert:** the length of the quiet window beyond "settles within the wait" (`wrap::tests::quiet_output_reports_idle_once_and_new_output_reports_working` pins the rule); a real Codex in this state.
 - **Platform coverage:** mac+linux (unix-only file).
+
+##### codex/status/004 — A wrapped Codex whose shared app-server daemon runs beside it reads Idle at its empty input box, and Working only while a command runs (issue #2950).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_codex_status.rs`), Linux.
+- **Agent:** stand-in `tests/fixtures/codex-synthetic/codex-daemon-standin.sh` wrapped as Codex: it starts the two daemon processes in sessions of their own from a copy of `/bin/sh` at the managed path, so both their command lines and their executables are the measured ones.
+- **Asserts:** the card reads Idle and holds it for 4 s with the daemon running; Working while a command runs in a session of its own below the server, Idle once it ends; Working while another executable runs under the updater's exact command line, Idle once it ends.
+- **Does not assert:** a real Codex (`status/shell-activity/009`, `status/waiting/024`), macOS (the stand-in relies on `setsid` and a copied `/bin/sh`).
+- **Verified load-bearing:** red before the fix (Working at the empty input box), and red at the forged step (Idle) with the executable check removed.
+- **Platform coverage:** linux.
 
 #### codex/worker
 

@@ -332,6 +332,15 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(=status_waiting_008_real_claude_deck_message_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# Issue #2950: `status/waiting/024`'s launcher case is the direct case (about
+# 115s) plus Codex installing its app-server daemon into the test's home and
+# the Idle hold before the prompt. It passed in 121s and 172s (2026-12-23),
+# too close to the default 180s. 6 x 60s, inside the daemon lifetime cap the
+# test sets (600s); the filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 # Issue #2846: `status/waiting/030`'s live case waits for a scheduled wake-up (60
 # to about 120s after the call) inside a 170-ping background command, then for
 # that command to end and 45s more for the turn that reports it. 8 x 60s; the
