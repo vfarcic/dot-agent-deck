@@ -85,8 +85,15 @@ fn codex_010_live_folder_dialog_holds_until_answered() {
             .find(|line| line.trim_start().starts_with('›'))
             .map(|line| line.trim().to_owned())
     };
-    let before = selection(codex.screen());
-    assert_eq!(before.as_deref(), Some("› 1. Trust and continue"));
+    // Waited for, not read once: the deck's view resizes the pane as it opens,
+    // and Codex then draws nothing until its cursor query is answered or two
+    // seconds pass, so a single read can find a blank screen.
+    let before = Some("› 1. Trust and continue".to_owned());
+    assert!(
+        common::wait_until(BUDGET, || selection(codex.screen()) == before),
+        "the folder dialog must be on its first choice; {}",
+        codex.evidence()
+    );
     assert!(
         !common::wait_until(Duration::from_secs(3), || selection(codex.screen())
             .is_some_and(|choice| Some(choice) != before)),
