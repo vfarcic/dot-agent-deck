@@ -343,6 +343,34 @@ describe("Add a deck's first step", () => {
     expect(current.runAction).toHaveBeenCalledTimes(1);
   });
 
+  /// Scenario: The daemon's configured command starts a program that is no agent the deck knows. On Kubernetes cluster (Substrate) Start the agent is off with the deck's sentence, which does not repeat the command; choosing an installed agent turns Start back on.
+  it("desktop/cluster-setup/001: a command that starts no agent the deck knows is refused before the start", async () => {
+    const current = withSetup({ defaultCommand: "devbox run my-agent", installedAgents: ["codex"], authoringKinds: BOTH });
+    await mount(current);
+    fireEvent.click(addDeck());
+    const dialog = await screen.findByRole("dialog", { name: /Add a deck/i });
+    const refusal = await within(dialog).findByTestId("add-deck-blanket");
+    expect(refusal).toHaveTextContent(/starts a program that is not an agent DOT Deck knows/);
+    expect(refusal).not.toHaveTextContent("my-agent");
+    expect(within(dialog).getByRole("button", START)).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", START)).toBeEnabled());
+    expect(within(dialog).queryByTestId("add-deck-blanket")).toBeNull();
+    expect(current.runAction).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Ask the fixture's check about commands. One that starts an agent the deck knows passes, directly or behind a launcher; any other program is refused, given options or not, and so is an agent's option that skips its questions.
+  it("desktop/cluster-setup/001: the fixture's check refuses a program that is no known agent", async () => {
+    const { blanketApproval } = fixtureClusterSetupApi();
+    for (const command of ["claude", "/usr/local/bin/codex --model x", "devbox run claude", "env A=1 pi", "A=1 nohup agy"]) {
+      expect(await blanketApproval(command), command).toBeUndefined();
+    }
+    for (const command of ["", "cat", "my-agent", "my-agent --yolo", "devbox run agent", "my-launcher \"claude\"", "awk 'BEGIN{system(\"claude\")}'", "devbox run --env-file .env devin"]) {
+      expect(await blanketApproval(command), command).toMatch(/not an agent DOT Deck knows/);
+    }
+    expect(await blanketApproval("codex --yolo")).toMatch(/without --yolo$/);
+  });
+
   /// Scenario: Press Add a deck, then m: the dialog becomes Add a deck in a Kubernetes cluster, the settings screen; Escape goes back to the first step with the cluster still chosen, and Set it up by hand opens it again.
   it("desktop/cluster-setup/001: m opens Set it up by hand and Escape comes back", async () => {
     const current = withSetup({ installedAgents: ["codex"], authoringKinds: BOTH });

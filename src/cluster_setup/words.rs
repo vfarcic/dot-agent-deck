@@ -99,6 +99,8 @@ pub struct Words {
     pub ssh_setup_command: &'static str,
     pub ssh_elsewhere: &'static str,
     pub no_agent_installed: &'static str,
+    /// The refusal of a command that starts no agent the deck knows.
+    pub setup_agent_unplaced: String,
     pub not_shown_credential: &'static str,
     pub advanced: &'static str,
     pub already_here: &'static str,
@@ -179,6 +181,7 @@ pub fn words() -> Words {
         ssh_setup_command: SSH_SETUP_COMMAND,
         ssh_elsewhere: SSH_ELSEWHERE,
         no_agent_installed: NO_AGENT_INSTALLED,
+        setup_agent_unplaced: crate::blanket_approval::refusal(crate::blanket_approval::UNPLACED),
         not_shown_credential: NOT_SHOWN_CREDENTIAL,
         advanced: ADVANCED,
         already_here: ALREADY_HERE,

@@ -12,6 +12,7 @@
  * whether its value looks like a credential and so is not shown, is the
  * deck's answer (`review`).
  */
+import { fixtureAgentRegistry } from "../data/fixture";
 import WORDS from "./cluster-setup-words.json";
 
 /** The shared words: labels, sentences and templates (`{name}`, `{path}`, `{seconds}`). */
@@ -235,8 +236,18 @@ const FIXTURE_CONTEXTS: Contexts = { names: ["kind-dot", "prod-eu"], current: "k
 const FIXTURE_FOUND: FoundDeck = { name: "review", namespace: "team-b", id: "r3v13wdk", running: true, addable: true };
 /** The fixture's stand-in for the deck's token check: made-up keys of the shapes the tests type. */
 const FIXTURE_TOKEN = /(ghp_|github_pat_|sk-ant-|sk-proj-)[A-Za-z0-9_-]{20,}/;
-/** The fixture's stand-in for the blanket-approval check. */
+/** The fixture's stand-in for the blanket-approval check: some of the options that skip an agent's questions. */
 const FIXTURE_BLANKET = /(--dangerously-[a-z-]+|--yolo|--full-auto|bypassPermissions)/;
+/**
+ * Whether the fixture reads `command` as starting an agent the deck knows, directly or behind a bare
+ * `devbox run`, `env`, `nohup`, `exec`, `command`, `sudo` or `npx`, with or without assignments. The
+ * real check follows more (a launcher's options, a shell's `-c`); the fixture refuses those.
+ */
+function fixtureStartsKnownAgent(command: string): boolean {
+  const program = command.trim().replace(/^((devbox\s+run|env|nohup|exec|command|sudo|npx|[A-Za-z_]\w*=[^\s'"]*)\s+)*/, "").split(/\s+/)[0];
+  const name = program.split("/").pop();
+  return fixtureAgentRegistry().some((agent) => agent.id === name);
+}
 const FIXTURE_DNS = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
 /** The fixture's values file: the shared name's shape, namespace, name and a hash of the whole target. */
@@ -386,6 +397,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       return options.deckReady === false ? ownerWaiting("team-deck") : ready;
     },
     async blanketApproval(command) {
+      if (!fixtureStartsKnownAgent(command)) return WORDS.setupAgentUnplaced;
       const option = FIXTURE_BLANKET.exec(command)?.[1];
       return option ? `the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without ${option}` : undefined;
     },
