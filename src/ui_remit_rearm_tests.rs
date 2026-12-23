@@ -39,6 +39,7 @@ impl RemitPanes {
                     })
                     .collect(),
                 removed_roles: Vec::new(),
+                approved_roles: None,
                 digest: String::new(),
                 config_revision: None,
             },

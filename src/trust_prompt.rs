@@ -7,7 +7,9 @@
 //! An approved, unchanged orchestration opens with no prompt. Otherwise this
 //! prompt shows the project, the orchestration and every role's name, command,
 //! description and prompt text, marking a role whose text changed since the
-//! approval; `a` approves exactly the text shown (its digest goes back to the
+//! approval. A changed orchestration opens on what changed
+//! ([`crate::trust_diff`], issue #2936), and `f` switches to the full text and
+//! back. `a` approves exactly the text shown (its digest goes back to the
 //! daemon, which refuses if the file changed meanwhile) and then opens it, and
 //! `Esc` opens and stores nothing.
 //!
@@ -29,6 +31,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use crate::daemon_client::GatedQuery;
 use crate::project_config::OrchestrationConfig;
 use crate::project_trust::{ApprovedRole, ProjectTrustView, RoleChange, TrustCheck};
+use crate::trust_diff::{DiffRow, Part, ReviewChange, RowKind};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The prompt's title.
@@ -39,6 +42,51 @@ pub const NOT_APPROVED_BEFORE: &str = "not approved before";
 
 /// What it says of one whose approved text changed.
 pub const CHANGED_SINCE_APPROVAL: &str = "changed since you approved it";
+
+/// Issue #2936: the label of the one-line summary of what changed
+/// ([`ReviewChange::summary`]). The desktop app shows the same words, as it
+/// does the four labels after it (`desktop/src/lib/projectTrust.ts`).
+pub const CHANGES_LABEL: &str = "Changes";
+
+/// The label of a role the approval had that is gone.
+pub const REMOVED_SINCE_APPROVAL: &str = "Removed since you approved it";
+
+/// The label of the fields of a changed role that did not change.
+pub const UNCHANGED_LABEL: &str = "unchanged";
+
+/// The label of the roles that did not change.
+pub const UNCHANGED_ROLES_LABEL: &str = "Unchanged roles";
+
+/// The label of the roles' old and new order.
+pub const ORDER_LABEL: &str = "Order of the roles";
+
+/// Issue #2936: what a review of changed text shows. A review with nothing to
+/// compare with always shows the full text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// What changed, with everything else named and left out.
+    #[default]
+    Changes,
+    /// Every role's full text, as it is approved.
+    FullText,
+}
+
+impl Shown {
+    pub fn toggled(self) -> Self {
+        match self {
+            Shown::Changes => Shown::FullText,
+            Shown::FullText => Shown::Changes,
+        }
+    }
+
+    /// The key that shows the other, and what it shows, as the footer has it.
+    pub fn toggle_label(self) -> &'static str {
+        match self {
+            Shown::Changes => "f full text",
+            Shown::FullText => "f changes only",
+        }
+    }
+}
 
 /// The label of a role's `start` flag. The prompt shows the flag on every role
 /// in both clients (`desktop/src/lib/projectTrust.ts` carries the same words),
@@ -162,13 +210,13 @@ impl PromptAction {
         }
     }
 
-    /// The footer: `a approve and start · Esc cancel · ↑↓ scroll`.
-    pub fn footer(self) -> String {
-        format!(
-            "{}{FOOTER_SEPARATOR}{}{FOOTER_SEPARATOR}↑↓ scroll",
-            self.approve_label(),
-            self.cancel_label()
-        )
+    /// The footer: `a approve and start · Esc cancel · ↑↓ scroll`, with
+    /// `toggle` ([`Shown::toggle_label`]) before the last when there is one.
+    pub fn footer(self, toggle: Option<&str>) -> String {
+        let mut items = vec![self.approve_label(), self.cancel_label()];
+        items.extend(toggle);
+        items.push("↑↓ scroll");
+        items.join(FOOTER_SEPARATOR)
     }
 }
 
@@ -464,14 +512,15 @@ fn push_text(
 /// orchestration and its state, then every role's name (marked `changed` or
 /// `new`), command, agent, `start` and `clear` flags, description and prompt
 /// text, then any role the approval had that the orchestration no longer has.
-pub fn body_lines(view: &ProjectTrustView, width: usize) -> Vec<Line<'static>> {
-    body_lines_asked(view, None, width)
-}
-
-/// [`body_lines`], led — for a review the deck asked for (issue #2330) — by
+///
+/// With `change` — what changed since the approval (issue #2936) — it says so
+/// in one line under the state and, for [`Shown::Changes`], shows that instead
+/// of every role's text. A review the deck asked for (issue #2330) is led by
 /// [`REQUEST_INTRO`] and what asked (`asked_by`).
-pub fn body_lines_asked(
+pub fn body_lines(
     view: &ProjectTrustView,
+    change: Option<&ReviewChange>,
+    shown: Shown,
     asked_by: Option<&str>,
     width: usize,
 ) -> Vec<Line<'static>> {
@@ -497,6 +546,27 @@ pub fn body_lines_asked(
         Span::styled("State: ", label_style()),
         Span::styled(state.to_string(), mark_style()),
     ]));
+    if let Some(change) = change {
+        let style = if change.runs {
+            mark_style()
+        } else {
+            value_style().add_modifier(Modifier::BOLD)
+        };
+        let lead = format!("{CHANGES_LABEL}: ");
+        let room = width.saturating_sub(lead.len()).max(8);
+        let rows = crate::upgrade_dialog::wrap(&change.summary, room);
+        for (n, row) in rows.into_iter().enumerate() {
+            let lead = if n == 0 {
+                lead.clone()
+            } else {
+                " ".repeat(lead.len())
+            };
+            out.push(Line::from(vec![
+                Span::styled(lead, label_style()),
+                Span::styled(row, style),
+            ]));
+        }
+    }
     out.push(Line::from(""));
     for row in crate::upgrade_dialog::wrap(
         "Starting it runs these commands and gives these prompts to its agents. Approve only \
@@ -505,83 +575,202 @@ pub fn body_lines_asked(
     ) {
         out.push(Line::styled(row, value_style()));
     }
+    if let (Some(change), Shown::Changes) = (change, shown) {
+        push_changes(&mut out, view, change, width);
+        return out;
+    }
     for role in &view.roles {
         out.push(Line::from(""));
-        let mut head = vec![
-            Span::styled("Role: ", label_style()),
-            Span::styled(
-                escape_control_and_bidi(&role.text.name),
-                value_style().add_modifier(Modifier::BOLD),
-            ),
-        ];
-        if let Some(change) = role.change {
-            head.push(Span::styled(
-                format!(
-                    "  {}",
-                    match change {
-                        RoleChange::Changed => "changed",
-                        RoleChange::New => "new",
-                    }
-                ),
-                mark_style(),
-            ));
-        }
-        out.push(Line::from(head));
-        push_field(&mut out, 2, "command", &role.text.command, width);
-        if let Some(agent) = &role.text.agent {
-            push_field(&mut out, 2, "agent", agent, width);
-        }
-        // Both flags on every role, so moving the start role or changing
-        // nothing but a flag is visible in what is approved.
-        push_field(
-            &mut out,
-            2,
-            START_LABEL,
-            if role.text.start {
-                START_TRUE
-            } else {
-                START_FALSE
-            },
-            width,
-        );
-        push_field(
-            &mut out,
-            2,
-            CLEAR_LABEL,
-            if role.text.clear {
-                CLEAR_TRUE
-            } else {
-                CLEAR_FALSE
-            },
-            width,
-        );
-        push_text(
-            &mut out,
-            2,
-            "description",
-            role.text.description.as_deref(),
-            width,
-        );
-        push_text(
-            &mut out,
-            2,
-            "prompt",
-            role.text.prompt_template.as_deref(),
-            width,
-        );
+        push_role_head(&mut out, &role.text.name, role.change);
+        push_role_text(&mut out, &role.text, width);
     }
-    if !view.removed_roles.is_empty() {
-        out.push(Line::from(""));
-        // `push_field` escapes the joined names.
-        push_field(
-            &mut out,
-            0,
-            "Removed since you approved it",
-            &view.removed_roles.join(", "),
-            width,
-        );
+    match change {
+        Some(change) => push_removed(&mut out, &change.removed, width),
+        // Only the names: the daemon did not send what they ran.
+        None if !view.removed_roles.is_empty() => {
+            out.push(Line::from(""));
+            // `push_field` escapes the joined names.
+            push_field(
+                &mut out,
+                0,
+                REMOVED_SINCE_APPROVAL,
+                &view.removed_roles.join(", "),
+                width,
+            );
+        }
+        None => {}
     }
     out
+}
+
+/// `Role: coder  changed`.
+fn push_role_head(out: &mut Vec<Line<'static>>, name: &str, change: Option<RoleChange>) {
+    let mut head = vec![
+        Span::styled("Role: ", label_style()),
+        Span::styled(
+            escape_control_and_bidi(name),
+            value_style().add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(change) = change {
+        head.push(Span::styled(format!("  {}", change.word()), mark_style()));
+    }
+    out.push(Line::from(head));
+}
+
+/// Every recorded field of a role, in full, under its head.
+fn push_role_text(out: &mut Vec<Line<'static>>, role: &ApprovedRole, width: usize) {
+    push_field(out, 2, "command", &role.command, width);
+    if let Some(agent) = &role.agent {
+        push_field(out, 2, "agent", agent, width);
+    }
+    // Both flags on every role, so moving the start role or changing
+    // nothing but a flag is visible in what is approved.
+    let start = if role.start { START_TRUE } else { START_FALSE };
+    push_field(out, 2, START_LABEL, start, width);
+    let clear = if role.clear { CLEAR_TRUE } else { CLEAR_FALSE };
+    push_field(out, 2, CLEAR_LABEL, clear, width);
+    push_text(out, 2, "description", role.description.as_deref(), width);
+    push_text(out, 2, "prompt", role.prompt_template.as_deref(), width);
+}
+
+/// Each role the approval had that is gone, with what it ran.
+fn push_removed(out: &mut Vec<Line<'static>>, removed: &[ApprovedRole], width: usize) {
+    for role in removed {
+        out.push(Line::from(""));
+        push_field(out, 0, REMOVED_SINCE_APPROVAL, &role.name, width);
+        push_role_text(out, role, width);
+    }
+}
+
+/// Issue #2936: only what changed. A changed role shows the fields that
+/// differ, a new or removed one its full text, and everything left out is
+/// named, with the key that shows it.
+fn push_changes(
+    out: &mut Vec<Line<'static>>,
+    view: &ProjectTrustView,
+    change: &ReviewChange,
+    width: usize,
+) {
+    for role in &change.roles {
+        let Some(current) = view.roles.get(role.index) else {
+            continue;
+        };
+        out.push(Line::from(""));
+        push_role_head(out, &current.text.name, Some(role.change));
+        if role.change == RoleChange::New {
+            push_role_text(out, &current.text, width);
+            continue;
+        }
+        for field in &role.fields {
+            let style = if field.runs {
+                mark_style()
+            } else {
+                label_style()
+            };
+            for row in crate::upgrade_dialog::wrap(
+                &format!("{}:", field.heading()),
+                width.saturating_sub(2).max(8),
+            ) {
+                out.push(Line::styled(format!("  {row}"), style));
+            }
+            for row in &field.rows {
+                push_diff_row(out, row, width);
+            }
+        }
+        if !role.same.is_empty() {
+            push_field(out, 2, UNCHANGED_LABEL, &role.same.join(", "), width);
+        }
+    }
+    push_removed(out, &change.removed, width);
+    if let Some(order) = &change.order {
+        out.push(Line::from(""));
+        out.push(Line::styled(format!("{ORDER_LABEL}:"), label_style()));
+        for (kind, names) in [
+            (RowKind::Removed, &order.before),
+            (RowKind::Added, &order.after),
+        ] {
+            let parts = vec![Part {
+                text: names.clone(),
+                changed: false,
+            }];
+            push_diff_row(out, &DiffRow { kind, parts }, width);
+        }
+    }
+    if !change.unchanged.is_empty() {
+        out.push(Line::from(""));
+        push_field(
+            out,
+            0,
+            UNCHANGED_ROLES_LABEL,
+            &change.unchanged.join(", "),
+            width,
+        );
+    }
+}
+
+/// One row of a comparison: its marker, on every screen row it wraps to, then
+/// its text with the words that changed in bold and underlined. The text keeps
+/// the terminal's own foreground, like every value the user approves, and
+/// wraps after a space without dropping it, since spacing can be the change.
+fn push_diff_row(out: &mut Vec<Line<'static>>, row: &DiffRow, width: usize) {
+    use unicode_width::UnicodeWidthChar;
+    const LEAD: usize = 4;
+    let marker = Span::styled(
+        format!("{:>LEAD$} ", row.kind.marker()),
+        match row.kind {
+            RowKind::Removed => value_style().fg(Color::Red).add_modifier(Modifier::BOLD),
+            RowKind::Added => value_style().fg(Color::Green).add_modifier(Modifier::BOLD),
+            RowKind::Context | RowKind::Skipped => label_style(),
+        },
+    );
+    let plain = match row.kind {
+        RowKind::Skipped => label_style(),
+        _ => value_style(),
+    };
+    let room = width.saturating_sub(LEAD + 1).max(8);
+    let cells: Vec<(char, bool)> = row
+        .parts
+        .iter()
+        .flat_map(|part| part.text.chars().map(|c| (c, part.changed)))
+        .collect();
+    let mut from = 0;
+    loop {
+        let mut used = 0;
+        let mut to = from;
+        let mut after_space = None;
+        while let Some((c, _)) = cells.get(to) {
+            used += c.width().unwrap_or(0);
+            if used > room {
+                break;
+            }
+            to += 1;
+            if *c == ' ' {
+                after_space = Some(to);
+            }
+        }
+        if to < cells.len() {
+            // At least one character a row, however wide it is.
+            to = after_space.unwrap_or(to).max(from + 1);
+        }
+        let mut spans = vec![marker.clone()];
+        for run in cells[from..to].chunk_by(|a, b| a.1 == b.1) {
+            let style = if run[0].1 {
+                plain.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                plain
+            };
+            spans.push(Span::styled(
+                run.iter().map(|(c, _)| *c).collect::<String>(),
+                style,
+            ));
+        }
+        out.push(Line::from(spans));
+        from = to;
+        if from >= cells.len() {
+            return;
+        }
+    }
 }
 
 /// Where [`render`] put the prompt.
@@ -598,6 +787,10 @@ pub struct PromptLayout {
     /// Where the footer's [`CANCEL_LABEL`] was drawn, when the footer row has
     /// room for all of it: clicking it cancels, as `Esc` does.
     pub cancel: Option<Rect>,
+    /// Where the footer's [`Shown::toggle_label`] was drawn, when the review
+    /// has something to compare with and the footer row has room for all of
+    /// it: clicking it switches, as `f` does.
+    pub toggle: Option<Rect>,
     /// The furthest the body can scroll: rows of body below the last row shown
     /// at scroll 0. A `usize`, not ratatui's `u16` scroll offset, so a body
     /// longer than 65,535 rows is reachable to its end.
@@ -614,29 +807,24 @@ const MAX_WIDTH: u16 = 120;
 /// Only the visible window of rows is handed to ratatui, whose own scroll
 /// offset is a `u16`: a body of more than 65,535 rows (a long prompt is valid
 /// config) must still let the user reach every later role before approving it.
+///
+/// `change` and `shown` are [`body_lines`]'s: with a `change` the footer also
+/// offers the other of the two.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     view: &ProjectTrustView,
-    action: PromptAction,
-    scroll: usize,
-) -> PromptLayout {
-    render_asked(frame, area, view, None, action, scroll)
-}
-
-/// [`render`], for a review the deck asked for (issue #2330): its body is led
-/// by [`REQUEST_INTRO`] and `asked_by` ([`body_lines_asked`]).
-pub fn render_asked(
-    frame: &mut Frame,
-    area: Rect,
-    view: &ProjectTrustView,
+    change: Option<&ReviewChange>,
+    shown: Shown,
     asked_by: Option<&str>,
     action: PromptAction,
     scroll: usize,
 ) -> PromptLayout {
     let popup_width = area.width.saturating_sub(4).clamp(1, MAX_WIDTH);
     let text_width = usize::from(popup_width.saturating_sub(4));
-    let lines = body_lines_asked(view, asked_by, text_width);
+    let lines = body_lines(view, change, shown, asked_by, text_width);
+    let toggle_label = change.map(|_| shown.toggle_label());
     // The body, a blank row and the footer, plus the border.
     let wanted = lines.len().saturating_add(2 + 2);
     let popup_height = u16::try_from(wanted)
@@ -680,25 +868,31 @@ pub fn render_asked(
 
     let footer = (inner.height >= footer_rows).then(|| {
         let row = inner.y + inner.height - 1;
-        let mut spans = vec![Span::styled(
-            action.footer(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )];
-        let more = match (scroll > 0, scroll < max_scroll) {
+        let text = action.footer(toggle_label);
+        let mut more = match (scroll > 0, scroll < max_scroll) {
             (true, true) => "   (more above and below)",
             (true, false) => "   (more above)",
             (false, true) => "   (more below)",
             (false, false) => "",
         };
+        // On a narrow terminal the hint shortens rather than being cut off.
+        let room = usize::from(inner.width.saturating_sub(2));
+        if !more.is_empty() && text.chars().count() + more.chars().count() > room {
+            more = " (more)";
+        }
+        let mut spans = vec![Span::styled(
+            text,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )];
         spans.push(Span::styled(more, label_style()));
         let at = inner.x.saturating_add(1);
         let footer_area = Rect::new(at, row, inner.width.saturating_sub(2), 1);
         frame.render_widget(Paragraph::new(Line::from(spans)), footer_area);
         (footer_area, row)
     });
-    // The two labels a click answers with, each only where the footer row
+    // The labels a click answers with, each only where the footer row
     // holds the whole of it.
     let label_rect = |footer_area: Rect, offset: usize, label: &str| {
         let width = u16::try_from(label.chars().count()).ok()?;
@@ -712,17 +906,25 @@ pub fn render_asked(
         let offset = approve_label.chars().count() + FOOTER_SEPARATOR.chars().count();
         label_rect(area, offset, action.cancel_label())
     });
+    let toggle = footer.zip(toggle_label).and_then(|((area, _), label)| {
+        let offset = approve_label.chars().count()
+            + action.cancel_label().chars().count()
+            + 2 * FOOTER_SEPARATOR.chars().count();
+        label_rect(area, offset, label)
+    });
     PromptLayout {
         inner,
         footer: footer.map(|(area, row)| (area.x, row)),
         approve,
         cancel,
+        toggle,
         max_scroll,
     }
 }
 
-/// L1 entry point: the prompt for `view` drawn alone on a `width` × `height`
-/// terminal, scrolled by `scroll` rows, as the buffer a `TestBackend` holds.
+/// L1 entry point: the prompt for `view` as it opens, drawn alone on a
+/// `width` × `height` terminal, scrolled by `scroll` rows, as the buffer a
+/// `TestBackend` holds.
 pub fn render_to_buffer(
     view: &ProjectTrustView,
     action: PromptAction,
@@ -730,26 +932,35 @@ pub fn render_to_buffer(
     width: u16,
     height: u16,
 ) -> Buffer {
-    render_asked_to_buffer(view, None, action, scroll, width, height)
+    render_shown_to_buffer(view, Shown::default(), action, scroll, width, height)
 }
 
-/// L1 entry point for a review the deck asked for (issue #2330): as
-/// [`render_to_buffer`], led by `asked_by`.
-pub fn render_asked_to_buffer(
+/// L1 entry point: as [`render_to_buffer`], showing `shown`.
+pub fn render_shown_to_buffer(
     view: &ProjectTrustView,
-    asked_by: Option<&str>,
+    shown: Shown,
     action: PromptAction,
     scroll: impl Into<usize>,
     width: u16,
     height: u16,
 ) -> Buffer {
+    let change = ReviewChange::of(view);
     let scroll = scroll.into();
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
     terminal
         .draw(|frame| {
             let area = frame.area();
-            render_asked(frame, area, view, asked_by, action, scroll);
+            render(
+                frame,
+                area,
+                view,
+                change.as_ref(),
+                shown,
+                None,
+                action,
+                scroll,
+            );
         })
         .expect("draw the trust prompt");
     terminal.backend().buffer().clone()
@@ -797,6 +1008,7 @@ mod tests {
                 })
                 .collect(),
             removed_roles: Vec::new(),
+            approved_roles: None,
             digest: "d".to_string(),
             config_revision: None,
         }

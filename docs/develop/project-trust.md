@@ -26,6 +26,18 @@ The user page is [`docs/project-trust.md`](../project-trust.md). This page recor
 
 A client meeting a daemon without the capability: the TUI never prompts, reads the store itself read-only and refuses an unapproved orchestration with `OLDER_DAEMON_NOTE` and the approve command; the desktop cannot read the deck's store (it may be on another host, and a client-side read is what the desktop project boundary forbids), so it answers `Unsupported` with `older_deck_refusal` and starts nothing.
 
+**`ProjectTrustView::approved_roles`** (issue #2936) carries the approved text of every role when the state is `changed`, so a client can show what changed. It is additive and optional, so it moves no `PROTOCOL_VERSION`: an older client ignores it, and a client that does not get it (an older daemon, or approved text past `MAX_APPROVED_TEXT_BYTES`) shows the full text alone. It is no part of the digest, so what an approval covers did not change.
+
+## What changed since the approval (issue #2936)
+
+`src/trust_diff.rs` is the one comparison: `ReviewChange::of(view)` is what the TUI prompt, `trust approve` and the desktop bridge (`trust_review.rs`, which sends it to the dialog as `change`) all show. Roles are paired by name, and roles that share a name in turn; a rename is therefore a removed role and a new one. Lines are split at `\n` alone, so a `\r` or a final line break that came or went is a changed line.
+
+**Two different lines are never drawn alike.** A removed and an added line that differ only in spacing or in characters that draw nothing have those characters drawn (a space as `·`, the rest as `\u{…}`). Where their escaped forms would still be equal, such as a real escape character against the six typed characters of its escape, every backslash and non-ASCII character of both is spelled out too. Letters that merely look alike in a font are not told apart by this; the changed word is underlined.
+
+**The comparison has a time budget** (`COMPARE_BUDGET`), because a config is up to a megabyte of someone else's text. Past it more lines are shown as replaced; none is left out. It runs once when the review opens, not per frame.
+
+`trust approve` prints the full text first and the change last, unlike the two clients, because there the end of the output is what stands above the question.
+
 ## The contract break, and why `KNOWN_EFFECTS` has no entry
 
 The new refusals on existing requests (the desktop's prepare and prepared start, `delegate`, `pane restart`, `pane spawn`, `dispatch`) are declared as a contract break, after issue #1233's precedent: `changelog.d/1885.breaking.md` and `CONTRACT_BREAKS` entry `1885-unapproved-project-config-refused`. The wire did not move, so `PROTOCOL_VERSION` did not either. `cargo xver`'s setup TUI answers the trust prompt with `a`, so the sandbox project is approved in the serving daemon's store before any tell runs, and no tell meets the break; [`cross-version-harness.md`](cross-version-harness.md) has the detail.

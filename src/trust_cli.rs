@@ -16,8 +16,10 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::project_trust::{
-    self, BatchApproveOutcome, RoleChange, TrustCheck, TrustStore, TrustVerdict,
+    self, ApprovedRole, BatchApproveOutcome, RoleChange, TrustCheck, TrustStore, TrustVerdict,
 };
+use crate::trust_diff::ReviewChange;
+use crate::trust_prompt::{ORDER_LABEL, REMOVED_SINCE_APPROVAL, UNCHANGED_LABEL};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The question `approve` asks on a terminal.
@@ -125,8 +127,13 @@ pub fn approve(
         }
     };
     let pending: Vec<&TrustCheck> = checks.iter().filter(|c| !c.verdict.is_approved()).collect();
+    // The full text first and what changed last, so on a terminal the change is
+    // what stands right above the question however long the prompts are.
     for check in &checks {
         print_check(check, out);
+    }
+    for check in &pending {
+        print_change(check, out);
     }
     if pending.is_empty() {
         let _ = writeln!(
@@ -293,30 +300,77 @@ fn print_check(check: &TrustCheck, out: &mut dyn Write) {
             None => "",
         };
         let _ = writeln!(out, "  Role: {}{mark}", escape_control_and_bidi(&role.name));
-        let _ = writeln!(
-            out,
-            "    command: {}",
-            escape_control_and_bidi(&role.command)
-        );
-        if let Some(agent) = &role.agent {
-            let _ = writeln!(out, "    agent: {}", escape_control_and_bidi(agent));
-        }
-        if role.start {
-            let _ = writeln!(out, "    start: true");
-        }
-        if !role.clear {
-            let _ = writeln!(out, "    clear: false");
-        }
-        print_text(out, "description", role.description.as_deref());
-        print_text(out, "prompt_template", role.prompt_template.as_deref());
+        print_role_text(role, out);
     }
     if let TrustVerdict::Changed { removed, .. } = &check.verdict
         && !removed.is_empty()
     {
         let names: Vec<String> = removed.iter().map(|r| escape_control_and_bidi(r)).collect();
-        let _ = writeln!(out, "  Removed since you approved it: {}", names.join(", "));
+        let _ = writeln!(out, "  {REMOVED_SINCE_APPROVAL}: {}", names.join(", "));
     }
     let _ = writeln!(out);
+}
+
+/// Issue #2936: what changed in `check` since it was approved, as the deck's
+/// own review shows it. Nothing for one that was never approved.
+fn print_change(check: &TrustCheck, out: &mut dyn Write) {
+    let Some(change) = ReviewChange::of(&check.view()) else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "Changes in orchestration {} since you approved it: {}",
+        escape_control_and_bidi(&check.orchestration),
+        change.summary
+    );
+    for role in &change.roles {
+        let _ = writeln!(out, "  Role: {} [{}]", role.name, role.change.word());
+        for field in &role.fields {
+            let _ = writeln!(out, "    {}:", field.heading());
+            for row in &field.rows {
+                let _ = writeln!(out, "      {} {}", row.kind.marker(), row.text());
+            }
+        }
+        if role.change == RoleChange::New {
+            let _ = writeln!(out, "    (its full text is above)");
+        } else if !role.same.is_empty() {
+            let _ = writeln!(out, "    {UNCHANGED_LABEL}: {}", role.same.join(", "));
+        }
+    }
+    for role in &change.removed {
+        let _ = writeln!(
+            out,
+            "  {REMOVED_SINCE_APPROVAL}: {}",
+            escape_control_and_bidi(&role.name)
+        );
+        print_role_text(role, out);
+    }
+    if let Some(order) = &change.order {
+        let _ = writeln!(out, "  {ORDER_LABEL}:");
+        let _ = writeln!(out, "      - {}", order.before);
+        let _ = writeln!(out, "      + {}", order.after);
+    }
+    let _ = writeln!(out);
+}
+
+/// Every recorded field of a role, in full.
+fn print_role_text(role: &ApprovedRole, out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
+        "    command: {}",
+        escape_control_and_bidi(&role.command)
+    );
+    if let Some(agent) = &role.agent {
+        let _ = writeln!(out, "    agent: {}", escape_control_and_bidi(agent));
+    }
+    if role.start {
+        let _ = writeln!(out, "    start: true");
+    }
+    if !role.clear {
+        let _ = writeln!(out, "    clear: false");
+    }
+    print_text(out, "description", role.description.as_deref());
+    print_text(out, "prompt_template", role.prompt_template.as_deref());
 }
 
 /// A possibly multi-line field, every line escaped and indented.
@@ -493,6 +547,56 @@ description = "Writes code"
         assert!(out.contains("Role: coder [changed]"), "{out}");
         assert!(out.contains("Role: tester [new]"), "{out}");
         assert!(out.contains("Role: orchestrator\n"), "{out}");
+    }
+
+    /// Issue #2936: after the full text, right above the question, `approve`
+    /// says what changed: one summary, the changed lines as `-` and `+`, and
+    /// what a removed role ran. A first approval has no such part.
+    #[test]
+    fn approve_ends_with_what_changed_before_it_asks() {
+        let f = fixture();
+        let (_, first, _) = run_approve(&f, false, OUTSIDE_TTY, "y\n");
+        assert!(!first.contains("Changes in orchestration"), "{first}");
+        std::fs::write(
+            f.project.join(".dot-agent-deck.toml"),
+            r#"
+[[orchestrations]]
+name = "team"
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "claude --model opus"
+start = true
+prompt_template = "Line one.\nLine 2."
+"#,
+        )
+        .unwrap();
+        let (_, out, _) = run_approve(&f, false, OUTSIDE_TTY, "n\n");
+        let changes = out
+            .split_once(
+                "Changes in orchestration team since you approved it: 1 command changed, \
+                 1 role removed, 1 prompt changed\n",
+            )
+            .unwrap_or_else(|| panic!("no summary in:\n{out}"))
+            .1;
+        assert_eq!(
+            changes,
+            format!(
+                "  Role: orchestrator [changed]\n    \
+                 command (this is what runs as you):\n      \
+                 - claude\n      \
+                 + claude --model opus\n    \
+                 prompt:\n        \
+                 Line one.\n      \
+                 - Line two.\n      \
+                 + Line 2.\n    \
+                 unchanged: start, clear\n  \
+                 Removed since you approved it: coder\n    \
+                 command: devbox run agent-coder\n    \
+                 description: Writes code\n    \
+                 prompt_template: (none)\n\n\
+                 {APPROVE_QUESTION}Not approved. Nothing was changed.\n"
+            )
+        );
     }
 
     #[test]
