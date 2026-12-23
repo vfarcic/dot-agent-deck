@@ -1716,6 +1716,37 @@ desktopScenario("fleet-view-page", async (page) => {
   await expect(dispatcher.getByRole("textbox", { name: "Message the dispatcher" })).toBeVisible();
 });
 
+// The way in: the Dashboard's Table with the Fleet choice beside it, before
+// it is pressed (issue #2953).
+desktopScenario("fleet-view-switch", async (page) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toBeVisible();
+  await page.mouse.move(0, 0);
+});
+
+// Fleet just opened on a page three hours old: the last page stays, with its
+// age and that the deck asked the dispatcher for a fresh one (issue #2953).
+desktopScenario("fleet-view-update-requested", async (page) => {
+  const { dispatcher, frame } = await openFleetPage(page);
+  await page.evaluate(() => {
+    type Hook = { snapshot: () => { dispatchers: { askedAt?: string | null; view: { composedAt: string } | null }[] }; push: (views: unknown) => void };
+    const hook = (window as unknown as { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].view!.composedAt = "2026-09-01T09:00:00Z";
+    next.dispatchers[0].askedAt = "2026-09-01T12:00:00Z";
+    hook.push(next);
+  });
+  await expect(dispatcher.getByTestId("fleet-view-age")).toHaveText("3h ago");
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/update requested \d\d:\d\d/);
+  await expect(frame.getByRole("button", { name: "Merge #412" })).toBeVisible();
+});
+
 // Merge #412 under keyboard focus: the dock under the page shows the exact
 // prompt the button sends before it is pressed. The pointer shows the same;
 // focus is used because the capture's own reflow moves the pointer off the

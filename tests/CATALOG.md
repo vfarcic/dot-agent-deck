@@ -20817,7 +20817,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** recording dispatcher.
 - **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
-- **Does not assert:** the production 600-second default in wall-clock time.
+- **Does not assert:** the production 60-second default in wall-clock time.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/003 — An unanswered request is marked and publication clears the marker.
@@ -20845,7 +20845,21 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and catalog three, an open with no page and a forced Refresh each send one request naming fleet send --file and not fleet get; an ordinary open of an aged page sends one catch-up below 1024 bytes naming fleet get, fleet send --sections and what changed, differing from the rebuild, and a pending catch-up deduplicates. For pages the deck accepts but holds no element a section update could replace (no id, an id two elements share, an element with an id never closed; `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole`), the open of the aged page asks for the whole page with fleet send --file and names neither fleet get nor --sections. When the page's first id is shared or never closed and a later `release-train` section is fine (`fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace`), the catch-up's advice for an unchanged page names `release-train`, not the first id.
-- **Does not assert:** the production 600-second default in wall-clock time, or an agent obeying the catch-up.
+- **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the catch-up.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/007 — An open tells the dispatcher which version the user sees and how old it is.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_007_an_open_names_the_version_on_screen_and_its_age`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3, two opens of an aged revision 2 send one request naming revision 2, when it was sent and its age as of the request; the listing keeps revision 2, its composed_at and the request's asked_at until revision 3 is stored, which clears asked_at.
+- **Does not assert:** the production 60-second default in wall-clock time, or an agent obeying the request.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/008 — A busy dispatcher holds one request, however often Fleet is opened.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_008_a_busy_dispatcher_is_not_asked_again_by_each_open`).
+- **Agent:** recording stand-in dispatcher that stays in a turn.
+- **Asserts:** with DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS=1, an open after the answer timeout answers asked false with the first asked_at and posts nothing while the first request is still queued in the inbox; Refresh posts one more.
+- **Does not assert:** a request the dispatcher took and never answered.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/typed

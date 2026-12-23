@@ -40,8 +40,10 @@ use crate::pull_request_info::MainCiResult;
 use crate::reference_check::{WantedRefs, WantedSource};
 
 /// How old a stored view may be before an ordinary open asks for a fresh
-/// one, by default.
-pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(600);
+/// one, by default. Issue #2953: opening the view is what asks for a fresh
+/// version, so this is only long enough that switching away from the view and
+/// back does not ask again for the version that just arrived.
+pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// How long a request may go unanswered before the dispatcher reads as not
 /// answering, by default; also how long a request dedupes further ones.
@@ -210,7 +212,10 @@ pub const CHANGE_STATE: &str = "state";
 /// PRD #2737: from catalog version 3 on, one more sentence makes a page the
 /// dispatcher designs in HTML the default, so it does not fall back to a
 /// table of components.
-pub fn request_text(version: u32) -> String {
+///
+/// Issue #2953: `seen` is the version the user has on screen, so the
+/// dispatcher can tell what they already read.
+pub fn request_text(version: u32, seen: Option<Seen>) -> String {
     let bin = crate::platform::paths::binary_name();
     let catalog = crate::fleet_view::catalog_command(version);
     let page = if version >= crate::fleet_view::CATALOG_VERSION_HTML {
@@ -219,11 +224,12 @@ pub fn request_text(version: u32) -> String {
         ""
     };
     format!(
-        "The user opened the fleet view. Compose your fleet view of the work you are running \
+        "The user opened the fleet view{}. Compose your fleet view of the work you are running \
          and what needs the user: run \"{catalog}\" for the components if you do not \
          have that version, then send it with \"{bin} fleet send --file <path>\".{page} The deck \
          refuses a component that catalog version does not list. Act on nothing while \
-         composing."
+         composing.",
+        Seen::shown(seen)
     )
 }
 
@@ -239,8 +245,8 @@ pub fn request_text(version: u32) -> String {
 /// deck accepts. It is named only when it is short and plain (at most
 /// [`MAX_NAMED_SECTION_CHARS`] of ASCII letters, digits, `-`, `_`, `.` and
 /// `:`), since it is the dispatcher's own text; otherwise the advice names no
-/// id.
-pub fn catch_up_text(section: &str) -> String {
+/// id. `seen` is as in [`request_text`].
+pub fn catch_up_text(section: &str, seen: Option<Seen>) -> String {
     let bin = crate::platform::paths::binary_name();
     let plain = section.len() <= MAX_NAMED_SECTION_CHARS
         && section
@@ -252,11 +258,53 @@ pub fn catch_up_text(section: &str) -> String {
         "one element with an id the page holds once".to_string()
     };
     format!(
-        "The user opened the fleet view again and your page is out of date. Catch it up: run \
+        "The user opened the fleet view again{}, and your page may be out of date. Catch it up: run \
          \"{bin} fleet get\" to read the page the deck holds, then send only the sections \
          that changed with \"{bin} fleet send --sections <path>\" (each element keeps its \
-         id). If nothing changed, send {unchanged} as it is. Act on nothing while catching up."
+         id). If nothing changed, send {unchanged} as it is. Act on nothing while catching up.",
+        Seen::shown(seen)
     )
+}
+
+/// Issue #2953: the version of its view a dispatcher is told the user is
+/// looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub revision: u64,
+    /// When the deck accepted it.
+    pub at: DateTime<Utc>,
+    /// How old it was when the request was made.
+    pub age: Duration,
+}
+
+impl Seen {
+    /// The clause a request carries after "opened the fleet view": nothing
+    /// for a dispatcher that has sent no view. A busy dispatcher may read it
+    /// much later, so the time is given in full and the age is as of the
+    /// request.
+    fn shown(seen: Option<Seen>) -> String {
+        seen.map_or_else(String::new, |seen| {
+            format!(
+                " and sees revision {}, sent {}, {} before this request",
+                seen.revision,
+                seen.at.format("%Y-%m-%dT%H:%MZ"),
+                age_words(seen.age)
+            )
+        })
+    }
+}
+
+/// `age` in one whole unit, rounded down: `40 seconds`, `3 hours`.
+fn age_words(age: Duration) -> String {
+    let secs = age.as_secs();
+    let (count, unit) = match secs {
+        0..60 => (secs, "second"),
+        60..3_600 => (secs / 60, "minute"),
+        3_600..86_400 => (secs / 3_600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
 }
 
 /// The longest section id [`catch_up_text`] names.
@@ -568,10 +616,13 @@ fn new_view_id(agent_id: &str, revision: u64) -> String {
     format!("{agent_id}-{revision}-{hex}")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Asked {
     at: DateTime<Utc>,
     when: Instant,
+    /// Issue #2953: the request's inbox message, so an open does not send
+    /// another while the dispatcher has yet to take this one.
+    message_id: String,
 }
 
 struct Delivery {
@@ -636,15 +687,61 @@ impl Slot {
 
     fn not_answering(&self, now: Instant, timeout: Duration) -> bool {
         self.asked
+            .as_ref()
             .is_some_and(|a| now.saturating_duration_since(a.when) >= timeout)
     }
 
     /// The request still deduping others: asked, unanswered, and younger
     /// than the answer timeout.
-    fn outstanding(&self, now: Instant, timeout: Duration) -> Option<Asked> {
+    fn outstanding(&self, now: Instant, timeout: Duration) -> Option<&Asked> {
         self.asked
+            .as_ref()
             .filter(|a| now.saturating_duration_since(a.when) < timeout)
     }
+}
+
+/// Issue #2953: whether an unanswered request in `state`, with the inbox's
+/// `attention` flag, can still reach the dispatcher on its own: queued, or
+/// held by the agent's integration behind the turn it is in, however long
+/// (`HeldLong`). Such a request is not sent again by an open, because a
+/// dispatcher busy past the answer timeout answers the one it has, and a
+/// second would cost it another turn. One the deck lost track of, or that an
+/// idle agent has sat on, may never arrive, so an open asks again.
+fn can_still_arrive(
+    state: crate::inbox::StateName,
+    attention: Option<crate::inbox_display::AttentionKind>,
+) -> bool {
+    use crate::inbox::StateName;
+    use crate::inbox_display::AttentionKind;
+    match state {
+        StateName::Queued => true,
+        StateName::Fetched | StateName::Claimed => {
+            matches!(attention, None | Some(AttentionKind::HeldLong))
+        }
+        StateName::Acknowledged | StateName::Undeliverable => false,
+    }
+}
+
+/// [`can_still_arrive`] for message `message_id` of `agent_id` in `pane_id`,
+/// read from the inbox now; `false` once the inbox no longer keeps it.
+fn request_can_still_arrive(
+    registry: &AgentPtyRegistry,
+    pane_id: &str,
+    agent_id: &str,
+    message_id: &str,
+) -> bool {
+    let inbox = registry.inbox();
+    let Some((state, _)) = inbox.message_state(pane_id, message_id) else {
+        return false;
+    };
+    let attention = inbox
+        .summary(pane_id, agent_id)
+        .notices
+        .attention
+        .into_iter()
+        .find(|item| item.message_id == message_id)
+        .map(|item| item.kind);
+    can_still_arrive(state, attention)
 }
 
 /// What a control's request id was used for, so a retry is recognised.
@@ -1283,7 +1380,7 @@ fn compute(
                     &mut wanted,
                 );
             }
-            row.asked_at = slot.asked.map(|a| a.at);
+            row.asked_at = slot.asked.as_ref().map(|a| a.at);
             row.not_answering = slot.not_answering(now, timeout);
             for d in slot.deliveries.iter_mut() {
                 match d.typed.route {
@@ -1533,8 +1630,9 @@ fn row_hash(row: &FleetDispatcher) -> u64 {
 /// `request-fleet-view`: ask the dispatcher in `pane_id` for a view, only if
 /// `force`, or it has none, or its view is older than [`max_age`] — and in
 /// every case only when no request younger than [`answer_timeout`] is still
-/// unanswered. With [`control`] and [`message`], the code paths that send an
-/// agent anything for this feature.
+/// unanswered. Without `force`, a request of any age that can still reach it
+/// dedupes too ([`can_still_arrive`]). With [`control`] and [`message`], the
+/// code paths that send an agent anything for this feature.
 ///
 /// Issue #2616: `catalog_version` is the catalog version the asking app
 /// draws (none: [`crate::fleet_view::CATALOG_VERSION_FIRST`]; past this
@@ -1566,7 +1664,19 @@ pub async fn request(
     };
     let agent_id = dispatcher.agent_id.clone();
     let now = Instant::now();
-    let version = {
+    // Refresh past the timeout asks again whatever the first request's state:
+    // it is the user's way out when that one never reaches the agent. Read
+    // before the store's lock; the turn keeps the slot's request as it is.
+    let asked_message = store
+        .lock()
+        .slot(pane_id, &agent_id)
+        .asked
+        .as_ref()
+        .filter(|_| !force)
+        .map(|a| a.message_id.clone());
+    let still_arriving =
+        asked_message.is_some_and(|id| request_can_still_arrive(registry, pane_id, &agent_id, &id));
+    let (version, catch_up, seen) = {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
         // A pending request is lowered whether or not this call sends
@@ -1575,7 +1685,10 @@ pub async fn request(
         if slot.asked.is_some() {
             slot.negotiate(requested);
         }
-        if let Some(outstanding) = slot.outstanding(now, answer_timeout()) {
+        let pending = slot
+            .outstanding(now, answer_timeout())
+            .or_else(|| slot.asked.as_ref().filter(|_| still_arriving));
+        if let Some(outstanding) = pending {
             return Ok(FleetViewRequestResult {
                 asked: false,
                 asked_at: Some(outstanding.at),
@@ -1588,7 +1701,7 @@ pub async fn request(
         if !force && !stale {
             return Ok(FleetViewRequestResult {
                 asked: false,
-                asked_at: slot.asked.map(|a| a.at),
+                asked_at: slot.asked.as_ref().map(|a| a.at),
             });
         }
         let version = if slot.asked.is_some() {
@@ -1609,24 +1722,30 @@ pub async fn request(
                     && !v.view.html_pages.is_empty()
             })
             .and_then(|v| v.view.page_section.clone());
-        (version, catch_up)
+        let seen = slot.view.as_ref().map(|v| Seen {
+            revision: v.revision,
+            at: v.accepted_at,
+            age: now.saturating_duration_since(v.accepted),
+        });
+        (version, catch_up, seen)
     };
-    let (version, catch_up) = version;
-    crate::agent_cards::post_card_message(
+    let message_id = crate::agent_cards::post_card_message(
         registry,
         pane_id,
         &agent_id,
         REQUEST_POST_REASON,
         "fleet view request".to_string(),
         match catch_up {
-            Some(section) => catch_up_text(&section),
-            None => request_text(version),
+            Some(section) => catch_up_text(&section, seen),
+            None => request_text(version, seen),
         },
     )?;
     let asked = Asked {
         at: Utc::now(),
         when: Instant::now(),
+        message_id,
     };
+    let asked_at = asked.at;
     {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
@@ -1636,7 +1755,7 @@ pub async fn request(
     ring(registry, pane_id, Some(&agent_id), CHANGE_REQUEST);
     Ok(FleetViewRequestResult {
         asked: true,
-        asked_at: Some(asked.at),
+        asked_at: Some(asked_at),
     })
 }
 
@@ -2778,7 +2897,7 @@ mod tests {
     #[test]
     fn the_request_is_short_and_names_both_commands() {
         for version in [1, 2, 3] {
-            let text = request_text(version);
+            let text = request_text(version, None);
             assert!(text.len() < 1024, "{text}");
             let bin = crate::platform::paths::binary_name();
             assert!(
@@ -2795,11 +2914,12 @@ mod tests {
         }
         // Issue #2616: at most one sentence more than before versions.
         let sentences = |t: &str| t.matches(". ").count();
-        assert_eq!(sentences(&request_text(2)), 3, "{}", request_text(2));
+        let whole = |version| request_text(version, None);
+        assert_eq!(sentences(&whole(2)), 3, "{}", whole(2));
         // PRD #2737: version 3 adds the one sentence making a page the default.
-        assert_eq!(sentences(&request_text(3)), 4, "{}", request_text(3));
-        assert!(request_text(3).contains("Design the page freely in HTML by default."));
-        assert!(!request_text(2).contains("HTML"));
+        assert_eq!(sentences(&whole(3)), 4, "{}", whole(3));
+        assert!(whole(3).contains("Design the page freely in HTML by default."));
+        assert!(!whole(2).contains("HTML"));
     }
 
     /// Issue #2616: while a request is pending, a request naming a lower
@@ -2814,6 +2934,7 @@ mod tests {
         slot.asked = Some(Asked {
             at: Utc::now(),
             when: Instant::now(),
+            message_id: "m-1".into(),
         });
         assert_eq!(slot.negotiate(2), 2);
         assert_eq!(slot.negotiate(1), 1, "an older app lowers it");
@@ -2848,7 +2969,7 @@ mod tests {
             env_secs("DOT_AGENT_DECK_FLEET_VIEW_UNSET_FOR_TEST", DEFAULT_MAX_AGE),
             DEFAULT_MAX_AGE
         );
-        assert_eq!(DEFAULT_MAX_AGE, Duration::from_secs(600));
+        assert_eq!(DEFAULT_MAX_AGE, Duration::from_secs(60));
         assert_eq!(DEFAULT_ANSWER_TIMEOUT, Duration::from_secs(300));
     }
 
@@ -2862,6 +2983,7 @@ mod tests {
         slot.asked = Some(Asked {
             at: Utc::now(),
             when: t0,
+            message_id: "m-1".into(),
         });
         assert!(!slot.not_answering(t0 + Duration::from_secs(4), timeout));
         assert!(
@@ -2873,6 +2995,72 @@ mod tests {
             slot.outstanding(t0 + Duration::from_secs(5), timeout)
                 .is_none()
         );
+    }
+
+    /// Issue #2953: an open does not repeat a request that can still arrive,
+    /// also one an agent's integration has held for over an hour, and does
+    /// repeat one that may not or that was taken and never answered.
+    #[test]
+    fn a_request_dedupes_opens_while_it_can_still_arrive() {
+        use crate::inbox::StateName;
+        use crate::inbox_display::AttentionKind;
+        for (state, attention, arrives) in [
+            (StateName::Queued, None, true),
+            (StateName::Fetched, None, true),
+            (StateName::Fetched, Some(AttentionKind::HeldLong), true),
+            (StateName::Fetched, Some(AttentionKind::NotStarted), false),
+            (StateName::Fetched, Some(AttentionKind::Uncertain), false),
+            (
+                StateName::Fetched,
+                Some(AttentionKind::OutOfAttempts),
+                false,
+            ),
+            (StateName::Acknowledged, None, false),
+            (StateName::Undeliverable, None, false),
+        ] {
+            assert_eq!(
+                can_still_arrive(state, attention),
+                arrives,
+                "{state} {attention:?}"
+            );
+        }
+    }
+
+    /// Issue #2953: both requests say which version the user is looking at
+    /// and how old it is, in one unit, and stay short; with no view there is
+    /// nothing to name.
+    #[test]
+    fn a_request_names_the_version_on_screen_and_its_age() {
+        let seen = |secs| {
+            Some(Seen {
+                revision: 4,
+                at: "2026-12-23T09:00:12Z".parse().unwrap(),
+                age: Duration::from_secs(secs),
+            })
+        };
+        for (secs, words) in [
+            (0, "0 seconds"),
+            (59, "59 seconds"),
+            (60, "1 minute"),
+            (3_599, "59 minutes"),
+            (3 * 3_600 + 5, "3 hours"),
+            (86_400, "1 day"),
+            (3 * 86_400, "3 days"),
+        ] {
+            for text in [
+                request_text(3, seen(secs)),
+                catch_up_text("release-train", seen(secs)),
+            ] {
+                assert!(
+                    text.contains(&format!(
+                        "sees revision 4, sent 2026-12-23T09:00Z, {words} before this request"
+                    )),
+                    "{text}"
+                );
+                assert!(text.len() < 1024, "{text}");
+            }
+        }
+        assert!(!request_text(3, None).contains("revision"));
     }
 
     #[test]
@@ -3792,14 +3980,14 @@ mod tests {
     /// mentions `fleet get`.
     #[test]
     fn the_catch_up_is_short_and_names_get_and_sections() {
-        let text = catch_up_text("release-train");
+        let text = catch_up_text("release-train", None);
         assert!(text.contains("id \"release-train\""), "{text}");
         for odd in [
             "has space",
             "quote\"d",
             &"a".repeat(MAX_NAMED_SECTION_CHARS + 1),
         ] {
-            let text = catch_up_text(odd);
+            let text = catch_up_text(odd, None);
             assert!(!text.contains(odd), "{odd:?} is not named: {text}");
             assert!(
                 text.contains("one element with an id the page holds once"),
@@ -3811,7 +3999,7 @@ mod tests {
             assert!(text.contains(words), "{words}");
         }
         for version in 1..=crate::fleet_view::CATALOG_VERSION_LATEST {
-            assert!(!request_text(version).contains("fleet get"));
+            assert!(!request_text(version, None).contains("fleet get"));
         }
     }
 

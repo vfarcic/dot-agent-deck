@@ -410,7 +410,7 @@ test("desktop/fleet-view/015 — open, refresh, unowned rows and not-answering a
     hook.push(next);
   });
   await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/not answering/i);
-  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/asked 13:19/i);
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/update requested 13:19/i);
   await expect(dispatcher.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible();
   await expect(dispatcher.getByRole("button", { name: "Hold #2523", exact: true })).toBeEnabled();
 });
