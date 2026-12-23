@@ -51047,6 +51047,9 @@ mod tests {
         for required in [
             "The deck may ask you for a fleet view",
             "its request says how",
+            // Issue #2953: no turn is spent on a view nobody has open.
+            "send one only when it asks",
+            "do not keep it current while nobody has it open",
         ] {
             assert!(
                 line.contains(required),

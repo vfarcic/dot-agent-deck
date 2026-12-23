@@ -522,6 +522,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-switch",
+        description: "The desktop Dashboard's Table with the Table | Cards | Fleet switch beside it, before Fleet (experimental) is pressed (issue #2953).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-update-requested",
+        description: "Fleet just opened on a page three hours old: the last page stays on screen, and the deck's line above it says 3h ago and update requested with the time (issue #2953).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "fleet-view-page-hover",
         description: "The same page with Merge #412 under keyboard focus (the pointer shows the same): the dock under the page shows the exact prompt the button sends, before it is pressed (PRD #2737).",
         clients: &[Client::Desktop],

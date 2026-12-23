@@ -21,7 +21,7 @@ For each dispatcher on the daemon you see its view, one below the other. Above e
 
 - **Who composed it**: the dispatcher's name and status.
 - **When**: the time the deck received this view, and how long ago, such as `2m ago`, kept current while you look.
-- **Asked at**: when the deck last asked for a fresh view, while unanswered.
+- **Update requested**, with a time: the deck asked for a fresh view then, and what you see is still the last one. It goes when the fresh view arrives. With no view yet it reads **view requested**.
 - **Not answering**, in amber, when the dispatcher has not sent a view within 5 minutes of being asked.
 - **Refresh**, which asks the dispatcher for a fresh view now.
 
@@ -173,7 +173,11 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 
 Nothing for your agents unless you open Fleet: no agent is asked anything, and no tokens are spent, while Fleet is closed. The deck only keeps checking the pull requests, issues and CI that a dispatcher's latest view names.
 
-When you open Fleet, the last view shows at once. The catalog asks a dispatcher to send a new page only when the deck asks for one, or in answer to your press or message. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. A page whose parts have no names the deck can update one at a time is asked for whole instead, and so are presses on it and your messages to its dispatcher. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
+When you open Fleet, the last view shows at once with its age, and the deck asks the dispatcher for a fresh one, telling it which version you see and how old that is. Until the fresh one arrives, the line above the view says **update requested**. A view less than a minute old is not asked for again, and neither is one already asked for: opening Fleet several times, or in several windows, sends one request. A dispatcher in the middle of something answers when it can.
+
+A dispatcher is told not to update its view while nobody has asked for it: it sends one only when the deck asks, or in answer to your press or message. It is told to say anything urgent in its own conversation, not in a view you may not have open.
+
+For a page it sent before, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. A page whose parts have no names the deck can update one at a time is asked for whole instead, and so are presses on it and your messages to its dispatcher. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
 
 ## How a dispatcher composes its view
 
