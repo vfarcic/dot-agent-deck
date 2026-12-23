@@ -101,7 +101,8 @@ pub const PRESS_WHOLE_VIEW_LINE: &str = "Before you do this, send the whole view
 pub const MESSAGE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
 
 /// [`MESSAGE_VIEW_LINE`] for a dispatcher whose view has no page, or no page
-/// with an element a section update could replace, or that has no view yet. One literal on one line, as that one is.
+/// with an element a section update could replace, or that has no view yet.
+/// One literal on one line, as that one is.
 pub const MESSAGE_WHOLE_VIEW_LINE: &str = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
 
 /// PRD #2737: the line a press or a message gets, which names only the
@@ -127,19 +128,21 @@ impl ViewLine {
     /// The line of a press of `component_id` in `view`: by what was pressed,
     /// not by whether the view has a page. A page's button asks for its
     /// section only when the page has one a section update could replace
-    /// (`sections`); otherwise the whole view is sent again.
-    fn of_control(view: &ValidatedView, sections: bool, component_id: &str) -> Self {
-        if sections && view.html_pages.iter().any(|id| id == component_id) {
+    /// ([`ValidatedView::page_section`]); otherwise the whole view is sent
+    /// again.
+    fn of_control(view: &ValidatedView, component_id: &str) -> Self {
+        if view.page_section.is_some() && view.html_pages.iter().any(|id| id == component_id) {
             Self::PressPage
         } else {
             Self::PressWholeView
         }
     }
 
-    /// The line of a message to a dispatcher whose latest view is `view`,
-    /// and whether a section update could replace an element of its pages.
-    fn of_message(view: Option<(&ValidatedView, bool)>) -> Self {
-        if view.is_some_and(|(view, sections)| sections && !view.html_pages.is_empty()) {
+    /// The line of a message to a dispatcher whose latest view is `view`:
+    /// by whether it has a page with an element a section update could
+    /// replace.
+    fn of_message(view: Option<&ValidatedView>) -> Self {
+        if view.is_some_and(|view| view.page_section.is_some() && !view.html_pages.is_empty()) {
             Self::MessagePage
         } else {
             Self::MessageWholeView
@@ -229,16 +232,35 @@ pub fn request_text(version: u32) -> String {
 /// the sections that changed. Short on purpose, as [`request_text`] is; a
 /// forced Refresh, and a page with no element a section update could
 /// replace, still get [`request_text`].
-pub fn catch_up_text() -> String {
+///
+/// `section` is the id of an element the deck can replace
+/// ([`ValidatedView::page_section`]): when nothing changed, the dispatcher
+/// sends that one as it is, so the request is answered with an update the
+/// deck accepts. It is named only when it is short and plain (at most
+/// [`MAX_NAMED_SECTION_CHARS`] of ASCII letters, digits, `-`, `_`, `.` and
+/// `:`), since it is the dispatcher's own text; otherwise the advice names no
+/// id.
+pub fn catch_up_text(section: &str) -> String {
     let bin = crate::platform::paths::binary_name();
+    let plain = section.len() <= MAX_NAMED_SECTION_CHARS
+        && section
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
+    let unchanged = if plain {
+        format!("the element with id \"{section}\"")
+    } else {
+        "one element with an id the page holds once".to_string()
+    };
     format!(
         "The user opened the fleet view again and your page is out of date. Catch it up: run \
          \"{bin} fleet get\" to read the page the deck holds, then send only the sections \
          that changed with \"{bin} fleet send --sections <path>\" (each element keeps its \
-         id). If nothing changed, send the page's first section as it is. Act on nothing \
-         while catching up."
+         id). If nothing changed, send {unchanged} as it is. Act on nothing while catching up."
     )
 }
+
+/// The longest section id [`catch_up_text`] names.
+pub const MAX_NAMED_SECTION_CHARS: usize = 64;
 
 fn env_secs(name: &str, default: Duration) -> Duration {
     std::env::var(name)
@@ -353,7 +375,7 @@ pub struct FleetViewSnapshot {
     #[serde(default = "first_catalog_version")]
     pub catalog_version: u32,
     /// PRD #2737: whether a section update could replace an element of the
-    /// view's pages ([`crate::fleet_page_html::has_replaceable_section`]),
+    /// view's pages ([`crate::fleet_view::ValidatedView::page_section`]),
     /// which decides whether a press of a page's button, a message and a
     /// catch-up ask for sections or for the whole view. A client choosing
     /// the same line reads it here. A daemon that predates it sends none.
@@ -484,9 +506,6 @@ struct StoredView {
     /// PRD #2737: the deck targets its pages' `data-fleet-open` and
     /// `data-fleet-ref` attributes name, read once when it is stored.
     page_targets: Vec<(String, crate::fleet_page_html::PageTarget)>,
-    /// PRD #2737: whether a section update could replace an element of its
-    /// pages, read once when it is stored ([`view_page_sections`]).
-    sections: bool,
 }
 
 impl StoredView {
@@ -497,7 +516,7 @@ impl StoredView {
             composed_at: self.accepted_at,
             messages: self.view.messages.clone(),
             catalog_version: self.view.catalog_version,
-            page_sections: Some(self.sections),
+            page_sections: Some(self.view.page_section.is_some()),
         }
     }
 }
@@ -514,16 +533,6 @@ fn page_htmls(messages: &Value) -> Vec<&str> {
         .filter(|c| c.get("component").and_then(Value::as_str) == Some("HtmlPage"))
         .filter_map(|c| c.get("html").and_then(Value::as_str))
         .collect()
-}
-
-/// Whether a section update could replace an element of the pages of
-/// `messages`: the rule [`merge_sections`] applies to a section's id.
-fn view_page_sections(messages: &Value) -> bool {
-    let pages: Vec<crate::fleet_page_html::IdIndex> = page_htmls(messages)
-        .into_iter()
-        .map(crate::fleet_page_html::IdIndex::of)
-        .collect();
-    crate::fleet_page_html::has_replaceable_section(&pages)
 }
 
 /// The deck targets the pages of `messages` name, each once, at most
@@ -742,7 +751,6 @@ impl Inner {
             accepted_at: Utc::now(),
             accepted: Instant::now(),
             page_targets: view_page_targets(&view.messages),
-            sections: view_page_sections(&view.messages),
             view: Arc::new(view),
         });
         // Answered: the dispatcher is no longer not answering.
@@ -1592,12 +1600,15 @@ pub async fn request(
         // by section; Refresh, a view with no page, a page with no element a
         // section update could replace, or an app that cannot draw a page
         // gets the whole compose request.
-        let catch_up = !force
-            && version >= crate::fleet_view::CATALOG_VERSION_HTML
-            && slot
-                .view
-                .as_ref()
-                .is_some_and(|v| v.sections && !v.view.html_pages.is_empty());
+        let catch_up = slot
+            .view
+            .as_ref()
+            .filter(|v| {
+                !force
+                    && version >= crate::fleet_view::CATALOG_VERSION_HTML
+                    && !v.view.html_pages.is_empty()
+            })
+            .and_then(|v| v.view.page_section.clone());
         (version, catch_up)
     };
     let (version, catch_up) = version;
@@ -1607,10 +1618,9 @@ pub async fn request(
         &agent_id,
         REQUEST_POST_REASON,
         "fleet view request".to_string(),
-        if catch_up {
-            catch_up_text()
-        } else {
-            request_text(version)
+        match catch_up {
+            Some(section) => catch_up_text(&section),
+            None => request_text(version),
         },
     )?;
     let asked = Asked {
@@ -1802,7 +1812,7 @@ pub(crate) async fn validate_control(
     };
     let agent_id = dispatcher.agent_id.clone();
     // Read what the check needs, then check outside the store's lock.
-    let (stored_view_id, stored_revision, view, sections) = {
+    let (stored_view_id, stored_revision, view) = {
         let inner = store.lock();
         let Some(stored) = inner
             .slots
@@ -1819,7 +1829,6 @@ pub(crate) async fn validate_control(
             stored.view_id.clone(),
             stored.revision,
             Arc::clone(&stored.view),
-            stored.sections,
         )
     };
     if stored_view_id != view_id || stored_revision != request.revision {
@@ -1838,7 +1847,7 @@ pub(crate) async fn validate_control(
     {
         return Err((CODE_TEXT_INVALID, format!("{why}; nothing was sent")));
     }
-    let line = ViewLine::of_control(&view, sections, &request.source_component_id);
+    let line = ViewLine::of_control(&view, &request.source_component_id);
     Ok((agent_id, line))
 }
 
@@ -1876,7 +1885,7 @@ pub(crate) async fn validate_message(
             .get(pane_id)
             .filter(|s| s.agent_id == agent_id)
             .and_then(|s| s.view.as_ref());
-        ViewLine::of_message(view.map(|stored| (&*stored.view, stored.sections)))
+        ViewLine::of_message(view.map(|stored| &*stored.view))
     };
     Ok((agent_id, line))
 }
@@ -3783,7 +3792,20 @@ mod tests {
     /// mentions `fleet get`.
     #[test]
     fn the_catch_up_is_short_and_names_get_and_sections() {
-        let text = catch_up_text();
+        let text = catch_up_text("release-train");
+        assert!(text.contains("id \"release-train\""), "{text}");
+        for odd in [
+            "has space",
+            "quote\"d",
+            &"a".repeat(MAX_NAMED_SECTION_CHARS + 1),
+        ] {
+            let text = catch_up_text(odd);
+            assert!(!text.contains(odd), "{odd:?} is not named: {text}");
+            assert!(
+                text.contains("one element with an id the page holds once"),
+                "{text}"
+            );
+        }
         assert!(text.len() < 1024, "{}", text.len());
         for words in ["fleet get", "fleet send --sections", "changed"] {
             assert!(text.contains(words), "{words}");

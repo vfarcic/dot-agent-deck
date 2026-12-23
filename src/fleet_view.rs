@@ -1067,6 +1067,14 @@ pub struct ValidatedView {
     /// PRD #2737: the ids of the view's `HtmlPage`s. A control naming one
     /// sends the prompt a button of that page declares, as it is.
     pub html_pages: Vec<String>,
+    /// PRD #2737: the id of the first element of the view's pages a section
+    /// update could replace
+    /// ([`crate::fleet_page_html::first_replaceable_section`]); `None` when
+    /// there is none, and a press of a page's button, a message and a
+    /// catch-up then ask for the whole view. Read when the view is
+    /// validated, so it describes this view and is never read under the
+    /// store's lock.
+    pub page_section: Option<String>,
     /// Every ChoicePicker and TextField, by the path it binds.
     pub inputs: BTreeMap<String, InputSpec>,
 }
@@ -1967,6 +1975,7 @@ fn check_messages(
     let mut prompt_buttons = Vec::new();
     let mut text_fields = Vec::new();
     let mut html_pages = Vec::new();
+    let mut page_htmls: Vec<&str> = Vec::new();
     let mut input_paths: HashMap<String, (&str, Option<Vec<&str>>, bool)> = HashMap::new();
     let mut inputs: BTreeMap<String, InputSpec> = BTreeMap::new();
     for c in &components {
@@ -2116,6 +2125,7 @@ fn check_messages(
             "HtmlPage" => {
                 html_pages.push(id.to_string());
                 let html = text("html").filter(|html| html.len() <= MAX_HTML_BYTES);
+                page_htmls.extend(html);
                 for (attribute, advice) in [
                     (
                         crate::fleet_page_html::DECISION_ATTRIBUTE,
@@ -2514,6 +2524,13 @@ fn check_messages(
         prompt_buttons,
         text_fields,
         html_pages,
+        page_section: {
+            let pages: Vec<crate::fleet_page_html::IdIndex> = page_htmls
+                .into_iter()
+                .map(crate::fleet_page_html::IdIndex::of)
+                .collect();
+            crate::fleet_page_html::first_replaceable_section(&pages).map(str::to_string)
+        },
         inputs,
     })
 }

@@ -1925,6 +1925,166 @@ fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
     );
 }
 
+/// Scenario: A catalog-three dispatcher publishes pages whose first element with an id cannot be replaced by a section update (its id is shared, or it is never closed) while a later `release-train` section can. Once the small configured maximum age passes, opening Fleet again asks for a catch-up whose advice for an unchanged page names `release-train`, not the first id.
+#[test]
+#[spec("fleet-view/request/006")]
+fn fleet_view_request_006_the_catch_up_names_a_section_the_deck_can_replace() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let mut wrong = Vec::new();
+    for (case, (first, html)) in [
+        (
+            "note",
+            "<p id=\"note\">One</p><p id=\"note\">Two</p><section id=\"release-train\"><button data-fleet-prompt=\"Hold the release\">Hold</button></section>",
+        ),
+        (
+            "open",
+            "<div id=\"open\"><section id=\"release-train\"><button data-fleet-prompt=\"Hold the release\">Hold</button></section>",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dispatcher = test.dispatcher(&format!("fleet-catch-up-names-{case}"));
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true
+        );
+        accepted(&test, &dispatcher, &html_view(html), 1);
+        let answered_at = Instant::now();
+        assert!(
+            common::wait_until(common::load_scaled(WAIT), || {
+                answered_at.elapsed() >= Duration::from_millis(3200)
+            }),
+            "saved view must reach the configured maximum age"
+        );
+        let before = ids(&test, &dispatcher);
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true
+        );
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "{first}: one request: {added:?}");
+        let text = message_body(&added[0]);
+        if !text.contains("fleet send --sections")
+            || !text.contains("id \"release-train\"")
+            || text.contains(&format!("\"{first}\""))
+            || text.contains("first section")
+        {
+            wrong.push(format!("first id {first}: {text}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the catch-up must name a section the deck can replace:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: A catalog-three dispatcher publishes a page with an id, then the whole page again with no id, then again with one. After each publish a press of the page's button and a message end with the line for that page: section lines, then the whole-view lines, then section lines again; the listing's page_sections follows (true, false, true), and once the small configured maximum age passes, the open after the page without an id asks for the whole page while the open after the last asks for a catch-up by sections.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_the_line_follows_the_page_each_publish_brings() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let dispatcher = test.dispatcher("fleet-sections-flip");
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(3))["asked"],
+        true
+    );
+    let with_id = HTML_PAGE;
+    let without_id = PAGES_WITHOUT_SECTIONS[0].1;
+    let mut wrong = Vec::new();
+    for (revision, html, sections) in [
+        (1, with_id, true),
+        (2, without_id, false),
+        (3, with_id, true),
+    ] {
+        accepted(&test, &dispatcher, &html_view(html), revision);
+        let view_id = view_id_of(&test, &dispatcher);
+        let listed = entry(&test, &dispatcher)["view"]["page_sections"].clone();
+        if listed != json!(sections) {
+            wrong.push(format!(
+                "revision {revision}: page_sections is {listed}, expected {sections}"
+            ));
+        }
+        let (press_line, message_line) = if sections {
+            (lines::PRESS_PAGE, lines::MESSAGE_PAGE)
+        } else {
+            (lines::PRESS_WHOLE_VIEW, lines::MESSAGE_WHOLE_VIEW)
+        };
+        for (name, request, expected) in [
+            (
+                "a press",
+                json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
+                    "revision":revision, "view_id":view_id, "source_component_id":"page",
+                    "text":"Hold the release", "request_id":format!("flip-press-{revision}")}),
+                format!("Hold the release\n{press_line}"),
+            ),
+            (
+                "a message",
+                json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+                    "expected_agent_id":dispatcher.agent,
+                    "text":CONTROL_TEXT, "request_id":format!("flip-message-{revision}")}),
+                format!("Message from the user in Fleet: {CONTROL_TEXT}\n{message_line}"),
+            ),
+        ] {
+            let before = ids(&test, &dispatcher);
+            let reply = inbox::attach(&test.daemon, request);
+            assert_eq!(reply["ok"], true, "revision {revision}, {name}: {reply}");
+            let added: Vec<_> = messages(&test, &dispatcher)
+                .into_iter()
+                .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+                .collect();
+            assert_eq!(added.len(), 1, "revision {revision}, {name}: {added:?}");
+            if message_body(&added[0]) != expected {
+                wrong.push(format!(
+                    "revision {revision}, {name}: the inbox holds {:?}, expected {expected:?}",
+                    message_body(&added[0])
+                ));
+            }
+        }
+        if revision == 1 {
+            continue;
+        }
+        let answered_at = Instant::now();
+        assert!(
+            common::wait_until(common::load_scaled(WAIT), || {
+                answered_at.elapsed() >= Duration::from_millis(3200)
+            }),
+            "saved view must reach the configured maximum age"
+        );
+        let before = ids(&test, &dispatcher);
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(3))["asked"],
+            true,
+            "revision {revision}: the aged page must be asked for"
+        );
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(
+            added.len(),
+            1,
+            "revision {revision}: one request: {added:?}"
+        );
+        let text = message_body(&added[0]);
+        let by_sections = text.contains("fleet get") && text.contains("--sections");
+        if by_sections != sections {
+            wrong.push(format!(
+                "revision {revision}: the open of the aged page asked {text}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "each publish must bring the lines its page has:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.
 #[test]
 #[spec("fleet-view/request/002")]

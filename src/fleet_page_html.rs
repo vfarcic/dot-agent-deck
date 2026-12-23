@@ -436,29 +436,54 @@ fn is_section_id(id: &str) -> bool {
 /// one element across all of them, and that element must close, for a
 /// section with that id to replace it.
 pub fn locate(pages: &[IdIndex], id: &str) -> Result<(usize, (usize, usize)), SpliceRefusal> {
-    match pages.iter().map(|page| page.count(id)).sum::<usize>() {
+    let total = pages.iter().map(|page| page.count(id)).sum::<usize>();
+    let page = pages
+        .iter()
+        .position(|page| page.count(id) > 0)
+        .ok_or(SpliceRefusal::Missing)?;
+    replaceable(total, &pages[page], id).map(|span| (page, span))
+}
+
+/// The bytes of the element `id` names in `page`, when `total` elements of
+/// the view's pages have that id: the one rule [`locate`] and
+/// [`first_replaceable_section`] share.
+fn replaceable(total: usize, page: &IdIndex, id: &str) -> Result<(usize, usize), SpliceRefusal> {
+    match total {
         0 => Err(SpliceRefusal::Missing),
-        1 => {
-            let page = pages
-                .iter()
-                .position(|page| page.count(id) > 0)
-                .ok_or(SpliceRefusal::Missing)?;
-            pages[page].span(id).map(|span| (page, span))
-        }
+        1 => page.span(id),
         more => Err(SpliceRefusal::Ambiguous(more)),
     }
 }
 
-/// PRD #2737: whether a section update could replace some element of
-/// `pages`, the [`IdIndex`] of each page of one view: whether one of their
-/// ids is one a section may have ([`sections`]) and [`locate`] finds. When
-/// none is, the deck asks a dispatcher for the whole view instead of a
-/// section it would refuse.
-pub fn has_replaceable_section(pages: &[IdIndex]) -> bool {
-    pages.iter().any(|page| {
+/// PRD #2737: the first element of `pages`, the [`IdIndex`] of each page of
+/// one view, in page order, that a section update could replace, by its id:
+/// an id a section may have ([`sections`]) that names exactly one element
+/// across the pages, and an element that closes, as [`locate`] requires.
+/// `None` when there is none, and the deck then asks a dispatcher for the
+/// whole view instead of a section it would refuse. Each id is counted once,
+/// in one map, so the scan is linear in the pages' ids.
+///
+/// It reads ids, not what they are for: an id that is no use as a section,
+/// such as an icon's `<linearGradient id>` or a button's own id, counts too.
+/// So a page whose only such id is one of those is still asked by section,
+/// and its dispatcher falls back to the whole view, as it does for a button
+/// outside every element with an id (a press names the page, not the
+/// button).
+pub fn first_replaceable_section(pages: &[IdIndex]) -> Option<&str> {
+    let mut totals: HashMap<&str, usize> = HashMap::new();
+    for page in pages {
+        for (id, spans) in &page.spans {
+            *totals.entry(id.as_str()).or_default() += spans.len();
+        }
+    }
+    pages.iter().find_map(|page| {
         page.ids()
             .iter()
-            .any(|id| is_section_id(id) && locate(pages, id).is_ok())
+            .find(|id| {
+                is_section_id(id)
+                    && replaceable(totals.get(id.as_str()).copied().unwrap_or(0), page, id).is_ok()
+            })
+            .map(String::as_str)
     })
 }
 
@@ -1011,6 +1036,43 @@ mod tests {
         assert_eq!(
             merged,
             "<a id=\"one\">ONE</a><b id=\"two\">TWO</b><i id=\"dup\"></i><i id=\"dup\"></i><p id=\"open\">"
+        );
+    }
+
+    /// PRD #2737: the first replaceable section is the first id, in page
+    /// order, that names one element across every page and closes; a blank,
+    /// shared or unclosed id is passed over, and a page with none has none.
+    #[test]
+    fn the_first_replaceable_section_skips_what_a_section_update_refuses() {
+        let first = |pages: &[&str]| {
+            let indexes: Vec<IdIndex> = pages.iter().map(|html| IdIndex::of(html)).collect();
+            first_replaceable_section(&indexes).map(str::to_string)
+        };
+        assert_eq!(first(&["<h1>No id</h1><button>Go</button>"]), None);
+        assert_eq!(first(&["<p id=\" \">Blank</p>"]), None);
+        assert_eq!(first(&["<p id=\"a\">1</p><p id=\"a\">2</p>"]), None);
+        assert_eq!(first(&["<div id=\"open\">left open"]), None);
+        assert_eq!(
+            first(&[
+                "<p id=\"a\">1</p><p id=\"a\">2</p><div id=\"open\"><section id=\"b\">B</section>"
+            ]),
+            Some("b".to_string())
+        );
+        assert_eq!(
+            first(&[
+                "<p id=\"shared\">1</p>",
+                "<p id=\"shared\">2</p><p id=\"c\">C</p>"
+            ]),
+            Some("c".to_string())
+        );
+        assert_eq!(
+            first(&["<p id=\"x\">X</p>", "<p id=\"y\">Y</p>"]),
+            Some("x".to_string())
+        );
+        let many: String = (0..2000).map(|i| format!("<i id=\"d\">{i}</i>")).collect();
+        assert_eq!(
+            first(&[&many, "<b id=\"last\">L</b>"]),
+            Some("last".to_string())
         );
     }
 }

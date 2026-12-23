@@ -173,7 +173,7 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 
 Nothing for your agents unless you open Fleet: no agent is asked anything, and no tokens are spent, while Fleet is closed. The deck only keeps checking the pull requests, issues and CI that a dispatcher's latest view names.
 
-When you open Fleet, the last view shows at once. The catalog asks a dispatcher to send a new page only when the deck asks for one, or in answer to your press or message. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
+When you open Fleet, the last view shows at once. The catalog asks a dispatcher to send a new page only when the deck asks for one, or in answer to your press or message. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. A page whose parts have no names the deck can update one at a time is asked for whole instead, and so are presses on it and your messages to its dispatcher. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
 
 ## How a dispatcher composes its view
 
