@@ -22770,21 +22770,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
 - **Asserts:** `remote remove --uninstall --yes` deletes a working and a sleeping agent, uninstalls the deck and forgets it, and the owner's `kubectl ate delete atespace` succeeds; a deck sent `RemoveDeck` directly, its client gone and its pod deleted, comes back refusing starts as being removed and is finished by Remove; a deck from a plain render is left installed with the repository message and exit status 4; one whose workload was deleted first, with an agent running, is forgotten and reported as not checked, its sandbox left for the owner.
 - **Does not assert:** a deletion Substrate refuses (`src/substrate/removal.rs`'s `a_refused_deletion_is_left_and_remove_again_finishes` covers it against a stand-in atespace), or the TUI's confirmation (`cluster/setup/082`).
-- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+- **Platform coverage:** Linux with KinD.
 
 ##### substrate/kind/051 — An upgrade keeps a working agent; an older deck refuses a newer format.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
 - **Agent:** a stand-in that answers each typed line; no agent and no credential.
 - **Asserts:** with the workload labelled as an older version, `remote upgrade <name> --yes --chart <checkout chart>` replaces the pod through Helm and the agent comes back answering; a state format above the deck's own, written to its volume, stops the restarted deck with the newer-format reason and changes no file on the volume.
 - **Does not assert:** a real older release's image, or a published chart.
-- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+- **Platform coverage:** Linux with KinD.
 
 ##### substrate/kind/055 — Changed credentials replace the pod and reach new agents.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
 - **Agent:** stand-ins; dummy Secrets only.
 - **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back still reaching only the first host, and an agent started afterwards reaches both hosts with the dummy credential.
 - **Does not assert:** that each host receives its own value (`substrate/kind/045`).
-- **Platform coverage:** Linux with KinD. Written for PRD #2662 M9e and not yet run.
+- **Platform coverage:** Linux with KinD.
 
 #### substrate/secret
 
