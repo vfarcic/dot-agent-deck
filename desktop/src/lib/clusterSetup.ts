@@ -240,11 +240,12 @@ const FIXTURE_TOKEN = /(ghp_|github_pat_|sk-ant-|sk-proj-)[A-Za-z0-9_-]{20,}/;
 const FIXTURE_BLANKET = /(--dangerously-[a-z-]+|--yolo|--full-auto|bypassPermissions)/;
 /**
  * Whether the fixture reads `command` as starting an agent the deck knows, directly or behind a bare
- * `devbox run`, `env`, `nohup`, `exec`, `command`, `sudo` or `npx`, with or without assignments. The
- * real check follows more (a launcher's options, a shell's `-c`); the fixture refuses those.
+ * `devbox run`, `env`, `nohup`, `exec`, `command`, `sudo` or `npx`. The real check follows more (a
+ * launcher's options, a shell's `-c`, most `NAME=value` assignments); the fixture refuses those.
  */
 function fixtureStartsKnownAgent(command: string): boolean {
-  const program = command.trim().replace(/^((devbox\s+run|env|nohup|exec|command|sudo|npx|[A-Za-z_]\w*=[^\s'"]*)\s+)*/, "").split(/\s+/)[0];
+  if (/(^|\s)[A-Za-z_]\w*=/.test(command)) return false;
+  const program = command.trim().replace(/^((devbox\s+run|env|nohup|exec|command|sudo|npx)\s+)*/, "").split(/\s+/)[0];
   const name = program.split("/").pop();
   return fixtureAgentRegistry().some((agent) => agent.id === name);
 }

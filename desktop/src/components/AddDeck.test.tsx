@@ -362,13 +362,21 @@ describe("Add a deck's first step", () => {
   /// Scenario: Ask the fixture's check about commands. One that starts an agent the deck knows passes, directly or behind a launcher; any other program is refused, given options or not, and so is an agent's option that skips its questions.
   it("desktop/cluster-setup/001: the fixture's check refuses a program that is no known agent", async () => {
     const { blanketApproval } = fixtureClusterSetupApi();
-    for (const command of ["claude", "/usr/local/bin/codex --model x", "devbox run claude", "env A=1 pi", "A=1 nohup agy"]) {
+    for (const command of ["claude", "/usr/local/bin/codex --model x", "devbox run claude", "env pi", "sudo nohup agy"]) {
       expect(await blanketApproval(command), command).toBeUndefined();
     }
     for (const command of ["", "cat", "my-agent", "my-agent --yolo", "devbox run agent", "my-launcher \"claude\"", "awk 'BEGIN{system(\"claude\")}'", "devbox run --env-file .env devin"]) {
       expect(await blanketApproval(command), command).toMatch(/not an agent DOT Deck knows/);
     }
     expect(await blanketApproval("codex --yolo")).toMatch(/without --yolo$/);
+  });
+
+  /// Scenario: Ask the fixture's check about commands that set a variable, before the program or through a launcher. Each is refused: the app refuses some of them, by the variable, and the fixture does not tell which.
+  it("desktop/cluster-setup/001: the fixture's check refuses a command that sets a variable", async () => {
+    const { blanketApproval } = fixtureClusterSetupApi();
+    for (const command of ["DEVBOX_CONFIG=./x devbox run claude", "env DEVBOX_CONFIG=./x devbox run claude", "env A=1 pi", "A=1 claude", "devbox run -e A=1 claude"]) {
+      expect(await blanketApproval(command), command).toMatch(/not an agent DOT Deck knows/);
+    }
   });
 
   /// Scenario: Press Add a deck, then m: the dialog becomes Add a deck in a Kubernetes cluster, the settings screen; Escape goes back to the first step with the cluster still chosen, and Set it up by hand opens it again.
