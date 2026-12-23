@@ -17,7 +17,7 @@
   "sshSetupCommand": "dot-agent-deck remote setup",
   "sshElsewhere": "The agent that adds a deck on another machine runs on your own computer, where your ssh keys are, and this view is attached to a deck elsewhere. Run this in a terminal on your computer: dot-agent-deck remote setup",
   "noAgentInstalled": "No supported agent is installed on this computer. Install one (dot-agent-deck docs installation), choose Other to type the command that starts yours, or set it up by hand.",
-  "setupAgentUnplaced": "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows",
+  "setupAgentUnplaced": "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that has it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows",
   "notShownCredential": "(not shown: it looks like a credential)",
   "advanced": "Advanced",
   "alreadyHere": "It is already on this computer as {name}.",

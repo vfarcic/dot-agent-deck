@@ -36,7 +36,9 @@
 //! Codex 0.169, OpenCode, Devin, Antigravity 1.5.21). Pi asks before nothing,
 //! so it has no such option to leave out; the user docs say so. What is not
 //! read: what a launcher adds out of sight from its own configuration (an
-//! option naming a file of settings is refused), a shell alias or function, a
+//! option naming a file of settings is refused, and so is a variable the
+//! command sets that does, [`reads_a_file_named_by`]; one the start or the
+//! deck's own environment sets is not looked at), a shell alias or function, a
 //! file named after an agent that is something else, and an agent's own
 //! settings or profile files.
 //!
@@ -78,7 +80,15 @@ pub fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str>
 
 /// [`in_start`], reading `command` as Windows' cmd would when `windows`.
 fn in_start_for(command: &str, env: &[(String, String)], windows: bool) -> Option<&'static str> {
-    let (agent, mode) = match scan(command, DEPTH, windows, Mode::Inherited) {
+    let (agent, mode) = match scan(
+        command,
+        DEPTH,
+        windows,
+        Environment {
+            mode: Mode::Inherited,
+            named: Vec::new(),
+        },
+    ) {
         Ok(started) => started,
         Err(option) => return Some(option),
     };
@@ -118,14 +128,84 @@ enum Mode {
     Removed,
 }
 
-impl Mode {
+/// What the words read so far did to the environment of what they start.
+#[derive(Clone, Debug)]
+struct Environment {
+    mode: Mode,
+    /// The variables the command itself set and has not removed again.
+    named: Vec<String>,
+}
+
+/// Whether `launcher` (or a shell) reads settings or code from a file that the
+/// variable `name` gives or leads to. A command that sets one is refused, as
+/// one with an option that names such a file is. From each one's own docs or
+/// help, and tried where it was installed (2026-12-23: bash 5.3, devbox
+/// 0.23.1, npm 11.20, pnpm 12.9): `man bash`, zsh's "Startup Files",
+/// `devbox run --help`, `man sudo`, `man ld.so`, npm's and pnpm's config
+/// pages, Yarn's yarnrc page and Bun's bunfig and environment pages.
+fn reads_a_file_named_by(launcher: &str, name: &str, windows: bool) -> bool {
+    let is_one_of = |names: &[&str]| {
+        names
+            .iter()
+            .any(|n| *n == name || (windows && n.eq_ignore_ascii_case(name)))
+    };
+    // The package runners take any setting of theirs from a variable, so each
+    // one is read by its prefix; npm's and pnpm's are read in any case.
+    let is_a_setting = |prefixes: &[&str]| {
+        prefixes.iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
+    };
+    // The system's loader reads these for any program.
+    if name.starts_with("LD_") || name.starts_with("DYLD_") {
+        return true;
+    }
+    match launcher {
+        // `HOME` holds a login shell's profile, and zsh's `.zshenv`.
+        _ if is_shell(launcher) => is_one_of(&["BASH_ENV", "ENV", "ZDOTDIR", "HOME"]),
+        "devbox" => is_one_of(&["DEVBOX_CONFIG"]),
+        "sudo" => is_one_of(&["SUDO_ASKPASS"]),
+        "npx" | "pnpx" | "bunx" | "pnpm" | "yarn" => {
+            is_one_of(&["HOME", "XDG_CONFIG_HOME", "NODE_OPTIONS"])
+                || is_a_setting(&["npm_config_", "pnpm_config_", "yarn_", "bun_"])
+                || (windows && is_one_of(&["USERPROFILE", "APPDATA", "LOCALAPPDATA"]))
+        }
+        _ => false,
+    }
+}
+
+impl Environment {
     /// Follow one `NAME=value`.
     fn assign(&mut self, assignment: &str, windows: bool) {
-        if let Some((name, value)) = assignment.split_once('=')
-            && is_devin_mode(name, windows)
-        {
-            *self = Mode::Set(value.to_string());
+        if let Some((name, value)) = assignment.split_once('=') {
+            if is_devin_mode(name, windows) {
+                self.mode = Mode::Set(value.to_string());
+            }
+            self.named.push(name.to_string());
         }
+    }
+
+    /// Follow the removal of `name`.
+    fn remove(&mut self, name: &str, windows: bool) {
+        if is_devin_mode(name, windows) {
+            self.mode = Mode::Removed;
+        }
+        self.named
+            .retain(|n| n != name && !(windows && n.eq_ignore_ascii_case(name)));
+    }
+
+    /// Follow the removal of every variable.
+    fn clear(&mut self) {
+        self.mode = Mode::Removed;
+        self.named.clear();
+    }
+
+    /// Whether the command set a variable that has `launcher` read a file.
+    fn has_read_a_file(&self, launcher: &str, windows: bool) -> bool {
+        self.named
+            .iter()
+            .any(|name| reads_a_file_named_by(launcher, name, windows))
     }
 
     /// Follow the options `launcher` was given, each with its value (empty for
@@ -140,14 +220,12 @@ impl Mode {
                 matches!(*value, "" | "1" | "t" | "T" | "true" | "True" | "TRUE")
             })
         {
-            *self = Mode::Removed;
+            self.clear();
         }
         for (option, value) in given {
             match (launcher, *option) {
-                ("env", "-u" | "--unset") if is_devin_mode(value, windows) => {
-                    *self = Mode::Removed;
-                }
-                ("env", "-i" | "--ignore-environment") | ("exec", "-c") => *self = Mode::Removed,
+                ("env", "-u" | "--unset") => self.remove(value, windows),
+                ("env", "-i" | "--ignore-environment") | ("exec", "-c") => self.clear(),
                 // `NAME=value`, or several after commas; a short option's
                 // value may follow a `=`.
                 ("devbox", "-e" | "--env") => {
@@ -171,7 +249,7 @@ pub fn refusal(option: &str) -> String {
         return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one runs more than one command, or the shell fills in some of its words (a variable, a substitution, a pattern or a redirection), so DOT Deck cannot tell what it runs; start it with one plain agent command".into();
     }
     if option == UNPLACED {
-        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
+        return "the agent that sets up a deck in a cluster is started only from a command DOT Deck can read: this one starts a program that is not an agent DOT Deck knows, or uses a launcher or a shell in a way DOT Deck does not know (an option or a subcommand of its, a variable that has it read a file, a script file, or more of them nested than it follows), so DOT Deck cannot tell whether it lets the agent run commands without asking; start an agent DOT Deck knows, directly or through a launcher DOT Deck knows".into();
     }
     format!(
         "the agent that sets up a deck in a cluster is not started with an option that lets it run commands without asking: start it with a command without {option}"
@@ -315,13 +393,13 @@ fn words_for(command: &str, windows: bool) -> Option<Vec<String>> {
 }
 
 /// One command's text: its words, then what they start, read as Windows'
-/// cmd would when `windows`. `mode` is what the commands around it did.
-fn scan(command: &str, depth: usize, windows: bool, mode: Mode) -> Started {
+/// cmd would when `windows`. `env` is what the commands around it did.
+fn scan(command: &str, depth: usize, windows: bool, env: Environment) -> Started {
     if depth == 0 {
         return Err(UNPLACED);
     }
     match words_for(command, windows) {
-        Some(words) => read(&words, depth, windows, mode),
+        Some(words) => read(&words, depth, windows, env),
         None => Err(UNREADABLE),
     }
 }
@@ -330,7 +408,7 @@ fn scan(command: &str, depth: usize, windows: bool, mode: Mode) -> Started {
 /// with their own options, then the agent, whose options are read. A shell
 /// given `-c` runs its script, read as a command of its own in the
 /// environment the words before it made.
-fn read(words: &[String], depth: usize, windows: bool, mut mode: Mode) -> Started {
+fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> Started {
     let mut at = 0;
     // The shell takes assignments before a command, and so do some launchers
     // before the program they run; any other runs one as a program.
@@ -340,7 +418,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut mode: Mode) -> Starte
             .get(at)
             .filter(|word| assignments && is_env_assignment(word))
         {
-            mode.assign(word, windows);
+            env.assign(word, windows);
             at += 1;
         }
         let word = words.get(at).ok_or(UNPLACED)?;
@@ -348,18 +426,22 @@ fn read(words: &[String], depth: usize, windows: bool, mut mode: Mode) -> Starte
         if let Some(agent) = agent_named(word) {
             return match options(&agent, rest) {
                 Some(option) => Err(option),
-                None => Ok((agent, mode)),
+                None => Ok((agent, env.mode)),
             };
+        }
+        let launcher = basename(word);
+        // Before the launcher's own options: those reach what it starts.
+        if env.has_read_a_file(launcher, windows) {
+            return Err(UNPLACED);
         }
         if is_shell(word) {
             // Without a script of its own to read it runs a file, or what is
             // typed into it.
             let script = shell_script(rest).ok_or(UNPLACED)?;
-            return scan(script, depth - 1, windows, mode);
+            return scan(script, depth - 1, windows, env);
         }
-        let launcher = basename(word);
         let (next, given) = launcher_end(launcher, rest).ok_or(UNPLACED)?;
-        mode.launched(launcher, &given, windows);
+        env.launched(launcher, &given, windows);
         assignments = matches!(launcher, "env" | "sudo" | "time");
         at += 1 + next;
     }
@@ -1313,6 +1395,78 @@ mod tests {
             assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
         }
         assert_eq!(blanket_approval("devbox run -q -e A=1 claude"), None);
+    }
+
+    /// So is a command that sets a variable which has a launcher or a shell
+    /// after it read a file, however it sets it. One that nothing after it
+    /// reads, or that is removed again first, is not.
+    #[test]
+    fn a_variable_that_has_a_launcher_read_a_file_is_refused() {
+        for command in [
+            "BASH_ENV=./rc bash -c claude",
+            "env BASH_ENV=./rc bash -c claude",
+            "devbox run -e BASH_ENV=./rc bash -c claude",
+            "devbox run --env A=1,BASH_ENV=./rc -- bash -c claude",
+            "BASH_ENV=./rc nohup nice bash -c claude",
+            "BASH_ENV=./rc sh -c 'bash -c claude'",
+            "env -u OTHER BASH_ENV=./rc bash -c claude",
+            "ENV=./rc sh -c claude",
+            "ZDOTDIR=./zsh zsh -c claude",
+            "HOME=./other bash -lc claude",
+            "DEVBOX_CONFIG=./other devbox run claude",
+            "env DEVBOX_CONFIG=./other devbox run claude",
+            "sh -c 'DEVBOX_CONFIG=./other devbox run claude'",
+            "SUDO_ASKPASS=./ask sudo -A claude",
+            "NODE_OPTIONS='--require ./x.js' npx claude",
+            "npm_config_userconfig=./rc npx claude",
+            "NPM_CONFIG_USERCONFIG=./rc npx claude",
+            "HOME=./other npx claude",
+            "XDG_CONFIG_HOME=./other pnpm dlx claude",
+            "PNPM_CONFIG_HOME=./other pnpm dlx claude",
+            "pnpm_config_userconfig=./rc pnpx claude",
+            "YARN_YARN_PATH=./yarn.js yarn dlx claude",
+            "BUN_OPTIONS='--preload ./x.ts' bunx claude",
+            "LD_PRELOAD=./x.so nohup claude",
+            "DYLD_INSERT_LIBRARIES=./x.dylib env claude",
+        ] {
+            assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
+        }
+        for command in [
+            "HOME=./other claude",
+            "HOME=./other nohup claude",
+            "ENV=prod devbox run claude",
+            "NODE_OPTIONS=--max-old-space-size=8192 claude",
+            "A=1 bash -c claude",
+            "devbox run -e DEVBOX_CONFIG=./other claude",
+            "BASH_ENV=./rc env -u BASH_ENV bash -c claude",
+            "BASH_ENV=./rc env -i bash -c claude",
+            "BASH_ENV=./rc devbox run --pure bash -c claude",
+            "bash_env=./rc bash -c claude",
+        ] {
+            assert_eq!(blanket_approval(command), None, "{command}");
+        }
+        for command in [
+            "env bash_env=./rc bash -c claude",
+            "env Devbox_Config=./other devbox run claude",
+            "env UserProfile=./other npx claude",
+        ] {
+            assert_eq!(
+                in_start_for(command, &[], true),
+                Some(UNPLACED),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            in_start_for(
+                "env BASH_ENV=./rc env -u bash_env bash -c claude",
+                &[],
+                true
+            ),
+            None
+        );
+        // Not the command's own: the start's environment is not looked at.
+        let start = [("BASH_ENV".to_string(), "./rc".to_string())];
+        assert_eq!(in_start("bash -c claude", &start), None);
     }
 
     /// What the command does to Devin's mode travels with the program, through
