@@ -655,8 +655,8 @@ fn prompt_001_an_unapproved_orchestration_asks_before_anything_starts() {
 
 /// Scenario: Launch on an approved project, then change one character of the
 /// `coder` role's command on disk. Ctrl+n and choosing the orchestration must
-/// show the prompt with `coder` marked `changed`, and the `start` and `clear`
-/// values the config sets on screen. Pressing Enter must not approve: the
+/// show the prompt with `coder` marked `changed`, and, after `f`, the `start`
+/// and `clear` values the config sets on screen. Pressing Enter must not approve: the
 /// prompt stays and nothing is spawned.
 #[spec("config-trust/prompt/002")]
 #[test]
@@ -678,6 +678,9 @@ fn prompt_002_a_changed_role_is_marked_and_enter_does_not_approve() {
         grid.contains(CODER_COMMAND_EDITED),
         "the prompt shows the command as it reads now.\nGrid:\n{grid}"
     );
+    deck.send_keys(b"f"); // the full text
+    deck.wait_for_string("f changes only");
+    let grid = wait_for_prompt(&deck);
     // The fixture sets `start = true` on `orchestrator` and `clear = true` on
     // `coder`; the prompt shows both flags in the words both clients share.
     for want in [
@@ -710,6 +713,78 @@ fn prompt_002_a_changed_role_is_marked_and_enter_does_not_approve() {
             .lines()
             .any(|l| l.contains(ORCH) && state_word(l) == Some("changed")),
         "the stored approval is still the old text:\n{listed}"
+    );
+}
+
+/// Scenario: Launch on an approved project whose `coder` prompt runs to sixty lines, then change one word deep in it on disk and choose the orchestration with Ctrl+n. The review must open with `1 prompt changed, no commands changed` and the old and new line on screen as `-` and `+` without scrolling; `f` must show the full text from its top and `f` again the change; pressing `a` then starts both roles and `trust list` reads `current`.
+#[spec("config-trust/prompt/006")]
+#[test]
+fn prompt_006_a_changed_prompt_opens_on_the_changed_line() {
+    let deck = TuiDeck::builder()
+        .with_pty_size(140, 40)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    let attach = deck.attach_socket_path().to_path_buf();
+    let write = |word: &str| {
+        write_trust_config(deck.workdir(), CODER_COMMAND, false);
+        let path = deck.workdir().join(".dot-agent-deck.toml");
+        let prompt: String = (1..=60)
+            .map(|n| match n {
+                45 => format!("CHANGED-STEP {word} the branch\\n"),
+                _ => format!("step {n} of the stand-in work\\n"),
+            })
+            .collect();
+        let toml = std::fs::read_to_string(&path).expect("read the trust config");
+        let edited = toml.replace("TRUST-PROMPT-CODER do the stand-in work", &prompt);
+        assert_ne!(edited, toml, "precondition: the prompt was replaced");
+        std::fs::write(&path, edited).expect("write the long prompt");
+    };
+    write("push");
+    deck.approve_project_trust(deck.workdir());
+    write("delete");
+
+    choose_orchestration(&deck);
+    let grid = wait_for_prompt(&deck);
+    for want in [
+        "Changes: 1 prompt changed, no commands changed",
+        "- CHANGED-STEP push the branch",
+        "+ CHANGED-STEP delete the branch",
+        "Unchanged roles: orchestrator",
+        "a approve and start · Esc cancel · f full text · ↑↓ scroll",
+    ] {
+        assert!(grid.contains(want), "missing {want:?}.\nGrid:\n{grid}");
+    }
+
+    deck.send_keys(b"f");
+    deck.wait_for_string("f changes only");
+    let grid = wait_for_prompt(&deck);
+    assert!(
+        grid.contains("TRUST-DESC-ORCH") && !grid.contains("- CHANGED-STEP push"),
+        "`f` shows every role's full text.\nGrid:\n{grid}"
+    );
+    deck.send_keys(b"f");
+    deck.wait_for_string("- CHANGED-STEP push the branch");
+    assert!(
+        no_roles(&attach),
+        "switching starts nothing: {:?}",
+        role_records(&attach)
+    );
+
+    deck.send_keys(b"a");
+    let started = common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
+        role_record(&attach, "orchestrator").is_some() && role_record(&attach, "coder").is_some()
+    });
+    assert!(
+        started,
+        "`a` must approve and start both roles.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    let listed = text(&deck.run_deck_cli(deck.workdir(), &["trust", "list"]));
+    assert!(
+        listed
+            .lines()
+            .any(|l| l.contains(ORCH) && state_word(l) == Some("current")),
+        "the approval covers the text as it reads now:\n{listed}"
     );
 }
 

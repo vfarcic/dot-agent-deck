@@ -713,7 +713,12 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "project-trust",
-        description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent in both clients (PRD #1885).",
+        description: "Review project commands for the orchestration `team`, changed since it was approved: `coder` changed, `tester` new, `reviewer` removed — opened from New Agent on what changed, in both clients (PRD #1885, issue #2936).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "project-trust-full-text",
+        description: "The `project-trust` review switched to every role's full text: `f` in the TUI, Full text in the desktop app (issue #2936).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

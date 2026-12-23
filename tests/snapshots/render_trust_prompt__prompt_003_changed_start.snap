@@ -5,10 +5,13 @@ expression: changed
 
 
 
+
+
   ┌ Review project commands ─────────────────────────────────────────────────────────────────────┐
   │ Project: /work/demo-project                                                                  │
   │ Orchestration: team                                                                          │
   │ State: changed since you approved it                                                         │
+  │ Changes: 1 command changed, 1 role added, 1 role removed                                     │
   │                                                                                              │
   │ Starting it runs these commands and gives these prompts to its agents. Approve only what you │
   │ trust.                                                                                       │
@@ -35,6 +38,11 @@ expression: changed
   │   prompt: Write the failing test first.                                                      │
   │                                                                                              │
   │ Removed since you approved it: reviewer                                                      │
+  │   command: codex                                                                             │
+  │   start: false                                                                               │
+  │   clear: false — keeps running between tasks                                                 │
+  │   description: The reviewer of the team                                                      │
+  │   prompt: Review every diff.                                                                 │
   │                                                                                              │
-  │ a approve and start · Esc cancel · ↑↓ scroll                                                 │
+  │ a approve and start · Esc cancel · f changes only · ↑↓ scroll                                │
   └──────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -17,10 +17,24 @@ Nothing starts while the review is open. The deck also opens the review when som
 
 - **Project:** the project's directory. For a linked git worktree, the main checkout's directory, with a **Config in:** line naming the worktree whose file is read.
 - **Orchestration** and **State:** `not approved before` or `changed since you approved it`.
-- Each role's `command`, `agent`, `start`, `clear`, `description` and `prompt` (its `prompt_template`) in full, marked `changed` or `new` where they differ from your approval, and the roles **Removed since you approved it**.
+- **Changes**, when the text changed since you approved it: one line such as `2 prompts changed, no commands changed`, and below it only what is different ([Review what changed](#review-what-changed)).
+- For an orchestration you never approved, each role's `command`, `agent`, `start`, `clear`, `description` and `prompt` (its `prompt_template`) in full.
 - **Daemon** (desktop app): the daemon the orchestration starts on and the approval is recorded on. Switching daemons closes the review.
 
 Read them as commands that will run as you and instructions your agents will follow. Characters that could hide text, such as terminal control sequences, are shown as escapes (for example `\u{1b}`).
+
+### Review what changed
+
+When an orchestration changed since you approved it, the **Review project commands** review opens on the difference:
+
+- **Each changed role** shows the fields that differ: lines you approved that are gone start with `-`, new lines with `+`, and a long prompt shows only the lines around each change. A changed `command` or `agent` says `this is what runs as you`.
+- **New and removed roles** show everything they run.
+- **A new order** of the same roles is shown as the old and the new order.
+- **Everything else** is only named, as `unchanged` fields or **Unchanged roles**.
+
+Press `f`, or click **Full text** in the desktop app or `f full text` in the TUI, to read every role in full, and again to go back. Approving covers the full text from either.
+
+Where only spacing changed, spaces are drawn as `·`. If the review shows the full text with `changed` and `new` marks and no **Changes** line, the daemon is older than your app or TUI: [upgrade it](installation.md#upgrading) to see the difference.
 
 ## Answer it
 
@@ -32,6 +46,7 @@ Read them as commands that will run as you and instructions your agents will fol
 |---|---|
 | `a` | Approve exactly the text shown and start (`a approve and restore` in a restore). |
 | `Esc` | Cancel. Nothing starts and nothing is remembered. |
+| `f` | Switch between what changed and the full text ([Review what changed](#review-what-changed)). |
 | `↑` / `↓`, `PgUp` / `PgDn` | Scroll a long review. |
 
 You can also click the footer's `a approve and start` or `Esc cancel`. In both clients, `Enter` does not approve, and a key pressed before the review appeared does not answer it. If the file changes while the review is open, the review shows the new text and you answer again.
@@ -59,7 +74,7 @@ If the orchestration is not approved as its file now reads, the attempt is refus
 The deck shows the same review, led by a sentence that it refused to start the orchestration and an **Asked by:** line, such as `dispatch`, `delegate` or `scheduled task 'nightly'`. For a moment it ignores keys, so typing you were in the middle of cannot answer it.
 
 - **Desktop app:** the dialog names the daemon and offers **Deny** and **Approve**. While you are in an agent's pane, a dialog or Settings, a **1 approval waiting · Review** button appears at the top instead; click it. With **All daemons** selected you see every watched daemon's requests.
-- **TUI:** the review opens over what you are doing, with `a approve · Esc deny · ↑↓ scroll`. While another dialog is open, the footer says `1 approval waiting` and the review opens when you close it. After `a`, the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`
+- **TUI:** the review opens over what you are doing, with `a approve · Esc deny` in its footer. While another dialog is open, the footer says `1 approval waiting` and the review opens when you close it. After `a`, the status line says `Approved orchestration 'team'. It starts when dispatch tries again.`
 
 Approving starts nothing itself. Each agent whose attempt was refused gets an inbox notice that it was approved and can retry. A schedule is not told: it runs at its next fire, or now with `dot-agent-deck schedule run-now --name <name>`.
 
@@ -91,7 +106,7 @@ Run these from a terminal **outside** the deck, on the machine the daemon runs o
 | Command | What it does |
 |---|---|
 | `dot-agent-deck trust list` | One line per approval with project, orchestration, date and `current`, `changed` or `missing`. |
-| `dot-agent-deck trust approve [<dir>] [--orchestration <name>] [--yes]` | Prints every role's text, as the review does, and asks `Approve these commands and prompts? [y/N]`. `<dir>` defaults to the current directory; without `--orchestration` it covers every orchestration in the file. `--yes` approves without asking, for scripts. |
+| `dot-agent-deck trust approve [<dir>] [--orchestration <name>] [--yes]` | Prints every role's text and then what changed since you approved it, and asks `Approve these commands and prompts? [y/N]`. `<dir>` defaults to the current directory; without `--orchestration` it covers every orchestration in the file. `--yes` approves without asking, for scripts. |
 | `dot-agent-deck trust revoke [<dir>] [--orchestration <name>]` | Removes the approvals of that project or orchestration. The next start asks again, and unattended work is refused. |
 
 `trust approve` refuses to run in a pane the deck started (`run it from a terminal outside the deck`), so an agent does not approve its own commands; without a terminal and without `--yes` it approves nothing. `list` and `revoke` work anywhere.
