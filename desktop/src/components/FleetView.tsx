@@ -2850,7 +2850,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
       <span className={`status-label ${cardStatusClass(dispatcher.status)}`}>{cardStatusLabel(dispatcher.status)}</span>
       {composed !== "" ? <span className="fleet-deck-line-when">composed {composed}</span> : <span className="fleet-deck-line-when">no view yet</span>}
       {age !== undefined && <span className="fleet-deck-line-age" title={`This view was composed ${age.title}`} data-testid="fleet-view-age">{age.label}</span>}
-      {asked !== "" && <span className="fleet-deck-line-when">asked {asked}</span>}
+      {asked !== "" && <span className="fleet-deck-line-when" title={`The deck asked ${name} for a fresh view. ${dispatcher.view ? "The one below is its last until that arrives." : "It shows below when it arrives."}`}>{dispatcher.view ? "update requested" : "view requested"} {asked}</span>}
       {dispatcher.notAnswering && <span className="fleet-chip tone-attention fleet-not-answering" title="Asked for a fresh view and has not sent one within 5 minutes. Its last view and its buttons stay usable.">not answering</span>}
       <button
         type="button"

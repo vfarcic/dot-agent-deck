@@ -2193,6 +2193,74 @@ fn fleet_view_request_002_fresh_force_and_age_rules() {
     assert_eq!(ids(&test, &dispatcher).len(), before.len() + 2);
 }
 
+/// Scenario: A dispatcher sends two versions of its view, and the second ages past the small configured maximum. Opening Fleet sends one request that names revision 2 and how long ago it was sent, opening it again sends nothing, and the listing keeps showing revision 2 with the time of the request until revision 3 arrives.
+#[test]
+#[spec("fleet-view/request/007")]
+fn fleet_view_request_007_an_open_names_the_version_on_screen_and_its_age() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let dispatcher = test.dispatcher("fleet-seen-version");
+    accepted(&test, &dispatcher, &view(), 1);
+    accepted(&test, &dispatcher, &view(), 2);
+    let sent_at = Instant::now();
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            sent_at.elapsed() >= Duration::from_millis(3200)
+        }),
+        "saved view must reach the configured maximum age"
+    );
+    let before = ids(&test, &dispatcher);
+    assert_eq!(request(&test, &dispatcher, false)["asked"], true);
+    assert_eq!(request(&test, &dispatcher, false)["asked"], false);
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "one request, not one per open: {added:?}");
+    let text = message_body(&added[0]);
+    let age = text
+        .split_once("sees revision 2, sent ")
+        .unwrap_or_else(|| panic!("the request names the version on screen: {text}"))
+        .1;
+    assert!(
+        age.split_once(" ago")
+            .is_some_and(|(age, _)| age.ends_with(" seconds") || age.contains(" minute")),
+        "the request says how old that version is: {text}"
+    );
+    let row = entry(&test, &dispatcher);
+    assert_eq!(row["view"]["revision"], 2, "the last version stays: {row}");
+    timestamp(&row["view"]["composed_at"]);
+    timestamp(&row["asked_at"]);
+    accepted(&test, &dispatcher, &view(), 3);
+    assert!(
+        entry(&test, &dispatcher)["asked_at"].is_null(),
+        "the fresh version answers the request"
+    );
+}
+
+/// Scenario: Open Fleet on a dispatcher that is busy in a turn and never takes the request, and let the small configured answer timeout pass. Opening Fleet again sends nothing more, since the first request still waits in its inbox, while Refresh does ask again.
+#[test]
+#[spec("fleet-view/request/008")]
+fn fleet_view_request_008_a_busy_dispatcher_is_not_asked_again_by_each_open() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS", "1")]);
+    let dispatcher = test.dispatcher("fleet-busy");
+    let first = request(&test, &dispatcher, false);
+    assert_eq!(first["asked"], true);
+    let after_request = ids(&test, &dispatcher);
+    assert!(
+        common::wait_until(
+            common::load_scaled(WAIT),
+            || entry(&test, &dispatcher)["not_answering"] == true
+        ),
+        "the answer timeout must pass"
+    );
+    let again = request(&test, &dispatcher, false);
+    assert_eq!(again["asked"], false, "the first request still waits");
+    assert_eq!(again["asked_at"], first["asked_at"]);
+    assert_eq!(ids(&test, &dispatcher), after_request);
+    assert_eq!(request(&test, &dispatcher, true)["asked"], true);
+    assert_eq!(ids(&test, &dispatcher).len(), after_request.len() + 1);
+}
+
 /// Scenario: Ask a dispatcher that does not answer and wait for the configured answer timeout. Its listing becomes not answering without another message, and publishing a view clears that state.
 #[test]
 #[spec("fleet-view/request/003")]
