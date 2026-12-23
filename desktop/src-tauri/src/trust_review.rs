@@ -32,7 +32,7 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
-use dot_agent_deck::trust_diff::ReviewChange;
+use dot_agent_deck::trust_diff::{ReviewChange, shown_name};
 use dot_agent_deck::untrusted_text::escape_control_and_bidi;
 use serde::Serialize;
 use tauri::{State, Webview};
@@ -148,7 +148,7 @@ macro_rules! role_from_text {
     ($text:expr, $change:expr) => {{
         let text = $text;
         DesktopTrustRole {
-            name: escape_control_and_bidi(&text.name),
+            name: shown_name(&text.name),
             change: $change,
             command: escape_control_and_bidi(&text.command),
             agent: text.agent.as_deref().map(escape_control_and_bidi),
@@ -192,7 +192,7 @@ macro_rules! review_from_view {
             removed_roles: view
                 .removed_roles
                 .iter()
-                .map(|name| escape_control_and_bidi(name))
+                .map(|name| shown_name(name))
                 .collect(),
             change: $change,
             digest: view.digest.clone(),

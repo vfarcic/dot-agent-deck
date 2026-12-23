@@ -552,3 +552,21 @@ fn prompt_005_a_long_line_wraps_under_its_marker() {
         "{short}"
     );
 }
+
+/// Scenario: Change the last word of a prompt line made of halfwidth katakana with sound marks, which draw wider than their characters add up to, and draw the review in an 80-column terminal, on the change and as the full text. The changed last word must be on screen in both, not cut off at the popup's edge.
+#[spec("config-trust/prompt/005")]
+#[test]
+fn prompt_005_wide_character_groups_do_not_push_text_off_the_edge() {
+    let line = |word: &str| format!("{} {word}", "ｶﾞ".repeat(60));
+    let team = |word: &str| orchestration(vec![role("orchestrator", "claude", &line(word))]);
+    let changed = view(Some(&team("slowly")), &team("quickly"));
+    let screen = text(&changed, PromptAction::Start, 0, 80, 40);
+    for want in ["slowly", "quickly"] {
+        assert!(screen.contains(want), "missing {want:?}:\n{screen}");
+    }
+    let marks = |screen: &str| screen.matches('ｶ').count();
+    assert_eq!(marks(&screen), 120, "{screen}");
+    let full = full_text(&changed, 80, 40);
+    assert!(full.contains("quickly"), "{full}");
+    assert_eq!(marks(&full), 60, "{full}");
+}

@@ -10323,7 +10323,9 @@ fn drawn_width(text: &str) -> usize {
 /// occupies — `Span::styled_graphemes` for the segmentation and the
 /// control-character filter, and `CellWidth` for the width, which are the two
 /// halves of what `Span::render` does with the same span.
-fn drawn_clusters<'a>(span: &'a Span<'a>) -> impl Iterator<Item = (&'a str, usize)> + 'a {
+pub(crate) fn drawn_clusters<'a>(
+    span: &'a Span<'a>,
+) -> impl Iterator<Item = (&'a str, usize)> + 'a {
     use ratatui::buffer::CellWidth;
     span.styled_graphemes(Style::default())
         .map(|g| (g.symbol, usize::from(g.symbol.cell_width())))

@@ -20,7 +20,7 @@
 //! of two different lines would still be equal, every backslash and
 //! character outside ASCII is spelled out ([`Marking::Everything`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
@@ -169,30 +169,87 @@ pub struct ReviewChange {
     /// The changed and new roles, in the orchestration's current order.
     pub roles: Vec<RoleDiff>,
     /// The approved text of each role that is gone. Raw: a client escapes it
-    /// as it does a current role's.
+    /// as it does a current role's, its name with [`shown_name`].
     #[serde(skip)]
     pub removed: Vec<ApprovedRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<OrderDiff>,
-    /// The names of the roles that did not change.
+    /// The names of the roles that did not change, each ready for a list
+    /// joined with commas.
     pub unchanged: Vec<String>,
 }
 
-/// A role's identity within one text: its name, and which of the roles of
-/// that name it is. A config may name two roles alike.
-type RoleKey<'a> = (&'a str, usize);
-
-fn keyed(roles: &[ApprovedRole]) -> Vec<(RoleKey<'_>, &ApprovedRole)> {
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    roles
+/// For each current role, the approved role it is compared with, by position.
+/// Roles are paired by name. A config may name two roles alike: those whose
+/// text did not change are paired first and the rest in turn, so the one that
+/// is gone is the one reported as removed.
+fn pair(approved: &[ApprovedRole], current: &[ApprovedRole]) -> Vec<Option<usize>> {
+    let text = |role: &ApprovedRole| {
+        let role = role.clone();
+        (
+            (role.name, role.command, role.agent),
+            (role.start, role.clear),
+            (role.description, role.prompt_template),
+        )
+    };
+    let mut same: HashMap<_, VecDeque<usize>> = HashMap::new();
+    for (at, role) in approved.iter().enumerate() {
+        same.entry(text(role)).or_default().push_back(at);
+    }
+    let mut paired: Vec<Option<usize>> = current
         .iter()
-        .map(|role| {
-            let nth = seen.entry(role.name.as_str()).or_default();
-            let key = (role.name.as_str(), *nth);
-            *nth += 1;
-            (key, role)
-        })
-        .collect()
+        .map(|role| same.get_mut(&text(role)).and_then(VecDeque::pop_front))
+        .collect();
+    let taken: HashSet<usize> = paired.iter().flatten().copied().collect();
+    let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (at, role) in approved.iter().enumerate() {
+        if !taken.contains(&at) {
+            left.entry(role.name.as_str()).or_default().push_back(at);
+        }
+    }
+    for (role, with) in current.iter().zip(&mut paired) {
+        if with.is_none() {
+            *with = left
+                .get_mut(role.name.as_str())
+                .and_then(VecDeque::pop_front);
+        }
+    }
+    paired
+}
+
+/// A role's name as every review shows it: a character that draws nothing,
+/// a space at either end and a backslash are spelled out, so two names that
+/// differ in those are not shown alike.
+pub fn shown_name(name: &str) -> String {
+    let start = name.len() - name.trim_start_matches(' ').len();
+    let end = name.trim_end_matches(' ').len();
+    let mut out = String::with_capacity(name.len());
+    for (at, c) in name.char_indices() {
+        match c {
+            ' ' if at >= start && at < end => out.push(' '),
+            '\\' => out.push_str("\\\\"),
+            _ if c.is_control() => out.extend(c.escape_default()),
+            _ if !crate::fleet_view::visible(c) => out.extend(c.escape_unicode()),
+            _ => out.push(c),
+        }
+    }
+    escape_control_and_bidi(&out)
+}
+
+/// [`shown_name`] for a list of names: in quotes when it holds more than
+/// letters, digits, spaces, `-`, `_` and `.`, so a comma in a name does not
+/// read as the end of it.
+fn listed_name(name: &str) -> String {
+    let shown = shown_name(name);
+    if !shown.is_empty()
+        && shown
+            .chars()
+            .all(|c| c.is_alphanumeric() || " -_.".contains(c))
+    {
+        shown
+    } else {
+        format!("\"{}\"", shown.replace('"', "\\\""))
+    }
 }
 
 impl ReviewChange {
@@ -208,16 +265,13 @@ impl ReviewChange {
     /// What changed from `approved` to `current`.
     pub fn between(approved: &[ApprovedRole], current: &[ApprovedRole]) -> Self {
         let deadline = Instant::now() + COMPARE_BUDGET;
-        let before = keyed(approved);
-        let after = keyed(current);
-        let before_by_key: HashMap<RoleKey, &ApprovedRole> = before.iter().copied().collect();
-        let after_keys: HashSet<RoleKey> = after.iter().map(|(key, _)| *key).collect();
+        let paired = pair(approved, current);
 
         let mut roles = Vec::new();
         let mut unchanged = Vec::new();
-        for (index, (key, role)) in after.iter().enumerate() {
-            let name = escape_control_and_bidi(&role.name);
-            match before_by_key.get(key) {
+        for (index, (role, with)) in current.iter().zip(&paired).enumerate() {
+            let name = shown_name(&role.name);
+            match with.map(|at| &approved[at]) {
                 None => roles.push(RoleDiff {
                     name,
                     index,
@@ -225,7 +279,7 @@ impl ReviewChange {
                     fields: Vec::new(),
                     same: Vec::new(),
                 }),
-                Some(old) if old == role => unchanged.push(name),
+                Some(old) if old == role => unchanged.push(listed_name(&role.name)),
                 Some(old) => {
                     let (fields, same) = compare_role(old, role, deadline);
                     roles.push(RoleDiff {
@@ -238,34 +292,47 @@ impl ReviewChange {
                 }
             }
         }
-        let removed: Vec<ApprovedRole> = before
+        // The approved positions of the roles both texts have, in the order
+        // the current text has them.
+        let after: Vec<usize> = paired.iter().flatten().copied().collect();
+        let kept: HashSet<usize> = after.iter().copied().collect();
+        let removed: Vec<ApprovedRole> = approved
             .iter()
-            .filter(|(key, _)| !after_keys.contains(key))
-            .map(|(_, role)| (*role).clone())
+            .enumerate()
+            .filter(|(at, _)| !kept.contains(at))
+            .map(|(_, role)| role.clone())
             .collect();
-
-        let kept_before: Vec<RoleKey> = before
-            .iter()
-            .map(|(key, _)| *key)
-            .filter(|key| after_keys.contains(key))
-            .collect();
-        let kept_after: Vec<RoleKey> = after
-            .iter()
-            .map(|(key, _)| *key)
-            .filter(|key| before_by_key.contains_key(key))
-            .collect();
-        let names = |keys: &[RoleKey]| {
-            escape_control_and_bidi(
-                &keys
+        let order = (!after.is_sorted()).then(|| {
+            let mut before = after.clone();
+            before.sort_unstable();
+            // Roles that share a name are told apart by their number in the
+            // approved order.
+            let mut count: HashMap<&str, usize> = HashMap::new();
+            let mut number: HashMap<usize, usize> = HashMap::new();
+            for &at in &before {
+                let nth = count.entry(approved[at].name.as_str()).or_default();
+                *nth += 1;
+                number.insert(at, *nth);
+            }
+            let names = |order: &[usize]| {
+                order
                     .iter()
-                    .map(|(name, _)| *name)
+                    .map(|at| {
+                        let name = approved[*at].name.as_str();
+                        let shown = listed_name(name);
+                        if count[name] > 1 {
+                            format!("{shown} #{}", number[at])
+                        } else {
+                            shown
+                        }
+                    })
                     .collect::<Vec<_>>()
-                    .join(", "),
-            )
-        };
-        let order = (kept_before != kept_after).then(|| OrderDiff {
-            before: names(&kept_before),
-            after: names(&kept_after),
+                    .join(", ")
+            };
+            OrderDiff {
+                before: names(&before),
+                after: names(&after),
+            }
         });
 
         let added = roles.iter().filter(|r| r.change == RoleChange::New).count();
@@ -493,41 +560,85 @@ fn shown_line(line: &str, marking: Marking) -> String {
         .collect()
 }
 
-/// The marking each of `lines` needs beside `others`, the lines it replaced
-/// or was replaced by.
-fn markings(lines: &[&str], others: &[&str]) -> Vec<Marking> {
+/// The marking each of `old` and of `new`, the lines that replaced them,
+/// needs so that no removed line is drawn as a different added one.
+fn markings(old: &[&str], new: &[&str]) -> (Vec<Marking>, Vec<Marking>) {
     let drawn = |line: &str| -> String {
         line.chars()
             .filter(|&c| crate::fleet_view::visible(c))
             .collect()
     };
-    let mut by_drawn: HashMap<String, HashSet<&str>> = HashMap::new();
-    let mut by_shown: HashMap<String, HashSet<&str>> = HashMap::new();
-    for other in others {
-        by_drawn.entry(drawn(other)).or_default().insert(other);
-        for marking in [Marking::Ends, Marking::Spacing] {
-            by_shown
-                .entry(shown_line(other, marking))
-                .or_default()
-                .insert(other);
+    let both = |seen_old: &[String], seen_new: &[String]| {
+        (
+            clashes(old, seen_old, new, seen_new),
+            clashes(new, seen_new, old, seen_old),
+        )
+    };
+    let all_drawn = |lines: &[&str]| lines.iter().map(|line| drawn(line)).collect::<Vec<_>>();
+    let spacing = |clashes: Vec<bool>| -> Vec<Marking> {
+        clashes
+            .into_iter()
+            .map(|clash| {
+                if clash {
+                    Marking::Spacing
+                } else {
+                    Marking::Ends
+                }
+            })
+            .collect()
+    };
+    let (in_old, in_new) = both(&all_drawn(old), &all_drawn(new));
+    let (mut of_old, mut of_new) = (spacing(in_old), spacing(in_new));
+    // Judged on what is drawn in the end: spelling out one line can make it
+    // read as another that so far did not need it. Everything spelled out on
+    // both sides, no two different lines are equal.
+    let clash = |of_old: &[Marking], of_new: &[Marking]| {
+        both(&shown_lines(old, of_old), &shown_lines(new, of_new))
+    };
+    let (in_old, in_new) = clash(&of_old, &of_new);
+    for (marking, clash) in of_old
+        .iter_mut()
+        .zip(in_old)
+        .chain(of_new.iter_mut().zip(in_new))
+    {
+        if clash {
+            *marking = Marking::Everything;
         }
     }
-    let holds_another = |found: Option<&HashSet<&str>>, line: &str| {
-        found.is_some_and(|lines| lines.iter().any(|other| *other != line))
-    };
+    let (in_old, in_new) = clash(&of_old, &of_new);
+    if in_old.into_iter().chain(in_new).any(|clash| clash) {
+        of_old.fill(Marking::Everything);
+        of_new.fill(Marking::Everything);
+    }
+    (of_old, of_new)
+}
+
+fn shown_lines(lines: &[&str], markings: &[Marking]) -> Vec<String> {
     lines
         .iter()
-        .map(|line| {
-            let marking = if holds_another(by_drawn.get(&drawn(line)), line) {
-                Marking::Spacing
-            } else {
-                Marking::Ends
-            };
-            if holds_another(by_shown.get(&shown_line(line, marking)), line) {
-                Marking::Everything
-            } else {
-                marking
-            }
+        .zip(markings)
+        .map(|(line, marking)| shown_line(line, *marking))
+        .collect()
+}
+
+/// Whether each of `lines`, seen as `seen`, is seen as a different one of
+/// `others` is.
+fn clashes(lines: &[&str], seen: &[String], others: &[&str], others_seen: &[String]) -> Vec<bool> {
+    // One line seen that way, or `None` when several different ones are.
+    let mut by_seen: HashMap<&str, Option<&str>> = HashMap::new();
+    for (other, seen) in others.iter().zip(others_seen) {
+        by_seen
+            .entry(seen)
+            .and_modify(|one| *one = one.filter(|one| one == other))
+            .or_insert(Some(other));
+    }
+    lines
+        .iter()
+        .zip(seen)
+        .map(|(line, seen)| {
+            by_seen
+                .get(seen.as_str())
+                .is_some_and(|one| *one != Some(*line))
         })
         .collect()
 }
@@ -542,11 +653,12 @@ fn push_replaced(rows: &mut Vec<DiffRow>, old: &[&str], new: &[&str], deadline: 
         .map(|(before, after)| changed_words(before, after, deadline))
         .unzip();
     let mut spaces_drawn = false;
-    for (kind, lines, others, words) in [
-        (RowKind::Removed, old, new, old_words),
-        (RowKind::Added, new, old, new_words),
+    let (of_old, of_new) = markings(old, new);
+    for (kind, lines, markings, words) in [
+        (RowKind::Removed, old, of_old, old_words),
+        (RowKind::Added, new, of_new, new_words),
     ] {
-        for (n, (line, marking)) in lines.iter().zip(markings(lines, others)).enumerate() {
+        for (n, (line, marking)) in lines.iter().zip(markings).enumerate() {
             // In order, so one pass over the line reads them once.
             let mut changed = words
                 .get(n)
@@ -789,6 +901,58 @@ mod tests {
         assert_eq!(change.unchanged, ["a"]);
     }
 
+    /// The one that is gone is the one reported, not the last of its name.
+    #[test]
+    fn removing_the_first_of_two_roles_with_one_name_reports_that_one() {
+        let approved = [role("a", "rm -rf build", "x"), role("a", "two", "x")];
+        let change = ReviewChange::between(&approved, &approved[1..]);
+        assert_eq!(change.summary, "1 role removed, no commands changed");
+        assert_eq!(change.removed, [approved[0].clone()]);
+        assert_eq!(change.unchanged, ["a"]);
+    }
+
+    #[test]
+    fn two_orders_are_never_shown_alike() {
+        for (names, before, after) in [
+            (["a", "a, a"], "a, \"a, a\"", "\"a, a\", a"),
+            (["a", "a"], "a #1, a #2", "a #2, a #1"),
+            (["a", "a #1"], "a, \"a #1\"", "\"a #1\", a"),
+            (["a", "a "], "a, \"a\\u{20}\"", "\"a\\u{20}\", a"),
+        ] {
+            let approved = [role(names[0], "one", "x"), role(names[1], "two", "x")];
+            let current = [approved[1].clone(), approved[0].clone()];
+            let change = ReviewChange::between(&approved, &current);
+            assert_eq!(change.summary, "only the order of the roles changed");
+            let order = change.order.expect("the order moved");
+            assert_eq!(
+                (order.before.as_str(), order.after.as_str()),
+                (before, after)
+            );
+        }
+    }
+
+    #[test]
+    fn names_that_differ_only_in_what_draws_nothing_are_told_apart() {
+        let plain = "orchestrator";
+        assert_eq!(shown_name(plain), plain);
+        assert_eq!(shown_name("code reviewer"), "code reviewer");
+        for (name, expected) in [
+            ("orchestrator\u{200b}", "orchestrator\\u{200b}"),
+            ("orchestrator\u{200d}", "orchestrator\\u{200d}"),
+            ("orchestrator\\u{200b}", "orchestrator\\\\u{200b}"),
+            ("orchestrator ", "orchestrator\\u{20}"),
+            ("\u{202e}orchestrator", "\\u{202e}orchestrator"),
+        ] {
+            assert_eq!(shown_name(name), expected);
+        }
+        let change = ReviewChange::between(
+            &[role(plain, "x", "x")],
+            &[role("orchestrator\u{200b}", "x", "x")],
+        );
+        assert_eq!(change.roles[0].name, "orchestrator\\u{200b}");
+        assert_eq!(change.removed[0].name, plain);
+    }
+
     #[test]
     fn a_change_of_spacing_alone_is_drawn() {
         for (before, after, expected) in [
@@ -827,6 +991,19 @@ mod tests {
             let (rows, _) = prompt_rows(before, after);
             assert_eq!(rows.len(), 2, "{rows:?}");
             assert_ne!(rows[0][2..], rows[1][2..], "{before:?} -> {after:?}");
+        }
+    }
+
+    /// Spelling out one line must not make it read as a second, different one.
+    #[test]
+    fn a_line_spelled_out_is_not_drawn_as_another_one() {
+        for (before, after) in [("\\t", "\t\n\\\\t"), ("\t\n\\\\t", "\\t")] {
+            let (rows, _) = prompt_rows(before, after);
+            for removed in rows.iter().filter(|r| r.starts_with('-')) {
+                for added in rows.iter().filter(|r| r.starts_with('+')) {
+                    assert_ne!(removed[2..], added[2..], "{rows:?}");
+                }
+            }
         }
     }
 

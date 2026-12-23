@@ -1448,7 +1448,7 @@ const FLEET_ITEMS_FACTS = {
 
 /** Open Fleet on the Fleet scene and replace the dispatcher's view with {@link FLEET_ITEMS_VIEW}; answers the dispatcher's element. */
 async function openFleetItems(page: Page): Promise<Locator> {
-  await page.setViewportSize({ width: 1280, height: 1240 });
+  await page.setViewportSize({ width: 1280, height: 1000 });
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
   });
@@ -1668,7 +1668,7 @@ const FLEET_PAGE_REPLIES = [
 
 /** Fleet with the dispatcher's release-day page drawn in its frame. */
 async function openFleetPage(page: Page, status?: string, replies: readonly unknown[] = []): Promise<{ dispatcher: Locator; frame: FrameLocator }> {
-  await page.setViewportSize({ width: 1280, height: 1240 });
+  await page.setViewportSize({ width: 1280, height: 1000 });
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
   });

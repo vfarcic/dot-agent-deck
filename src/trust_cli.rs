@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::project_trust::{
     self, ApprovedRole, BatchApproveOutcome, RoleChange, TrustCheck, TrustStore, TrustVerdict,
 };
-use crate::trust_diff::ReviewChange;
+use crate::trust_diff::{ReviewChange, shown_name};
 use crate::trust_prompt::{ORDER_LABEL, REMOVED_SINCE_APPROVAL, UNCHANGED_LABEL};
 use crate::untrusted_text::escape_control_and_bidi;
 
@@ -299,13 +299,13 @@ fn print_check(check: &TrustCheck, out: &mut dyn Write) {
             Some(RoleChange::New) => " [new]",
             None => "",
         };
-        let _ = writeln!(out, "  Role: {}{mark}", escape_control_and_bidi(&role.name));
+        let _ = writeln!(out, "  Role: {}{mark}", shown_name(&role.name));
         print_role_text(role, out);
     }
     if let TrustVerdict::Changed { removed, .. } = &check.verdict
         && !removed.is_empty()
     {
-        let names: Vec<String> = removed.iter().map(|r| escape_control_and_bidi(r)).collect();
+        let names: Vec<String> = removed.iter().map(|r| shown_name(r)).collect();
         let _ = writeln!(out, "  {REMOVED_SINCE_APPROVAL}: {}", names.join(", "));
     }
     let _ = writeln!(out);
@@ -341,7 +341,7 @@ fn print_change(check: &TrustCheck, out: &mut dyn Write) {
         let _ = writeln!(
             out,
             "  {REMOVED_SINCE_APPROVAL}: {}",
-            escape_control_and_bidi(&role.name)
+            shown_name(&role.name)
         );
         print_role_text(role, out);
     }

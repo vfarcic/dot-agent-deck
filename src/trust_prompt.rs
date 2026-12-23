@@ -31,7 +31,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use crate::daemon_client::GatedQuery;
 use crate::project_config::OrchestrationConfig;
 use crate::project_trust::{ApprovedRole, ProjectTrustView, RoleChange, TrustCheck};
-use crate::trust_diff::{DiffRow, Part, ReviewChange, RowKind};
+use crate::trust_diff::{DiffRow, Part, ReviewChange, RowKind, shown_name};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The prompt's title.
@@ -594,7 +594,12 @@ pub fn body_lines(
                 &mut out,
                 0,
                 REMOVED_SINCE_APPROVAL,
-                &view.removed_roles.join(", "),
+                &view
+                    .removed_roles
+                    .iter()
+                    .map(|name| shown_name(name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 width,
             );
         }
@@ -607,10 +612,7 @@ pub fn body_lines(
 fn push_role_head(out: &mut Vec<Line<'static>>, name: &str, change: Option<RoleChange>) {
     let mut head = vec![
         Span::styled("Role: ", label_style()),
-        Span::styled(
-            escape_control_and_bidi(name),
-            value_style().add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(shown_name(name), value_style().add_modifier(Modifier::BOLD)),
     ];
     if let Some(change) = change {
         head.push(Span::styled(format!("  {}", change.word()), mark_style()));
@@ -638,7 +640,13 @@ fn push_role_text(out: &mut Vec<Line<'static>>, role: &ApprovedRole, width: usiz
 fn push_removed(out: &mut Vec<Line<'static>>, removed: &[ApprovedRole], width: usize) {
     for role in removed {
         out.push(Line::from(""));
-        push_field(out, 0, REMOVED_SINCE_APPROVAL, &role.name, width);
+        push_field(
+            out,
+            0,
+            REMOVED_SINCE_APPROVAL,
+            &shown_name(&role.name),
+            width,
+        );
         push_role_text(out, role, width);
     }
 }
@@ -714,7 +722,6 @@ fn push_changes(
 /// the terminal's own foreground, like every value the user approves, and
 /// wraps after a space without dropping it, since spacing can be the change.
 fn push_diff_row(out: &mut Vec<Line<'static>>, row: &DiffRow, width: usize) {
-    use unicode_width::UnicodeWidthChar;
     const LEAD: usize = 4;
     let marker = Span::styled(
         format!("{:>LEAD$} ", row.kind.marker()),
@@ -729,39 +736,47 @@ fn push_diff_row(out: &mut Vec<Line<'static>>, row: &DiffRow, width: usize) {
         _ => value_style(),
     };
     let room = width.saturating_sub(LEAD + 1).max(8);
-    let cells: Vec<(char, bool)> = row
+    // By the character groups ratatui draws, whose width is not always the sum
+    // of their characters': a row measured short would lose its end.
+    let parts: Vec<(Span, bool)> = row
         .parts
         .iter()
-        .flat_map(|part| part.text.chars().map(|c| (c, part.changed)))
+        .map(|part| (Span::raw(part.text.as_str()), part.changed))
+        .collect();
+    let cells: Vec<(&str, usize, bool)> = parts
+        .iter()
+        .flat_map(|(span, changed)| {
+            crate::ui::drawn_clusters(span).map(|(group, width)| (group, width, *changed))
+        })
         .collect();
     let mut from = 0;
     loop {
         let mut used = 0;
         let mut to = from;
         let mut after_space = None;
-        while let Some((c, _)) = cells.get(to) {
-            used += c.width().unwrap_or(0);
+        while let Some((group, group_width, _)) = cells.get(to) {
+            used += group_width;
             if used > room {
                 break;
             }
             to += 1;
-            if *c == ' ' {
+            if *group == " " {
                 after_space = Some(to);
             }
         }
         if to < cells.len() {
-            // At least one character a row, however wide it is.
+            // At least one group a row, however wide it is.
             to = after_space.unwrap_or(to).max(from + 1);
         }
         let mut spans = vec![marker.clone()];
-        for run in cells[from..to].chunk_by(|a, b| a.1 == b.1) {
-            let style = if run[0].1 {
+        for run in cells[from..to].chunk_by(|a, b| a.2 == b.2) {
+            let style = if run[0].2 {
                 plain.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
             } else {
                 plain
             };
             spans.push(Span::styled(
-                run.iter().map(|(c, _)| *c).collect::<String>(),
+                run.iter().map(|(group, ..)| *group).collect::<String>(),
                 style,
             ));
         }
