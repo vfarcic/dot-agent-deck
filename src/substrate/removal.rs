@@ -112,11 +112,12 @@ struct Gate {
     /// The deck's state directory, once the deck has one
     /// ([`init`]); without one nothing is noted on a volume.
     dir: Option<PathBuf>,
-    /// Creates under way.
-    creating: BTreeSet<Pending>,
+    /// Creates under way, one entry each: two starts from one image and size
+    /// create the same template, and each is answered on its own.
+    creating: Vec<Pending>,
     /// Creates that ended without Substrate's answer, this process's and
-    /// those noted by an earlier one.
-    unanswered: BTreeSet<Pending>,
+    /// those noted by an earlier one, one entry each.
+    unanswered: Vec<Pending>,
     /// Why the note an earlier process left could not be read: no create is
     /// sent, which would write over it, and no removal is complete.
     unreadable: Option<String>,
@@ -125,8 +126,8 @@ struct Gate {
 static GATE: Mutex<Gate> = Mutex::new(Gate {
     removing: false,
     dir: None,
-    creating: BTreeSet::new(),
-    unanswered: BTreeSet::new(),
+    creating: Vec::new(),
+    unanswered: Vec::new(),
     unreadable: None,
 });
 
@@ -137,14 +138,32 @@ fn gate() -> MutexGuard<'static, Gate> {
     GATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Take one entry equal to `pending` out of `list`.
+fn take_one(list: &mut Vec<Pending>, pending: &Pending) {
+    if let Some(at) = list.iter().position(|p| p == pending) {
+        list.remove(at);
+    }
+}
+
 impl Gate {
+    /// Every create without an answer, one entry each, in order.
+    fn open_creates(&self) -> Vec<Pending> {
+        let mut all: Vec<Pending> = self
+            .creating
+            .iter()
+            .chain(&self.unanswered)
+            .cloned()
+            .collect();
+        all.sort();
+        all
+    }
+
     /// Note on the volume every create under way or unanswered.
     fn save(&self) -> std::io::Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
-        let all: BTreeSet<&Pending> = self.creating.iter().chain(&self.unanswered).collect();
-        let bytes = serde_json::to_vec(&all).map_err(std::io::Error::other)?;
+        let bytes = serde_json::to_vec(&self.open_creates()).map_err(std::io::Error::other)?;
         crate::agent_hook_config::write_atomic_owner_only(dir, &dir.join(UNANSWERED_FILE), &bytes)
     }
 }
@@ -156,7 +175,7 @@ impl Gate {
 /// it would otherwise forget a create that may still appear.
 pub fn init(dir: &Path) -> Result<(), String> {
     let path = dir.join(UNANSWERED_FILE);
-    let earlier: Result<BTreeSet<Pending>, String> = match std::fs::read(&path) {
+    let earlier: Result<Vec<Pending>, String> = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
             format!(
                 "{} could not be read ({})",
@@ -164,7 +183,7 @@ pub fn init(dir: &Path) -> Result<(), String> {
                 crate::substrate::cluster_state::parse_error(&e)
             )
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{} could not be read: {e}", path.display())),
     };
     let mut gate = gate();
@@ -220,9 +239,9 @@ impl CreateGuard {
 impl Drop for CreateGuard {
     fn drop(&mut self) {
         let mut gate = gate();
-        gate.creating.remove(&self.pending);
+        take_one(&mut gate.creating, &self.pending);
         if !self.answered {
-            gate.unanswered.insert(self.pending.clone());
+            gate.unanswered.push(self.pending.clone());
         }
         if let Err(e) = gate.save() {
             tracing::warn!(name = %self.pending.name, "the deck could not note on its volume how a create ended: {e}");
@@ -254,9 +273,9 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
                 format!("the deck could not note on its volume that it creates in its atespace ({e}). Nothing was started.")
             })?;
     }
-    gate.creating.insert(pending.clone());
+    gate.creating.push(pending.clone());
     if let Err(e) = gate.save() {
-        gate.creating.remove(&pending);
+        take_one(&mut gate.creating, &pending);
         return Err(format!(
             "the deck could not note on its volume the create of {} ({e}). Nothing was started.",
             pending.name
@@ -269,14 +288,15 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
 }
 
 /// `settled` are answered after all: listed and deleted, or in an atespace
-/// that is gone.
+/// that is gone. Each settles one create: of two with one name, the second
+/// can still make the object again.
 fn settle_answered(settled: &[Pending]) {
     if settled.is_empty() {
         return;
     }
     let mut gate = gate();
     for pending in settled {
-        gate.unanswered.remove(pending);
+        take_one(&mut gate.unanswered, pending);
     }
     if let Err(e) = gate.save() {
         tracing::warn!("the deck could not note on its volume the creates now settled: {e}");
@@ -329,16 +349,9 @@ pub async fn wait_for_creates(limit: Duration) -> Vec<Pending> {
     }
 }
 
-/// Every create without an answer now.
+/// Every create without an answer now, one entry each.
 pub fn unanswered() -> Vec<Pending> {
-    let gate = gate();
-    gate.creating
-        .iter()
-        .chain(&gate.unanswered)
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    gate().open_creates()
 }
 
 /// One thing a removal could not delete, and why.
@@ -472,8 +485,8 @@ fn unanswered_left(pending: &Pending, atespace: &str) -> Left {
 /// Delete everything in `atespace`: the actors, then the templates, which
 /// Substrate keeps while an actor uses them. An object counts as deleted
 /// only once a listing no longer shows it. `unanswered` are the creates with
-/// no answer: each is left until its object is listed and deleted, or the
-/// atespace is gone. A deck that never created anything there
+/// no answer, one entry each: each is left until its object is listed and
+/// deleted, once for each entry, or the atespace is gone. A deck that never created anything there
 /// ([`never_created`]) is done when the atespace cannot be listed.
 pub async fn sweep(
     space: &mut impl Atespace,
@@ -499,12 +512,16 @@ pub async fn sweep_within(
     let mut gone = false;
     let mut settled = Vec::new();
     for kind in [CreateKind::Actor, CreateKind::Template] {
-        let waiting: Vec<&Pending> = unanswered.iter().filter(|p| p.kind == kind).collect();
+        // By name, with how many creates of it have no answer.
+        let mut waiting: std::collections::BTreeMap<&Pending, usize> = Default::default();
+        for pending in unanswered.iter().filter(|p| p.kind == kind) {
+            *waiting.entry(pending).or_default() += 1;
+        }
         // A sandbox that could not be deleted keeps its template.
         if !removal.left.is_empty() {
             removal
                 .left
-                .extend(waiting.iter().map(|p| unanswered_left(p, atespace)));
+                .extend(waiting.keys().map(|p| unanswered_left(p, atespace)));
             continue;
         }
         match empty(space, kind, atespace, settle).await {
@@ -531,7 +548,7 @@ pub async fn sweep_within(
                 });
                 removal
                     .left
-                    .extend(waiting.iter().map(|p| unanswered_left(p, atespace)));
+                    .extend(waiting.keys().map(|p| unanswered_left(p, atespace)));
             }
             Emptied::Done {
                 deleted,
@@ -544,8 +561,9 @@ pub async fn sweep_within(
                     name: name.clone(),
                 }));
                 removal.left.extend(left);
-                for pending in waiting {
-                    if !seen.contains(&pending.name) {
+                for (pending, creates) in waiting {
+                    // One object deleted settles one create.
+                    if !seen.contains(&pending.name) || creates > 1 {
                         removal.left.push(unanswered_left(pending, atespace));
                     }
                 }
@@ -797,8 +815,8 @@ mod tests {
         *gate() = Gate {
             removing: false,
             dir: None,
-            creating: BTreeSet::new(),
-            unanswered: BTreeSet::new(),
+            creating: Vec::new(),
+            unanswered: Vec::new(),
             unreadable: None,
         };
     }
@@ -897,6 +915,59 @@ mod tests {
         let removal = quick(&mut s, "ns-a", &unanswered()).await;
         assert!(removal.complete(), "{removal:?}");
         assert!(unanswered().is_empty());
+    }
+
+    /// Two starts create one template at once. The first one's answer leaves
+    /// the second's create noted, in memory and on the volume, and a restart
+    /// finds it; two that both go unanswered are both found.
+    #[test]
+    fn two_creates_of_one_name_are_accounted_for_separately() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        let noted = || -> Vec<Pending> {
+            serde_json::from_slice(&std::fs::read(dir.path().join(UNANSWERED_FILE)).unwrap())
+                .unwrap()
+        };
+        let template = Pending::template("t-shared");
+        let first = begin_create(template.clone()).unwrap();
+        let second = begin_create(template.clone()).unwrap();
+        assert_eq!(noted(), vec![template.clone(); 2]);
+        first.answered();
+        assert_eq!(unanswered(), vec![template.clone()]);
+        assert_eq!(noted(), vec![template.clone()], "the second is under way");
+        drop(second);
+        assert_eq!(noted(), vec![template.clone()], "and got no answer");
+        drop(begin_create(template.clone()).unwrap());
+        assert_eq!(noted(), vec![template.clone(); 2]);
+        // The next process.
+        fresh_gate();
+        init(dir.path()).unwrap();
+        assert_eq!(unanswered(), vec![template; 2]);
+        fresh_gate();
+    }
+
+    /// Of two unanswered creates of one template, one is settled each time
+    /// the template is listed and deleted: the second can still make it.
+    #[tokio::test]
+    async fn one_deleted_template_settles_one_of_two_creates() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        let template = Pending::template("t-shared");
+        for _ in 0..2 {
+            drop(begin_create(template.clone()).unwrap());
+        }
+        let mut s = space(&[], &["t-shared"]);
+        let removal = quick(&mut s, "ns-a", &unanswered()).await;
+        assert_eq!(removal.deleted, 1);
+        assert_eq!(removal.left.len(), 1, "{removal:?}");
+        assert_eq!(unanswered(), vec![template]);
+        let mut s = space(&[], &["t-shared"]);
+        let removal = quick(&mut s, "ns-a", &unanswered()).await;
+        assert!(removal.complete(), "{removal:?}");
+        assert!(unanswered().is_empty());
+        fresh_gate();
     }
 
     /// A sandbox whose deletion Substrate is still running, started by the
