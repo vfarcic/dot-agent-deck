@@ -4362,6 +4362,130 @@ async fn probe_010_an_unreadable_export_with_typing_during_its_check_is_a_timed_
     }
 }
 
+/// Scenario: On Claude, the deck's check writes its Ctrl+G and its helper decides `Armed`, but nobody answers: the helper ends and Claude returns with the daemon never having heard what was in the box. The check settles as a failed one, not as a box read non-empty: the card's reason is a check that fails, the box still counts as touched, and the next check is due after the schedule's first pause, not at once and not only in half an hour. A second one waits the second pause. A person's key after such a check, or one typed while it ran, makes the next due at once, as before. (The control is a check that read the box non-empty, which waits for the box to change.)
+#[spec("inbox/probe/010")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn probe_010_a_check_nobody_answered_is_a_failed_check() {
+    use crate::composer_probe::observe::{Page, Seam};
+    use crate::composer_probe::probe::BACKOFF;
+
+    /// No mapped page: the helper is scripted.
+    struct Nowhere;
+    impl Page for Nowhere {
+        fn publish(&mut self, _count: u32) {}
+    }
+
+    let rig = Rig::new(Agent::Claude, b"");
+    // The observer's own calls for a helper it knows from its marker only.
+    let mut seam = Seam::new(G, Arc::clone(&rig.input), Nowhere);
+    let mut marked = |pid: u32, seg: u64| {
+        let now = Instant::now();
+        seam.observe(
+            &Observation {
+                generation: G,
+                key: key(pid),
+                channel: Channel::Marker,
+                attribution: Attribution::Owned,
+                claim: None,
+                decision: Some(Decision::Armed),
+                seg_seen: Some(seg),
+                native_seen: None,
+                birth_floor: now,
+            },
+            now,
+        )
+        .unwrap();
+        seam.exit(key(pid), now, now).unwrap();
+        seam.drained(key(pid), now).unwrap();
+    };
+    rig.typed(b"x").await;
+    assert!(rig.input.epoch().touched(), "the premise");
+    let mut taken = b"x".to_vec();
+    // The third in a row makes the observer broken, which changes no wait.
+    for (n, pause) in BACKOFF.into_iter().take(2).enumerate() {
+        let (number, pid) = (n as u64 + 1, 93 + n as u32);
+        rig.probe(|_| {}).await;
+        marked(pid, number);
+        rig.out(OFF);
+        rig.out(ON);
+        taken.push(7);
+        rig.settle(&taken).await;
+        let now = Instant::now();
+        assert!(
+            rig.input.segments_view(now).is_empty(),
+            "check {number} completed"
+        );
+        assert!(
+            rig.input.epoch().touched() && !rig.input.epoch().read_empty(),
+            "check {number}: nothing was read, so nothing is empty"
+        );
+        assert_eq!(
+            rig.input.advance_schedule_for_e2e(Duration::ZERO, now),
+            Some((false, number as u32, false)),
+            "check {number}: one failure, and no other check due"
+        );
+        assert!(
+            rig.input.probe_failing(),
+            "check {number}: it reads failing"
+        );
+        let almost = pause - Duration::from_secs(5);
+        assert_eq!(
+            rig.input
+                .advance_schedule_for_e2e(almost, Instant::now())
+                .map(|(due, ..)| due),
+            Some(false),
+            "check {number}: not before its pause"
+        );
+        assert_eq!(
+            rig.input
+                .advance_schedule_for_e2e(Duration::from_secs(5), Instant::now())
+                .map(|(due, ..)| due),
+            Some(true),
+            "check {number}: due after its pause"
+        );
+    }
+
+    // An edit ends the wait, as it did while this counted as a box read
+    // non-empty: a key after the check, and one typed while it ran.
+    rig.probe(|_| {}).await;
+    marked(95, 3);
+    rig.out(OFF);
+    rig.out(ON);
+    taken.push(7);
+    rig.settle(&taken).await;
+    assert!(!rig.input.probe_due(Instant::now()), "the third's pause");
+    rig.typed(b"y").await;
+    assert!(rig.input.probe_due(Instant::now()), "a key after the check");
+    rig.probe(|_| {}).await;
+    rig.typed(b"z").await;
+    marked(96, 4);
+    rig.out(OFF);
+    rig.out(ON);
+    taken.extend(b"y\x07z");
+    rig.settle(&taken).await;
+    assert!(rig.input.probe_failing(), "the fourth failed as well");
+    assert!(
+        rig.input.epoch().touched() && !rig.input.epoch().read_empty(),
+        "and nothing is empty"
+    );
+    assert!(
+        rig.input.probe_due(Instant::now()),
+        "a key during the check"
+    );
+
+    let control = Rig::new(Agent::Claude, b"");
+    control.typed(b"x").await;
+    control.probe(|_| {}).await;
+    control.input.note_read(key(93), false);
+    control.observe(&record(93, 1, Decision::Armed));
+    control.exit(93);
+    control.out(OFF);
+    control.out(ON);
+    control.settle(b"x\x07").await;
+    assert!(!control.input.probe_failing(), "a box that was read");
+    assert!(!control.input.probe_due(Instant::now()));
+}
+
 /// Scenario: A Claude Code generation asks a terminal query on its output, then the deck's check writes its Ctrl+G; while the check runs, the terminal's whole reply to that query comes in as input, which the deck exempts (it isn't typing), and the check's helper decides `Armed` and reads the box non-empty. When the check settles, the next check is not due at once: the exempt reply moved nothing in the box, so only a person's key does (Q151b's ruling 6, the case revfence28's finding 7 named).
 #[spec("inbox/probe/010")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

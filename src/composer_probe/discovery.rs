@@ -343,7 +343,8 @@ fn set(pins: &mut Pins, agent: ProbeAgent, pin: Option<Pin>) {
 }
 
 /// `program` pinned as the PTY child's shell would run it with `path`: an
-/// absolute path as it is, a bare name by the first `PATH` directory
+/// absolute path as it is, or, when it names a deck telemetry shim, what the
+/// shim runs ([`behind_shims`]), a bare name by the first `PATH` directory
 /// holding an executable file of that name that isn't a deck telemetry shim.
 /// A relative path, or a relative or empty `PATH` entry reached before a
 /// match, pins nothing: what it names depends on a directory the pin
@@ -443,10 +444,20 @@ fn package_of(found: &Path, exe: FileId) -> Option<PathBuf> {
 /// Where `program` is found with `path`, as [`pin_program`] says; with
 /// `skip_shims`, a deck telemetry shim is passed over.
 fn locate(program: &OsStr, path: Option<&OsStr>, skip_shims: bool) -> Option<PathBuf> {
+    use crate::telemetry::shim::{Script, read_script};
     use std::os::unix::ffi::OsStrExt;
     let named = Path::new(program);
     if program.as_bytes().contains(&b'/') {
-        return (named.is_absolute() && executable_id(named).is_some()).then(|| named.into());
+        if !named.is_absolute() || executable_id(named).is_none() {
+            return None;
+        }
+        // Issue #2915: a shim named by its own path runs the program behind
+        // it, as one found by name does.
+        let shim = skip_shims && matches!(read_script(named), Script::Shim(_));
+        return match shim {
+            true => behind_shims(program, path).map(|found| found.file),
+            false => Some(named.into()),
+        };
     }
     for dir in std::env::split_paths(path?) {
         if !dir.is_absolute() {
@@ -462,9 +473,75 @@ fn locate(program: &OsStr, path: Option<&OsStr>, skip_shims: bool) -> Option<Pat
     None
 }
 
+/// The program a word names ([`behind_shims`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// Its file: the path the word names, or the `PATH` entry as written,
+    /// `/`, the name.
+    pub file: PathBuf,
+    /// The program a deck's telemetry shim runs in its place, when the word
+    /// names one.
+    pub shim: Option<&'static str>,
+}
+
+/// The program that runs for `program` with `path`: the file the word names
+/// (an absolute path as it is, a bare name by the first `PATH` directory
+/// holding an executable file of that name), or, when that file is a deck's
+/// telemetry shim, what the shim runs: the first file on `path` of the same
+/// name that is none (issue #2915). A shim is told by its content
+/// ([`crate::telemetry::shim::read_script`]). `None` when nothing is found,
+/// for a relative path or a relative or empty `PATH` entry reached before a
+/// match, for a shim of another program, and for a file the deck's own shims
+/// could disagree about.
+pub fn behind_shims(program: &OsStr, path: Option<&OsStr>) -> Option<Found> {
+    use crate::telemetry::shim::{Script, read_script};
+    use std::os::unix::ffi::OsStrExt;
+    let named = Path::new(program);
+    // The shim of `program`'s name the word names itself, if it does.
+    let mut shim = None;
+    let mut name = program;
+    if program.as_bytes().contains(&b'/') {
+        if !named.is_absolute() {
+            return None;
+        }
+        executable_id(named)?;
+        match read_script(named) {
+            Script::Other => {
+                return Some(Found {
+                    file: named.into(),
+                    shim: None,
+                });
+            }
+            Script::Shim(of) if named.file_name() == Some(OsStr::new(of)) => {
+                shim = Some(of);
+                name = OsStr::new(of);
+            }
+            Script::Shim(_) | Script::Unclear => return None,
+        }
+    }
+    for dir in std::env::split_paths(path?) {
+        if !dir.is_absolute() {
+            return None;
+        }
+        let mut file = dir.into_os_string();
+        file.push("/");
+        file.push(name);
+        let file = PathBuf::from(file);
+        if executable_id(&file).is_none() {
+            continue;
+        }
+        match read_script(&file) {
+            Script::Other => return Some(Found { file, shim }),
+            Script::Shim(of) if name == of => shim = Some(of),
+            Script::Shim(_) | Script::Unclear => return None,
+        }
+    }
+    None
+}
+
 /// The `(dev, ino)` of the executable regular file at `path`, symlinks
 /// followed.
-fn executable_id(path: &Path) -> Option<FileId> {
+pub(super) fn executable_id(path: &Path) -> Option<FileId> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     std::fs::metadata(path)
         .ok()
@@ -2019,6 +2096,47 @@ mod tests {
             Pins::default()
         );
     }
+    /// Scenario: A direct Codex pane, and a launcher pane, whose command names Codex by the path of a deck's telemetry shim pins the first real Codex on the spawn PATH, which is what the shim runs, with a second deck's shim in between too; with no real Codex on that PATH nothing is pinned (issue #2915).
+    #[spec("inbox/probe/035")]
+    #[test]
+    fn probe_035_a_shims_own_path_pins_the_program_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = |deck: &str| {
+            crate::telemetry::shim::install(&dir.path().join(deck), "/a/deck")
+                .unwrap()
+                .join("codex")
+        };
+        let (first, second) = (shim("first"), shim("second"));
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::copy("/bin/sh", bin.join("codex")).unwrap();
+        let path = std::env::join_paths([second.parent().unwrap(), &bin]).unwrap();
+        let word = first.display();
+        for (class, command) in [
+            (PaneClass::Direct(ProbeAgent::Codex), format!("{word} -m x")),
+            (
+                PaneClass::Launcher(ProbeAgent::Codex),
+                format!("run {word}"),
+            ),
+        ] {
+            let pin = pin_at_spawn(class, Some(&command), Some(&path)).codex;
+            assert_eq!(
+                pin.map(|pin| (pin.path, pin.exe)),
+                executable_id(&bin.join("codex")).map(|exe| (bin.join("codex"), exe)),
+                "{command}"
+            );
+        }
+        assert_eq!(
+            pin_at_spawn(
+                PaneClass::Direct(ProbeAgent::Codex),
+                Some(&word.to_string()),
+                second.parent().map(Path::as_os_str)
+            ),
+            Pins::default(),
+            "a shim with no real Codex behind it"
+        );
+    }
+
     /// Scenario: A launcher pane whose command names its agent's executable by an absolute path (a shell's `exec "$@"` wrapper, a launcher script) pins that file, not the agent's name on the spawn PATH, which holds another copy; a command naming the agent only by a relative path, or naming another agent's path, pins by name on the PATH as before; a path that names nothing executable falls back to the PATH too (issue #2620).
     #[spec("inbox/probe/035")]
     #[test]

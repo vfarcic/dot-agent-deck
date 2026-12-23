@@ -1257,6 +1257,12 @@ fn journal_restore_198_an_idle_clear_worker_notice_matches_its_forecast() {
         ),
         0,
     );
+    // `work-done` answers once the report is queued for the journal, and the
+    // forecast reads the journal's file: before the line is written the worker
+    // still owes the task.
+    journal::wait_for(&decks.state, "the finished task's report", |lines| {
+        journal::find(lines, "reported", |line| line["task_id"] == task.as_str()).cloned()
+    });
     let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
     let forecast = decks.person(&["daemon", "forecast", "--json"]);
     exit(&forecast, 0);

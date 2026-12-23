@@ -1,7 +1,7 @@
 2.1.312 empty offset=1882 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 
@@ -53,7 +53,7 @@
 2.1.312 slash offset=2447 cursor=(47, 3)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 
@@ -105,7 +105,7 @@
 2.1.312 at offset=3034 cursor=(47, 3)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 
@@ -157,7 +157,7 @@
 2.1.312 bang offset=4592 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 
@@ -209,7 +209,7 @@
 2.1.312 exit-warning offset=6047 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 
@@ -261,7 +261,7 @@
 2.1.312 transcript-quotation offset=7947 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.312
-▝▜██████▀  Haiku 5.5 · Claude Max
+▝▜██████▀  Haiku 5.5 · hidden lab
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-78360-vQdgQE/.tmpeQwVgP
 
 

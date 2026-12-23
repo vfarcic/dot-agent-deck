@@ -20,27 +20,62 @@ The app reads the flag when it starts, so restart it after a change ([Configurat
 For each dispatcher on the daemon you see its view, one below the other. Above each view the deck (not the dispatcher) writes a line with:
 
 - **Who composed it**: the dispatcher's name and status.
-- **When**: the time the deck received this view.
+- **When**: the time the deck received this view, and how long ago, such as `2m ago`, kept current while you look.
 - **Asked at**: when the deck last asked for a fresh view, while unanswered.
 - **Not answering**, in amber, when the dispatcher has not sent a view within 5 minutes of being asked.
 - **Refresh**, which asks the dispatcher for a fresh view now.
 
-Everything inside the view is the dispatcher's choice: what it shows, how it lays it out, and which buttons it offers. Below each view the deck keeps the [Message the dispatcher](#message-the-dispatcher) box. Under a [page](#a-page-designed-for-the-situation), the progress of your press sits with it, and both stay at the bottom of the window while the page scrolls. Below the views, the deck lists the agents that belong to no dispatcher, as in the Table view. A daemon with no dispatcher shows only that list; [start a dispatcher pane](dispatcher-mode.md#start-a-dispatcher-pane) to get a view.
+Everything inside the view is the dispatcher's choice: what it shows, how it lays it out, and which buttons it offers. Below each view the deck keeps the [Message the dispatcher](#message-the-dispatcher) box, with the dispatcher's latest replies above it. Under a [page](#a-page-designed-for-the-situation), the progress of your press sits with it, and both stay at the bottom of the window while the page scrolls. Below the views, the deck lists the agents that belong to no dispatcher, as in the Table view. A daemon with no dispatcher shows only that list; [start a dispatcher pane](dispatcher-mode.md#start-a-dispatcher-pane) to get a view.
 
 ## A page designed for the situation
 
-A dispatcher usually sends a **page** it designed for what is going on, laid out its own way: a headline, the decisions that wait on you set apart, a queue of pull requests with what to read, a timeline. The deck gives the page the app's colours, so a page that uses them follows the app's light or dark theme. A newer page from the dispatcher replaces the one on screen, and what you typed in the message box stays.
+A dispatcher usually sends a **page** it designed for what is going on, laid out its own way: a headline, the decisions that wait on you set apart, a queue of pull requests with what to read, a timeline. The deck gives the page the app's colours, so a page that uses them follows the app's light or dark theme.
+
+**A new page updates the one on screen in place.** The dispatcher keeps each part of its page under a stable name and usually sends only the parts that changed. A part that did not change keeps your scroll position, the sections you opened and the button you had focused; a part that changed is drawn anew and outlined for a moment so you see what moved. What you typed in the message box stays.
 
 The page acts through its buttons and links, and nothing else in it runs:
 
 - **A button that sends** shows the exact text it sends when you point at it or tab to it, as a tooltip and in a **Sends to** box laid over the foot of the page, beside the button and never over it. A long text shows whole. When it is longer than the window has room for, the box says so: move the pointer onto it and scroll, or press Page Down and Page Up while the button has focus. Pressing the button sends that text to the dispatcher, the way any [press](#act-on-it) goes.
+- **A button the dispatcher marks for review**, which the catalog asks for on anything hard to undo such as a merge or a release, is checked first: pressing it opens a step under the page that reads **The page asks you to check this before it is sent to** the dispatcher, with the exact text, **Send this text** and **Cancel**. Nothing is sent until you press **Send this text**.
+- **Buttons that are one decision**, such as Merge and Hold for the same pull request: once you press one, the others are dimmed and send nothing until the dispatcher next updates its view, whatever it changes, or until your press turns out not sent. Buttons that are not grouped stay independent.
+- **A button that opens something in the app**: a pull request or issue opens in the app's own browser, and an agent's button opens that agent's pane. It opens only what the deck checked itself; otherwise it opens nothing and says why under the page, such as **Nothing was opened: the deck has not checked** that pull request.
 - **A link** opens its web page in your browser, and shows its address the same way before you press it. Only `http` and `https` addresses open; if one does not, the page says why under it. A link to a part of the page scrolls there.
 
-A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispatcher for a smaller one; the message box still works.
+The page can also carry **badges the deck fills in**: a pull request's or issue's number, state and verdict (such as its number, then `open · ready to merge`), or an agent's name and live status. They come from the deck's own checks ([What the deck checks itself](#what-the-deck-checks-itself)), not the dispatcher's words, and stay current without a new page.
 
-Under the page, the deck shows how your press is doing, with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
+A page too large for Fleet to draw (over 128 KiB) shows a note asking the dispatcher for a smaller one; the message box still works. A page written so that it reads as a different page each time it is read shows a note that Fleet does not show it.
 
-A press still waiting for the dispatcher keeps its line and its **Cancel** when you press another button, a press that was not sent or not confirmed keeps its line, with the reason, when you press another button or a new page arrives, until you dismiss it, and a press refused before anything was sent (the last one is still on its way, or was not confirmed) says so there. The dispatcher answers a press by sending an updated page, which shows what it did. Once the deck has taken a press, the page's other buttons still work: unlike an item's buttons, they are not one decision.
+**The button you pressed shows how its press is doing** with an icon and a colour the deck draws on it. Point at the button or tab to it and the **Sends to** box says why, above the text it sends. The button carries words only when you need to act:
+
+| The button shows | What it means | What you do |
+| --- | --- | --- |
+| A turning circle, teal | Sending: the deck has not answered yet, or is typing it | Nothing |
+| An hourglass, with a dashed amber edge | Waiting until the dispatcher is idle, an earlier press has gone, a paste has finished, or the deck can check its input box | Nothing, or **Cancel** it under the page |
+| A warning triangle and the reason, such as **You have text in its input box**, with an amber edge | Waiting for you: a prompt or dialog in the dispatcher's pane, your text in its input box, a pane the deck can't type into, or a screen it doesn't recognise | Sort it out in the dispatcher's pane, or **Cancel** |
+| A warning triangle and **The dispatcher is asking you something in its pane** or **The dispatcher stopped with an error**, with an amber edge | Delivered, and the dispatcher now waits on you, even if it has updated its page since | Answer it, or check its pane |
+| A turning gear, teal, and the dispatcher's own line beside the button, such as **Working on …** | Delivered, and the dispatcher is working on it. The gear stays while it works, also after it updates its page | Nothing |
+| A check, green | Delivered, and the deck has not seen the dispatcher work on it | Nothing |
+| A check in circling arrows and **Finished without an update: press Refresh**, with a grey edge | The dispatcher stopped working without updating its page | Press **Refresh** |
+| A cross and **Not sent**, red | Not sent. Point at the button or tab to it to see why | Press again if you still want it |
+| A question mark and **Not confirmed**, with an amber edge | The deck's answer was lost, or the deck couldn't confirm that the dispatcher took it, so it may have reached the dispatcher | See [When a press is not confirmed](#when-a-press-is-not-confirmed) |
+
+The gear and the warning last until the dispatcher next stops. Then the press is done: if the dispatcher updated its page, the mark goes and its own line beside the button says how it went, and later work by the dispatcher does not mark that button again. A not-sent button's mark goes with the next page, whether or not you have Fleet open. When a new page is the reason the press was not sent, that page shows the mark, and the page after it clears it; with an older daemon, the new page may clear the mark at once. If your system asks for reduced motion, the icons pulse slowly instead of turning.
+
+Under the page, the deck keeps the full record with the exact text that went out: **Sending** at once, then the stages in [How a press reaches the dispatcher](#how-a-press-reaches-the-dispatcher) (**Waiting** and why, **Delivered**), or **Not confirmed** with **Check again**, **Press again** and **I checked, clear this** ([When a press is not confirmed](#when-a-press-is-not-confirmed)). Checking or clearing sends nothing.
+
+Each press keeps its own line when you press another button or a new page arrives: one still waiting with its **Cancel** for as long as it can be cancelled, one not sent with the reason until you close the line with its **×**, and one not confirmed until it is settled or you choose **I checked, clear this**. A press refused before anything was sent says so there.
+
+**Pressing the same button again sends nothing while its first press is unsettled** (sending, waiting, or not confirmed). The page says **Nothing was sent**, where the first press is, and what makes the button work again ([The same text is not sent twice](#the-same-text-is-not-sent-twice)).
+
+**If the page changes just as you press**, what happens depends on which page your press landed on, and the deck says so under the page:
+
+- **On the old page**: the press is sent only if the new page still has the same choice: a button with the same text, for the same decision where the dispatcher names one. Otherwise you see **Nothing was sent: the page changed before your press** went out. A page that does not name its decisions is compared by the text alone, so a button that says only **Yes** can be taken for the new page's **Yes**: after a page changes as you press, check the text under the page.
+- **On the new page, on a button it just added, changed or moved**: for half a second after the page appears such a button sends nothing, so a press you meant for what was there before does not send the button that took its place. You see **Nothing was sent: the page changed just before your press**. A button that stayed as and where it was works at once, and so does every button of the page you open Fleet on. That includes a button the whole page carried down because something above it in the Fleet view grew, so look before you press right after the view changes. When the app's theme changes, the page takes the new colours in place, and what you had opened, typed or focused in it stays. The page may lay itself out differently in the new theme, so all its buttons wait the same half second. A page can also lay itself out differently when your system switches between light and dark or changes its motion, contrast or colour settings; when the page sees such a change, its buttons wait the same half second. A button that names no decision and keeps its text and its place does not count as changed, even if the question beside it is now another one, so check the text before you press a button that says only **Yes**.
+- **While the step that asks you to check a text is open**: any update of the dispatcher's view closes the step, even one with the same page, and you see **Nothing was sent: the dispatcher updated its view while you were checking** that text.
+
+Each time, read the page, then choose again. A press that was not sent holds no button. If the new view has no page, or one too large to draw, the deck says that instead.
+
+The dispatcher answers a press in the part of the page it concerns: at once it writes a short line such as **Working on …** beside the button, and keeps it current until it is done.
 
 A dispatcher can also build its view from the deck's own parts instead (items, cards, choices, charts), described in the sections below.
 
@@ -53,7 +88,7 @@ A pull request, issue or agent named in a view is drawn from the deck's own chec
 - **The default branch's CI** shows whether the newest commit's checks pass, fail or run, labelled such as `main CI`.
 - **An agent** shows its live status.
 
-**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote; a link on the dispatcher's own page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
+**Click one to open it**: a pull request, an issue or the CI page opens in the app's own browser, as from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card), and an agent opens its pane. These references open only what the deck checked, never an address the dispatcher wrote. On a [page](#a-page-designed-for-the-situation), the same checks fill its badges and decide what its in-app buttons open; an ordinary link on the page opens in your browser instead. The deck keeps these current until the dispatcher sends a new view or stops. If a deck is too busy to answer, Fleet keeps its last list with a note that it may be out of date.
 
 ## Items: one thing that needs you, in one place
 
@@ -63,7 +98,7 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 
 Every control sends text to the dispatcher that composed the view, and nothing else: no control runs a command or reaches another agent. A dispatcher offers buttons for answers it can predict (merge it, hold it), choices or checkboxes for picking several things, and a text box for anything else.
 
-- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line asking the dispatcher to send an updated view once it has acted; that line is shown under the **Message the dispatcher** box.
+- **A button shows exactly the text it sends.** When it includes your picks or typed text, the app shows the finished text first. The deck adds one line of its own. Under a press, it asks the dispatcher to say beside the button what it is working on before it starts, to keep the button until it is done, and then to show the result. Under a message, it asks for a reply and an updated view. The lines for the view on screen are shown in full under the **Message the dispatcher** box, as this version of the app knows them; an older deck may add other ones.
 - **A pressed button stays pressed** (a check and a **Pressed** tag) until the dispatcher answers with an updated view, and the other buttons of the same decision (one item, or one card) are disabled, so you cannot send two answers to one decision. If no updated view comes, press **Refresh**.
 - **A press acts only on the view you made it in.** If a newer view arrived or the dispatcher restarted, nothing is sent; press again in the view now shown.
 - **Not sent** and why: nothing was sent, and the button works again.
@@ -75,11 +110,28 @@ A text box takes at most 4000 characters. Invisible characters, or ones that cha
 
 If the deck took a press but its answer was lost, the button says **not confirmed**: it may have been sent, and its decision stays disabled. It shows as sent if Fleet then sees it.
 
-- **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked).
+- **Check again** asks the deck whether it took the press, and sends nothing (**Not checked** if the deck could not be asked). If the deck says the press failed or was cancelled, you see **Not sent** and the button works again. If it took the press but cannot show how it ended, the press stays **not confirmed**, with **I checked, clear this**.
 - **Press again** appears when the deck cannot say (it remembers a press for about ten minutes, or it restarted). It sends the text as a new press, which the dispatcher may get twice: check its pane first.
-- **I checked, clear this** removes the warning without sending anything.
+- **I checked, clear this** removes the warning without sending anything, and the button works again.
 
-Presses still waiting when the daemon restarts are dropped and read **Not confirmed: the deck restarted after this press was last seen waiting**; check the dispatcher's pane before pressing again.
+A press the deck did take can read **not confirmed** too, such as **Typed, not confirmed — check its pane**. Its line has **I checked, clear this** as well.
+
+#### The same text is not sent twice
+
+While a press may still arrive, its button sends nothing more. If the dispatcher's next view has another button that sends the same text, in place of the one you pressed, that button sends nothing either, and says why. Buttons that send another text work as usual. The button works again when the press is settled, which you can bring about like this:
+
+| The first press | What makes the button work again |
+| --- | --- |
+| Still waiting for the deck's answer | The answer, or **Check again** once the press reads not confirmed |
+| Waiting to be typed or sent as your message | **Cancel** on its line, or its delivery |
+| Queued in the dispatcher's inbox, or being typed | Its delivery, or the dispatcher stopping: the deck can no longer take it back |
+| Not confirmed | **Check again** where it is offered; otherwise look at the dispatcher's pane, then **I checked, clear this** |
+
+**After you restart the app**, a press the deck still lists holds its buttons as before. One you had cleared shows again while the deck still lists it; clear it again. The app does not remember a press whose answer was lost before the restart, so nothing warns you about that one: check the dispatcher's pane before you press its button again.
+
+#### When the dispatcher stops first
+
+If the dispatcher stops (the deck restarted, another agent took its pane, or you closed it) before a press or message is known to be delivered or not sent, you get one warning for it: **Not confirmed: the dispatcher stopped before this press was confirmed, so it may or may not have got it.** Check what the dispatcher did. If nothing happened, **Press again** (**Send again** for a message) sends it to the dispatcher now in that pane; a dispatcher that came back with its conversation may then get it twice. The new dispatcher's own buttons are not held. The **×** removes the warning and sends nothing. A press or message you had already cleared gets no warning.
 
 ### How a press reaches the dispatcher
 
@@ -110,16 +162,18 @@ Under each view, the deck draws a **Message the dispatcher** box and **Send**, t
 - **An instruction**, such as "start the next issue" or "close 2523, it is a duplicate".
 - **What the view should show**, such as "put each pull request on its own" or "leave out Renovate's issues". The dispatcher sends a new view; if only the app can do it, the dispatcher says so and offers to file an issue.
 
-**Enter** sends, as **Send** does; **Shift+Enter** adds a line (the box says so under it). **Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for an updated view. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
+**Enter** sends, as **Send** does; **Shift+Enter** adds a line (the box says so under it). **Send** sends exactly what you typed (at most 4000 characters) as your own message, the way a press goes, plus the line asking for a reply and an updated page. The box clears, and a line under it says when it was sent and how it went, such as **Sent 14:05 · typed into its input box · Delivered: Start the next issue**, or **Waiting** with **Cancel**. When a message does not get through:
 
 - **Not sent** and why: the box keeps your text (or offers **Restore message** if you typed something new). Nothing is sent to a dispatcher restarted since its view was drawn.
 - **Not confirmed**: **Check again** asks the deck and sends nothing; **Send again** sends a new message the dispatcher may get twice; **I checked, clear this** clears the warning.
+
+**The dispatcher's replies** appear above the box, each with its time, oldest first and the newest last, up to its latest five. A dispatcher posts a reply when it answers your message, and usually also updates the parts of its page your message changed.
 
 ## What it costs
 
 Nothing for your agents unless you open Fleet: no agent is asked anything, and no tokens are spent, while Fleet is closed. The deck only keeps checking the pull requests, issues and CI that a dispatcher's latest view names.
 
-When you open Fleet, the last view shows at once. The deck asks for a fresh one when you press **Refresh**, or when the view is more than 10 minutes old; composing takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
+When you open Fleet, the last view shows at once. The catalog asks a dispatcher to send a new page only when the deck asks for one, or in answer to your press or message. When you open Fleet on a page more than 10 minutes old, the deck asks the dispatcher to **catch up**: read its page and update only the parts that changed, which is quicker than a new page. A page whose parts have no names the deck can update one at a time is asked for whole instead, and so are presses on it and your messages to its dispatcher. **Refresh** asks it for a whole new view instead. Either takes the dispatcher a turn, so it can take a while. A dispatcher silent for 5 minutes is marked **not answering**; its view and controls stay usable, and presses wait. Views are kept only while the daemon runs.
 
 ## How a dispatcher composes its view
 
@@ -132,16 +186,24 @@ dot-agent-deck fleet send --file view.json
 
 `fleet catalog` prints the components a view can use, for the catalog version your app draws (without `--catalog-version`, version 1). Version 3 adds the page a dispatcher designs in HTML, and the request asks for a page by default; an older app asks for version 2 and gets a view built from the deck's parts. `dot-agent-deck fleet send` sends the view, from a file or from standard input with `--file -`, and refuses one that uses anything outside the catalog, with the reasons. If a view keeps failing for nesting too deeply, ask the dispatcher for a flatter one.
 
+To keep a page current, the catalog tells the dispatcher to use three more commands, all run in its own pane:
+
+- `dot-agent-deck fleet get` prints the page the deck holds for it and its revision.
+- `dot-agent-deck fleet send --sections <file>` sends only the parts that changed, each replacing the part of the page with the same name; one the page does not have is refused and named.
+- `dot-agent-deck fleet send --reply "<text>"` posts a reply that appears above your **Message the dispatcher** box.
+
+These need a daemon from the same release; an older one refuses them with exit code `2`, and the dispatcher can still send a whole page with `--file`.
+
 | `fleet send` exits with | Meaning |
 | --- | --- |
-| `0` | Accepted: `Fleet view accepted (revision N)`. |
+| `0` | Accepted: `Fleet view accepted (revision N)` (a reply: `Reply posted beside your fleet view.`). |
 | `1` | Refused, with reasons, or sent from a pane that is not a dispatcher. |
-| `2` | The daemon has no Fleet. |
+| `2` | The daemon has no Fleet, or (for `--sections`, `--reply` and `fleet get`) is from an earlier release. |
 | `3` | No daemon is running for this pane. |
 
 Which dispatchers compose a view:
 
-- **Claude Code, Codex, OpenCode, Pi and Devin** compose a view on request and act on what you press.
+- **Claude Code, Codex, OpenCode, Pi and Devin** compose a view on request and act on what you press; catching up, section updates and replies are `dot-agent-deck` commands like `fleet send`, so each of them can use them wherever it can run `fleet send`.
 - **Devin** takes the request, and each press and message, only when you ask it in its pane to run `dot-agent-deck inbox fetch` ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)).
 - **Codex** in its `workspace-write` sandbox needs network access for `fleet send`: start it with `-c "sandbox_workspace_write.network_access=true"` ([Codex as a role or worker](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access)).
 - **Antigravity** takes the request too, but has not been checked composing a view.

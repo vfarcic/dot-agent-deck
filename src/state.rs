@@ -1256,6 +1256,9 @@ pub struct SessionState {
     /// and daemon-synthetic frames also move and which follows the wall
     /// clock. `None` until a native frame arrives. Process-local.
     pub last_native_hook_at: Option<std::time::Instant>,
+    /// Issue #2937: set while the card reads `Compacting` for a compaction that
+    /// began with no turn under way. See [`RestingCompaction`]. Process-local.
+    pub resting_compaction: Option<RestingCompaction>,
     /// Issue #770: this session's pane is an ORPHANED orchestration role pane —
     /// the daemon holds no orchestration role for it, so
     /// `dot-agent-deck delegate` from it is refused and no worker can be
@@ -1406,6 +1409,104 @@ impl SubagentWait {
         self.resolved = resolved;
         self
     }
+}
+
+/// Issue #2937: how long after the subagent writing a compaction's summary has
+/// stopped the daemon waits for the `SessionStart` that reports success before
+/// it reads the compaction as over. Of 142 compactions at the prompt in one
+/// deck's log, 141 sent it within 9 s. Ending one early costs little: its
+/// `SessionStart` sets `Idle` too.
+pub(crate) const COMPACTION_SUMMARY_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Issue #2937: how long a compaction at the prompt may go with no report at
+/// all. An Escape ends one with no hook whatever (measured on Claude Code
+/// 2.1.357), so only time can. The longest of 155 successful ones in one deck's
+/// log took 868 s.
+pub(crate) const COMPACTION_MAX: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+/// Issue #2937: a compaction that began while the agent was at its prompt.
+///
+/// Short of new work, only its own report would end one: no turn is under way
+/// whose `Stop` would. And Claude Code reports only success (`SessionStart`, and `PostCompact`). A
+/// refused or empty summary ends in the `SubagentStop` or `StopFailure` of the
+/// subagent writing it, which the hook CLI sends as `SubagentStop`, and an
+/// interrupted one in nothing (measured on 2.1.357, 2026-12-23). So the daemon
+/// ends it on time ([`AppState::overdue_compactions`]). A compaction inside a
+/// turn has none of this: the turn's next report or its end moves the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestingCompaction {
+    pub started: std::time::Instant,
+    /// When the newest subagent that could have been writing the summary
+    /// stopped.
+    pub summary_stopped: Option<std::time::Instant>,
+}
+
+impl RestingCompaction {
+    fn overdue(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.started) >= COMPACTION_MAX
+            || self
+                .summary_stopped
+                .is_some_and(|at| now.saturating_duration_since(at) >= COMPACTION_SUMMARY_GRACE)
+    }
+}
+
+/// One compaction [`AppState::overdue_compactions`] found over.
+pub(crate) struct OverdueCompaction {
+    /// The card's key in [`AppState::sessions`].
+    pub card: String,
+    /// Whether the card is an outside agent's, as [`crate::daemon`]'s ingest
+    /// takes it.
+    pub unproven: bool,
+    /// The daemon's report that ends it.
+    pub event: AgentEvent,
+}
+
+/// Issue #2937: whether `session` has no turn under way, so a compaction that
+/// starts now is one [`RestingCompaction`] describes. `Error` alone does not
+/// say: a failed tool call sets it inside a turn and `StopFailure` at the end of
+/// one, so there the agent's own last report decides.
+fn is_at_rest(session: &SessionState) -> bool {
+    match session.status {
+        SessionStatus::Idle | SessionStatus::Waiting => true,
+        SessionStatus::Compacting => session.resting_compaction.is_some(),
+        SessionStatus::Error => session
+            .recent_events
+            .iter()
+            .rev()
+            .find(|e| !e.is_from_subagent() && !e.is_daemon_synthetic())
+            .is_some_and(|e| {
+                e.event_type == EventType::Idle
+                    || (e.event_type == EventType::Error && e.tool_name.is_none())
+            }),
+        _ => false,
+    }
+}
+
+/// Issue #2937: whether `event` can be the end of the subagent writing a Claude
+/// Code compaction's summary. Claude Code sends no `SubagentStart` for that one,
+/// so a subagent whose start was seen is another: `running` holds the daemon's
+/// live ones ([`BackgroundTrack::subagents`]), and the journal, which forgets
+/// old starts, covers a card that has no such record.
+fn may_end_compaction_summary(
+    session: &SessionState,
+    event: &AgentEvent,
+    running: Option<&HashMap<String, i64>>,
+) -> bool {
+    let id = |e: &AgentEvent| {
+        e.metadata
+            .get(crate::event::SUBAGENT_ID_METADATA_KEY)
+            .cloned()
+    };
+    let Some(stopped) = id(event) else {
+        return false;
+    };
+    event.event_type == EventType::SubagentStop
+        && session.agent_type == AgentType::ClaudeCode
+        && !running.is_some_and(|running| running.contains_key(&stopped))
+        && !session
+            .recent_events
+            .iter()
+            .any(|e| e.event_type == EventType::SubagentStart && id(e).as_ref() == Some(&stopped))
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -11186,6 +11287,7 @@ impl AppState {
                 shell_synthetic_working: false,
                 native_hooks_reported: false,
                 last_native_hook_at: None,
+                resting_compaction: None,
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
@@ -13777,6 +13879,72 @@ impl AppState {
         events
     }
 
+    /// Issue #2937: the end of every compaction at the prompt that is overdue at
+    /// `now` ([`RestingCompaction`]). Read-only: the caller ingests each event,
+    /// so the card, telemetry and attached clients all move on it, once
+    /// [`Self::claim_overdue_compaction`] agrees under the lock that applies it.
+    pub(crate) fn overdue_compactions(&self, now: std::time::Instant) -> Vec<OverdueCompaction> {
+        self.sessions
+            .iter()
+            .filter(|(card, _)| self.compaction_overdue(card, now))
+            .map(|(card, session)| {
+                let unproven = self.unproven_sessions.contains_key(card);
+                // The pane's newest hook session, which a `/clear` moves while
+                // the card keeps its key, as the shell-activity monitor names it.
+                let session_id = session
+                    .pane_id
+                    .as_deref()
+                    .filter(|_| !unproven)
+                    .and_then(|pane| self.pane_hook_session_id(pane))
+                    .unwrap_or_else(|| card.clone());
+                OverdueCompaction {
+                    card: card.clone(),
+                    unproven,
+                    event: AgentEvent {
+                        session_id,
+                        agent_type: session.agent_type.clone(),
+                        event_type: EventType::Idle,
+                        tool_name: None,
+                        tool_detail: None,
+                        cwd: None,
+                        timestamp: Utc::now(),
+                        user_prompt: None,
+                        metadata: std::collections::HashMap::from([(
+                            crate::event::COMPACTION_ENDED_METADATA_KEY.to_string(),
+                            crate::event::COMPACTION_ENDED_METADATA_VALUE.to_string(),
+                        )]),
+                        pane_id: session.pane_id.clone(),
+                        agent_id: session.agent_id.clone(),
+                        agent_version: None,
+                        schema_version: None,
+                        live_target: None,
+                        background: None,
+                        background_revision: None,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Take the record of card `card`'s compaction if it is still overdue at
+    /// `now`, so each compaction is ended at most once. `false` when a report
+    /// arrived since [`Self::overdue_compactions`] listed it.
+    pub(crate) fn claim_overdue_compaction(&mut self, card: &str, now: std::time::Instant) -> bool {
+        let overdue = self.compaction_overdue(card, now);
+        if overdue && let Some(session) = self.sessions.get_mut(card) {
+            session.resting_compaction = None;
+        }
+        overdue
+    }
+
+    /// Whether card `card` is in a compaction at the prompt overdue at `now`.
+    fn compaction_overdue(&self, card: &str, now: std::time::Instant) -> bool {
+        self.sessions
+            .get(card)
+            .and_then(|session| session.resting_compaction)
+            .is_some_and(|compaction| compaction.overdue(now))
+    }
+
     /// Caller validation shared by [`Self::handle_delegate_with_state`] and
     /// [`handle_restart_role_with_state`] (issue #868): only a pane the
     /// daemon holds an orchestration role for — and specifically its
@@ -15775,7 +15943,8 @@ impl AppState {
         // below maps this event onto it by pane and agent), but a client whose
         // card is already gone (the successor's first event retired it) must
         // not rebuild it from this.
-        if event.is_quota_block_lift()
+        // Issue #2937: so is its end of a compaction.
+        if (event.is_quota_block_lift() || event.is_compaction_end())
             && !self.sessions.iter().any(|(id, session)| {
                 *id == event.session_id
                     || (session.pane_id.is_some()
@@ -16039,9 +16208,11 @@ impl AppState {
         // the reuse guard for issue #398 — the adoption fallback below needs the
         // same predicate, for a related reason spelled out at its use.
         // Issue #714: the daemon's lift of a replaced agent's block speaks for
-        // the REPLACED generation, so it may retire and adopt nothing.
-        let claims_generation =
-            event.event_type != EventType::SessionEnd && !event.is_quota_block_lift();
+        // the REPLACED generation, so it may retire and adopt nothing. Issue
+        // #2937: nor is the daemon's end of a compaction a takeover.
+        let claims_generation = event.event_type != EventType::SessionEnd
+            && !event.is_quota_block_lift()
+            && !event.is_compaction_end();
 
         // Issue #925: a producer's session key says nothing about WHICH PANE a
         // frame came from, and this is the last point before the key is spent.
@@ -17137,6 +17308,7 @@ impl AppState {
                 shell_synthetic_working: false,
                 native_hooks_reported: false,
                 last_native_hook_at: None,
+                resting_compaction: None,
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
@@ -17317,6 +17489,14 @@ impl AppState {
             Some(track) => track.reports_turn_boundaries,
             None => carries_aggregate,
         };
+
+        // Issue #2937: before the track below forgets the subagent this ends.
+        if session.resting_compaction.is_some()
+            && may_end_compaction_summary(session, &event, track.as_deref().map(|t| &t.subagents))
+            && let Some(compaction) = session.resting_compaction.as_mut()
+        {
+            compaction.summary_stopped = Some(std::time::Instant::now());
+        }
 
         let asserted_status =
             Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
@@ -17515,6 +17695,16 @@ impl AppState {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
             _ if blocked_hold => false,
+            // Issue #2937: the daemon saying a compaction ended with no report.
+            // Only a Compacting card moves.
+            _ if event.is_compaction_end() => {
+                let asserted = session.status == SessionStatus::Compacting;
+                if asserted {
+                    session.status = SessionStatus::Idle;
+                    session.active_tool = None;
+                }
+                asserted
+            }
             // PRD #1666 long-turn delivery: the daemon saying a message it
             // reported not delivered reached the agent after all. Only the
             // card's not-delivered Error moves, to `Thinking`: the agent has
@@ -17817,6 +18007,10 @@ impl AppState {
                 true
             }
             EventType::Compacting => {
+                session.resting_compaction = is_at_rest(session).then(|| RestingCompaction {
+                    started: std::time::Instant::now(),
+                    summary_stopped: None,
+                });
                 session.status = SessionStatus::Compacting;
                 session.active_tool = None;
                 true
@@ -17902,6 +18096,10 @@ impl AppState {
                 }
                 session.status = SessionStatus::WaitingForInput;
             }
+        }
+        // Issue #2937: so does the record of a compaction at the prompt.
+        if session.status != SessionStatus::Compacting {
+            session.resting_compaction = None;
         }
         // Issue #1364: and so does a wait's subagent attribution.
         if session.status != SessionStatus::WaitingForInput {
@@ -23708,6 +23906,7 @@ mod tests {
                 shell_synthetic_working: false,
                 native_hooks_reported: false,
                 last_native_hook_at: None,
+                resting_compaction: None,
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
@@ -25070,6 +25269,7 @@ mod tests {
                 &[],
                 None,
                 Some(CommandWrapper::CodexLinuxSandbox),
+                &std::collections::HashSet::new(),
             )
             .expect("the agent is in the table")
         };
@@ -28641,6 +28841,197 @@ mod tests {
         generic.agent_type = AgentType::None;
         state.apply_event(generic);
         assert_eq!(pane_x_card(&state).status, SessionStatus::Thinking);
+    }
+
+    /// Scenario: Feed a Claude Code card the hooks Claude Code 2.1.357 sends
+    /// around a compaction. One that starts at the prompt and fails, is
+    /// interrupted, or starts after a turn an API error ended is overdue once
+    /// its grace or its limit passes, and the daemon's report returns the card
+    /// to Idle; one that succeeds, or runs inside a turn, never is, and another
+    /// subagent's end does not count. A Blocked card stays Blocked (issue
+    /// #2937).
+    #[spec("status/compaction/001")]
+    #[test]
+    fn status_compaction_001_a_compaction_at_the_prompt_ends_without_a_success_report() {
+        use serde_json::json;
+        let grace = COMPACTION_SUMMARY_GRACE + std::time::Duration::from_secs(1);
+        let limit = COMPACTION_MAX + std::time::Duration::from_secs(1);
+        let feed = |state: &mut AppState, name: &str, mut payload: serde_json::Value| {
+            payload["hook_event_name"] = name.into();
+            payload["session_id"] = "conversation".into();
+            let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
+            event.pane_id = Some("pane-c".into());
+            event.agent_id = Some("agent-c".into());
+            state.apply_event(event);
+        };
+        let run = |hooks: &[(&str, serde_json::Value)]| {
+            let mut state = AppState::default();
+            state.register_pane("pane-c".into());
+            for (name, extra) in hooks {
+                feed(&mut state, name, extra.clone());
+            }
+            state
+        };
+        let overdue_after = |state: &AppState, after| {
+            state
+                .overdue_compactions(std::time::Instant::now() + after)
+                .len()
+        };
+        let status = |state: &AppState| state.sessions["conversation"].status.clone();
+        let start = ("SessionStart", json!({"source": "startup"}));
+        let prompt = ("UserPromptSubmit", json!({"prompt": "go"}));
+        let stop = ("Stop", json!({}));
+        let compact = ("PreCompact", json!({"trigger": "auto"}));
+        let failed = (
+            "StopFailure",
+            json!({"agent_id": "ab0bd367", "error": "rate_limit"}),
+        );
+        let stopped = (
+            "SubagentStop",
+            json!({"agent_id": "a0253aff", "agent_type": ""}),
+        );
+        let turn_failed = ("StopFailure", json!({"error": "server_error"}));
+
+        // The summary's subagent ended, refused or with an empty summary.
+        for (what, before, end) in [
+            ("refused", &stop, &failed),
+            ("empty", &stop, &stopped),
+            ("refused after a failed turn", &turn_failed, &failed),
+        ] {
+            let mut state = run(&[
+                start.clone(),
+                prompt.clone(),
+                before.clone(),
+                compact.clone(),
+                end.clone(),
+            ]);
+            assert_eq!(status(&state), SessionStatus::Compacting, "{what}");
+            assert_eq!(
+                overdue_after(&state, std::time::Duration::ZERO),
+                0,
+                "{what}"
+            );
+            let mut ends = state.overdue_compactions(std::time::Instant::now() + grace);
+            assert_eq!(ends.len(), 1, "{what}");
+            let end = ends.remove(0).event;
+            assert!(end.is_compaction_end() && end.is_daemon_synthetic());
+            state.apply_event(end);
+            assert_eq!(status(&state), SessionStatus::Idle, "{what}");
+            assert_eq!(overdue_after(&state, limit), 0, "{what}: ended once");
+        }
+
+        // Interrupted: no hook at all, so only the limit ends it.
+        let silent = run(&[start.clone(), stop.clone(), compact.clone()]);
+        assert_eq!(overdue_after(&silent, grace), 0);
+        assert_eq!(overdue_after(&silent, limit), 1);
+
+        // After a `/clear` the card keeps its key while the pane's session
+        // moves on; the report still lands on that card.
+        let mut cleared = run(&[start.clone(), stop.clone()]);
+        for (name, extra) in [
+            ("SessionStart", json!({"source": "clear"})),
+            compact.clone(),
+            failed.clone(),
+        ] {
+            let mut payload = extra;
+            payload["hook_event_name"] = name.into();
+            payload["session_id"] = "after-clear".into();
+            let mut event = crate::hook::claude_event_from_payload(payload).expect("a known hook");
+            event.pane_id = Some("pane-c".into());
+            event.agent_id = Some("agent-c".into());
+            cleared.apply_event(event);
+        }
+        assert_eq!(cleared.sessions.len(), 1, "premise: one card, one key");
+        let now = std::time::Instant::now() + grace;
+        let end = cleared.overdue_compactions(now).remove(0);
+        assert_eq!(end.event.session_id, "after-clear");
+        assert!(cleared.claim_overdue_compaction(&end.card, now));
+        assert!(!cleared.claim_overdue_compaction(&end.card, now), "once");
+        cleared.apply_event(end.event);
+        assert_eq!(cleared.sessions.len(), 1);
+        assert_eq!(cleared.pane_status_of("pane-c"), Some(SessionStatus::Idle));
+
+        // A background subagent the card saw start is not the summary's.
+        let other = |event: &'static str| {
+            (
+                event,
+                json!({"agent_id": "a8b79539", "agent_type": "general-purpose"}),
+            )
+        };
+        let background = run(&[
+            start.clone(),
+            prompt.clone(),
+            other("SubagentStart"),
+            stop.clone(),
+            compact.clone(),
+            other("SubagentStop"),
+        ]);
+        assert_eq!(overdue_after(&background, grace), 0);
+
+        // Nor is one whose start has aged out of the card's journal: the daemon
+        // still knows it runs. The summary's own stop then counts.
+        let mut state = AppState::default();
+        let _ownership = install_ownership(&mut state, StubOwnership::owning("pane-c", "agent-c"));
+        state.register_pane("pane-c".into());
+        let ls = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        let mut hooks = vec![start.clone(), prompt.clone(), other("SubagentStart")];
+        hooks.extend(std::iter::repeat_n(
+            ("PreToolUse", ls),
+            MAX_RECENT_EVENTS + 5,
+        ));
+        hooks.extend([stop.clone(), compact.clone(), other("SubagentStop")]);
+        for (name, extra) in hooks {
+            feed(&mut state, name, extra);
+        }
+        assert!(
+            !state.sessions["conversation"]
+                .recent_events
+                .iter()
+                .any(|e| e.event_type == EventType::SubagentStart),
+            "premise: the start aged out"
+        );
+        assert_eq!(status(&state), SessionStatus::Compacting);
+        assert_eq!(overdue_after(&state, grace), 0);
+        feed(&mut state, failed.0, failed.1.clone());
+        assert_eq!(overdue_after(&state, grace), 1);
+
+        // Success, and a compaction inside a turn, which ends with the turn.
+        let done = run(&[
+            start.clone(),
+            stop.clone(),
+            compact.clone(),
+            stopped.clone(),
+            ("SessionStart", json!({"source": "compact"})),
+        ]);
+        assert_eq!(status(&done), SessionStatus::Idle);
+        assert_eq!(overdue_after(&done, limit), 0);
+        let failed_tool = (
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_response": "Exit code: 1"}),
+        );
+        for lead in [vec![prompt.clone()], vec![prompt.clone(), failed_tool]] {
+            let mut hooks = vec![start.clone()];
+            hooks.extend(lead);
+            hooks.extend([compact.clone(), failed.clone()]);
+            let turn = run(&hooks);
+            assert_eq!(status(&turn), SessionStatus::Compacting);
+            assert_eq!(overdue_after(&turn, limit), 0);
+            hooks.push((
+                "PreToolUse",
+                json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            ));
+            assert_eq!(status(&run(&hooks)), SessionStatus::Working);
+            hooks.push(stop.clone());
+            assert_eq!(status(&run(&hooks)), SessionStatus::Idle);
+        }
+
+        // The provider blocked the last turn: its own idle compaction, refused
+        // too, does not hide that. One that succeeds lifts it.
+        let blocked = ("StopFailure", json!({"error": "billing_error"}));
+        let mut hooks = vec![start, prompt, blocked, compact, failed];
+        assert_eq!(status(&run(&hooks)), SessionStatus::Blocked);
+        hooks.push(("SessionStart", json!({"source": "compact"})));
+        assert_eq!(status(&run(&hooks)), SessionStatus::Idle);
     }
 
     /// Scenario: Block a card with a quota event, then send it the tool

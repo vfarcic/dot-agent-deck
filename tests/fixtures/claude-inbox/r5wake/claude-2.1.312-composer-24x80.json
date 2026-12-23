@@ -206,6 +206,11 @@
     "end": 92637
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "9b0e1416bdf61bcd1b9d552da612ecb28e4b11acd167557611ef6da28604caaf",
+    "plan_replaced": 1
+  },
   "lines": [
     "(mivivm) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch",
     "(mmxmgb) dot-agent-deck: message m-q65abcde-0000000000000002 waiting, run: dot-agent-deck inbox fetch",

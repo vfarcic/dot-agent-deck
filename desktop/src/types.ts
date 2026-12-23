@@ -713,6 +713,8 @@ interface FleetViewSnapshot {
   viewId: string;
   composedAt: string;
   messages: unknown[];
+  /** PRD #2737: whether the deck would let a section update replace an element of the view's pages; when it is `false`, a press of a page's button and a message ask for the whole view. Absent from a daemon that predates it. */
+  pageSections?: boolean;
 }
 
 /** One dispatcher on a deck, with its latest view. */
@@ -749,6 +751,20 @@ export interface FleetDispatcher {
    * Absent (an older daemon): the press is posted to its inbox, as before.
    */
   typedPresses?: boolean;
+  /**
+   * PRD #2737 — what the dispatcher answered to the user's Fleet messages and
+   * presses, posted through `dot-agent-deck fleet`: the most recent few the
+   * deck keeps with its view, oldest first and newest last. Absent from a
+   * daemon that keeps none.
+   */
+  replies?: FleetReply[];
+}
+
+/** PRD #2737 — one reply a dispatcher posted: its text, when, and the id of the message or press it answers when it named one. */
+export interface FleetReply {
+  text: string;
+  at: string;
+  answers?: string;
 }
 
 /** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
@@ -2490,5 +2506,7 @@ export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatur
 export interface TypedPressStatus {
   outcome: "accepted" | "refused" | "unknown" | "restarted" | "unsupported";
   message?: string;
+  /** The deck's code for a refusal, as a refused press's error carries it (`fleetRefusalCode`). */
+  code?: string;
   typedState?: string;
 }

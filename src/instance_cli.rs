@@ -1,7 +1,9 @@
 //! Issue #929: the `dot-agent-deck instance` command group — `list` and
 //! `close` — which an on-demand orchestration's orchestrator runs from its own
 //! pane to see the instances its delegates started and to close one it no
-//! longer needs. The deck never closes an instance on its own.
+//! longer needs. The deck never closes an instance on
+//! its own; it reminds the orchestrator of idle ones
+//! ([`crate::idle_instances`]).
 //!
 //! Both send one [`crate::event::InstanceRequest`] over the hook socket,
 //! authenticated by the pane's hook capability token, and only after the

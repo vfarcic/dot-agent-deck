@@ -27,10 +27,11 @@
     "(mivivm) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch"
   ],
   "sanitization": {
-    "description": "First trial only; inspected printable text and OSC titles; replaced the disposable workdir with a fixed fixture label padded to the same byte length. The notification is an existing synthetic measurement prompt; no hook payload, settings, environment, process id or result log is promoted.",
+    "description": "First trial only; inspected printable text and OSC titles; replaced the disposable workdir with a fixed fixture label padded to the same byte length. The notification is an existing synthetic measurement prompt; no hook payload, settings, environment, process id or result log is promoted. The account plan label drawn after the model name was replaced afterwards by a label of the same byte length, in the trace; sanitized_trace_sha256 is the trace after that.",
     "workdir_replacements": 1,
     "raw_trace_sha256": "c0a41471c93318487feefa17f2d6544c72648a2fb74cb0ca51a5a45d40dd21ee",
-    "sanitized_trace_sha256": "1a298d37d4a14c22b0f0e813bfa6f255e68ccb558741b4a39e7129658f95b093",
+    "plan_replacements": 1,
+    "sanitized_trace_sha256": "8ded07598abbea380bdfd9c45c212f4733cd9614391e1155ef468ea374711bd4",
     "executable_sha256": "4f4178ce41d83e23341ebfbaecdbcf8ea6bf7baea0690025abe49eeec3a5d01d",
     "recorded_env": {
       "TERM": "xterm-256color",

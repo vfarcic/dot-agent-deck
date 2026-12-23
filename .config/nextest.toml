@@ -332,6 +332,15 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(=status_waiting_008_real_claude_deck_message_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# Issue #2950: `status/waiting/024`'s launcher case is the direct case (about
+# 115s) plus Codex installing its app-server daemon into the test's home and
+# the Idle hold before the prompt. It passed in 121s and 172s (2026-12-23),
+# too close to the default 180s. 6 x 60s, inside the daemon lifetime cap the
+# test sets (600s); the filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_024_real_codex_through_a_launcher_reads_idle_then_waiting)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
 # Issue #2846: `status/waiting/030`'s live case waits for a scheduled wake-up (60
 # to about 120s after the call) inside a 170-ping background command, then for
 # that command to end and 45s more for the turn that reports it. 8 x 60s; the
@@ -514,6 +523,22 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 # setup and bounded waits, without the issue-reference lookup or idle listing.
 [[profile.default.overrides]]
 filter = 'test(fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# live/009's section update and reply: the shared setup's 420s (form 150s,
+# ready 90s, settle 30s, directive 120s, settle 30s), the composed page 120s,
+# settle 30s, press delivery 45s, section update 90s, its transcript 10s,
+# message delivery 45s and reply 90s: 850s of waits in the worst case (the
+# constants in tests/e2e_fleet_view_live.rs).
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# live/010's progress while a press is worked on: the shared setup's 420s, the
+# composed page 120s, settle 30s and the pressed work 240s: 810s of waits in
+# the worst case (the constants in tests/e2e_fleet_view_live.rs).
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_010_real_dispatcher_reports_progress_beside_the_pressed_button)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real

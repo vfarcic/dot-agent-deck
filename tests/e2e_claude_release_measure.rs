@@ -15,6 +15,7 @@ use dot_agent_deck::doorbell_screen::{
     CLAUDE_PROFILE, ComposerText, Grid, WidthsSeen, find_marker,
 };
 use dot_agent_deck::event::AgentType;
+use dot_agent_deck::evidence_state::{EdgeReason, EvidenceState};
 use dot_agent_deck::release_scanner::{HEADER_RECOGNISERS, ReleaseScanner, ScanLatch};
 use installed::Installed;
 use serde_json::Value;
@@ -293,6 +294,7 @@ fn record(
     let output = root.join("capture");
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let mut script = root.join("measure.py");
+    installed::write_lookup(&root);
     std::fs::write(&script, include_str!("support/claude_release_measure.py")).unwrap();
     if let Some((name, source)) = entry {
         script = root.join(name);
@@ -482,27 +484,50 @@ fn menu_frames(claude: &Installed) {
                 }),
             "{release}: overview must show its own composer, beyond the transcript quotation"
         );
-        for (point, signature) in [
-            ("slash", "/add-dir"),
-            ("at", ".dot-agent-deck.toml"),
-            ("bang", "! for shell mode"),
-            ("exit-warning", "Press Ctrl-C again to exit"),
-            ("overview", "describe a task for a new session"),
+        // What marks each surface, on every recorded release from 2.1.310 to
+        // 2.1.353. The lists are marked by how they draw an entry, not by
+        // which entry comes first: 2.1.353 orders both differently, and at
+        // 24×80 shows neither `/add-dir` nor `.dot-agent-deck.toml`. The exit
+        // warning is the status row's whole text, in 2.1.310 to 2.1.318's
+        // words or in 2.1.353's.
+        let joined = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let surfaces: [Surface; 6] = [
+            ("slash", "a selected entry `  ❯ /…`", &|text| {
+                text.lines().any(|row| row.starts_with("  ❯ /"))
+            }),
+            ("at", "a file entry `    + …`", &|text| {
+                text.lines().any(|row| row.starts_with("    + "))
+            }),
+            ("bang", "! for shell mode", &|text| {
+                joined(text).contains("! for shell mode")
+            }),
+            (
+                "exit-warning",
+                "`Press Ctrl-C again to exit` or `ctrl+c again to exit` as the status row",
+                &|text| {
+                    text.lines()
+                        .rev()
+                        .find(|row| !row.trim().is_empty())
+                        .is_some_and(|row| {
+                            ["Press Ctrl-C again to exit", "ctrl+c again to exit"]
+                                .contains(&row.trim())
+                        })
+                },
+            ),
+            ("overview", "describe a task for a new session", &|text| {
+                joined(text).contains("describe a task for a new session")
+            }),
             (
                 "transcript-quotation",
                 "Original prompt: Quoted UI phrases:",
+                &|text| joined(text).contains("Original prompt: Quoted UI phrases:"),
             ),
-        ] {
+        ];
+        for (point, signature, found) in surfaces {
+            let text = capture.parser(capture.point(point)).screen().contents();
             assert!(
-                capture
-                    .parser(capture.point(point))
-                    .screen()
-                    .contents()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .contains(signature),
-                "{release} {point}: missing real screen signature {signature:?}"
+                found(&text),
+                "{release} {point}: missing real screen signature {signature}:\n{text}"
             );
         }
         // The profile's verdict on each surface, the one the fast replay
@@ -581,6 +606,10 @@ fn menu_frames(claude: &Installed) {
     }
 }
 
+/// A recorded surface's point, what marks it, and whether a screen's text
+/// shows that mark.
+type Surface<'a> = (&'a str, &'a str, &'a dyn Fn(&str) -> bool);
+
 fn preflight() {
     let python = std::process::Command::new("python3")
         .args(["-c", "import pyte"])
@@ -638,6 +667,160 @@ fn doorbell_036_live_release_startup_next_three() {
 #[test]
 fn doorbell_036_live_release_startup_last_three() {
     startups(3);
+}
+
+/// Scenario: Start the installed real Claude Code in each of its renderers in an isolated HOME: full screen at 50×200; the classic renderer the user chose (`"tui": "default"`) at 50×200; the classic renderer it falls back to for one launch, under its notice, when an earlier full-screen start is recorded as unfinished, at 24×80, 50×145 and 50×200; and, at 24×80, the one it keeps under another notice once two are. In every one the deck must read the release from the header, and in the classic renderer find the empty, ready composer before anything is typed; a doorbell-shaped line typed there, never submitted, is then held exactly and cleared again (issue #2916).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_live_release_renderer_starts() {
+    skip_unless!(common::check_claude_available());
+    let Some(claude) = installed::or_skip(installed::claude()) else {
+        return;
+    };
+    preflight();
+    // Every capture is recorded before the first check, so a failure leaves
+    // the whole set to look at and to export.
+    let captures: Vec<(String, Capture)> = [
+        ("fullscreen", 50, 200),
+        ("classic", 50, 200),
+        ("classic-fallback", 24, 80),
+        ("classic-fallback", 50, 145),
+        ("classic-fallback", 50, 200),
+        ("classic-turned-off", 24, 80),
+    ]
+    .into_iter()
+    .map(|(kind, rows, cols)| {
+        (
+            format!("{kind} {rows}x{cols}"),
+            measure(&claude, kind, rows, cols),
+        )
+    })
+    .collect();
+    let mut wrong = Vec::new();
+    for (name, capture) in &captures {
+        let empty = capture.point("empty");
+        let screen = capture.parser(empty).screen().contents();
+        assert_eq!(
+            (
+                screen.contains("fullscreen renderer didn't finish"),
+                screen.contains("fullscreen renderer has repeatedly failed"),
+            ),
+            (
+                name.starts_with("classic-fallback"),
+                name.starts_with("classic-turned-off"),
+            ),
+            "{name}: which start-up this is; {}\n{screen}",
+            capture.root.display()
+        );
+        let mut scanner = ReleaseScanner::new(
+            capture.index["rows"].as_u64().unwrap() as u16,
+            capture.index["cols"].as_u64().unwrap() as u16,
+            HEADER_RECOGNISERS,
+        )
+        .unwrap();
+        scanner.feed(&capture.bytes[..empty]);
+        if !matches!(scanner.latch(), ScanLatch::Latched { agent: AgentType::ClaudeCode, release, .. } if release.to_string() == capture.release)
+        {
+            wrong.push(format!(
+                "{name}: the release is not read: {:?}; {}\n{screen}",
+                scanner.latch(),
+                capture.root.display()
+            ));
+        }
+        let line = capture.index["lines"][0].as_str().unwrap();
+        for (point, ok) in [
+            (
+                // Full screen may still show its coloured `/buddy` hint above
+                // the box here, which the profile reads no notice in.
+                "empty",
+                name.starts_with("fullscreen")
+                    || CLAUDE_PROFILE.empty_and_ready(&capture.grid("empty")),
+            ),
+            (
+                "typed",
+                CLAUDE_PROFILE.holds(&capture.grid("typed"), line) == Some(ComposerText::Exact),
+            ),
+            (
+                "cleared",
+                CLAUDE_PROFILE.empty_and_ready(&capture.grid("cleared")),
+            ),
+        ] {
+            if !ok {
+                wrong.push(format!(
+                    "{name}: the {point} composer is misread; {}\n{}",
+                    capture.root.display(),
+                    capture.parser(capture.point(point)).screen().contents()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Scenario: Start the installed real Claude Code in the classic renderer at 24×100 in an isolated HOME and change its terminal's size as a user and the deck do: one column narrower and back, twenty narrower and back, six rows shorter and back, first on a fresh screen, then under a transcript taller than the terminal (eight prompts, each blocked by a hook before a model turn), then with an unsent draft in the box. After each change Claude redraws the screen, and the deck must read it again: an empty ready box, or exactly the draft (issue #2916).
+#[spec("inbox/doorbell/044")]
+#[test]
+fn doorbell_044_live_claude_classic_resizes_are_read_again() {
+    skip_unless!(common::check_claude_available());
+    let Some(claude) = installed::or_skip(installed::claude()) else {
+        return;
+    };
+    preflight();
+    let capture = measure(&claude, "classic-resizes", 24, 100);
+    let draft = capture.index["lines"][0].as_str().unwrap();
+    let mut state = EvidenceState::new(Some(&CLAUDE_PROFILE), 24, 100);
+    let points = capture.index["points"].as_object().unwrap();
+    let mut shots: Vec<(usize, bool, &str)> = points
+        .iter()
+        .map(|(name, at)| {
+            let at = at.as_u64().unwrap() as usize;
+            match name.strip_prefix("mark:") {
+                Some(resized) => (at, true, resized),
+                None => (at, false, name.as_str()),
+            }
+        })
+        // A change's own screenshot says everything its mark does.
+        .filter(|(_, mark, name)| *mark || !points.contains_key(&format!("mark:{name}")))
+        .collect();
+    // A change Claude drew nothing after ends where it and the next begin.
+    shots.sort_by_key(|&(at, mark, name)| (at, mark, capture.point(name)));
+    let mut edges = capture.index["edges"].as_array().unwrap().iter();
+    let mut pos = 0;
+    let mut unread = Vec::new();
+    for (at, resized, name) in shots {
+        state.push(&capture.bytes[pos..at], |_| Vec::new());
+        pos = at;
+        if resized {
+            let size = edges.next().unwrap();
+            assert_eq!(size["off"].as_u64().unwrap() as usize, at, "{name}");
+            let cells = |axis: &str| size[axis].as_u64().unwrap() as u16;
+            state.edge(EdgeReason::Resize, cells("rows"), cells("cols"));
+            let shot = capture.point(name);
+            if shot == at {
+                eprintln!("{name}: Claude drew nothing");
+                continue;
+            }
+            state.push(&capture.bytes[at..shot], |_| Vec::new());
+            pos = shot;
+        }
+        let read = state.clean_frame().is_some_and(|grid| {
+            if name.starts_with("draft") {
+                CLAUDE_PROFILE.holds(&grid, draft) == Some(ComposerText::Exact)
+            } else {
+                CLAUDE_PROFILE.empty_and_ready(&grid)
+            }
+        });
+        if !read {
+            unread.push(format!("{name}: {:?}", state.status()));
+        }
+    }
+    assert!(edges.next().is_none(), "a size change was not replayed");
+    assert!(
+        unread.is_empty(),
+        "not read again after a size change; {}:\n{}",
+        capture.root.display(),
+        unread.join("\n")
+    );
 }
 
 /// Scenario: Type and submit fifteen token-led doorbell lines into real Haiku on the installed Claude Code at 24 by 80, blocking every submission before a model turn. Replay the raw capture to verify exact composer and hook echoes within the deck's waits, transcript user echoes, every blocked prompt's restore within the bound, and the blank composer after clears and deletes.

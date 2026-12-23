@@ -313,6 +313,11 @@ pub enum RestoreReason {
     /// ([`crate::launch_mark`]). A forecast reason only. Additive: an older
     /// client reads it as [`Self::Unknown`].
     OutsideLauncher,
+    /// Issue #2951: an on-demand instance that was idle when the deck stopped,
+    /// or is idle now, for a forecast. A restart leaves it stopped on purpose;
+    /// a person can still restore it. Additive: an older client reads it as
+    /// [`Self::Unknown`].
+    IdleInstance,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1403,6 +1408,9 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
+        RestoreReason::IdleInstance => {
+            "This on-demand worker was idle, and a restart brings back only the ones that were not."
+        }
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -2204,9 +2212,13 @@ impl ComesBack {
     /// PRD #1790 decision D5: a restart loses nothing of this agent, so it
     /// does not hold a stop up: it comes back with its conversation, or it is
     /// a worker that starts fresh for each task and was between tasks, which
-    /// comes back fresh, the same state (decision 5 of 2026-12-01).
+    /// comes back fresh, the same state (decision 5 of 2026-12-01). Nor does
+    /// an idle on-demand instance (issue #2951): a restart leaves it stopped
+    /// because nothing is waiting for it.
     pub fn loses_nothing(&self) -> bool {
         self.kind == ComesBackKind::Conversation
+            || (self.kind == ComesBackKind::None
+                && self.reason == Some(RestoreReason::IdleInstance))
             || (self.kind == ComesBackKind::StartOver
                 && self.reason == Some(RestoreReason::ClearWorker))
     }

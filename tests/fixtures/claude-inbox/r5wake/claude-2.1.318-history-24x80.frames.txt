@@ -2,7 +2,7 @@
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -29,7 +29,7 @@ cursor=(21, 2)
 cursor=(21, 20)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -56,7 +56,7 @@ cursor=(21, 20)
 cursor=(21, 20)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -83,7 +83,7 @@ cursor=(21, 20)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -110,7 +110,7 @@ cursor=(21, 2)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -137,7 +137,7 @@ cursor=(21, 19)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -164,7 +164,7 @@ cursor=(21, 17)
 cursor=(21, 18)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -191,7 +191,7 @@ cursor=(21, 18)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -218,7 +218,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -245,7 +245,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -272,7 +272,7 @@ cursor=(21, 2)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -299,7 +299,7 @@ cursor=(21, 19)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -326,7 +326,7 @@ cursor=(21, 19)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -353,7 +353,7 @@ cursor=(21, 19)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -380,7 +380,7 @@ cursor=(21, 2)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -407,7 +407,7 @@ cursor=(21, 17)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -434,7 +434,7 @@ cursor=(21, 17)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -461,7 +461,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -488,7 +488,7 @@ cursor=(21, 2)
 cursor=(21, 18)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -515,7 +515,7 @@ cursor=(21, 18)
 cursor=(21, 18)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -542,7 +542,7 @@ cursor=(21, 18)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -569,7 +569,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -596,7 +596,7 @@ cursor=(21, 2)
 cursor=(21, 12)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -623,7 +623,7 @@ cursor=(21, 12)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -650,7 +650,7 @@ cursor=(21, 19)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -677,7 +677,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -704,7 +704,7 @@ cursor=(21, 2)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -731,7 +731,7 @@ cursor=(21, 19)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -758,7 +758,7 @@ cursor=(21, 19)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -785,7 +785,7 @@ cursor=(21, 2)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -812,7 +812,7 @@ cursor=(21, 17)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -839,7 +839,7 @@ cursor=(21, 17)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -866,7 +866,7 @@ cursor=(21, 17)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -893,7 +893,7 @@ cursor=(21, 2)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -920,7 +920,7 @@ cursor=(21, 19)
 cursor=(21, 19)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -947,7 +947,7 @@ cursor=(21, 19)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -974,7 +974,7 @@ cursor=(21, 2)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1001,7 +1001,7 @@ cursor=(21, 17)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1028,7 +1028,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1055,7 +1055,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1082,7 +1082,7 @@ cursor=(21, 2)
 cursor=(21, 17)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1109,7 +1109,7 @@ cursor=(21, 17)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1136,7 +1136,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1163,7 +1163,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 
@@ -1190,7 +1190,7 @@ cursor=(21, 2)
 cursor=(21, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1537618-Lu7Rpg/.tmpzbcE3F
 
 

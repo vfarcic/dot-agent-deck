@@ -1,0 +1,250 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 24,
+  "cols": 100,
+  "read_lens": [
+    13,
+    30,
+    16,
+    1219,
+    20,
+    88,
+    21,
+    1706,
+    1712,
+    1592,
+    1712,
+    1403,
+    29,
+    1688,
+    1673,
+    1679,
+    12,
+    47,
+    1703,
+    1709,
+    1589,
+    1709
+  ],
+  "points": {
+    "empty": 1407,
+    "long": 1407,
+    "mark:long-nudged": 1407,
+    "long-nudged": 3113,
+    "mark:long-restored": 3113,
+    "long-restored": 4825,
+    "mark:long-narrow": 4825,
+    "long-narrow": 6417,
+    "mark:long-wide": 6417,
+    "long-wide": 8129,
+    "mark:long-shorter": 8129,
+    "long-shorter": 9561,
+    "mark:long-taller": 9561,
+    "long-taller": 11249,
+    "mark:long-after-nudged": 11249,
+    "long-after-nudged": 12922,
+    "mark:long-after-restored": 12922,
+    "long-after-restored": 14601,
+    "draft": 14660,
+    "mark:draft-nudged": 14660,
+    "draft-nudged": 16363,
+    "mark:draft-restored": 16363,
+    "draft-restored": 18072,
+    "mark:draft-narrow": 18072,
+    "draft-narrow": 19661,
+    "mark:draft-wide": 19661,
+    "draft-wide": 21370
+  },
+  "edges": [
+    {
+      "off": 1407,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 3113,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 4825,
+      "rows": 24,
+      "cols": 80
+    },
+    {
+      "off": 6417,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 8129,
+      "rows": 18,
+      "cols": 100
+    },
+    {
+      "off": 9561,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 11249,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 12922,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 14660,
+      "rows": 24,
+      "cols": 99
+    },
+    {
+      "off": 16363,
+      "rows": 24,
+      "cols": 100
+    },
+    {
+      "off": 18072,
+      "rows": 24,
+      "cols": 80
+    },
+    {
+      "off": 19661,
+      "rows": 24,
+      "cols": 100
+    }
+  ],
+  "lines": [
+    "a draft the user has not sent"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes from point empty up to point long left out, as left_out says.",
+    "original_trace_sha256": "2c948436ecbce0bf60f17f1fe473e571979ee88e21658e02d704b43226a3fc17",
+    "replaced": 8,
+    "plan_replaced": 8,
+    "left_out": {
+      "from": "empty",
+      "to": "long",
+      "bytes": 24720
+    }
+  },
+  "source_capture": "dad-claude-release-measure-FqI8cT",
+  "release": "2.1.353",
+  "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "trace_sha256": "7baa28488292055af35e89c4abed16d4149a725c99b4e8d15a60e8b0bde688ea",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "fcfa2e55b9877ab5ef218c63d351dbe97cc0373841e1bb0ac0ecd214949e894c",
+  "captured_on": "2026-12-22",
+  "blocked_submissions": 8,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 3209401822939151,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 1407
+    },
+    {
+      "t": 3209402824176077,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 3113
+    },
+    {
+      "t": 3209403825429483,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 4825
+    },
+    {
+      "t": 3209404826642936,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 6417
+    },
+    {
+      "t": 3209405827941547,
+      "resize": [
+        18,
+        100
+      ],
+      "off": 8129
+    },
+    {
+      "t": 3209406828962822,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 9561
+    },
+    {
+      "t": 3209407830177346,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 11249
+    },
+    {
+      "t": 3209408831581123,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 12922
+    },
+    {
+      "t": 3209409832922824,
+      "send": "a draft the user has not sent",
+      "off": 14601
+    },
+    {
+      "t": 3209410348856791,
+      "resize": [
+        24,
+        99
+      ],
+      "off": 14660
+    },
+    {
+      "t": 3209411350262262,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 16363
+    },
+    {
+      "t": 3209412350968079,
+      "resize": [
+        24,
+        80
+      ],
+      "off": 18072
+    },
+    {
+      "t": 3209413352236093,
+      "resize": [
+        24,
+        100
+      ],
+      "off": 19661
+    }
+  ]
+}

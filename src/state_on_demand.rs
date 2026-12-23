@@ -523,6 +523,42 @@ impl AppState {
             .collect()
     }
 
+    /// Issue #2951: every open instance: its pane, its orchestration, and the
+    /// status of its agent when the deck has one.
+    pub(crate) fn open_instance_statuses(
+        &self,
+    ) -> Vec<(String, OrchestrationIdentity, Option<SessionStatus>)> {
+        self.on_demand_instances
+            .by_pane
+            .iter()
+            .map(|(pane, instance)| {
+                (
+                    pane.clone(),
+                    instance.orchestration.clone(),
+                    self.pane_status_of(pane),
+                )
+            })
+            .collect()
+    }
+
+    /// Issue #2951: the orchestrator pane of each of `orchestrations` that has
+    /// one registered.
+    pub(crate) fn orchestrators_of<'a>(
+        &self,
+        orchestrations: impl Iterator<Item = &'a OrchestrationIdentity>,
+    ) -> HashMap<OrchestrationIdentity, String> {
+        let wanted: HashSet<&OrchestrationIdentity> = orchestrations.collect();
+        self.orchestrator_pane_ids
+            .iter()
+            .filter_map(|pane| {
+                let identity = self.pane_orchestration_map.get(pane)?;
+                wanted
+                    .contains(identity)
+                    .then(|| (identity.clone(), pane.clone()))
+            })
+            .collect()
+    }
+
     /// The role names registered in orchestration `identity`.
     fn registered_names_of(&self, identity: &OrchestrationIdentity) -> HashSet<String> {
         self.pane_role_map

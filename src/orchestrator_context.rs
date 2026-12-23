@@ -102,9 +102,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig, sandboxed: bool)
     let bin = crate::platform::paths::binary_name();
     if config.on_demand {
         content.push_str(&on_demand_instances_section(&bin));
-        if !sandboxed {
-            content.push_str(SHARED_CHECKOUT);
-        }
+        content.push_str(if sandboxed { "\n" } else { SHARED_CHECKOUT });
     }
     if sandboxed {
         content.push_str(SANDBOXES_SECTION);
@@ -380,12 +378,20 @@ fn on_demand_instances_section(bin: &str) -> String {
          {bin} instance close <name>\n\
          ```\n\n\
          `{bin} instance list` shows each open instance with its role and whether it is busy \
-         (it owes a report) or idle. An idle instance costs memory, not tokens.\n"
+         (it owes a report) or idle. An idle instance costs memory, not tokens.\n\n\
+         When instances have been idle for a while, the deck sends you a reminder. Then run \
+         `{bin} instance list`, ask an instance what it still holds if you are not sure (a \
+         follow-up to its name, as above), close the ones you no longer need, and keep the \
+         ones you will give more work."
     )
 }
 
-/// Issue #929: the instances of a deck on a machine work in one checkout.
-const SHARED_CHECKOUT: &str = "\nEvery instance shares this orchestration's worktree: they all \
+/// The end of [`on_demand_instances_section`] on a deck on a machine: which
+/// instances a restart brings back (one in Substrate ends with the daemon),
+/// and, issue #929, that they work in one checkout.
+const SHARED_CHECKOUT: &str = " After the deck restarts, idle instances are not brought back: \
+     only you and the instances that were working, waiting for the user or stopped on an error \
+     are. Delegate to the role's name for a new one.\n\nEvery instance shares this orchestration's worktree: they all \
      work in the same checkout. That can cause trouble even when they do not edit the same files: \
      while one instance is partway through an edit, another's build or tests can fail because of \
      it, and one instance can commit another's unfinished changes. So instances that edit in \

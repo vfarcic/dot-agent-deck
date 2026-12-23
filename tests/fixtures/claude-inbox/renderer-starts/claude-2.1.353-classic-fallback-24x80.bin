@@ -1,0 +1,34 @@
+Claude Code's fullscreen renderer didn't finish starting last time on this machine, so this launch is using the classic renderer. It will try fullscreen again next launch; /tui classic keeps the classic renderer.
+7[r8[?25h[?25l[?2004h[?2031h[?1004h]0;Claude Code[38;5;174m ▐[48;5;16m▛███▛█[12G[39m[49m[1mClaude[19GCode[24G[22m[38;5;248mv2.1.353[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[12G[38;5;248mHaiku[18G5.5[22Gwith[27Gmedium[34Geffort[41G·[43GClaude[50GMax[39m
+[38;5;174m ▝▝[7G▝▝[12G[38;5;248m/work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m
+
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+❯ [2mTry[7G"fix[12Glint[17Gerrors"[22m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;220m⏵⏵[6Gauto[11Gmode[16Gon[38;5;248m (shift+tab[30Gto[33Gcycle)[40G·[42G←[44Gfor[48Gagents[39m
+[2C[3A[?25h]0;✳ Claude Code[>0q[?u]7501;?[c[?25l[2D[3B[2C[3A(gkmwpr) dot-agent-deck:[28Gmessage[36Gm-q65abcde-0000000000002916[64Gwaiting,[73Grun:[1B  dot-agent-deck inbox fetch[K[1B[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;220m⏵⏵[6Gauto[11Gmode[16Gon[38;5;248m (shift+tab[30Gto[33Gcycle)[39m
+[28C[3A[?25h[?25l[28D[3B[2C[4A[2mTry "fix lint errors"[22m[K[1B[38;5;244m────────────────────────────────────────────────────────────────────────────────[1B[39m  [38;5;220m⏵⏵ auto mode on[38;5;248m (shift+tab to cycle) · ← for agents[39m[K[2C[1B                                    [51G[38;5;248mctrl+y to paste deleted text[39m
+[2C[4A[?25h[?25l[2D[4B[H[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[H[38;5;174m ▐[48;5;16m▛███▛█[12G[39m[49m[1mClaude[19GCode[24G[22m[38;5;248mv2.1.353[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[12G[38;5;248mHaiku[18G5.5[22Gwith[27Gmedium[34Geffort[41G·[43GClaude[50GMax[39m
+[38;5;174m ▝▝[7G▝▝[12G[38;5;248m/work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m
+
+
+[38;5;244m───────────────────────────────────────────────────────────────────────────────[39m
+❯ [2mTry[7G"fix[12Glint[17Gerrors"[22m
+[38;5;244m───────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;220m⏵⏵[6Gauto[11Gmode[16Gon[38;5;248m (shift+tab[30Gto[33Gcycle)[40G·[42G←[44Gfor[48Gagents[39m
+[50G[38;5;248mctrl+y[57Gto[60Gpaste[66Gdeleted[74Gtext[39m
+[2C[4A[?25h[?25l[2D[4B[H[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[2K[1B[H[38;5;174m ▐[48;5;16m▛███▛█[12G[39m[49m[1mClaude[19GCode[24G[22m[38;5;248mv2.1.353[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[12G[38;5;248mHaiku[18G5.5[22Gwith[27Gmedium[34Geffort[41G·[43GClaude[50GMax[39m
+[38;5;174m ▝▝[7G▝▝[12G[38;5;248m/work/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx[39m
+
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+❯ [2mTry[7G"fix[12Glint[17Gerrors"[22m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────[39m
+[3G[38;5;220m⏵⏵[6Gauto[11Gmode[16Gon[38;5;248m (shift+tab[30Gto[33Gcycle)[40G·[42G←[44Gfor[48Gagents[39m
+[51G[38;5;248mctrl+y[58Gto[61Gpaste[67Gdeleted[75Gtext[39m
+[2C[4A[?25h

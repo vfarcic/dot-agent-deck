@@ -69,7 +69,7 @@ fn wait_step(deck: &TuiDeck, deadline: Instant, step: &str) -> String {
     output
 }
 
-/// Scenario: Open an on_demand orchestration from the TUI and delegate once from its scripted orchestrator to a real interactive Claude Haiku worker. See worker-1 work in the tab, create a unique sentinel and report with work-done naming the sentinel and instance with task provenance; instance list then shows it idle, and instance close removes its card and agent while the orchestrator stays open.
+/// Scenario: Open an on_demand orchestration from the TUI and delegate once from its scripted orchestrator to a real interactive Claude Haiku worker. See worker-1 work in the tab, create a unique sentinel and report with work-done naming the sentinel and instance with task provenance; instance list then shows it idle and the orchestrator is reminded of it, and instance close removes its card and agent while the orchestrator stays open.
 #[test]
 #[spec("orchestration/on-demand/012")]
 fn on_demand_012_a_real_interactive_worker_reports_and_closes() {
@@ -81,6 +81,8 @@ fn on_demand_012_a_real_interactive_worker_reports_and_closes() {
         .with_claude_trust_workdir()
         .with_env("PATH", common::path_with_binary_dir())
         .with_env("DOT_AGENT_DECK_WORKER_RESPONSE_TIMEOUT_MS", "0")
+        // Issue #2951: one reminder, two seconds after the worker goes idle.
+        .with_env("DOT_AGENT_DECK_TEST_IDLE_REMINDER_SCHEDULE_MS", "2000")
         .launch_with_fixture("minimal");
     wait_grid(&deck, deadline, "dashboard ready", "No active agents");
     let config = format!(
@@ -144,12 +146,24 @@ exec cat
         })
     });
     let worker = role(&deck, "worker-1").expect("delegated worker instance");
+    let working_pane = role(&deck, "orchestrator")
+        .and_then(|record| record.pane_id_env)
+        .expect("orchestrator pane");
     let (col, row) = deck.wait_for_in_grid("worker-1");
     deck.click(col, row);
     wait_grid(&deck, deadline, "interactive Claude pane", "Claude Code v");
     wait_for(&deck, deadline, "sentinel created", || {
         deck.workdir().join(SENTINEL).exists()
     });
+    assert_eq!(
+        inbox_view::count_containing(
+            deck.attach_socket_path(),
+            &working_pane,
+            "have been idle for"
+        ),
+        0,
+        "a worker at work is not idle"
+    );
     assert_eq!(
         std::fs::read_to_string(deck.workdir().join(SENTINEL))
             .unwrap()
@@ -174,6 +188,8 @@ exec cat
                 })
         },
     );
+    let reminded =
+        || inbox_view::count_containing(deck.attach_socket_path(), pane, "have been idle for") > 0;
     release(&deck, "report-now");
     let report = wait_step(&deck, deadline, "report-now");
     assert!(
@@ -191,6 +207,7 @@ exec cat
             .lines()
             .any(|line| line.contains("· worker-1") && line.contains("Idle"))
     });
+    wait_for(&deck, deadline, "reminder about the idle worker", reminded);
     release(&deck, "close-now");
     wait_step(&deck, deadline, "close-now");
     wait_for(&deck, deadline, "worker agent and card removed", || {

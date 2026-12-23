@@ -213,3 +213,23 @@ reason = "Gemini model names in the pricing table"
 path = "tests/fixtures/claude-inbox/r5wake/claude-*.bin"
 contains = "/voice to enable push-to-talk dictation"
 reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.353-classic-resizes-24x100.bin"
+contains = "/voice call"
+reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.353-classic-resizes-24x100.bin"
+contains = "/voice for push-to-ta\u001b[37Gk dictation"
+reason = "Claude Code's own tip, captured in a recorded screen with the cursor move in the middle of a word"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/idle-notices/claude-*.bin"
+contains = "/voice call"
+reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/idle-notices/README.md"
+contains = "/voice call"
+reason = "quotes the tip Claude Code draws, which the recordings beside it hold"

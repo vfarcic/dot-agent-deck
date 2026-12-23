@@ -82,6 +82,67 @@ fn typed_011_opencode_native_press_waits_and_arrives_unframed() {
     }
 }
 
+/// Scenario: Press a button, then write a message, to a busy OpenCode dispatcher whose Fleet view is a page, and to one whose view has no page. Once idle, its plugin receives the shown text and the added line for that view: sections for the page, the whole view for the other.
+#[test]
+#[spec("fleet-view/typed/026")]
+fn typed_026_native_presses_carry_the_line_for_the_view() {
+    use native::lines;
+    let mut wrong = Vec::new();
+    for (page, press_line, message_line) in [
+        (true, lines::PRESS_PAGE, lines::MESSAGE_PAGE),
+        (false, lines::PRESS_WHOLE_VIEW, lines::MESSAGE_WHOLE_VIEW),
+    ] {
+        for (press, shown, line) in [
+            (true, "Review the native page", press_line),
+            (false, "What is left to review?", message_line),
+        ] {
+            let op = native_opencode(false, false);
+            let entry = if page {
+                native::publish_page(&op.daemon, &op.pane, "Review the native page")
+            } else {
+                native::publish(&op.daemon, &op.pane, "Review the native page")
+            };
+            let source = if press {
+                json!({"kind":"fleet_control","dispatcher_pane_id":op.pane.id,
+                    "revision":entry["view"]["revision"],"view_id":entry["view"]["view_id"],
+                    "source_component_id":"go","text":shown,"values":{}})
+            } else {
+                json!({"kind":"fleet_message","dispatcher_pane_id":op.pane.id,
+                    "expected_agent_id":op.pane.agent,"text":shown})
+            };
+            let reply = attach(
+                &op.daemon,
+                json!({"op":"typed-press","request_id":"native-line","press":source}),
+            );
+            assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+            assert_eq!(reply["typed_press"]["route"], "native", "{reply}");
+            status(&op.daemon, &op.pane, "idle", "open_code");
+            let received = || {
+                op.prompts()
+                    .iter()
+                    .filter_map(|p| p["parts"][0]["text"].as_str().map(str::to_owned))
+                    .find(|text| text.starts_with(shown))
+            };
+            assert!(
+                common::wait_until(WAIT, || received().is_some()),
+                "page={page} press={press}: the plugin receives the turn: {:?}",
+                op.prompts()
+            );
+            let (received, expected) = (received().unwrap(), format!("{shown}\n{line}"));
+            if received != expected {
+                wrong.push(format!(
+                    "page={page} press={press}: the agent reads {received:?}, expected {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a native press must carry the line for the view:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: Press a Fleet button with an older level-two OpenCode plugin. The daemon answers inbox delivery and the plugin submits the existing framed inbox message containing the shown text.
 #[test]
 #[spec("fleet-view/typed/012")]
@@ -291,7 +352,7 @@ fn typed_013_an_unrelated_turn_before_native_submission_does_not_release_the_nex
     );
     assert_eq!(
         op.prompts()[1]["parts"][0]["text"],
-        format!("{second_text}\n{}", native::UPDATE)
+        format!("{second_text}\n{}", native::MESSAGE_UPDATE)
     );
     native_ack(&op);
     native::wait(&op.daemon, &op.pane, b, "delivered", None);
@@ -350,7 +411,7 @@ fn typed_017_native_submission_without_a_busy_hook_releases_the_next_press() {
     );
     assert_eq!(
         prompts[1]["parts"][0]["text"],
-        format!("{second_text}\n{}", native::UPDATE)
+        format!("{second_text}\n{}", native::MESSAGE_UPDATE)
     );
     native_ack(&op);
     native::wait(&op.daemon, &op.pane, b, "delivered", None);
@@ -403,7 +464,7 @@ fn typed_013_delayed_native_receipt_after_final_idle_releases_the_next_press() {
     op.control(json!({"releaseCommits":true}));
     op.wait_kind("commits-released");
     native::wait(&op.daemon, &op.pane, a, "delivered", None);
-    let expected_second = format!("{second_text}\n{}", native::UPDATE);
+    let expected_second = format!("{second_text}\n{}", native::MESSAGE_UPDATE);
     assert!(
         common::wait_until(WAIT, || {
             op.prompts()

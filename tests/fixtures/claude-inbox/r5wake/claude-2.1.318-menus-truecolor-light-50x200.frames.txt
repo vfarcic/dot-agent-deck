@@ -1,7 +1,7 @@
 2.1.318 empty offset=1967 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 
@@ -57,7 +57,7 @@ row 48: "─" fg=Rgb(138, 138, 138) bg=Default
 2.1.318 slash offset=2517 cursor=(47, 3)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 
@@ -113,7 +113,7 @@ row 48: "─" fg=Rgb(138, 138, 138) bg=Default
 2.1.318 at offset=3122 cursor=(47, 3)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 
@@ -169,7 +169,7 @@ row 48: "─" fg=Rgb(138, 138, 138) bg=Default
 2.1.318 bang offset=4702 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 
@@ -225,7 +225,7 @@ row 48: "─" fg=Rgb(255, 0, 135) bg=Default
 2.1.318 exit-warning offset=6196 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 
@@ -281,7 +281,7 @@ row 48: "─" fg=Rgb(138, 138, 138) bg=Default
 2.1.318 transcript-quotation offset=13867 cursor=(47, 2)
 
  ▐▛███▛█   Claude Code v2.1.318
-▝▜██████▀  Haiku 5.5 · Claude Team
+▝▜██████▀  Haiku 5.5 · hidden labe
  ▝▝   ▝▝   /var/tmp/dad-e2e-1000/dad-tests-1664911-XNz0eB/.tmpE7vmEK
 
 

@@ -1344,6 +1344,17 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         ))
     });
 
+    // Issue #2937: unconditional too — a compaction that fails at the prompt is
+    // reported by no hook that says so.
+    let compaction_handle = {
+        let registry = pty_registry.clone();
+        let monitor_state = state.clone();
+        let monitor_event_tx = event_tx.clone();
+        tokio::spawn(async move {
+            run_compaction_monitor(registry, monitor_state, monitor_event_tx).await;
+        })
+    };
+
     // Issue #714: unconditional for the same reason — a Codex turn that its
     // provider's usage limit ended says so only in its rollout, which no hook
     // reports. Idle unless a Codex turn is armed.
@@ -1384,6 +1395,13 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // needs hook ingest). `None` for a daemon with no work journal.
     let auto_restore_handle =
         crate::auto_restore::spawn(pty_registry.clone(), state.clone(), event_tx.clone());
+
+    // Issue #2951: remind orchestrators of on-demand agents that sit idle, and
+    // keep the idle ones on disk for the next start's restore to leave out.
+    let idle_instances_handle = tokio::spawn(crate::idle_instances::run(
+        pty_registry.clone(),
+        state.clone(),
+    ));
 
     // PRD #2050: unconditional — how an OpenCode agent runs is read from its
     // pane's process tree, and its card says when the deck cannot fully
@@ -1493,10 +1511,12 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     if let Some(h) = heartbeat_handle {
         h.abort();
     }
+    compaction_handle.abort();
     codex_rollout_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
     opencode_mode_handle.abort();
+    idle_instances_handle.abort();
     if let Some(h) = auto_restore_handle {
         h.abort();
     }
@@ -3618,6 +3638,10 @@ fn admit_producer_event(event: &mut AgentEvent) {
     event
         .metadata
         .remove(crate::event::DELIVERY_NOTICE_CLEARED_METADATA_KEY);
+    // Issue #2937: only the daemon ends a compaction on time.
+    event
+        .metadata
+        .remove(crate::event::COMPACTION_ENDED_METADATA_KEY);
     // PRD #211: nor does a producer say its frame is the agent's terminal
     // status; the OSC reader is the daemon's own.
     event
@@ -5200,6 +5224,53 @@ fn install_delivery_notice_sink(
             guard.apply_daemon_report_event(event);
         });
     }));
+}
+
+/// Issue #2937: ends, every couple of seconds, the compactions at an agent's
+/// prompt that are over although nothing said so
+/// ([`crate::state::RestingCompaction`]). Torn down by `.abort()` in
+/// `run_daemon_with`'s cleanup, like the shell-activity monitor.
+async fn run_compaction_monitor(
+    registry: Arc<AgentPtyRegistry>,
+    state: SharedState,
+    event_tx: broadcast::Sender<BroadcastMsg>,
+) {
+    let mut ticks = tokio::time::interval(std::time::Duration::from_secs(2));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        end_overdue_compactions(&registry, &state, &event_tx, std::time::Instant::now()).await;
+    }
+}
+
+/// One pass of [`run_compaction_monitor`], as of `now`. Each end is claimed
+/// under the lock that applies it, so a report that arrives in between wins.
+pub(crate) async fn end_overdue_compactions(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    event_tx: &broadcast::Sender<BroadcastMsg>,
+    now: std::time::Instant,
+) {
+    let overdue = state.read().await.overdue_compactions(now);
+    for ended in overdue {
+        let ingested = ingest_event_unless(
+            state,
+            event_tx,
+            registry,
+            ended.event,
+            ended.unproven,
+            None,
+            |state| !state.claim_overdue_compaction(&ended.card, now),
+        )
+        .await;
+        if ingested {
+            info!(
+                session = %escape_id_for_log(&ended.card),
+                "compaction: one that began at the agent's prompt ended with no report; \
+                 its card reads Idle"
+            );
+        }
+    }
 }
 
 /// PRD #370 M2 / PRD #386 M3: periodically scans every live pane's PTY child
@@ -9310,12 +9381,14 @@ async fn run_hook_loop_with_limits(
                                             agent_id,
                                             ..
                                         } => {
-                                            crate::fleet_view_store::store(
+                                            // PRD #2737: a whole view, a
+                                            // section update, a reply or a
+                                            // read of the held view.
+                                            crate::fleet_view_store::handle_send(
                                                 &pty_registry,
                                                 &state,
-                                                &request.pane_id,
+                                                &request,
                                                 &agent_id,
-                                                &request.fleet_view,
                                             )
                                             .await
                                         }
@@ -9359,17 +9432,57 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
-                                DaemonMessage::HookCapabilities(_) => {
+                                DaemonMessage::HookCapabilities(question) => {
                                     // PRD #1666 part 3 (Q35-14b): the composer
                                     // capability, only to an installed
                                     // generation's helper copy, named by this
                                     // connection's `SO_PEERPIDFD` (Q81), and
                                     // only within the connection budgets.
+                                    // Every hook asks this question, so a
+                                    // capability withheld here is logged at
+                                    // debug with the step, like the observer's
+                                    // own refusals (`Observer::connect`): an
+                                    // editor helper that got no answer then
+                                    // shows why.
+                                    // `peer_pid` is for these lines only,
+                                    // never identity.
+                                    // SAFETY: the connection's own
+                                    // descriptor, owned by the halves alive
+                                    // in this task, borrowed only for this
+                                    // synchronous call.
                                     #[cfg(target_os = "linux")]
-                                    let composer_probe = match attested_agent
-                                        .as_deref()
-                                        .and_then(|agent| pty_registry.composer_observer(agent))
-                                    {
+                                    let peer_pid = crate::composer_probe::attest::peer_pid_to_log(
+                                        unsafe {
+                                            std::os::fd::BorrowedFd::borrow_raw(composer_socket)
+                                        },
+                                    );
+                                    #[cfg(target_os = "linux")]
+                                    let withheld = |step: &str| {
+                                        tracing::debug!(
+                                            target: "composer_probe",
+                                            agent_id = attested_agent.as_deref().unwrap_or("none"),
+                                            peer_pid = peer_pid.unwrap_or(0),
+                                            claimed_pane = %escape_id_for_log(&question.pane_id),
+                                            step,
+                                            "editor helper capability withheld"
+                                        );
+                                    };
+                                    #[cfg(target_os = "linux")]
+                                    let observer = match attested_agent.as_deref() {
+                                        None => {
+                                            withheld("unattested");
+                                            None
+                                        }
+                                        Some(agent) => {
+                                            let observer = pty_registry.composer_observer(agent);
+                                            if observer.is_none() {
+                                                withheld("no_observer");
+                                            }
+                                            observer
+                                        }
+                                    };
+                                    #[cfg(target_os = "linux")]
+                                    let composer_probe = match observer {
                                         Some(observer) => {
                                             // SAFETY: the connection's own
                                             // descriptor, owned by the halves
@@ -9382,12 +9495,17 @@ async fn run_hook_loop_with_limits(
                                             // what crosses to the blocking task.
                                             let peer =
                                                 crate::composer_probe::attest::peer_pidfd_of(socket);
-                                            composer_conn = tokio::task::spawn_blocking(move || {
-                                                observer.connect(peer)
-                                            })
+                                            composer_conn = match tokio::task::spawn_blocking(
+                                                move || observer.connect_from(peer, peer_pid),
+                                            )
                                             .await
-                                            .ok()
-                                            .flatten();
+                                            {
+                                                Ok(conn) => conn,
+                                                Err(_) => {
+                                                    withheld("connect_task");
+                                                    None
+                                                }
+                                            };
                                             composer_conn
                                                 .as_ref()
                                                 .map(|_| crate::event::COMPOSER_PROBE)
@@ -9396,6 +9514,8 @@ async fn run_hook_loop_with_limits(
                                     };
                                     #[cfg(not(target_os = "linux"))]
                                     let composer_probe = None;
+                                    #[cfg(not(target_os = "linux"))]
+                                    let _ = &question;
                                     // PRD #1666 part 3, round 5 (plan D1): the
                                     // question, answered on this connection,
                                     // which then carries the mutation.
@@ -9418,6 +9538,11 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
+                                        // PRD #2737: section updates, replies
+                                        // and reading the held view.
+                                        fleet_view_updates: Some(
+                                            crate::event::FLEET_VIEW_UPDATES,
+                                        ),
                                         // Issue #929: `instance list` and
                                         // `instance close` are answered.
                                         on_demand_instances: Some(

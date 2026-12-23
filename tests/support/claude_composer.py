@@ -26,6 +26,10 @@ Optional fixture knobs (unset by default):
     input, and the file is removed: the agent emptied its box itself just
     before it read the check, which the deck cannot tell from a box emptied
     just before the check's byte.
+  base.silent-resize (a file): while it holds `taller`, a terminal that only
+    got more rows is not redrawn, as Claude Code's classic renderer draws
+    nothing then (recorded 2026-12-20, `claude-*-classic-resizes-*`); while
+    it holds `any`, no size change is redrawn.
 
   DOT_AGENT_DECK_TEST_COMPOSER_REPORT=1 writes .spawn.json beside base:
     argv and the inherited VISUAL/EDITOR/CLAUDE_ENV_FILE (null means unset).
@@ -109,6 +113,16 @@ def knobs():
         pass
     if changed:
         redraw()
+
+
+def silent_resize(taller):
+    """Whether a size change is left undrawn (`base.silent-resize`)."""
+    try:
+        with open(base + '.silent-resize') as f:
+            which = f.read().strip()
+    except FileNotFoundError:
+        return False
+    return which == 'any' or (which == 'taller' and taller)
 
 
 def bash_tool():
@@ -232,8 +246,10 @@ while True:
     knobs()
     current = os.get_terminal_size(0)
     if current != geometry:
+        taller = current.columns == geometry.columns and current.lines > geometry.lines
         geometry = current
-        redraw()
+        if not silent_resize(taller):
+            redraw()
     if not select.select([0], [], [], 0.025)[0]:
         continue
     chunk = os.read(0, 4096)

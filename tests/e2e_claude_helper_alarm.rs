@@ -97,6 +97,7 @@ fn m59(cell: &str, armed: bool) -> Option<(std::path::PathBuf, Value)> {
     let _listener = UnixListener::bind(&socket).unwrap();
     let out = root.join("capture");
     let quote = |p: &Path| format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"));
+    installed::write_lookup(&root);
     let script = root.join("claude_helper_alarm_measure.py");
     std::fs::write(
         &script,
