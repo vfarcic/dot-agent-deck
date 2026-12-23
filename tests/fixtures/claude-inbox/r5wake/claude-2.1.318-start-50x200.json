@@ -217,5 +217,10 @@
     "end": 1979
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "25452df782497f94c17b934cd1745c152b0e0afd672c00391c6a1f8a95de02b5",
+    "plan_replaced": 1
+  },
   "lines": []
 }

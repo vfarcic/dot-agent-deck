@@ -199,6 +199,11 @@
     "end": 9398
   },
   "edges": [],
+  "sanitization": {
+    "description": "The account plan label drawn after the model name replaced by a label of the same byte length, in the trace and in the frames text.",
+    "original_trace_sha256": "69f6149caf29f301d372208abc5b44763dada7ba2fb71840c49454a271b51240",
+    "plan_replaced": 1
+  },
   "lines": [
     "(dowcmv) dot-agent-deck: message m-hist319l-0f3c9a71d2e4b845 waiting, run: dot-agent-deck inbox fetch"
   ],
@@ -207,7 +212,7 @@
   "recorder": "tests/support/claude_history_submit_measure.py",
   "recorder_sha256": "1ae3a1031e3930037534304afc6ed10b2f4b7346e76863cd60109e75e2b3de68",
   "release_recorder_sha256": "79931911fe27567810448c5f20e876e38782f64b758968bdacb718e7bc51c36e",
-  "trace_sha256": "69f6149caf29f301d372208abc5b44763dada7ba2fb71840c49454a271b51240",
+  "trace_sha256": "ca4d7bad098f146eb7ea66218d60a09c6ba913e9af2d91b83073773bf0db139d",
   "hook_prompts": [
     "(dowcmv) dot-agent-deck: message m-hist319l-0f3c9a71d2e4b845 waiting, run: dot-agent-deck inbox fetch"
   ],

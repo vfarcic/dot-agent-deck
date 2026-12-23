@@ -68,6 +68,7 @@ fn record(
         .keep();
     let output = root.join("capture");
     let script = root.join("measure.py");
+    installed::write_lookup(&root);
     std::fs::write(&script, include_str!("support/codex_head_echo_measure.py")).unwrap();
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let command = format!(

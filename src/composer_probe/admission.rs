@@ -172,6 +172,32 @@ pub enum Refusal {
     Raise(record::Refusal),
 }
 
+impl Refusal {
+    /// The refusal in fixed words, for a log line that says each reason once:
+    /// nothing in it changes from one attempt to the next, and nothing in it
+    /// comes from the screen.
+    pub fn words(&self) -> &'static str {
+        match self {
+            Self::Retired => "the agent has ended",
+            Self::NotArmable(_) => "the deck may not check this agent's input box",
+            Self::Records(_) => "an earlier editor session isn't accounted for",
+            Self::Exhausted => "the deck can no longer follow this agent's input",
+            Self::Hazard => "keys typed earlier may still open the editor",
+            Self::LiabilityCap => "two earlier checks haven't ended",
+            Self::Fenced => "an earlier check is still open",
+            Self::NotLapsed => "there is no lapsed check to replace",
+            Self::HumanTicket => "someone is typing in the pane",
+            Self::OffGround(_) => "a key sequence in the pane isn't complete",
+            Self::Touched => "something was typed since the last check",
+            Self::Backlog => "an earlier check's answer is still expected",
+            Self::Keymap(_) => "the deck can't tell that Ctrl+G opens the editor",
+            Self::Surface => "the screen doesn't show the input box",
+            Self::Estimate(_) => "the agent may still wait for a terminal answer",
+            Self::Raise(_) => "the check couldn't be recorded",
+        }
+    }
+}
+
 /// The one admission predicate. See the module documentation.
 pub fn admit(inside: &Inside, outside: &Outside, now: Instant) -> Result<(), Refusal> {
     if inside.retired {

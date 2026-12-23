@@ -182,6 +182,12 @@ fn frame_of(
 /// the transaction decided on it, then dropped.
 struct DaemonSeam<'g> {
     generation: &'g Generation,
+    /// The registry's repaint nudges ([`AgentPtyRegistry::nudge_repaint`]).
+    /// A nudge that started after the ring's admission read and before its
+    /// transaction began is still in flight at the first seam; one from later
+    /// waits for the transaction. It reads as a layout edge, so the first
+    /// byte waits for it as admission would have (PR #2918 round 4).
+    nudges: &'g std::sync::Mutex<HashMap<String, bool>>,
     profile: &'static crate::doorbell_screen::ScreenProfile,
     line: String,
     #[allow(clippy::type_complexity)]
@@ -204,6 +210,11 @@ impl txn::Seam for DaemonSeam<'_> {
         let ledger = self.generation.ledger.try_hold()?;
         let bus = self.generation.bus.state.try_lock().ok()?;
         let mode = self.generation.mode.try_lock().ok()?;
+        let nudge = self
+            .nudges
+            .try_lock()
+            .ok()?
+            .contains_key(&self.generation.agent_id);
         // Q35-21: read inside the ledger's hold, which keeps every person's
         // op out until the job is enqueued, so no person's op moves the epoch
         // under it. An external edit (`GenerationInput::external_edit`) can
@@ -214,9 +225,13 @@ impl txn::Seam for DaemonSeam<'_> {
         let read = txn::SeamRead {
             watermark: marks.watermark,
             job_mark: marks.job_mark,
-            frame: txn::Frame {
-                touched,
-                ..frame_of(&bus, self.profile, Some(&self.line))
+            frame: {
+                let frame = frame_of(&bus, self.profile, Some(&self.line));
+                txn::Frame {
+                    touched,
+                    clean: frame.clean && !nudge,
+                    ..frame
+                }
             },
             mode: self.generation.mode_now(&mode),
             open: self.generation.open(),
@@ -1210,6 +1225,7 @@ impl AgentPtyRegistry {
     ) -> (Option<Instant>, Option<txn::Outcome>) {
         let mut seam = DaemonSeam {
             generation,
+            nudges: &self.repaint_nudges,
             profile,
             line: line.to_string(),
             held: None,
@@ -2037,6 +2053,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             epoch: admitted_epoch,
+            nudge_in_flight,
             ..
         } = reads;
         let typing = match typing {
@@ -2051,6 +2068,13 @@ impl AgentPtyRegistry {
         }
         if !frame.clean || frame.dialog.is_some() {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
+        // PR #2918: as the ring refuses (`doorbell_txn::admit`): a redraw
+        // nudge holds the pane one column narrower, and the width coming back
+        // would make the screen unread around the check before Enter. The
+        // press waits as for a busy agent: nothing the person must answer.
+        if nudge_in_flight {
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
         }
         // What the composer showed when the press was admitted, when that was
         // text a probe proved is not input (Claude Code's dim next-prompt
@@ -2119,19 +2143,6 @@ impl AgentPtyRegistry {
         if guard.fenced() {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
-        let Some(attempt) = generation.doorbell.counter().allocate() else {
-            return TypeOutcome::NotTyped(WaitReason::CannotType);
-        };
-        let ring = crate::composer_probe::epoch::DeckJobId::ring(attempt);
-        tracing::info!(
-            target: "doorbell",
-            pane_id = %pane,
-            agent_id = %agent,
-            attempt,
-            bytes = payload.len(),
-            profile = typing.profile.id,
-            "typed press: admitted"
-        );
         // E2E interleave seam (`fleet-view/typed/021`): admitted on the
         // screen's view of the box, the writer held, nothing written, so a
         // test can change what the box shows before the paste.
@@ -2144,6 +2155,38 @@ impl AgentPtyRegistry {
             registry: Arc::clone(&self),
             agent: agent.clone(),
         };
+        // PR #2918 re-check: a nudge from here on waits for the transaction
+        // (`nudge_repaint`), but one that started after the admission read
+        // (a tick's earlier decision, an integration's request) is in flight
+        // now. Nothing is written yet: the press waits for it to end.
+        if self.repaint_nudge_in_flight(&agent) {
+            tracing::info!(
+                target: "doorbell",
+                pane_id = %pane,
+                agent_id = %agent,
+                "typed press: a redraw nudge started before the writer was held"
+            );
+            drop(txn_end);
+            drop(guard);
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+        }
+        // The attempt number is taken, and the press logged as admitted, only
+        // once nothing more can turn it away before the paste.
+        let Some(attempt) = generation.doorbell.counter().allocate() else {
+            drop(txn_end);
+            drop(guard);
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        };
+        let ring = crate::composer_probe::epoch::DeckJobId::ring(attempt);
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            attempt,
+            bytes = payload.len(),
+            profile = typing.profile.id,
+            "typed press: admitted"
+        );
         let outcome = self
             .typed_writes(
                 &generation,
@@ -2502,13 +2545,7 @@ impl AgentPtyRegistry {
         }
         let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);
         loop {
-            if let Some(frame) = frame_now()
-                && frame.clean
-                && frame.dialog.is_none()
-                && frame.composer.as_ref().is_some_and(|c| {
-                    c.placeholder || (!c.hidden && c.text.is_empty() && c.cursor_at_end)
-                })
-            {
+            if frame_now().is_some_and(|frame| frame.submitted_empty()) {
                 return TypeOutcome::Submitted;
             }
             if Instant::now() >= submit_until || !generation.open() {

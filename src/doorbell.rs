@@ -1032,8 +1032,9 @@ struct Slot {
     /// The agent did not take the deck's Enter, at this turn count: no more
     /// rings until a turn ends or the queue empties (plan §5.1, Q9).
     not_taken: Option<u64>,
-    /// The turn count this episode's evidence-refresh nudge was sent at.
-    nudged: Option<u64>,
+    /// The turn count this episode's evidence-refresh nudge was sent at, and
+    /// how many times the pane's size had changed then.
+    nudged: Option<(u64, u64)>,
 }
 
 // Test-only cancellation cleanup: a seam timeout/panic must not strand a
@@ -1124,13 +1125,23 @@ async fn run_tick(
     #[cfg(feature = "e2e")] now: Instant,
 ) {
     let hub = registry.inbox();
-    // Every agent generation with queued messages, plus every one the doorbell
-    // still remembers. Only the pane's LIVE agent counts: a predecessor's
-    // messages never ring in its replacement.
+    // Every agent generation with queued messages, every one with a typed
+    // press that waits (for its screen only: the press is typed by its own
+    // driver), plus every one the doorbell still remembers. Only the pane's
+    // LIVE agent counts: a predecessor's messages never ring in its
+    // replacement.
     let mut keys: Vec<AgentKey> = Vec::new();
     for pane in hub.panes_with_queued() {
         if let Some(agent) = registry.pane_current_agent_id(&pane) {
             keys.push((pane, agent));
+        }
+    }
+    let presses: Vec<AgentKey> = registry.typed_deliveries().awaiting_screen();
+    for key in &presses {
+        if !keys.contains(key)
+            && registry.pane_current_agent_id(&key.0).as_deref() == Some(key.1.as_str())
+        {
+            keys.push(key.clone());
         }
     }
     {
@@ -1203,29 +1214,30 @@ async fn run_tick(
         // queued beside it, so the wake has stalled, and the card says so.
         let passed_over = rewake && inbox.armed > 0 && !receiver;
         let queued = !inbox.queued.is_empty();
-        // Only asked while mail waits and nothing else takes it: each reads
-        // the generation's activation and evidence.
-        let refused = (queued && !receiver)
+        // PR #2918: a typed press that waits needs the same screen a ring
+        // does, so the evidence-refresh nudge below is its too.
+        let press = presses.iter().any(|(p, a)| *p == pane && *a == agent);
+        // Only asked while mail waits and nothing else takes it, or a press
+        // waits: each reads the generation's activation and evidence.
+        let wanted = (queued && !receiver) || press;
+        let refused = wanted
             .then(|| registry.doorbell_refusal(&pane, &agent, hooked))
             .flatten();
         // Q28: an agent whose first own hook comes with its first prompt may
         // be rung on its own measured proof before it reports.
         let ready = hooked
-            || (queued
-                && !receiver
-                && refused.is_none()
-                && registry.doorbell_ready_before_hooks(&pane, &agent));
-        let settling = queued
-            && !receiver
-            && refused.is_none()
-            && registry.doorbell_settling(&pane, &agent, hooked);
+            || (wanted && refused.is_none() && registry.doorbell_ready_before_hooks(&pane, &agent));
+        let settling =
+            wanted && refused.is_none() && registry.doorbell_settling(&pane, &agent, hooked);
         let suspended = registry.doorbell_suspended(&agent);
-        let dirty = queued && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
+        let dirty =
+            (queued || press) && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
         // PRD #1666 part 3 (Q35-18b, O1): the nudge waits until the agent's
         // own redraw is due by its generation's query-wait estimate. That
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
+        let resizes = registry.geometry_changes_of(&agent).unwrap_or(0);
         let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
@@ -1265,11 +1277,12 @@ async fn run_tick(
                 StallChange::Nothing => {}
             }
             // An episode ends when the queue empties or a turn ends: a
-            // not-taken Enter and the refresh nudge belong to one.
+            // not-taken Enter and the refresh nudge belong to one. A press
+            // that waits keeps the nudge's going as queued mail does.
             if !queued || slot.not_taken.is_some_and(|turns| turns != input.turns) {
                 slot.not_taken = None;
             }
-            if !queued || slot.nudged.is_some_and(|turns| turns != input.turns) {
+            if !(queued || press) || slot.nudged.is_some_and(|(turns, _)| turns != input.turns) {
                 slot.nudged = None;
             }
             // Issue #1757: Waiting is not working — its prompt is free, as an
@@ -1326,6 +1339,20 @@ async fn run_tick(
             if slot.busy {
                 continue;
             }
+            // What holds a ring whatever the schedule, apart from the user's
+            // own presses.
+            let held = input.paste_open
+                || refused.is_some()
+                // Q35-21: a touched box no check can read is not typed
+                // into; an `Armable` one is still rung for, so the tick can
+                // ask its check first.
+                || input.unchecked.is_some()
+                || settling
+                || suspended
+                || slot.not_taken.is_some();
+            // Issue #2620: a press the user made goes first; the doorbell
+            // rings once the generation's typed queue is empty.
+            let behind_press = registry.typed_deliveries().has_open(&pane, &agent);
             let facts = Facts {
                 inbox,
                 // `inbox/doorbell/008`: a generation whose own hooks have not
@@ -1333,18 +1360,7 @@ async fn run_tick(
                 // Idle presents, only, for an agent that reports nothing
                 // before its first prompt, on its own measured proof (Q28).
                 idle: admission.is_some() && ready,
-                // Q35-21: a touched box no check can read is not typed
-                // into; an `Armable` one is still rung for, so the tick can
-                // ask its check first.
-                // Issue #2620: a press the user made goes first; the
-                // doorbell rings once the generation's typed queue is empty.
-                held: input.paste_open
-                    || registry.typed_deliveries().has_open(&pane, &agent)
-                    || refused.is_some()
-                    || input.unchecked.is_some()
-                    || settling
-                    || suspended
-                    || slot.not_taken.is_some(),
+                held: held || behind_press,
                 rewake,
             };
             slot.bell.observe(&facts);
@@ -1354,17 +1370,25 @@ async fn run_tick(
             // Issue #2385: past the busy bound a busy card no longer counts
             // as working here either, or a stale screen it left would block
             // the ring with nothing to redraw it.
+            // PR #2918: a press that waits is waiting for that screen too,
+            // so it asks under the same conditions, and the nudge it spent
+            // is the episode's. One being typed, or handed to the agent's
+            // integration, asks for none.
             let nudge = due
                 && facts.idle
-                && !facts.held
+                && !held
+                && (press || !behind_press)
                 && (!working || past_busy)
-                && slot.nudged.is_none();
+                // PR #2918: one per episode and size change, so each resize
+                // while something waits gets its redraw. The nudge's own
+                // narrowing changes no recorded size.
+                && slot.nudged.is_none_or(|(_, size)| size != resizes);
             if nudge {
-                slot.nudged = Some(input.turns);
+                slot.nudged = Some((input.turns, resizes));
             }
             let action = decide(&slot.bell, &facts, config, now);
             if action == Action::Nothing {
-                if slot.bell.is_idle() && facts.inbox.queued.is_empty() {
+                if slot.bell.is_idle() && facts.inbox.queued.is_empty() && !press {
                     slots.remove(&(pane.clone(), agent.clone()));
                 }
                 (None, nudge, false, admission, past_busy)

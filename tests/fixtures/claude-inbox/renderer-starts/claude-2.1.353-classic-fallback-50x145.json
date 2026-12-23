@@ -1,0 +1,89 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 50,
+  "cols": 145,
+  "read_lens": [
+    214,
+    13,
+    46,
+    1493,
+    20,
+    9,
+    9,
+    3,
+    176,
+    165,
+    1961,
+    1967
+  ],
+  "points": {
+    "empty": 1807,
+    "typed": 1983,
+    "cleared": 2148,
+    "mark:nudged": 2148,
+    "nudged": 4109,
+    "mark:restored": 4109,
+    "restored": 6076
+  },
+  "edges": [
+    {
+      "off": 2148,
+      "rows": 50,
+      "cols": 144
+    },
+    {
+      "off": 4109,
+      "rows": 50,
+      "cols": 145
+    }
+  ],
+  "lines": [
+    "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length.",
+    "original_trace_sha256": "fe0b1b97fdc62714dac9d68dbc6cefeff751c4d536e1fec0ec13c5b37f6ab277",
+    "replaced": 3
+  },
+  "source_capture": "dad-claude-release-measure-v6giyo",
+  "release": "2.1.353",
+  "executable_sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "trace_sha256": "f74ac0567c5cd365aa5705ed2e3264dc57874c8b1d35f8edf1bbd31fb980a207",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "6b7cf8b550b8f8a2c955a49abb4c610e3db86ab99c3299c36e965343e2edf40d",
+  "captured_on": "2026-12-19",
+  "blocked_submissions": 0,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 2976910104797014,
+      "send": "(gkmwpr) dot-agent-deck: message m-q65abcde-0000000000002916 waiting, run: dot-agent-deck inbox fetch",
+      "off": 1807
+    },
+    {
+      "t": 2976910635668650,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 1983
+    },
+    {
+      "t": 2976911193077407,
+      "resize": [
+        50,
+        144
+      ],
+      "off": 2148
+    },
+    {
+      "t": 2976912202232824,
+      "resize": [
+        50,
+        145
+      ],
+      "off": 4109
+    }
+  ]
+}

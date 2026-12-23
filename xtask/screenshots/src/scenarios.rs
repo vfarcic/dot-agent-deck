@@ -508,7 +508,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-page",
-        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, with the Message the dispatcher box docked under it (PRD #2737).",
+        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, under the deck's line saying the view was composed 2m ago, with the deck's own badges for pull request #412 and the unit at work filled in and the Message the dispatcher box docked under it (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -517,8 +517,63 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-page-review",
+        description: "The same page after Merge #412, a button the page marks for review, was pressed: nothing is sent yet, and the deck's own confirm step in the dock, outside the page, shows the exact text with Send this text and Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "fleet-view-page-pressed",
-        description: "The same page after Merge #412 was pressed while the dispatcher was working: the dock says the press waits because the dispatcher is busy, with the exact text that went out and a Cancel (PRD #2737).",
+        description: "The same page after Merge #412 was confirmed and sent while the dispatcher was working: the button itself shows the hourglass in the waiting colour, with no words on it, Hold, the other choice of its decision, is held, and the dock says the press waits, with the exact text that went out and a Cancel (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-hover",
+        description: "The same waiting Merge #412 under keyboard focus: the Sends to box says why the press waits (the dispatcher is busy), above the exact text it sent (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-needs-you",
+        description: "Start a fix pressed while the user has text in the dispatcher's input box: the button shows the alert icon with an amber edge and says \"You have text in its input box\" on itself, because only the user can clear it (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-working",
+        description: "Start a fix delivered while the dispatcher works on it, before it has updated its page: the button shows the turning gear in the accent colour, with no words on it (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-working-update",
+        description: "The dispatcher answered Start a fix with a section update that writes \"Working on it: reproducing the rounding failure on main\" next to the button, not in it; it is still working, so the button keeps its turning gear beside that line (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-asking",
+        description: "Start a fix delivered, then the dispatcher stopped at a question in its pane: the button shows the alert icon with an amber edge and says \"The dispatcher is asking you something in its pane\" (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-finished",
+        description: "The dispatcher worked on Start a fix and went idle without updating its page: the button shows the check in circling arrows, grey, and says Finished without an update: press Refresh (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-not-sent",
+        description: "Start a fix not sent because the text was left in the dispatcher's input box: the button shows the red cross and says Not sent, and the dock under the page says why (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-pressed-not-confirmed",
+        description: "Start a fix typed into the dispatcher's input box, but the deck could not confirm that it was taken: the button shows the question mark with an amber edge and says Not confirmed, and the press's line in the dock reads Typed, not confirmed with its I checked, clear this button (PRD #2737, issue #2876).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-page-open-agent",
+        description: "The agent's pane open over Fleet after the page's Open its pane was pressed, a button whose target is that unit's agent (agent:2) (PRD #2737).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-replies",
+        description: "The same page with the dispatcher's two replies from Fleet beside the Message the dispatcher box, oldest first and newest last (PRD #2737).",
         clients: &[Client::Desktop],
     },
     Scenario {

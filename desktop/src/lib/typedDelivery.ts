@@ -41,11 +41,21 @@ export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
 }
 
 /**
- * Issue #2620 — the line the deck adds under every Fleet press and message
- * it types (`UPDATED_VIEW_LINE` in `src/fleet_view_store.rs`, which a test
- * reads), shown to the user under the view so nothing typed is hidden.
+ * Issue #2620 — the line the deck adds under a press of a page's button
+ * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), shown
+ * to the user under the view so nothing typed is hidden. Which of the four
+ * lines goes out: `fleetViewLines.ts`.
  */
-export const FLEET_UPDATED_VIEW_LINE = "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
+
+/** PRD #2737 — the line under a press of any other button (`PRESS_WHOLE_VIEW_LINE` there). */
+export const FLEET_PRESS_WHOLE_VIEW_LINE = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
+
+/** PRD #2737 — the line under a message to a dispatcher with a page (`MESSAGE_VIEW_LINE` there). */
+export const FLEET_MESSAGE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
+
+/** PRD #2737 — the line under a message to a dispatcher whose view has no page, or that has none yet (`MESSAGE_WHOLE_VIEW_LINE` there). */
+export const FLEET_MESSAGE_WHOLE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
 
 /**
  * How the press reached its agent, as a phrase; `undefined` for a press made

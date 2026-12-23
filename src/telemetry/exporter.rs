@@ -3790,8 +3790,10 @@ mod tests {
     }
 
     /// The same, for daemon shutdown: events broadcast before it are applied
-    /// before every run is ended.
-    #[tokio::test]
+    /// before every run is ended. On a paused clock, which does not advance
+    /// while the run's usage is read on a blocking thread, so a loaded machine
+    /// cannot spend the budget before the final spans are queued.
+    #[tokio::test(start_paused = true)]
     async fn a_status_broadcast_before_shutdown_survives() {
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(16);
@@ -7286,8 +7288,9 @@ mod tests {
     /// Issue #1981 M7 review: the daemon shuts down while a post waits in
     /// its orchestrator's run, prepared and never opened. The hand-off is
     /// not lost: it ends `daemon_shutdown`, naming the run, with no run span
-    /// to parent it.
-    #[tokio::test]
+    /// to parent it. On a paused clock, for the reason
+    /// `a_status_broadcast_before_shutdown_survives` gives.
+    #[tokio::test(start_paused = true)]
     async fn shutdown_ends_a_post_waiting_on_a_prepared_run() {
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (_tx, events) = broadcast::channel::<BroadcastMsg>(16);

@@ -140,6 +140,24 @@ pub const CLAUDE_HEADER: HeaderRecogniser = HeaderRecogniser {
     end: VersionEnd::BlankPassed,
 };
 
+/// The same header on another row (issue #2916): Claude Code's classic
+/// renderer draws it on row 0, and under the notice of a full-screen start
+/// that failed it stands below that notice. Measured on 2.1.353 on
+/// 2026-12-19 and 2026-12-20: row 0 with the classic renderer chosen, row 3
+/// at 80 columns and row 2 at 145 and 200 after a failed start, and row 3 at
+/// 80 columns once Claude has turned full screen off. Beside it, as on row 1,
+/// its logo's first row starts with a `▐` at column 1. In the recorded
+/// screens a transcript indents what it quotes, so a quoted header has none
+/// there.
+pub const CLAUDE_CLASSIC_HEADER: HeaderRecogniser = HeaderRecogniser {
+    row: HeaderRow::BesideLogo {
+        up: 0,
+        col: 1,
+        glyph: '▐',
+    },
+    ..CLAUDE_HEADER
+};
+
 /// The most characters a header's version may have, tags included. The
 /// longest measured is Codex's `0.162.0-alpha.17.1` (18). The scanner reads a
 /// header after every byte, and its work budget prices the byte's parse, not
@@ -198,6 +216,7 @@ pub const ANTIGRAVITY_STACKED_HEADER: HeaderRecogniser = HeaderRecogniser {
 pub const HEADER_RECOGNISERS: &[HeaderRecogniser] = &[
     CODEX_HEADER,
     CLAUDE_HEADER,
+    CLAUDE_CLASSIC_HEADER,
     ANTIGRAVITY_HEADER,
     ANTIGRAVITY_LAUNCHED_HEADER,
     ANTIGRAVITY_STACKED_HEADER,

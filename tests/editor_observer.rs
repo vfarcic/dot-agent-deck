@@ -1141,7 +1141,7 @@ fn probe_073_shell_words_splits_only_a_plain_command() {
     }
 }
 
-/// Scenario: Bind `A` from the deck's own launch record over a scripted process table: the deck's direct launch, and its `sh -c` line whether the shell `exec`ed the agent or forked it as its one child, bind the agent; a user's launcher script named `claude` binds nothing, whether its child is the real Claude or a tool, and nor does a shell that is no longer the deck's, a child with other arguments or another executable, two children, a line the shell would expand, or a launch whose program is a shell.
+/// Scenario: Bind `A` from the deck's own launch record over a scripted process table: the deck's direct launch, and its `sh -c` line whether the shell `exec`ed the agent or forked it as its one child, bind the agent; a user's launcher script named `claude` binds nothing, whether its child is the real Claude or a tool, and nor does a shell that is no longer the deck's, a child with other arguments, another executable or only the program's bare name, two children, a line the shell would expand, or a launch whose program is a shell.
 #[spec("inbox/probe/073")]
 #[test]
 fn probe_073_a_shells_child_is_bound_only_from_the_decks_own_launch() {
@@ -1209,6 +1209,16 @@ fn probe_073_a_shells_child_is_bound_only_from_the_decks_own_launch() {
     let other_args = facts(2, &["/opt/claude/claude", "--model", "opus"]);
     assert_eq!(
         bound_agent(&deck_shell, &shell, &[(83, other_args)], resolve),
+        None
+    );
+    // The program's executable under its bare name: only a deck's telemetry
+    // shim gives a launch that names a path that `argv[0]` (issue #2915), and
+    // this launch goes through none.
+    let renamed = facts(2, &["claude", "--model", "haiku"]);
+    assert_eq!(bound_agent(&direct, &renamed, &[], resolve), None);
+    assert_eq!(bound_agent(&deck_shell, &renamed, &[], resolve), None);
+    assert_eq!(
+        bound_agent(&deck_shell, &shell, &[(90, renamed)], resolve),
         None
     );
     let other_exe = facts(4, &["/opt/claude/claude", "--model", "haiku"]);

@@ -9,7 +9,9 @@
 //! stream (the ioctl runs under the same lock `push` takes).
 //!
 //! From an edge the state is **Dirty** and no parser runs. It waits for the
-//! profile's full-redraw marker in the bytes pushed after the edge; a fresh
+//! profile's full-redraw marker in the bytes pushed after the edge (Claude
+//! Code has three: one for full screen, and two for the classic renderer,
+//! each built from the terminal's rows at the edge, issue #2916); a fresh
 //! parser at the new geometry starts at the marker, with the terminal modes in
 //! force there, and bytes before it are never parsed. The state turns
 //! **Clean** only once a frame from that parser shows the profile's width
@@ -281,8 +283,8 @@ pub struct EvidenceState {
     /// the agreement rule, which compares widths at one row count, does not
     /// apply.
     rows_changed: bool,
-    /// While Dirty: the last bytes pushed, one fewer than the marker, so a
-    /// marker split across two pushes is still found.
+    /// While Dirty: the last bytes pushed, one fewer than the longest of the
+    /// profile's markers, so a marker split across pushes is still found.
     tail: Vec<u8>,
 }
 
@@ -466,12 +468,27 @@ impl EvidenceState {
                 self.recheck_held(profile)
             }
             EvidenceStatus::Dirty { .. } => {
-                let marker = profile.redraw_marker;
                 let mut window = std::mem::take(&mut self.tail);
                 let carried = window.len();
                 window.extend_from_slice(bytes);
-                let Some(at) = find_marker(&window, marker) else {
-                    let keep = marker.len().saturating_sub(1).min(window.len());
+                // Issue #2916: the marker that names the terminal's rows is
+                // the one for the rows in force, so a redraw for another
+                // height is not it, nor is the rest of one that had begun
+                // before the edge.
+                let of_rows: Vec<Vec<u8>> = profile
+                    .rows_redraw_markers
+                    .iter()
+                    .map(|of| of(self.rows))
+                    .collect();
+                let markers =
+                    std::iter::once(profile.redraw_marker).chain(of_rows.iter().map(Vec::as_slice));
+                let Some(at) = markers
+                    .clone()
+                    .filter_map(|marker| find_marker(&window, marker))
+                    .min()
+                else {
+                    let longest = markers.map(<[u8]>::len).max().unwrap_or(0);
+                    let keep = longest.saturating_sub(1).min(window.len());
                     self.tail = window[window.len() - keep..].to_vec();
                     self.out_seq += bytes.len() as u64;
                     return None;
