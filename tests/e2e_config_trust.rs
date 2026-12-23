@@ -737,8 +737,8 @@ fn click_label(deck: &TuiDeck, label: &str) {
 /// A wait by the clock because nothing on screen says the prompt is armed. It
 /// is no race with a slow deck: the deck counts the same clock from the frame
 /// this waits for, stamped right after that frame's bytes are written, and
-/// only a key or a click, which no caller has sent yet, starts it again. The
-/// margin is for the moment between those bytes and the stamp.
+/// nothing these tests do before it starts it again. The margin is for the
+/// moment between those bytes and the stamp.
 fn let_the_restore_arm(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(
         "the restore prompt, until it takes an answer",
