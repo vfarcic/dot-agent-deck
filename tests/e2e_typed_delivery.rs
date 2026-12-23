@@ -470,7 +470,7 @@ fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower
     assert_turns(&f, &[text]);
 }
 
-/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send a Fleet message: the deck asks for one redraw, which draws nothing. Then let Claude redraw again for anything but a taller pane, and make the pane taller once more while the message still waits. That resize gets its own redraw request, Claude redraws for it, and the message is typed as its own turn.
+/// Scenario: Make an idle dispatcher's pane taller while its Claude redraws for no size change at all, and send a Fleet message: the deck asks for one redraw, which draws nothing. Make the pane taller once more while the message still waits: that resize gets its own redraw request. Then let Claude redraw again for anything but a taller pane, so it draws for that request, and the message is typed as its own turn.
 #[test]
 #[spec("fleet-view/typed/029")]
 fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
@@ -483,19 +483,25 @@ fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
         "the first resize's redraw is asked: {:#?}",
         decisions(&f)
     );
-    // The second resize comes once the nudge has put the width back: inside
-    // the nudge it would also change the width, which Claude redraws for
-    // without being asked.
+    // Claude draws again only once the second redraw has been asked, and so
+    // for the width coming back from it. Allowed any earlier, the second
+    // resize could reach Claude together with the first nudge's width coming
+    // back, which it redraws for without being asked.
     assert!(
         common::wait_until(WAIT, || f.log_text().contains("pane layout nudge restored")),
-        "the nudge puts the width back"
+        "the first nudge puts the width back"
     );
-    fs::write(f.path("silent-resize"), "taller").unwrap();
     let reply = inbox::attach(
         &f.daemon,
         json!({"op":"resize", "id":f.agent, "rows":56, "cols":140}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        common::wait_until(WAIT, || nudges(&f) == 2),
+        "the second resize's redraw is asked: {:#?}",
+        decisions(&f)
+    );
+    fs::write(f.path("silent-resize"), "taller").unwrap();
     let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
