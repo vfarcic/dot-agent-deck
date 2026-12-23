@@ -22,14 +22,15 @@
 //!
 //! Two counters are read by the doorbell's admission. The **watermark** moves
 //! with every ticket admitted, so a watermark unchanged since admission means
-//! no human operation arrived at all, but for the reports below. The **job mark** moves when a ticket's
-//! ownership moves into a job, in the same hold of the ledger as the job is
-//! queued, so a job mark unchanged since admission means no human byte was
-//! queued for the PTY. The deck's own writes take no ticket and move neither.
+//! no human operation arrived at all, but for the reports below. The **job
+//! mark** moves when a ticket's ownership moves into a job, in the same hold of
+//! the ledger as the job is queued, so a job mark unchanged since admission
+//! means no human byte was queued for the PTY. The deck's own writes take no
+//! ticket and move neither.
 //!
 //! One kind of ticket leaves both as they were: a terminal's own report that
-//! types nothing (focus, a query's reply, the mouse), written by a ring while
-//! it waits for the agent ([`TicketGuard::typed_nothing`]). The watermark
+//! types nothing (focus, a query's reply, the pointer moving, the wheel),
+//! written by a ring while it waits for the agent ([`TicketGuard::typed_nothing`]). The watermark
 //! moves back for it and its job does not move the job mark, so the ring
 //! still reads "nothing was typed".
 //!

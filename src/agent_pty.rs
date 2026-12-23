@@ -6516,10 +6516,13 @@ impl PaneWriter {
     /// [`Self::accept`] for a terminal's own report, offered while a ring
     /// holds this writer ([`ReportLane`]): written now, its outcome sent to
     /// the returned receiver, with no await here. It leaves the ledger's
-    /// counters as they were, since it types nothing. A frame that is not an
-    /// exempt report, or that the gate has no room for, comes back.
+    /// counters as they were, since it types nothing. A frame that is not such
+    /// a report ([`GenerationInput::passes_a_ring`]), or that the gate has no
+    /// room for, comes back.
+    ///
+    /// [`GenerationInput::passes_a_ring`]: crate::composer_probe::epoch::GenerationInput::passes_a_ring
     pub(crate) fn accept_report(&self, frame: Box<UserFrame>) -> ReportAnswer {
-        if !self.pty.input.would_exempt(&frame.bytes) {
+        if !self.pty.input.passes_a_ring(&frame.bytes) {
             return ReportAnswer::NotTaken(frame);
         }
         match self.accept_at_gate(*frame, None) {
@@ -11869,14 +11872,34 @@ impl AgentPtyRegistry {
     }
 
     /// A restore confirmed generation `agent_id` in conversation `session`
-    /// ([`crate::work_tracking::WorkTracker::session_confirmed`]).
-    pub fn session_confirmed(
+    /// ([`crate::work_tracking::WorkTracker::session_confirmed`]). `true` once
+    /// the journal has the attempt's conversation on disk, waiting up to
+    /// `bound` for room in the journal's queue.
+    pub(crate) async fn session_confirmed(
         &self,
         agent_id: &str,
         session: &str,
         agent: &crate::event::AgentType,
-    ) {
-        self.work.session_confirmed(agent_id, session, agent);
+        bound: Duration,
+    ) -> bool {
+        use crate::work_journal::Handoff;
+        let deadline = Instant::now() + bound;
+        let mut handoff = self.work.session_confirmed(agent_id, session, agent);
+        loop {
+            match handoff {
+                Handoff::Settled | Handoff::Withheld => return true,
+                Handoff::Queued(written) => {
+                    return tokio::task::spawn_blocking(move || {
+                        matches!(written.recv(), Ok(Ok(_)))
+                    })
+                    .await
+                    .unwrap_or(false);
+                }
+                Handoff::Full if Instant::now() >= deadline => return false,
+                Handoff::Full => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+            handoff = self.work.hand_over_session(agent_id);
+        }
     }
 
     /// PRD #1790 stage 3: start recording the first attested session the
@@ -14316,7 +14339,7 @@ impl AgentPtyRegistry {
                 return Err("not the pane's generation");
             };
             if waiter.is_none() {
-                match self.write_during_ring(agent_id, frame).await {
+                match self.write_during_ring(agent_id, frame, || Some(true)).await {
                     DuringRing::Written(result) => return result.map_err(|_| "the write failed"),
                     DuringRing::Held => return Ok(()),
                     DuringRing::NotTaken(back) => frame = *back,
@@ -34122,9 +34145,158 @@ mod spawn_tests {
             ),
             "{report:?}"
         );
+        // The write is done once the PTY has the key; the pane's program reads
+        // it, and shows it here, a moment later.
+        typed_until(&editor, |typed| typed.ends_with(b"x")).await;
         let typed = String::from_utf8(editor.typed()).unwrap();
         assert!(!typed.contains('\r'), "{typed:?}");
         assert!(typed.ends_with(" inbox fetch\x1b[Ix"), "{typed:?}");
+        registry.shutdown_all();
+    }
+
+    /// A ring of `editor` waiting for a late echo: the agent turned `modes`
+    /// on, takes the deck's line and draws none of it.
+    async fn late_ring(editor: &ModelEditor, modes: &[u8]) -> tokio::task::JoinHandle<RingReport> {
+        editor.bus.push(modes.to_vec());
+        editor.control.lock().unwrap().drawing = Drawing::Frozen;
+        let registry = Arc::clone(&editor.registry);
+        let (pane, id) = (editor.pane.clone(), editor.id.clone());
+        let ring = tokio::spawn(async move {
+            registry
+                .ring_doorbell(
+                    &pane,
+                    &id,
+                    crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                    true,
+                    || async { true },
+                )
+                .await
+        });
+        typed_until(editor, line_in).await;
+        ring
+    }
+
+    /// Scenario: The model editor turned mouse reports on, takes the deck's line and draws none of it. The pointer moving and the wheel reach the pane at once and the ring goes on waiting. A button press is a person's input: it reaches the pane only once the ring has ended, within three seconds.
+    #[spec("inbox/doorbell/037")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_037_a_mouse_button_waits_for_the_ring_and_the_pointer_does_not() {
+        use crate::doorbell_txn::TXN_MAX;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-late-mouse", OnEnter::Submit);
+        let ring = late_ring(&editor, b"\x1b[?1003h\x1b[?1006h").await;
+        for report in [&b"\x1b[<35;10;5M"[..], b"\x1b[<64;10;5M"] {
+            let sent = Instant::now();
+            registry
+                .write_user_bytes(&editor.pane, &editor.id, report)
+                .await
+                .unwrap();
+            let waited = sent.elapsed();
+            assert!(waited < Duration::from_secs(1), "{report:?}: {waited:?}");
+            typed_until(&editor, |typed| typed.ends_with(report)).await;
+        }
+        assert!(!ring.is_finished(), "neither ends the wait");
+
+        let pressed = Instant::now();
+        let press = b"\x1b[<0;10;5M";
+        registry
+            .write_user_bytes(&editor.pane, &editor.id, press)
+            .await
+            .unwrap();
+        let waited = pressed.elapsed();
+        assert!(
+            waited < TXN_MAX + Duration::from_secs(1),
+            "the press waited {waited:?}"
+        );
+        let report = tokio::time::timeout(Duration::from_secs(1), ring)
+            .await
+            .expect("the ring ended before the press was written")
+            .unwrap();
+        assert!(
+            matches!(
+                report.outcome,
+                RingOutcome::Txn(crate::doorbell_txn::Outcome::Unresolved(_))
+            ),
+            "{report:?}"
+        );
+        typed_until(&editor, |typed| typed.ends_with(press)).await;
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A client is attached to a pane whose agent asked for focus reports, takes the deck's line and draws none of it. A focus report the client sends arrives at once, and four seconds later the ring still waits. A key the client sends next arrives after the report, within three seconds.
+    #[spec("inbox/doorbell/037")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_037_an_attached_clients_report_passes_a_waiting_ring() {
+        use crate::doorbell_txn::TXN_MAX;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-attached", OnEnter::Submit);
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("attach.sock");
+        let listener = crate::daemon_protocol::bind_attach_listener(&socket).unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let server = tokio::spawn(crate::daemon_protocol::serve_attach(
+            listener,
+            Arc::clone(&registry),
+            events,
+        ));
+        let mut client = crate::daemon_client::DaemonClient::new(socket)
+            .attach(&editor.id)
+            .await
+            .expect("attach");
+
+        let ring = late_ring(&editor, b"\x1b[?1004h").await;
+        let sent = Instant::now();
+        client.write_input(b"\x1b[I").await.unwrap();
+        typed_until(&editor, |typed| typed.ends_with(b"\x1b[I")).await;
+        let waited = sent.elapsed();
+        assert!(
+            waited < Duration::from_secs(1),
+            "the report waited {waited:?}"
+        );
+        tokio::time::sleep(TXN_MAX + Duration::from_secs(1)).await;
+        assert!(!ring.is_finished(), "the ring still waits after the report");
+
+        let pressed = Instant::now();
+        client.write_input(b"x").await.unwrap();
+        typed_until(&editor, |typed| typed.ends_with(b"\x1b[Ix")).await;
+        let waited = pressed.elapsed();
+        assert!(
+            waited < TXN_MAX + Duration::from_secs(1),
+            "the key waited {waited:?}"
+        );
+        ring.await.unwrap();
+        assert!(!editor.typed().contains(&b'\r'));
+        server.abort();
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A focus report is offered to a ring that waits for a late echo, for a pane that stopped taking input meanwhile. It comes back unwritten, once the pane's state can be read, and the ring goes on waiting.
+    #[spec("inbox/doorbell/037")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_037_a_report_for_a_pane_that_takes_no_input_is_given_back() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-ring-not-live", OnEnter::Submit);
+        let ring = late_ring(&editor, b"\x1b[?1004h").await;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let live = {
+            let asked = Arc::clone(&asked);
+            // Busy the first time, then no longer live.
+            move || (asked.fetch_add(1, Ordering::SeqCst) > 0).then_some(false)
+        };
+        let frame = UserFrame::new(b"\x1b[I".to_vec(), None, None);
+        let left = tokio::time::timeout(
+            Duration::from_secs(2),
+            registry.write_during_ring(&editor.id, frame, live),
+        )
+        .await
+        .expect("the ring answers");
+        let DuringRing::NotTaken(back) = left else {
+            panic!("the report was written");
+        };
+        assert_eq!(back.bytes(), b"\x1b[I");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert!(!editor.typed().ends_with(b"\x1b[I"));
+        assert!(!ring.is_finished());
+        ring.abort();
         registry.shutdown_all();
     }
 

@@ -72,7 +72,7 @@ Each row shows the name, a status and the next run time:
 | `a` / **[Add a]** | Add a schedule through the authoring agent. |
 | `Enter` / `e` / **[Edit e]** | Edit the selected schedule with the authoring agent, which saves with `schedule update`. |
 | `d`, then `y` / **[Delete d]** | Delete after confirmation. |
-| `r` / **[Run now r]** | Run now: `Ran schedule '<name>'`, `'<name>' already running — skipped`, or `Run-now failed: …`. |
+| `r` / **[Run now r]** | Run now. The status line says `Starting schedule '<name>'…`, then `Ran schedule '<name>'`, `'<name>' already running — skipped`, `Schedule '<name>' not started: …` with the reason, or `Run-now failed: …`. |
 | `t` / **[Toggle t]** | Pause or resume. |
 | `j` / `k` (or `↓` / `↑`) | Move the selection; rows can be clicked. |
 | `Esc` / `q` / `s` / `S` | Close the manager. |

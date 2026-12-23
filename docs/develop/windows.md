@@ -112,9 +112,12 @@ An agent went through both [checklists](#what-is-open) on a Windows Server 2025 
 - **Codex drew the typed notice later than the deck waited**, so a message stayed undelivered, and a Codex restored just before could lose its conversation at the next restart ([A late echo](doorbell-admission.md#a-late-echo)).
 - **An agent whose program was missing or blocked at a restart** could only be started over once the program was back. It can now be restored in its conversation ([Agent restore](agent-restore.md)).
 - **A team on a FAT disk started from the TUI without its lead ever getting its role, and one on a mapped drive started at all.** Both are refused before anything starts, in the TUI, the desktop app, a schedule and `dispatch`.
+- **Pasting in the old console.** Line breaks of a text that has only line feeds vanished, because the console types Ctrl+Enter for each. Over ssh into a Windows deck the paste marks showed as `[200~` and `[201~`, and a line break in a short paste could submit: the console hands the marks to `ssh` as characters without a key, and the escape character in front of each was dropped (`vendor/crossterm/VENDORED.md`, `src/terminal_input.rs`). When such a paste stops for more than 5 seconds before its end mark, what has come goes to the agent as a paste, and what comes after that is read as typed.
+- **Ctrl-Break in `connect` in the old console** left the remote picture on the screen, because Windows' `ssh.exe` then ends with exit code 0. The terminal is now put back however the session ends.
+- **`daemon stop` of a deck that runs as administrator**, by an ordinary program, said only `Access is denied. (os error 5)`.
 - **Messages**: `schedule run-now` reported a run that started nothing as run; the text for an agent left alone on a FAT disk advised a Security tab that FAT does not have; the refusal of a network folder did not say it is one; paths were shown as `\\?\C:\…` or with doubled backslashes; and the refusal to start an agent beside its restored one named no time.
 
-**On Windows seen in CI alone, with stand-ins:** no Ctrl-Break when an agent is closed, the dialog for a daemon that does not answer a stop, leftover temporary files of the hook setup, the notice about OpenCode 2's shared service (how OpenCode 2 runs on Windows was read from its source, not seen), `daemon stop --force` ending only a `dot-agent-deck` program of the same user, saved tasks after a restart, and arguments of npm's Codex launcher handed on under `wrap`.
+**On Windows seen in CI alone, with stand-ins:** no Ctrl-Break when an agent is closed, the dialog for a daemon that does not answer a stop, leftover temporary files of the hook setup, the notice about OpenCode 2's shared service (how OpenCode 2 runs on Windows was read from its source, not seen), `daemon stop --force` ending only a `dot-agent-deck` program of the same user, saved tasks after a restart, arguments of npm's Codex launcher handed on under `wrap`, and a team coming back with its workers (on the machine only the lead of an on-demand team was seen coming back).
 
 ## What is open
 
@@ -122,9 +125,8 @@ Before publishing is turned on:
 
 **On a Windows machine, with the stand-in for the model service:**
 
-- **The fixes since `c441bf445`**, listed above, once each. For a team on a FAT disk and on a mapped drive that means the refusal, in the TUI and from a schedule.
-- **The old console**, where that pass found three defects that are still open: line breaks of a paste vanish when they are LF only, pasting over ssh into a Windows deck does not arrive as one paste, and Ctrl-Break in `connect` leaves the remote picture on the screen.
-- **What nobody tried**: typing AltGr characters (they were only pasted), the filter field in the old console, stopping and starting the machine with agents running, a share on another machine, and tokens of agents that an agent started.
+- **The fixes since `c441bf445`**, listed above, once each. For a team on a FAT disk and on a mapped drive that means the refusal, in the TUI and from a schedule; no automated test covers either, since the ones in CI use `\\server` paths. For the old console it means a paste with line feeds only, the same over ssh into a Windows deck, short and long, and Ctrl-Break in `connect`.
+- **What nobody tried**: typing AltGr characters (they were only pasted), the filter field in the old console, stopping and starting the machine with agents running, a share on another machine, hooks that reach a deck that runs as administrator through Git Bash (each passed, but not together), and of the telemetry: tokens of agents that an agent started, Codex's own telemetry, and the launch mark (`src/launch_mark.rs`).
 
 **With a signed-in agent:**
 
@@ -243,7 +245,7 @@ The deck reads Pi's status through an extension it puts in Pi's folder, `%USERPR
 
 #### Pasting text
 
-Text you paste arrives as one paste, however many lines it has, and is not sent until you press Enter. A paste into one of the deck's own fields, such as the name in the New Agent form, becomes one line. When you reach a Windows machine over ssh, the deck cannot tell a paste of fewer than 20 characters from typing, so a line break in one counts as Enter. At the Windows machine itself that is so only for one short line, under 10 characters with the line break at its end: pasting it sends it.
+Text you paste arrives as one paste, however many lines it has, and is not sent until you press Enter. A paste into one of the deck's own fields, such as the name in the New Agent form, becomes one line. When you reach a Windows machine over ssh from Windows Terminal, the deck cannot tell a paste of fewer than 20 characters from typing, so a line break in one counts as Enter. From the old Windows console window every paste is recognised, unless the connection stops for more than 5 seconds in the middle of it: then the line breaks after that count as Enter. At the Windows machine itself only one short line, under 10 characters with a line break at its end, is taken for typing, so pasting it can send it.
 
 ### Teams of agents on native Windows
 
@@ -363,7 +365,7 @@ After a downloaded `.exe` is replaced, the previous version can stay beside it a
 
 The deck belongs to your Windows account, not to one sign-in: if you are signed in twice, for example at the desk and over Remote Desktop, both sessions use the same daemon and see the same agents.
 
-A deck you start as administrator is the exception: only programs that also run as administrator can connect to it, because its agents run with those rights. A TUI in an ordinary terminal then says `Windows refused access to the deck`. Start the TUI from an administrator terminal too, or stop the deck there with `dot-agent-deck daemon stop` and start it again from an ordinary one, which is the better choice unless an agent needs administrator rights. A deck started over ssh by an administrator runs as administrator.
+A deck you start as administrator is the exception: only programs that also run as administrator can connect to it, because its agents run with those rights. A TUI or a `dot-agent-deck daemon stop` in an ordinary terminal then says `Windows refused access to the deck`. Start the TUI from an administrator terminal too, or stop the deck there with `dot-agent-deck daemon stop` and start it again from an ordinary one, which is the better choice unless an agent needs administrator rights. A deck started over ssh by an administrator runs as administrator.
 
 The other way round is allowed: a TUI or a command you run as administrator can use the deck you started without those rights. It trusts whatever program of yours answers as the deck, and while no deck runs, any program you run could take that place. Such a program would see what you type into the administrator TUI and what its commands send, and decide what they show. `dot-agent-deck daemon stop --force` ends a process only when it is yours and is a `dot-agent-deck` program; otherwise it names what it found and ends nothing. To avoid the question, start the deck and everything that connects to it with the same rights.
 

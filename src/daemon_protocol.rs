@@ -11970,12 +11970,25 @@ async fn handle_attach_stream(
                     }
                     // A ring can hold the writer for a minute while an agent
                     // has not drawn its line yet. A terminal's own report
-                    // (focus, a query's reply, the mouse) is handed to it, so
-                    // it is written meanwhile and does not end that wait; the
-                    // ring checks the generation again. Keys, and a report
-                    // with no such ring, go the usual way below.
+                    // (focus, a query's reply, the pointer moving, the wheel)
+                    // is handed to it, so it is written meanwhile and does not
+                    // end that wait; the ring checks the generation again, and
+                    // that the pane still takes input. Keys, mouse buttons,
+                    // and a report with no such ring go the usual way below.
                     if waiter.is_none() {
-                        match registry.write_during_ring(&id, frame).await {
+                        let live = {
+                            let (state, id, pane_id) = (state.clone(), id.clone(), pane_id.clone());
+                            move || {
+                                let guard = state.try_read().ok()?;
+                                let writable = if is_paneless {
+                                    guard.agent_writable(&id)
+                                } else {
+                                    guard.pane_writable(&pane_id)
+                                };
+                                Some(writable == crate::event::Writable::Live)
+                            }
+                        };
+                        match registry.write_during_ring(&id, frame, live).await {
                             crate::agent_pty::DuringRing::Written(Ok(()))
                             | crate::agent_pty::DuringRing::Held => continue 'frames,
                             crate::agent_pty::DuringRing::Written(Err(_)) => break 'frames,

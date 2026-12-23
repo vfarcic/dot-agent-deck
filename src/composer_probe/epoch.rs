@@ -1546,12 +1546,17 @@ impl GenerationInput {
         enqueue_locked(&mut self.state.lock_recovering(), writer, bytes)
     }
 
-    /// Whether `bytes` from a person would be an exempt report as things
-    /// stand ([`Enqueued::Exempt`]). Changes nothing; what counts is the
-    /// answer at its acceptance.
-    pub fn would_exempt(&self, bytes: &[u8]) -> bool {
+    /// Whether `bytes` from a person would, as things stand, be a report a
+    /// waiting ring may write between its own bytes: an exempt one
+    /// ([`Enqueued::Exempt`]) other than a mouse button's, which can move the
+    /// agent's cursor and so where the ring's next bytes go. Changes nothing;
+    /// what counts is the answer at its acceptance.
+    pub fn passes_a_ring(&self, bytes: &[u8]) -> bool {
         let state = self.state.lock_recovering();
-        exempt_report(&state, whole_report(&state.framing, bytes)).is_some()
+        match exempt_report(&state, whole_report(&state.framing, bytes)) {
+            Some(Report::SgrMouse) => !super::framing::is_mouse_button(bytes),
+            report => report.is_some(),
+        }
     }
 
     /// [`Self::enqueue`], with the planner's decision for the op's Ctrl+G

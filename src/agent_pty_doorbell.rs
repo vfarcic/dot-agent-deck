@@ -117,8 +117,8 @@ pub(crate) struct Typing {
     pub(crate) release: Option<String>,
 }
 
-/// A terminal's own reports (focus, a query's reply, the mouse), handed to
-/// the ring that holds their pane's writer. A ring waits up to
+/// A terminal's own reports (focus, a query's reply, the pointer moving, the
+/// wheel), handed to the ring that holds their pane's writer. A ring waits up to
 /// [`txn::LATE_ECHO_MAX`] for an agent that has not drawn its line, and such
 /// a report is no person typing: it should neither end that wait nor wait it
 /// out, and a query's reply may be what the agent is waiting for.
@@ -128,7 +128,16 @@ pub(crate) struct ReportLane(Mutex<Lane>);
 #[derive(Default)]
 struct Lane {
     open: bool,
-    offers: std::collections::VecDeque<(Box<UserFrame>, oneshot::Sender<ReportAnswer>)>,
+    offers: std::collections::VecDeque<Offer>,
+}
+
+struct Offer {
+    frame: Box<UserFrame>,
+    /// Whether the pane takes input now; `None` when that cannot be read
+    /// without waiting. Asked when the report is written: the ring can take
+    /// it seconds after it was offered.
+    live: Box<dyn Fn() -> Option<bool> + Send>,
+    answer: oneshot::Sender<ReportAnswer>,
 }
 
 /// What a ring did with an offered report.
@@ -162,13 +171,18 @@ impl ReportLane {
     fn offer(
         &self,
         frame: Box<UserFrame>,
+        live: impl Fn() -> Option<bool> + Send + 'static,
     ) -> Result<oneshot::Receiver<ReportAnswer>, Box<UserFrame>> {
         let mut lane = self.0.lock().unwrap();
         if !lane.open {
             return Err(frame);
         }
         let (tx, rx) = oneshot::channel();
-        lane.offers.push_back((frame, tx));
+        lane.offers.push_back(Offer {
+            frame,
+            live: Box::new(live),
+            answer: tx,
+        });
         Ok(rx)
     }
 }
@@ -178,17 +192,34 @@ impl ReportLane {
 struct OpenLane<'a>(&'a ReportLane);
 
 impl OpenLane<'_> {
-    /// Write what was offered through `writer`; whether anything was.
+    /// Write what was offered through `writer`; whether anything was. A
+    /// report for a pane that takes no input any more goes back, for its
+    /// connection to refuse; one whose pane cannot be asked right now stays
+    /// for the next call, with those after it.
     fn serve(&self, writer: &PaneWriter, pane: &str) -> bool {
-        let offers = std::mem::take(&mut self.0.0.lock().unwrap().offers);
+        let mut offers = std::mem::take(&mut self.0.0.lock().unwrap().offers);
         let mut wrote = false;
-        for (frame, answer) in offers {
-            let done = writer.accept_report(frame);
+        while let Some(offer) = offers.pop_front() {
+            let Some(live) = (offer.live)() else {
+                offers.push_front(offer);
+                break;
+            };
+            let Offer { frame, answer, .. } = offer;
+            let done = if live {
+                writer.accept_report(frame)
+            } else {
+                ReportAnswer::NotTaken(frame)
+            };
             if !matches!(done, ReportAnswer::NotTaken(_)) {
                 wrote = true;
                 writer.note_user_input(pane);
             }
             let _ = answer.send(done);
+        }
+        if !offers.is_empty() {
+            let mut lane = self.0.0.lock().unwrap();
+            offers.append(&mut lane.offers);
+            lane.offers = offers;
         }
         wrote
     }
@@ -201,7 +232,7 @@ impl Drop for OpenLane<'_> {
             lane.open = false;
             std::mem::take(&mut lane.offers)
         };
-        for (frame, answer) in offers {
+        for Offer { frame, answer, .. } in offers {
             let _ = answer.send(ReportAnswer::NotTaken(frame));
         }
     }
@@ -562,9 +593,15 @@ async fn mode_for_step(generation: &Generation, deadline: Instant) -> bool {
 
 impl AgentPtyRegistry {
     /// Write `frame` now when it is a terminal's own report and a ring holds
-    /// `agent_id`'s writer ([`ReportLane`]); any other frame, and one no ring
-    /// takes, comes back for the usual way.
-    pub(crate) async fn write_during_ring(&self, agent_id: &str, frame: UserFrame) -> DuringRing {
+    /// `agent_id`'s writer ([`ReportLane`]); any other frame, one no ring
+    /// takes, and one whose pane is no longer `live` (`None`: ask again) when
+    /// the ring gets to it, comes back for the usual way.
+    pub(crate) async fn write_during_ring(
+        &self,
+        agent_id: &str,
+        frame: UserFrame,
+        live: impl Fn() -> Option<bool> + Send + 'static,
+    ) -> DuringRing {
         let frame = Box::new(frame);
         let handles = {
             let inner = self.inner.lock();
@@ -576,10 +613,10 @@ impl AgentPtyRegistry {
         let Some((bus, doorbell)) = handles else {
             return DuringRing::NotTaken(frame);
         };
-        if !bus.input().would_exempt(frame.bytes()) {
+        if !bus.input().passes_a_ring(frame.bytes()) {
             return DuringRing::NotTaken(frame);
         }
-        let answer = match doorbell.reports.offer(frame) {
+        let answer = match doorbell.reports.offer(frame, live) {
             Ok(answer) => answer,
             Err(frame) => return DuringRing::NotTaken(frame),
         };

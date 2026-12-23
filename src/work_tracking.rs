@@ -37,7 +37,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::agent_pty::{TabMembership, Termination};
 use crate::event::AgentType;
 use crate::work_journal::{
-    CloseHow, Destination, EndCause, EndHow, Event, Launch, Refs, WorkId, WorkJournal,
+    CloseHow, Destination, EndCause, EndHow, Event, Handoff, Launch, Refs, WorkId, WorkJournal,
 };
 
 /// Ends that arrived before their attempt was started (a child that exits
@@ -241,6 +241,9 @@ struct Book {
     panes: HashMap<String, WorkId>,
     /// Ends that arrived before their attempt's start (see [`MAX_EARLY_ENDS`]).
     early_ends: HashMap<String, AttemptEnd>,
+    /// Ended attempt -> its last `attempt_session`, which the journal's queue
+    /// had no room for at its end; at most [`MAX_EARLY_ENDS`].
+    ended_sessions: HashMap<String, Event>,
     /// A dispatch's `opened`, held until its unit is registered.
     pending_units: HashMap<WorkId, Event>,
     /// Dispatches whose spawn has not settled yet
@@ -584,6 +587,11 @@ impl WorkTracker {
                 unsent += 1;
             }
         }
+        book.ended_sessions.retain(|_, event| {
+            let written = journal.record_within(event.clone(), deadline);
+            unsent += usize::from(!written);
+            !written
+        });
         unsent
     }
 
@@ -936,14 +944,21 @@ impl WorkTracker {
                 entry.held = Some((session, agent));
             }
         }
+        book.ended_sessions.retain(|_, event| {
+            let written = journal.record_session(event.clone());
+            queued += usize::from(written);
+            !written
+        });
         queued
     }
 
     /// Retire live attempt `agent_id`'s session book, handing the id it held
     /// back, if any, to the journal so the attempt's last `attempt_session`
     /// line is its latest id. Outside the session quota (one line per
-    /// attempt), and best effort as [`WorkJournal::record`] is: a full queue
-    /// drops it.
+    /// attempt). One a full queue has no room for is kept in
+    /// [`Book::ended_sessions`] for the next [`Self::flush_held_sessions`]
+    /// round: its line may follow the attempt's end, which its readers do not
+    /// mind.
     fn flush_held_session(
         journal: &WorkJournal,
         book: &mut Book,
@@ -956,14 +971,73 @@ impl WorkTracker {
             ..
         }) = book.sessions.remove(agent_id)
         {
-            journal.record(Event::AttemptSession {
+            let event = Event::AttemptSession {
                 work: work.clone(),
                 attempt: attempt.clone(),
                 session,
                 agent,
                 own: true,
-            });
+            };
+            match journal.hand_over_session(event.clone()) {
+                Handoff::Full => {}
+                // The seam holds back what a running agent reports.
+                Handoff::Withheld => return journal.record(event),
+                Handoff::Settled | Handoff::Queued(_) => return,
+            }
+            if book.ended_sessions.len() < MAX_EARLY_ENDS {
+                book.ended_sessions.insert(agent_id.to_string(), event);
+            } else {
+                tracing::warn!(
+                    %attempt,
+                    "work journal: too many ended attempts wait for the journal; this one's \
+                     last conversation is not recorded"
+                );
+            }
         }
+    }
+
+    /// Hand over the session id live or ended attempt `agent_id` still holds,
+    /// outside the session quota. [`Handoff::Settled`] when it holds none:
+    /// another round took it, or a later id was written.
+    pub(crate) fn hand_over_session(&self, agent_id: &str) -> Handoff {
+        let Some(journal) = self.journal() else {
+            return Handoff::Settled;
+        };
+        let mut guard = self.book();
+        let book = &mut *guard;
+        if let Some(event) = book.ended_sessions.get(agent_id) {
+            let handoff = journal.hand_over_session(event.clone());
+            if !matches!(handoff, Handoff::Full) {
+                book.ended_sessions.remove(agent_id);
+            }
+            return handoff;
+        }
+        let (Some(work), Some(attempt), Some(entry)) = (
+            book.attempts.get(agent_id),
+            agent_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|agent| journal.attempt_id(agent)),
+            book.sessions.get_mut(agent_id),
+        ) else {
+            return Handoff::Settled;
+        };
+        let Some((session, agent)) = entry.held.clone() else {
+            return Handoff::Settled;
+        };
+        let handoff = journal.hand_over_session(Event::AttemptSession {
+            work: work.clone(),
+            attempt,
+            session: session.clone(),
+            agent,
+            own: true,
+        });
+        if matches!(handoff, Handoff::Queued(_)) {
+            entry.last = Some(session);
+            entry.written += 1;
+            entry.held = None;
+        }
+        handoff
     }
 
     /// PRD #1790: generation `agent_id`'s hooks report it is in agent session
@@ -1037,45 +1111,33 @@ impl WorkTracker {
     /// `attempt_session`, unless its hooks reported one already. Codex and
     /// Antigravity report none before their first prompt, so without this an
     /// agent the deck stops before then has no conversation to come back to.
-    /// Outside the session quota (one line per restore); one the journal's
-    /// queue has no room for is held as [`Self::note_session`] holds one.
-    pub fn session_confirmed(&self, agent_id: &str, session: &str, agent: &AgentType) {
-        let Some(journal) = self.journal() else {
-            return;
+    /// Outside the session quota (one line per restore). One the journal's
+    /// queue has no room for is held as [`Self::note_session`] holds one, so
+    /// a later id its hooks report takes its place, and the answer is
+    /// [`Handoff::Full`]: the restore asks again with
+    /// [`Self::hand_over_session`] before it says that the agent is back.
+    pub(crate) fn session_confirmed(
+        &self,
+        agent_id: &str,
+        session: &str,
+        agent: &AgentType,
+    ) -> Handoff {
+        let Some(plain) = self.journal().and_then(|journal| journal.plain(session)) else {
+            return Handoff::Settled;
         };
-        let (Some(attempt), Some(plain)) = (
-            agent_id
-                .parse::<u64>()
-                .ok()
-                .and_then(|agent| journal.attempt_id(agent)),
-            journal.plain(session),
-        ) else {
-            return;
-        };
-        let mut guard = self.book();
-        let book = &mut *guard;
-        let Some(work) = book.attempts.get(agent_id).cloned() else {
-            return;
-        };
-        let entry = book.sessions.entry(agent_id.to_string()).or_default();
-        let moved_on = entry.held.as_ref().is_some_and(|(held, _)| *held != plain);
-        if entry.last.is_some() || moved_on {
-            return;
+        {
+            let mut guard = self.book();
+            let book = &mut *guard;
+            if !book.attempts.contains_key(agent_id) {
+                return Handoff::Settled;
+            }
+            let entry = book.sessions.entry(agent_id.to_string()).or_default();
+            if entry.last.is_some() {
+                return Handoff::Settled;
+            }
+            entry.held.get_or_insert_with(|| (plain, agent.clone()));
         }
-        let event = Event::AttemptSession {
-            work,
-            attempt,
-            session: plain.clone(),
-            agent: agent.clone(),
-            own: true,
-        };
-        if journal.record_confirmed_session(event) {
-            entry.last = Some(plain);
-            entry.written += 1;
-            entry.held = None;
-        } else {
-            entry.held = Some((plain, agent.clone()));
-        }
+        self.hand_over_session(agent_id)
     }
 
     /// PRD #1790: write how generation `agent_id`, serving `work`, was

@@ -2443,6 +2443,12 @@ struct UiState {
     /// Issue #1635: a dialog that ran an upgrade was closed, so the next frame
     /// starts a fresh release check.
     upgrade_recheck: bool,
+    /// PRD #2828: what became of each Run now, sent by the thread that waits
+    /// for the daemon and shown by the render loop ([`drain_run_now`]).
+    run_now: (
+        std::sync::mpsc::Sender<String>,
+        std::sync::mpsc::Receiver<String>,
+    ),
     /// Warnings collected during session save/restore, flushed after terminal restore.
     session_warnings: Vec<String>,
     /// Issue #1199: project directories whose leftover `[[modes]]` block the
@@ -3207,6 +3213,7 @@ impl UiState {
             upgrade_all: None,
             upgrade_installed: None,
             upgrade_results: None,
+            run_now: std::sync::mpsc::channel(),
             upgrade_recheck: false,
             session_warnings: Vec::new(),
             legacy_modes_warned_dirs: HashSet::new(),
@@ -9637,6 +9644,61 @@ fn upgrade_job(ui: &UiState, index: usize) -> Option<(crate::self_upgrade::Upgra
     Some((plan, this_tui))
 }
 
+/// PRD #2828: send Run now's `request` off this thread, since the daemon
+/// answers only once the run has started, which can take seconds. The answer
+/// comes back through [`drain_run_now`].
+fn start_run_now(
+    ui: &mut UiState,
+    name: String,
+    request: impl FnOnce() -> std::io::Result<crate::daemon_protocol::AttachResponse> + Send + 'static,
+) {
+    let starting = format!("Starting schedule '{name}'…");
+    let answers = ui.run_now.0.clone();
+    let sent = std::thread::Builder::new()
+        .name("run-now".to_string())
+        .spawn(move || {
+            let _ = answers.send(run_now_message(&name, request()));
+        });
+    let message = match sent {
+        Ok(_) => starting,
+        Err(e) => format!("Run-now failed: {e}"),
+    };
+    ui.status_message = Some((message, std::time::Instant::now()));
+}
+
+/// What the status line says of a Run now the daemon answered with `reply`.
+fn run_now_message(
+    name: &str,
+    reply: std::io::Result<crate::daemon_protocol::AttachResponse>,
+) -> String {
+    use crate::daemon_client::{RunNowOutcome, run_now_outcome};
+    match reply {
+        Ok(resp) if resp.ok => match run_now_outcome(&resp) {
+            RunNowOutcome::Refused(why) => format!("Schedule '{name}' not started: {why}"),
+            RunNowOutcome::Started => format!("Ran schedule '{name}'"),
+            RunNowOutcome::SkippedStillRunning => format!("'{name}' already running — skipped"),
+        },
+        Ok(resp) => format!(
+            "Run-now failed: {}",
+            resp.error.unwrap_or_else(|| "unknown error".to_string())
+        ),
+        Err(e) => format!("Run-now failed: {e}"),
+    }
+}
+
+/// Show what became of a Run now, once per frame, and read the open Schedules
+/// manager's list again.
+fn drain_run_now(ui: &mut UiState) {
+    let Some(message) = ui.run_now.1.try_iter().last() else {
+        return;
+    };
+    ui.status_message = Some((message, std::time::Instant::now()));
+    if ui.mode == UiMode::ScheduledTasks {
+        ui.scheduled_live_names = live_schedule_names();
+        reload_schedule_refusals(ui);
+    }
+}
+
 /// Issue #1635: hand a finished upgrade's result to its dialog, and start the
 /// re-check a closed dialog asked for. Runs once per frame on the render
 /// thread; neither step blocks.
@@ -12691,6 +12753,17 @@ fn team_not_started(why: &str) -> String {
     )
 }
 
+/// PRD #2828: say why nothing was started, and bring the submitted form back
+/// with what was typed, so the user can change it or submit it again.
+fn restore_form_after_refusal(ui: &mut UiState, form: Option<NewPaneFormState>, why: String) {
+    ui.pending_last_command = None;
+    if let Some(form) = form {
+        ui.new_pane_form = Some(form);
+        ui.mode = UiMode::NewPaneForm;
+    }
+    ui.status_message = Some((why, std::time::Instant::now()));
+}
+
 /// Issue #555: the daemon refused an orchestration start because its run
 /// title is already held by another live orchestration in the same directory
 /// — the case the form's own check could not see, since its snapshot of live
@@ -14420,9 +14493,11 @@ fn dispatch_action(
                     // PRD #2828: before the user is asked to approve what
                     // could not be started there.
                     if let Some(why) = crate::orchestrator_context::team_folder_refusal(&req.dir) {
-                        ui.pending_last_command = None;
-                        ui.status_message =
-                            Some((team_not_started(&why), std::time::Instant::now()));
+                        restore_form_after_refusal(
+                            ui,
+                            submitted_orchestration_form,
+                            team_not_started(&why),
+                        );
                         return Flow::Continue;
                     }
                     let answer = pane.project_trust_state(&dir_str, &chosen.name);
@@ -14450,13 +14525,13 @@ fn dispatch_action(
                             return Flow::Continue;
                         }
                         crate::trust_prompt::Gate::Refuse(message) => {
-                            ui.pending_last_command = None;
                             // Names a project path and orchestration from the
                             // config: shown, never obeyed.
-                            ui.status_message = Some((
+                            restore_form_after_refusal(
+                                ui,
+                                submitted_orchestration_form,
                                 crate::untrusted_text::escape_control_and_bidi(&message),
-                                std::time::Instant::now(),
-                            ));
+                            );
                             return Flow::Continue;
                         }
                     }
@@ -14504,10 +14579,11 @@ fn dispatch_action(
                         Err(error) => {
                             tracing::warn!(reason = %error, "the orchestration was not started: its context could not be published");
                             let dir = crate::orchestrator_context::context_dir_of(&req.dir);
-                            ui.status_message = Some((
+                            restore_form_after_refusal(
+                                ui,
+                                submitted_orchestration_form,
                                 team_not_started(&error.client_sentence(&dir)),
-                                std::time::Instant::now(),
-                            ));
+                            );
                             return Flow::Continue;
                         }
                     };
@@ -15379,9 +15455,20 @@ fn dispatch_action(
             if !proceed {
                 // PRD #1790 Stage 4: the approval could not be recorded, so a
                 // held saved team the prompt was shown for is kept for a
-                // later start, rather than lost with the prompt.
-                if let TrustPromptPurpose::Restore(pending) = prompt.purpose {
-                    ui.held_saved_team_restores.push(pending.saved_pane);
+                // later start, rather than lost with the prompt. A form comes
+                // back, to be submitted again.
+                match prompt.purpose {
+                    TrustPromptPurpose::Restore(pending) => {
+                        ui.held_saved_team_restores.push(pending.saved_pane);
+                    }
+                    TrustPromptPurpose::Open {
+                        form: Some(form), ..
+                    } => {
+                        ui.new_pane_form = Some(form);
+                        ui.mode = UiMode::NewPaneForm;
+                    }
+                    TrustPromptPurpose::Open { form: None, .. }
+                    | TrustPromptPurpose::Request { .. } => {}
                 }
                 return Flow::Continue;
             }
@@ -15423,44 +15510,11 @@ fn dispatch_action(
                 }
             }
         }
+        // PRD #127 M3.3: fire the schedule now via the daemon's RunNow control
+        // message. PRD #127 N2: the manager stays open.
         Action::ScheduleRunNow(name) => {
-            // PRD #127 M3.3: fire the schedule now via the daemon's RunNow control message.
-            match send_daemon_request_blocking(&crate::daemon_protocol::AttachRequest::RunNow {
-                name: name.clone(),
-            }) {
-                Ok(resp) if resp.ok => {
-                    let msg = match crate::daemon_client::run_now_outcome(&resp) {
-                        crate::daemon_client::RunNowOutcome::Refused(why) => {
-                            format!("Schedule '{name}' not started: {why}")
-                        }
-                        crate::daemon_client::RunNowOutcome::Started => {
-                            format!("Ran schedule '{name}'")
-                        }
-                        crate::daemon_client::RunNowOutcome::SkippedStillRunning => {
-                            format!("'{name}' already running — skipped")
-                        }
-                    };
-                    ui.status_message = Some((msg, std::time::Instant::now()));
-                }
-                Ok(resp) => {
-                    ui.status_message = Some((
-                        format!(
-                            "Run-now failed: {}",
-                            resp.error.unwrap_or_else(|| "unknown error".to_string())
-                        ),
-                        std::time::Instant::now(),
-                    ));
-                }
-                Err(e) => {
-                    ui.status_message =
-                        Some((format!("Run-now failed: {e}"), std::time::Instant::now()));
-                }
-            }
-            // PRD #127 N2: dialog stays open after run-now; refresh live-status snapshot.
-            if ui.mode == UiMode::ScheduledTasks {
-                ui.scheduled_live_names = live_schedule_names();
-                reload_schedule_refusals(ui);
-            }
+            let request = crate::daemon_protocol::AttachRequest::RunNow { name: name.clone() };
+            start_run_now(ui, name, move || send_daemon_request_blocking(&request));
         }
         Action::ScheduleDelete(name) => {
             // PRD #127 M3.3: remove the DEFINITION only — rewrite the global
@@ -21872,6 +21926,7 @@ pub fn run_tui(
             // PRD #1401: how the latest `o` launch settled, from the thread that
             // watches the browser.
             drain_pull_request_launch(&state, &mut ui);
+            drain_run_now(&mut ui);
 
             let mut snapshot = state.blocking_read().clone();
             // A restart the subscriber applied since the drop above is dropped
@@ -53275,14 +53330,25 @@ mod tests {
     /// handler, and dispatch the `SpawnPane` it yields against `pane` — which
     /// also backs the `TabManager`, since that is what creates role panes.
     fn submit_orchestration_form_against(pane: Arc<RefusingPaneController>) -> UiState {
+        // PRD #1885: approved, so the start reaches the daemon whose refusal
+        // these tests are about.
+        submit_orchestration_form_in(pane, |dir| {
+            crate::project_trust::approve_orchestration_for_test(dir, &make_orchestration("review"))
+        })
+    }
+
+    /// [`submit_orchestration_form_against`], with the project folder set up
+    /// by `prepare`.
+    fn submit_orchestration_form_in(
+        pane: Arc<RefusingPaneController>,
+        prepare: impl FnOnce(&Path),
+    ) -> UiState {
         let tmp = tempdir().expect("tempdir");
         let dir = tmp.path().join("myproj");
         std::fs::create_dir_all(&dir).expect("project dir");
+        prepare(&dir);
         let mut ui = default_ui();
         ui.mode = UiMode::NewPaneForm;
-        // PRD #1885: approved, so the start reaches the daemon whose refusal
-        // these tests are about.
-        crate::project_trust::approve_orchestration_for_test(&dir, &make_orchestration("review"));
         ui.new_pane_form = Some(NewPaneFormState::new(
             dir,
             "myproj".to_string(),
@@ -53313,6 +53379,73 @@ mod tests {
             Rect::new(0, 0, 200, 50),
         );
         ui
+    }
+
+    /// PRD #2828: a team whose instructions cannot be written, and one the
+    /// trust check refuses outright, start nothing and bring the form back as
+    /// it was submitted, with the reason on the status line.
+    #[test]
+    fn a_team_that_is_refused_brings_its_form_back() {
+        let controller = || {
+            Arc::new(RefusingPaneController {
+                error: "nothing may reach the daemon".to_string(),
+                inner: CapturingPaneController::new(),
+            })
+        };
+        let unwritable = submit_orchestration_form_in(controller(), |dir| {
+            crate::project_trust::approve_orchestration_for_test(
+                dir,
+                &make_orchestration("review"),
+            );
+            std::fs::write(dir.join(".dot-agent-deck"), b"in the way").unwrap();
+        });
+        // No approval, and a daemon that cannot ask for one.
+        let unapproved = submit_orchestration_form_in(controller(), |_| {});
+        for (ui, says) in [
+            (unwritable, "Team not started: "),
+            (unapproved, crate::trust_prompt::OLDER_DAEMON_NOTE),
+        ] {
+            let status = ui.status_message.as_ref().map_or("", |(m, _)| m.as_str());
+            assert!(status.starts_with(says), "{status}");
+            assert_eq!(ui.mode, UiMode::NewPaneForm, "{says}");
+            let form = ui.new_pane_form.as_ref().expect("the form is back");
+            assert_eq!(form.name, "myproj-orchestrator-1");
+            assert!(form.selected_orchestration().is_some());
+            assert_eq!(form.focused, FormField::Name, "Enter submits it again");
+            assert!(ui.submitted_orchestration_form.is_none());
+        }
+    }
+
+    /// PRD #2828: Run now does not hold the TUI up while the daemon starts the
+    /// run: it says that the schedule is starting, and what became of it once
+    /// the daemon has answered.
+    #[test]
+    fn run_now_waits_for_the_daemon_off_the_input_thread() {
+        use crate::daemon_protocol::AttachResponse;
+        let mut ui = default_ui();
+        let status = |ui: &UiState| ui.status_message.as_ref().unwrap().0.clone();
+        let (answer, answered) = std::sync::mpsc::channel::<AttachResponse>();
+        start_run_now(&mut ui, "nightly".into(), move || {
+            answered.recv().map_err(std::io::Error::other)
+        });
+        assert_eq!(status(&ui), "Starting schedule 'nightly'…");
+        drain_run_now(&mut ui);
+        assert_eq!(status(&ui), "Starting schedule 'nightly'…");
+
+        let mut reply = AttachResponse::ok();
+        reply.agents = Some(vec![crate::daemon_client::RUN_NOW_REFUSED.to_string()]);
+        reply.error = Some("a disk without file permissions".to_string());
+        answer.send(reply).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while status(&ui).starts_with("Starting") {
+            assert!(std::time::Instant::now() < until, "no answer was shown");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drain_run_now(&mut ui);
+        }
+        assert_eq!(
+            status(&ui),
+            "Schedule 'nightly' not started: a disk without file permissions"
+        );
     }
 
     /// Scenario: Open the new-pane form with no orchestration known live, so the

@@ -851,6 +851,21 @@ impl Line {
     }
 }
 
+/// What became of a session line handed over
+/// ([`WorkJournal::hand_over_session`]).
+#[derive(Debug)]
+pub(crate) enum Handoff {
+    /// Nothing is left to hand over, or there is no writer to take it.
+    Settled,
+    /// The writer has it, after everything queued before, and answers here
+    /// once it is written or refused.
+    Queued(mpsc::Receiver<Result<u64, RecordError>>),
+    /// The queue has no room now.
+    Full,
+    /// e2e only: the journal admits no session line.
+    Withheld,
+}
+
 /// In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1` admits no
 /// session event, as a full session quota would, so lane 1 can hold a
 /// restored agent's own report back (audit B1).
@@ -2687,25 +2702,34 @@ impl WorkJournal {
         }
     }
 
-    /// The `attempt_session` of an agent a restore confirmed in its
-    /// conversation, outside the session quota: one line per restore.
-    /// `false` when it was not queued, so the caller can hold the id.
-    pub(crate) fn record_confirmed_session(&self, event: Event) -> bool {
+    /// An `attempt_session` that must not be lost, outside the session quota:
+    /// the conversation a restore confirmed, and the one an attempt held when
+    /// it ended. Never blocks; [`Handoff::Full`] leaves it with the caller.
+    pub(crate) fn hand_over_session(&self, event: Event) -> Handoff {
         let Some(store) = &self.shared.store else {
-            return false;
+            return Handoff::Settled;
         };
-        let cmd = Cmd::Record {
+        if sessions_withheld_for_test() {
+            store.note_drop();
+            return Handoff::Withheld;
+        }
+        let Some(tx) = store.tx() else {
+            return Handoff::Settled;
+        };
+        let (reply, written) = mpsc::channel();
+        match tx.try_send(Cmd::Record {
             event,
             ts_ms: now_ms(),
-            reply: None,
+            reply: Some(reply),
             quota: false,
-        };
-        let queued =
-            !sessions_withheld_for_test() && store.tx().is_some_and(|tx| tx.try_send(cmd).is_ok());
-        if !queued {
-            store.note_drop();
+        }) {
+            Ok(()) => Handoff::Queued(written),
+            Err(TrySendError::Disconnected(_)) => Handoff::Settled,
+            Err(TrySendError::Full(_)) => {
+                store.note_drop();
+                Handoff::Full
+            }
         }
-        queued
     }
 
     /// PRD #1790: [`Self::record`] for an `attempt_session` event, under the

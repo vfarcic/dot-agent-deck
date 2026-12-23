@@ -1480,7 +1480,7 @@ impl<'c> Txn<'c> {
     }
 
     /// Whether the caller may write a terminal's own report (focus, a query's
-    /// reply, the mouse) now: the transaction waits for the agent and has no
+    /// reply, the pointer moving, the wheel) now: the transaction waits for the agent and has no
     /// job with the writer. Not between a seam's wait and its job, which act
     /// on the screen as it was read.
     pub fn takes_reports(&self) -> bool {
@@ -1497,8 +1497,7 @@ impl<'c> Txn<'c> {
     }
 
     /// The caller wrote a report: the next job waits [`SUBMIT_DELAY`] from
-    /// it, so that its seam reads a screen the agent had time to change (a
-    /// mouse click can move the cursor).
+    /// it, so that its seam reads a screen the agent had time to change.
     pub fn report_written(&mut self, now: Instant) {
         self.report_at = Some(now);
     }

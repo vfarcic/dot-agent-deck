@@ -3238,18 +3238,25 @@ async fn start(
     }
     // The new agent's own record of that conversation, for the restart after
     // this one: Codex and Antigravity report none before their first prompt.
-    // Queued before the link, whose write is waited for, so it is on disk
-    // with it.
-    if let (Some(session), Some(agent)) = (&confirmed_session, &target.agent_type) {
-        daemon.registry.session_confirmed(&agent_id, session, agent);
-    }
+    // On disk before the link: one that cannot be written would be lost at
+    // the next restart, so it is a failure of the restore as a link that
+    // cannot be written is.
+    let session_kept = match (&confirmed_session, &target.agent_type) {
+        (Some(session), Some(agent)) => {
+            daemon
+                .registry
+                .session_confirmed(&agent_id, session, agent, SESSION_HANDOFF)
+                .await
+        }
+        _ => true,
+    };
     // Audit B1: the successor link, with the conversation it was confirmed
     // in, is written and waited for before the closing events and before
     // the claims are released: every later check, in any daemon, finds the
     // new agent in that conversation from it. One that cannot be written is
     // a safety failure, not a handoff: the agent is stopped again.
     let edge_written = match &new_attempt {
-        Some(to) if !edge_refused_for_test() => {
+        Some(to) if session_kept && !edge_refused_for_test() => {
             record_blocking(
                 journal,
                 vec![Event::AttemptRestored {
@@ -3268,7 +3275,9 @@ async fn start(
     if !edge_written {
         tracing::warn!(
             attempt = %target.attempt,
-            "restore: the restored agent's successor link could not be recorded; stopping it"
+            session_kept,
+            "restore: the restored agent's conversation or successor link could not be \
+             recorded; stopping it"
         );
         let known = confirmed_session.is_some();
         let fence = Fence::new(confirmed_session).unknown_unless(known);
@@ -4174,6 +4183,14 @@ async fn confirm(
     }
 }
 
+/// How long a restore waits for room in the journal's queue for the
+/// conversation it confirmed.
+const SESSION_HANDOFF: Duration = Duration::from_secs(10);
+
+/// How long after an applied request the shim may still say that the system
+/// refused to start the program. It says so right after the failed start.
+const START_REFUSED_WITHIN: Duration = Duration::from_secs(1);
+
 /// Why [`confirm_fresh`] gave up: the refusal to answer, and the
 /// conversation the agent reported, when it reported one.
 #[derive(Debug)]
@@ -4201,6 +4218,10 @@ struct Unfresh {
 /// naming another conversation is the one confirmed. When none comes in
 /// time, the shim's acknowledgement settles it, as it does without
 /// `old_session`.
+///
+/// PRD #2828: with nothing else to wait for, the acknowledgement is believed
+/// only once it has stood for [`START_REFUSED_WITHIN`]: the shim writes it
+/// before it starts the program, and takes it back when the system refuses.
 async fn confirm_fresh(
     registry: &AgentPtyRegistry,
     pane: &str,
@@ -4217,6 +4238,7 @@ async fn confirm_fresh(
         reason: RestoreRefusal::NotFresh,
         seen,
     };
+    let mut applied_at: Option<Instant> = None;
     loop {
         let state = ack_state(acks, token);
         // Round-4 B2: read before any answer, so a refusal keeps where the
@@ -4244,7 +4266,12 @@ async fn confirm_fresh(
             }
             // Nothing to tell it from the old conversation by: the
             // acknowledgement is the check.
-            (AckState::Resumed, None, None) if old_session.is_none() => return Ok(None),
+            (AckState::Resumed, None, None) if old_session.is_none() => {
+                let applied = *applied_at.get_or_insert_with(Instant::now);
+                if applied.elapsed() >= START_REFUSED_WITHIN {
+                    return Ok(None);
+                }
+            }
             (AckState::Resumed, Some(new), Some(seen)) => {
                 return if seen == new {
                     Ok(Some(seen))
@@ -4268,6 +4295,10 @@ async fn confirm_fresh(
                     reason: RestoreRefusal::ProgramNotStarted,
                     seen: None,
                 });
+            }
+            // It did start, and has ended since: a fresh start all the same.
+            if applied_at.is_some() {
+                return Ok(None);
             }
             return Err(not_fresh(None));
         }
@@ -6212,6 +6243,62 @@ mod tests {
             assert_eq!(random.len(), 6, "{id}");
             assert!(random.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
         }
+    }
+
+    /// PRD #2828: a start over with no conversation to compare believes the
+    /// shim's acknowledgement only once it has stood for a moment: the system
+    /// can still refuse the program, and the shim then takes it back. One that
+    /// stands is a fresh start.
+    #[tokio::test]
+    async fn a_start_over_is_not_confirmed_when_its_program_is_then_refused() {
+        use crate::telemetry::shim::{REFUSED_PROGRAM_NOT_STARTED, REFUSED_SUFFIX, open_acks};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let waits = if cfg!(windows) {
+            "ping -n 31 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let agent = registry
+            .spawn_agent(SpawnOptions {
+                command: Some(waits),
+                ..SpawnOptions::default()
+            })
+            .unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let acks = open_acks(&dir.path().join("bin"), true).unwrap();
+        let write = |name: String, body: &str| {
+            use std::io::Write as _;
+            let mut file = acks.create_new_owner_only(&name).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+        };
+        let confirm = |token: &'static str| {
+            confirm_fresh(
+                &registry,
+                "no-pane",
+                &agent,
+                (&acks, token),
+                None,
+                None,
+                Duration::from_secs(10),
+            )
+        };
+
+        write("refused-token".into(), "codex");
+        let (refused, ()) = tokio::join!(confirm("refused-token"), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            write(
+                format!("refused-token{REFUSED_SUFFIX}"),
+                REFUSED_PROGRAM_NOT_STARTED,
+            );
+        });
+        assert_eq!(
+            refused.expect_err("nothing was started").reason,
+            RestoreRefusal::ProgramNotStarted
+        );
+
+        write("applied-token".into(), "codex");
+        assert_eq!(confirm("applied-token").await.unwrap(), None);
+        registry.shutdown_all();
     }
 
     /// PRD #1790 stage 3 (round 7, B2): a spawn refused after its fork (the

@@ -321,6 +321,20 @@ pub enum Edit {
     Clear,
 }
 
+/// Whether `report`, one whole [`Report::SgrMouse`], is a button pressed or
+/// released: not the pointer moving (32 in the button code), and not the
+/// wheel (64). A code that cannot be read counts as a button.
+pub(crate) fn is_mouse_button(report: &[u8]) -> bool {
+    const MOTION_OR_WHEEL: u32 = 32 | 64;
+    report
+        .split(|&b| b == b'<')
+        .nth(1)
+        .and_then(|rest| rest.split(|&b| b == b';').next())
+        .and_then(|code| std::str::from_utf8(code).ok())
+        .and_then(|code| code.parse::<u32>().ok())
+        .is_none_or(|code| code & MOTION_OR_WHEEL == 0)
+}
+
 /// A terminal report or reply a client forwards through the input channel:
 /// D3's focus and SGR mouse reports, and D3′'s DA1, DA2, DECRQM, OSC 10/11 colour and
 /// CPR replies (a CPR reply only when it can't be a modified F3, issue #2467;

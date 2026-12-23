@@ -352,7 +352,7 @@ impl TrustRequestHub {
         // another worktree's callers would retry their own text, which this
         // request's answer says nothing about. They are told the request
         // closed unanswered instead (PR #2351 review).
-        let config_dir = check.config_dir.display().to_string();
+        let config_dir = crate::project_trust::plain(&check.config_dir);
         let mut carried: Vec<RefusedCaller> = Vec::new();
         for old in &replaced_requests {
             if old.config_dir == config_dir {
@@ -369,7 +369,7 @@ impl TrustRequestHub {
         self.pending.push(TrustRequest {
             id: self.next_id,
             project: key.project,
-            config_dir: check.config_dir.display().to_string(),
+            config_dir,
             orchestration: key.orchestration,
             digest: key.digest,
             asked_by,
@@ -823,6 +823,19 @@ mod tests {
             verdict: TrustVerdict::NeverApproved,
             approved_roles: None,
         }
+    }
+
+    /// PRD #2828: a request names its folders as the user knows them, without
+    /// the `\\?\` prefix of Windows' canonical paths.
+    #[test]
+    fn a_request_shows_plain_windows_paths() {
+        let mut hub = TrustRequestHub::default();
+        let mut asked = check(r"\\?\C:\p", "team", "claude");
+        asked.config_dir = PathBuf::from(r"\\?\C:\p\wt");
+        assert_eq!(hub.raise(&asked, "dispatch"), (Raised::Pending, true));
+        let list = hub.list();
+        assert_eq!(list.requests[0].project, r"C:\p");
+        assert_eq!(list.requests[0].config_dir, r"C:\p\wt");
     }
 
     #[test]

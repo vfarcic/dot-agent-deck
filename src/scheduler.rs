@@ -513,8 +513,9 @@ impl Scheduler {
     }
 
     /// Start a task's callback if the prior run has finished. Returns where the
-    /// run's result will arrive, or `None` when it was skipped. Requires a tokio runtime (the callback future
-    /// is spawned); the daemon loop and `#[tokio::test]` both provide one.
+    /// run's result will arrive, or `None` when it was skipped. Requires a
+    /// tokio runtime (the callback future is spawned); the daemon loop and
+    /// `#[tokio::test]` both provide one.
     fn fire(&self, task: &Arc<RegisteredTask>) -> Option<oneshot::Receiver<FireResult>> {
         // Atomically claim the running slot: swap returns the *previous* value,
         // so `true` means a prior run is still active → skip and notify.

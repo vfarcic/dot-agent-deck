@@ -17,7 +17,8 @@ use spec::spec;
 /// Scenario: open the new-pane form on the `orch-deck` fixture, put a plain
 /// file where the deck keeps the team's instructions, select the orchestration
 /// and press Enter. The status line says the team was not started and why, and
-/// no role is running. Remove the file, start it again, and the team comes up.
+/// no role is running, and the form is back with the orchestration still
+/// selected. Remove the file, press Enter in that form, and the team comes up.
 #[spec("orchestration/start/001")]
 #[test]
 fn start_001_a_team_without_its_instructions_is_not_started() {
@@ -37,18 +38,15 @@ fn start_001_a_team_without_its_instructions_is_not_started() {
             .filter(|r| matches!(r.tab_membership, Some(TabMembership::Orchestration { .. })))
             .count()
     };
-    let start = || {
-        deck.send_bytes(b"\x0e"); // Ctrl+n -> directory picker
-        deck.send_bytes(b" "); // confirm the current dir -> new-pane form
-        deck.wait_for_string("No mode");
-        // The work dir is a git repository, so the form opens on dispatcher:
-        // one Right reaches No mode, the next the orchestration.
-        deck.send_bytes(b"\x1b[C\x1b[C");
-        deck.send_bytes(b"\r"); // Mode -> Name
-        deck.send_bytes(b"\r"); // submit
-    };
 
-    start();
+    deck.send_bytes(b"\x0e"); // Ctrl+n -> directory picker
+    deck.send_bytes(b" "); // confirm the current dir -> new-pane form
+    deck.wait_for_string("No mode");
+    // The work dir is a git repository, so the form opens on dispatcher: one
+    // Right reaches No mode, the next the orchestration.
+    deck.send_bytes(b"\x1b[C\x1b[C");
+    deck.send_bytes(b"\r"); // Mode -> Name
+    deck.send_bytes(b"\r"); // submit
     assert!(
         deck.wait_for_grid_string_within("Team not started: ", Duration::from_secs(10)),
         "the user must be told that the team was not started.\n{}",
@@ -57,9 +55,10 @@ fn start_001_a_team_without_its_instructions_is_not_started() {
     let grid = deck.snapshot_grid();
     assert!(!grid.contains("Activated orchestration"), "{grid}");
     assert_eq!(roles(), 0, "no role of a refused team runs.\n{grid}");
+    deck.wait_for_string("[Submit]");
 
     std::fs::remove_file(&blocker).expect("unblock the coordination folder");
-    start();
+    deck.send_bytes(b"\r"); // the form is on Name: submit it again
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(15)), || roles()
             == 2),
