@@ -278,9 +278,12 @@ pub enum ProcessProbe {
     /// The kernel says no process holds the pid (`ESRCH`).
     Absent,
     /// Audit F4b/S3: the process holding the pid has exited and only waits
-    /// to be reaped (Linux: state `Z` or `X`). It runs nothing and writes
-    /// nothing, so a stop proof and a later "is it gone" check both read it
-    /// as gone ([`can_run`]).
+    /// to be reaped (Linux: state `Z` or `X`), so a stop proof and a later
+    /// "is it gone" check both read it as gone. On Linux the state read is
+    /// the main thread's: a program whose main thread called `pthread_exit`
+    /// shows `Z` while its other threads run on. [`probe_command`] tells the
+    /// two apart; [`probe_process`] and the session checks do not, and read
+    /// such a program as gone.
     Exited,
     /// A process holds the pid, and started at this time
     /// ([`process_start_of`]'s unit).
@@ -305,13 +308,34 @@ pub fn probe_process(pid: u32) -> ProcessProbe {
 /// [`probe_process`], with [`ProcessProbe::Exited`] answered on macOS as well,
 /// for the command scan ([`CommandSessions::without_ended`]). Kept apart from
 /// [`probe_process`], whose callers prove a stop and were built on macOS
-/// reading an unreaped process as still there.
+/// reading an unreaped process as still there. On Linux it also answers
+/// [`ProcessProbe::Exited`] only when `/proc/<pid>/task` lists no thread but
+/// the main one: a program whose main thread exited while others run is still
+/// a command. When that list cannot be read, the process is not called exited.
 pub fn probe_command(pid: u32) -> ProcessProbe {
     #[cfg(target_os = "macos")]
     if unix::is_unreaped(pid) {
         return ProcessProbe::Exited;
     }
-    probe_process(pid)
+    let probe = probe_process(pid);
+    #[cfg(target_os = "linux")]
+    if probe == ProcessProbe::Exited && has_other_threads(pid) != Some(false) {
+        return probe_process_with(pid, process_start_of, pid_is_free);
+    }
+    probe
+}
+
+/// Whether `/proc/<pid>/task` lists a thread besides the main one, whose id is
+/// the pid; `None` when it cannot be read.
+#[cfg(target_os = "linux")]
+fn has_other_threads(pid: u32) -> Option<bool> {
+    let main = pid.to_string();
+    for thread in std::fs::read_dir(format!("/proc/{pid}/task")).ok()? {
+        if thread.ok()?.file_name() != main.as_str() {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// [`probe_process`] with its two observations injected, for a test.
@@ -634,9 +658,10 @@ pub fn probe_process_held(pid: u32) -> ProcessProbe {
 }
 
 /// Whether `pid` has exited and only waits to be reaped (Linux: state `Z`
-/// or `X` in `/proc/<pid>/stat`): a process that holds nothing and runs
-/// nothing, which neither [`session_members`] nor [`session_has_members`]
-/// counts. `false` wherever that cannot be read.
+/// or `X` in `/proc/<pid>/stat`), which neither [`session_members`] nor
+/// [`session_has_members`] counts. `false` wherever that cannot be read. The
+/// state is the main thread's, so this is also `true` for a program whose main
+/// thread exited while others run ([`ProcessProbe::Exited`]).
 #[cfg(target_os = "linux")]
 pub fn is_zombie(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -1093,6 +1118,91 @@ mod tests {
         assert_eq!(session_has_members(pid), Some(false));
         assert_eq!(session_members(pid), Some(Vec::new()));
         child.wait().unwrap();
+    }
+
+    /// PRD #2905: a program whose main thread exited while another thread runs
+    /// reads as a zombie (`ps`: `<defunct>`) but is still a command; once the
+    /// whole process has ended, unreaped, it is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_whose_main_thread_exited_is_still_a_command() {
+        extern "C" fn wait_forever(_: *mut libc::c_void) -> libc::c_int {
+            loop {
+                // SAFETY: only waits for a signal.
+                unsafe { libc::pause() };
+            }
+        }
+        struct Child(libc::pid_t);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                // SAFETY: our own child, not reaped before this.
+                unsafe {
+                    libc::kill(self.0, libc::SIGKILL);
+                    libc::waitpid(self.0, std::ptr::null_mut(), 0);
+                }
+            }
+        }
+        // `std::process::Command` cannot make this child: it waits for an exec.
+        let mut stack = vec![0u128; 4096];
+        // SAFETY: after the fork the child makes async-signal-safe calls only:
+        // it leads a session of its own, bounds its life with an alarm, starts
+        // a second thread on `stack` (its own copy) and exits its main thread.
+        let pid = unsafe {
+            let top = stack.as_mut_ptr().add(stack.len()).cast();
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::setsid();
+                libc::alarm(60);
+                let flags = libc::CLONE_VM
+                    | libc::CLONE_FS
+                    | libc::CLONE_FILES
+                    | libc::CLONE_SIGHAND
+                    | libc::CLONE_THREAD;
+                if libc::clone(wait_forever, top, flags, std::ptr::null_mut()) < 0 {
+                    libc::_exit(1);
+                }
+                libc::syscall(libc::SYS_exit, 0);
+            }
+            pid
+        };
+        assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+        let child = Child(pid);
+        let id = u32::try_from(pid).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !is_zombie(id) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the main thread never exited"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let table = [ProcessInfo {
+            pid,
+            ppid: 1,
+            session_id: pid,
+            has_controlling_tty: false,
+            session_leader: true,
+            command_line: CommandLine::Read("[program] <defunct>".into()),
+        }];
+        let counted = || {
+            CommandSessions::from(std::collections::HashSet::from([pid]))
+                .without_ended(&table, |pid| probe_command(u32::try_from(pid).unwrap()))
+                .sessions
+                .len()
+        };
+        assert!(matches!(probe_command(id), ProcessProbe::Started(_)));
+        assert_eq!(counted(), 1, "its other thread still runs");
+
+        // SAFETY: our own child; WNOWAIT waits for its end and leaves it
+        // unreaped, and `info` is writable.
+        let waited = unsafe {
+            libc::kill(child.0, libc::SIGKILL);
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, id, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(waited, 0, "wait for the child to end without reaping it");
+        assert_eq!(probe_command(id), ProcessProbe::Exited);
+        assert_eq!(counted(), 0, "every thread has ended");
     }
 
     /// PRD #1790 stage 3: a session is empty only when every listed process

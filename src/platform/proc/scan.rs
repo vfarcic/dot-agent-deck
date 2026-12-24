@@ -505,7 +505,9 @@ impl CommandSessions {
     /// otherwise read as a command until the next.
     ///
     /// A process that has exited and is not reaped yet has ended, although `ps`
-    /// still prints a command line for it. One whose pid is free has too,
+    /// still prints a command line for it. A program whose main thread alone
+    /// exited has not, although `ps` prints the same `<defunct>` for it: the
+    /// probe tells them apart ([`super::probe_command`]). One whose pid is free has too,
     /// unless the sample read its command line while it ran: that one outlived
     /// both reads and counts. A session with any other process stays. A process
     /// that joined the session after the table was read is not in it, so a
@@ -539,7 +541,8 @@ impl CommandSessions {
 }
 
 /// What `ps` ends the command line of an exited, unreaped process with
-/// (procps-ng 4.0.4: `[true] <defunct>`). Believed only of a pid that is free
+/// (procps-ng 4.0.4: `[true] <defunct>`), and that of a running program whose
+/// main thread exited. Believed only of a pid that is free
 /// by now ([`CommandSessions::without_ended`]), so a running process that
 /// writes it into its own command line still counts.
 const PS_DEFUNCT: &str = "<defunct>";
