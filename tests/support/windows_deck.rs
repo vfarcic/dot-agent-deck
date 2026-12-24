@@ -6,6 +6,8 @@
 
 #![allow(dead_code)] // Each test file uses a different subset.
 
+#[path = "process_identity.rs"]
+pub mod process_identity;
 #[path = "../../src/test_temp.rs"]
 pub mod test_temp;
 
@@ -19,6 +21,7 @@ use dot_agent_deck::daemon_client::{
     AttachConnection, DaemonClient, GatedQuery, StartAgentOptions,
 };
 use dot_agent_deck::event::PreparedOrchestration;
+pub use process_identity::Process;
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
 /// How long a daemon or a pane may take to do what is waited for. Generous for
@@ -46,36 +49,6 @@ pub fn wait_until(limit: Duration, mut holds: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Whether process `pid` is running: not exited, whoever holds a handle to it.
-pub fn alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    };
-    // SAFETY: `OpenProcess` takes no pointer; a null handle is checked below.
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
-    // SAFETY: `handle` was opened above with the right to wait on it.
-    let waited = unsafe { WaitForSingleObject(handle, 0) };
-    // SAFETY: `handle` is a handle this function opened and closes once.
-    unsafe { CloseHandle(handle) };
-    waited == WAIT_TIMEOUT
-}
-
-/// Ends, when dropped, every process it was given that is still running.
-#[derive(Default)]
-pub struct Reaper(pub Vec<u32>);
-
-impl Drop for Reaper {
-    fn drop(&mut self) {
-        for pid in self.0.iter().copied().filter(|pid| alive(*pid)) {
-            let _ = dot_agent_deck::platform::proc::force_kill_pid(pid);
-        }
-    }
-}
-
 pub fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -84,13 +57,13 @@ pub fn runtime() -> tokio::runtime::Runtime {
         .expect("client runtime")
 }
 
-/// The pid of the daemon serving `attach`, or `None` when none does.
-pub fn serving_pid(runtime: &tokio::runtime::Runtime, attach: &Path) -> Option<u32> {
+/// The daemon serving `attach`, or `None` when none does.
+pub fn serving(runtime: &tokio::runtime::Runtime, attach: &Path) -> Option<Process> {
     runtime.block_on(async {
         let stream = dot_agent_deck::platform::ipc::IpcStream::connect(attach)
             .await
             .ok()?;
-        dot_agent_deck::platform::peercred::peer_pid(&stream).ok()
+        Process::of(dot_agent_deck::platform::peercred::peer_pid(&stream).ok()?)
     })
 }
 
@@ -151,7 +124,7 @@ pub struct Daemon {
     /// The deck's program it runs.
     pub program: PathBuf,
     pub started: Child,
-    pub pid: u32,
+    pub process: Process,
     pub attach: PathBuf,
     pub runtime: tokio::runtime::Runtime,
     pub dir: tempfile::TempDir,
@@ -269,7 +242,7 @@ impl Daemon {
         let mut daemon = Self {
             program,
             started,
-            pid: 0,
+            process: Process::default(),
             attach: PathBuf::from(pipes(dir.path(), "deck").1),
             runtime: runtime(),
             dir,
@@ -280,15 +253,15 @@ impl Daemon {
         daemon
     }
 
-    /// Wait until the daemon answers, and learn its pid.
+    /// Wait until the daemon answers, and learn which process it is.
     fn await_answer(&mut self) {
-        self.pid = 0;
-        let mut pid = None;
+        self.process = Process::default();
+        let mut process = None;
         let answered = wait_until(WAIT, || {
-            pid = serving_pid(&self.runtime, &self.attach);
-            pid.is_some()
+            process = serving(&self.runtime, &self.attach);
+            process.is_some()
         });
-        self.pid = pid.unwrap_or_default();
+        self.process = process.unwrap_or_default();
         assert!(answered, "{:?}: no daemon answered", self.how);
     }
 
@@ -361,8 +334,11 @@ impl Daemon {
     }
 
     fn await_end(&mut self) {
-        let pid = self.pid;
-        assert!(wait_until(WAIT, || !alive(pid)), "the daemon did not end");
+        let process = self.process;
+        assert!(
+            wait_until(WAIT, || !process.runs()),
+            "the daemon did not end"
+        );
         let _ = self.started.wait();
     }
 
@@ -486,8 +462,9 @@ impl Daemon {
 
     /// End the daemon the way Task Manager does, without a word to it.
     pub fn kill(&self) {
+        let _held = self.process.hold().expect("the daemon to end");
         let killed = Command::new(system32().join("taskkill.exe"))
-            .args(["/F", "/PID", &self.pid.to_string()])
+            .args(["/F", "/PID", &self.process.pid.to_string()])
             .output()
             .expect("run taskkill");
         assert!(killed.status.success(), "{killed:?}");
@@ -507,9 +484,7 @@ impl Drop for Daemon {
         // answer the daemon's end with a new one.
         let _ = self.started.kill();
         let _ = self.started.wait();
-        if self.pid != 0 && alive(self.pid) {
-            let _ = dot_agent_deck::platform::proc::force_kill_pid(self.pid);
-        }
+        self.process.end();
         if std::thread::panicking() {
             for log in ["daemon-output", LOG] {
                 eprintln!(

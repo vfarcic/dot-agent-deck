@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, RestartDaemonRequest};
 use dot_agent_deck::daemon_protocol::{RestartDaemonReply, RestartSuccessor};
+use windows_deck::process_identity::Reaper;
 use windows_deck::*;
 use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS};
@@ -52,11 +53,27 @@ fn ctrl_c_in_a_pane_stops_the_program_and_not_the_daemon() {
         if let Err(why) = pane.wait_for("back-Windows_NT", Duration::from_secs(15)) {
             failures.push(format!("{how:?}: the shell is gone: {why}"));
         }
-        if serving_pid(&daemon.runtime, &daemon.attach) != Some(daemon.pid) {
+        if serving(&daemon.runtime, &daemon.attach) != Some(daemon.process) {
             failures.push(format!("{how:?}: the daemon did not survive the Ctrl-C"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Ask whether this process runs, then ask the same of its pid with
+/// another start, as an ended process whose pid went to a new one has. Only the
+/// first runs, and ending the second ends nothing.
+#[test]
+fn a_reused_pid_is_not_the_process_that_had_it() {
+    let current = Process::current();
+    assert!(current.runs());
+    assert_eq!(current.to_string().parse(), Ok(current));
+    let earlier = Process {
+        born: current.born - 1,
+        ..current
+    };
+    assert!(!earlier.runs());
+    earlier.end();
 }
 
 /// `ping` with no console, which runs for four minutes by itself.
@@ -71,20 +88,21 @@ fn background(flags: u32) -> std::io::Result<Child> {
 }
 
 /// Not a test of its own: started by [`stand_in_with_background_processes`].
-/// Leaves a process running in the background, writes its pid and ends.
+/// Leaves a process running in the background, writes which it is and ends.
 #[test]
 fn stand_in_that_leaves_a_process() {
     let Some(dir) = stand_in_dir() else {
         return;
     };
     let left = background(0).expect("a background process");
-    publish(&dir, "grandchild", &left.id().to_string());
+    let left = Process::of(left.id()).expect("the process it left");
+    publish(&dir, "grandchild", &left.to_string());
 }
 
 /// Not a test of its own: the agent of
 /// `killing_the_daemon_ends_its_agents_processes`. It leaves a detached
 /// grandchild running whose parent is gone, tries to start a process outside
-/// its job, writes its own pid and how that went, and stays.
+/// its job, writes which process it is itself and how that went, and stays.
 #[test]
 fn stand_in_with_background_processes() {
     let Some(dir) = stand_in_dir() else {
@@ -100,11 +118,11 @@ fn stand_in_with_background_processes() {
         .expect("the process between");
     assert!(between.success(), "{between:?}");
     let outside = match background(CREATE_BREAKAWAY_FROM_JOB) {
-        Ok(child) => format!("started {}", child.id()),
+        Ok(child) => format!("started {}", Process::of(child.id()).expect("it started")),
         Err(e) => format!("refused {}", e.raw_os_error().unwrap_or_default()),
     };
     publish(&dir, "outside", &outside);
-    publish(&dir, "agent", &std::process::id().to_string());
+    publish(&dir, "agent", &Process::current().to_string());
     std::thread::sleep(Duration::from_secs(240));
 }
 
@@ -121,31 +139,31 @@ fn killing_the_daemon_ends_its_agents_processes() {
         &stand_in("stand_in_with_background_processes"),
         &[(STAND_IN_DIR.into(), dir.to_str().unwrap().into())],
     );
-    let agent: u32 = written(&dir, "agent").parse().unwrap();
-    let grandchild: u32 = written(&dir, "grandchild").parse().unwrap();
+    let agent: Process = written(&dir, "agent").parse().unwrap();
+    let grandchild: Process = written(&dir, "grandchild").parse().unwrap();
     let outside = written(&dir, "outside");
     let mut reaper = Reaper(vec![agent, grandchild]);
     reaper.0.extend(
         outside
             .strip_prefix("started ")
-            .map(|pid| pid.parse::<u32>().expect("a pid")),
+            .map(|process| process.parse::<Process>().expect("a process")),
     );
     assert_eq!(
         outside,
         format!("refused {ERROR_ACCESS_DENIED}"),
         "a program must not be able to leave its agent's job"
     );
-    assert!(alive(agent) && alive(grandchild), "precondition: both run");
+    assert!(agent.runs() && grandchild.runs(), "precondition: both run");
 
     daemon.kill();
     let gone = wait_until(Duration::from_secs(10), || {
-        !alive(agent) && !alive(grandchild)
+        !agent.runs() && !grandchild.runs()
     });
     assert!(
         gone,
         "10 s after the daemon was killed the agent is running: {}, the process it left: {}",
-        alive(agent),
-        alive(grandchild)
+        agent.runs(),
+        grandchild.runs()
     );
 }
 
@@ -228,7 +246,7 @@ fn a_daemon_started_in_a_pane_starts_and_ends_with_the_pane() {
         let attach = PathBuf::from(pipes(&dir, "second").1);
         let mut second = None;
         let answered = wait_until(WAIT, || {
-            second = serving_pid(&daemon.runtime, &attach);
+            second = serving(&daemon.runtime, &attach);
             second.is_some()
         });
         let Some(second) = second.filter(|_| answered) else {
@@ -244,7 +262,7 @@ fn a_daemon_started_in_a_pane_starts_and_ends_with_the_pane() {
             .runtime
             .block_on(daemon.client().stop_agent(&agent))
             .expect("close the pane");
-        if !wait_until(Duration::from_secs(10), || !alive(second)) {
+        if !wait_until(Duration::from_secs(10), || !second.runs()) {
             failures.push(format!("from {from}: the second daemon outlived the pane"));
         }
     }
@@ -292,26 +310,29 @@ fn stand_in_that_restarts_its_deck() {
 fn a_restart_asked_for_in_a_pane_leaves_a_new_daemon_running() {
     let mut daemon = Daemon::start(Start::Detached);
     let dir = daemon.dir.path().to_path_buf();
-    let old = daemon.pid;
+    let old = daemon.process;
     daemon.start_agent(
         &stand_in("stand_in_that_restarts_its_deck"),
         &[(STAND_IN_DIR.into(), dir.to_str().unwrap().into())],
     );
     let mut new = None;
     let replaced = wait_until(WAIT, || {
-        new = serving_pid(&daemon.runtime, &daemon.attach).filter(|pid| *pid != old);
+        new = serving(&daemon.runtime, &daemon.attach).filter(|process| *process != old);
         new.is_some()
     });
     assert!(
         replaced,
         "no new daemon answered; the old one is running: {}, and answered {:?}",
-        alive(old),
+        old.runs(),
         std::fs::read_to_string(dir.join("restart"))
     );
-    daemon.pid = new.expect("it answered");
+    daemon.process = new.expect("it answered");
     std::thread::sleep(Duration::from_secs(2));
-    assert!(alive(daemon.pid), "the new daemon ended with the old one");
-    assert!(!alive(old), "the old daemon is still running");
+    assert!(
+        daemon.process.runs(),
+        "the new daemon ended with the old one"
+    );
+    assert!(!old.runs(), "the old daemon is still running");
 }
 
 /// Not a test of its own: the agent of
@@ -372,8 +393,8 @@ fn a_client_in_a_pane_does_not_replace_the_daemon_itself() {
     pane.type_bytes(b"s");
     pane.wait_for(REFUSED, WAIT).expect("the TUI's refusal");
     assert_eq!(
-        serving_pid(&daemon.runtime, &daemon.attach),
-        Some(daemon.pid),
+        serving(&daemon.runtime, &daemon.attach),
+        Some(daemon.process),
         "the daemon did not survive"
     );
 }
