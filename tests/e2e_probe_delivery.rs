@@ -478,7 +478,14 @@ fn codex_027_the_decks_own_line_typed_back_gets_no_byte_and_the_next_ring_a_fres
     assert!(mail_turns(&f, &second).is_empty());
     human.write("\x15");
     let cleared = format!("{typed_back}\x15");
-    f.expect(cleared.as_bytes());
+    // At least that far: the deck's next check may already be due, and then
+    // its Ctrl+G and ring follow at once. The last line below reads every
+    // byte.
+    assert!(
+        common::wait_until(WAIT, || f.input().starts_with(cleared.as_bytes())),
+        "the user's clear reaches the pane: {:?}",
+        f.input()
+    );
     // The refused check backs the schedule off; advance its clock rather
     // than wait it out. It moves no epoch number and grants nothing.
     f.control(&format!("schedule-advance:{}", BACKOFF[0].as_millis()));
