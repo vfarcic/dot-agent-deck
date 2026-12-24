@@ -198,6 +198,39 @@ test.describe("An in-deck approval request (issue #2330)", () => {
     expect(await calls(page, "desktop_deny_trust_request")).toEqual([{ deckId: REMOTE, id: 4, digest: "ab12" }]);
   });
 
+  /** Scenario: Space, or the mouse button, goes down on Approve or Deny as the review comes up and is let go once the review takes an answer. Nothing is sent and the review stays; the same press made afterwards answers it. */
+  for (const how of ["Space", "mouse"] as const) {
+    for (const label of ["Approve", "Deny"] as const) {
+      test(`a ${how} press held on ${label} while the review arms does not answer it`, async ({ page }) => {
+        // The page's clock stands still from before the review comes up, so the
+        // press meets it unarmed however slow the machine is.
+        await page.clock.install();
+        await open(page, [REQUEST], () => page.clock.pauseAt(Date.now() + 60_000));
+        const dialog = review(page);
+        const button = dialog.getByRole("button", { name: label, exact: true });
+        await expect(button).toBeVisible();
+        if (how === "Space") await button.focus();
+        else await button.hover();
+        const down = () => (how === "Space" ? page.keyboard.down("Space") : page.mouse.down());
+        const up = () => (how === "Space" ? page.keyboard.up("Space") : page.mouse.up());
+        await down();
+        await expect(dialog).toHaveAttribute("data-keys-ready", "false");
+        await page.clock.runFor(1_000);
+        await expect(dialog).toHaveAttribute("data-keys-ready", "true");
+        await up();
+        await expect(dialog).toBeVisible();
+        expect(await calls(page, "desktop_approve_project_trust")).toEqual([]);
+        expect(await calls(page, "desktop_deny_trust_request")).toEqual([]);
+
+        await page.clock.resume();
+        await down();
+        await up();
+        await expect(dialog).toBeHidden();
+        expect(await calls(page, label === "Approve" ? "desktop_approve_project_trust" : "desktop_deny_trust_request")).toHaveLength(1);
+      });
+    }
+  }
+
   /** Scenario: the request is answered in the TUI while the review is open, so the deck's next snapshot no longer lists it. The review closes on its own, the app says it was answered elsewhere, and nothing is sent. */
   test("closes when the request is answered elsewhere", async ({ page }) => {
     await open(page, [REQUEST]);

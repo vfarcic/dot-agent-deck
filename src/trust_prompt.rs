@@ -136,6 +136,13 @@ pub const ASKED_BY_LABEL: &str = "Asked by";
 /// `desktop/src/lib/starPrompt.ts`).
 pub const REQUEST_KEYS_ARM: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// The longest silence between two arrivals of one key that still reads as the
+/// key being held. A terminal sends a held key's repeats as ordinary presses
+/// and no release, and the first repeat comes after the keyboard's own delay,
+/// commonly 500 to 660 ms, which outlasts [`REQUEST_KEYS_ARM`]. A keyboard set
+/// to a delay longer than this is not recognised as holding the key.
+pub const HELD_KEY_GAP: std::time::Duration = std::time::Duration::from_millis(1000);
+
 /// Issue #2511: the footer badge saying how many requests wait while a dialog
 /// holds their review back, the desktop app's marker's words
 /// (`approvalsWaitingLabel` in `desktop/src/lib/projectTrust.ts`).

@@ -315,6 +315,63 @@ describe("a review of changed text (issue #2936)", () => {
     }
   });
 
+  /**
+   * Scenario: a review the deck asked for opens on its own. Space, or the
+   * mouse button, goes down on Approve, Deny or Full text before the review
+   * takes an answer and is let go after it does: nothing happens. The same
+   * press begun after that answers at once.
+   */
+  describe.each(["Space", "pointer"] as const)("a %s press held while the review arms", (how) => {
+    const hold = (button: HTMLElement) => {
+      if (how === "Space") {
+        button.focus();
+        fireEvent.keyDown(button, { key: " " });
+      } else {
+        fireEvent.pointerDown(button);
+        fireEvent.mouseDown(button);
+      }
+    };
+    /* What a browser sends on the release, the click it makes included. */
+    const release = (button: HTMLElement) => {
+      if (how === "Space") {
+        fireEvent.keyUp(button, { key: " " });
+        fireEvent.click(button, { detail: 0 });
+      } else {
+        fireEvent.pointerUp(button);
+        fireEvent.mouseUp(button);
+        fireEvent.click(button, { detail: 1 });
+      }
+    };
+
+    it.each(["Approve", "Deny", "Full text"])("does nothing on %s, and one begun after does", (label) => {
+      vi.useFakeTimers();
+      try {
+        const onApprove = vi.fn();
+        const onCancel = vi.fn();
+        render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={onCancel} />);
+        const shown = screen.getByTestId("project-trust-dialog");
+        const button = within(shown).getByRole("button", { name: label });
+        const switched = () => (within(shown).queryByRole("button", { name: "Full text" }) === null ? 1 : 0);
+        const answers = () => [onApprove.mock.calls.length, onCancel.mock.calls.length, switched()];
+
+        act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS - 100); });
+        hold(button);
+        act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS + 100); });
+        expect(button).not.toHaveAttribute("aria-disabled");
+        if (how === "Space") fireEvent.keyDown(button, { key: " ", repeat: true });
+        release(button);
+        expect(answers()).toEqual([0, 0, 0]);
+
+        act(() => { vi.advanceTimersByTime(50); });
+        hold(button);
+        release(button);
+        expect(answers()).toEqual([label === "Approve" ? 1 : 0, label === "Deny" ? 1 : 0, label === "Full text" ? 1 : 0]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   /** Scenario: only the roles' order moved. The review says so and shows both orders. */
   it("says an order-only change", async () => {
     const { shown } = await openReview(changedReview({

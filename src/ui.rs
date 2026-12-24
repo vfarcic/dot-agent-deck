@@ -2632,6 +2632,10 @@ struct UiState {
     /// app's `STAR_KEYS_ARM_MS` and `NOTICE_KEYS_ARM_MS` also hold. `None`
     /// takes an answer at once.
     reminder_opened_at: Option<std::time::Instant>,
+    /// The last key that reached [`handle_key_event`], and since when it has
+    /// been held: a trust prompt ignores one first pressed before it took
+    /// answers ([`trust_prompt_ignores_held_key`]).
+    key_press: Option<KeyPress>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3306,6 +3310,7 @@ impl UiState {
             quit_confirm_over_antigravity_notice: false,
             antigravity_notice_pending: false,
             reminder_opened_at: None,
+            key_press: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -9851,6 +9856,55 @@ fn wait_before_answering(ui: &mut UiState, opened: Flow) -> Flow {
     opened
 }
 
+/// A key as it reaches the deck, repeats included ([`observe_key_press`]).
+struct KeyPress {
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    /// When it was first pressed, as far as its arrivals tell.
+    began: std::time::Instant,
+    /// When it last arrived.
+    last: std::time::Instant,
+}
+
+/// Record `key`, taking one that arrives within
+/// [`crate::trust_prompt::HELD_KEY_GAP`] of itself as the same press held.
+fn observe_key_press(ui: &mut UiState, key: &KeyEvent, now: std::time::Instant) {
+    match ui.key_press.as_mut() {
+        Some(press)
+            if press.code == key.code
+                && press.modifiers == key.modifiers
+                && now.duration_since(press.last) < crate::trust_prompt::HELD_KEY_GAP =>
+        {
+            press.last = now;
+        }
+        _ => {
+            ui.key_press = Some(KeyPress {
+                code: key.code,
+                modifiers: key.modifiers,
+                began: now,
+                last: now,
+            });
+        }
+    }
+}
+
+/// Whether the key being handled was first pressed before the open trust
+/// prompt took answers, so what arrives now is its repeat and not an answer.
+/// Restarts the wait, as every ignored key does. Clicks need no such check: a
+/// label is clicked by the button's press, never by its release.
+fn trust_prompt_ignores_held_key(ui: &mut UiState) -> bool {
+    let Some(began) = ui.key_press.as_ref().map(|press| press.began) else {
+        return false;
+    };
+    let Some(prompt) = ui.trust_prompt.as_mut().filter(|prompt| {
+        prompt.waits && began < prompt.opened_at + crate::trust_prompt::REQUEST_KEYS_ARM
+    }) else {
+        return false;
+    };
+    prompt.opened_at = std::time::Instant::now();
+    true
+}
+
 /// Whether the open trust prompt ignores a key or a click now
 /// ([`TrustPromptState::unarmed`]). Each ignored one restarts the wait, so a
 /// stream of typing never reaches a key that answers.
@@ -9868,7 +9922,7 @@ fn trust_prompt_ignores_input(ui: &mut UiState) -> bool {
 /// NOT approve: a key that confirms every other dialog must not approve
 /// commands by habit.
 fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
-    if trust_prompt_ignores_input(ui) {
+    if trust_prompt_ignores_input(ui) || trust_prompt_ignores_held_key(ui) {
         return Action::Continue;
     }
     let Some(prompt) = ui.trust_prompt.as_mut() else {
@@ -20207,6 +20261,7 @@ fn handle_key_event(
     frame_area: Rect,
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
+    observe_key_press(ui, &key, std::time::Instant::now());
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
     // classified and before any handler can return — so it is structurally
@@ -54285,6 +54340,70 @@ mod tests {
         dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
         assert_eq!(approvals(), 2, "after a pause `a` approves");
         assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. `a`
+    /// (then `Esc`) is held down on the first review, on a keyboard that waits
+    /// longer before its first repeat than a review does before it takes an
+    /// answer. The second review is not answered by that repeat or by the ones
+    /// after it. Once the key has been let go, pressing it answers the second.
+    #[test]
+    fn held_reviews_005_the_first_repeat_of_a_held_key_does_not_answer_the_next_one() {
+        let ms = std::time::Duration::from_millis;
+        for code in [KeyCode::Char('a'), KeyCode::Esc] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = two_held_reviews(&pc);
+            let snapshot = AppState::default();
+            let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+            let mut press = |ui: &mut UiState| {
+                let _ = handle_key_event(
+                    KeyEvent::new(code, KeyModifiers::NONE),
+                    ui,
+                    pc.as_ref(),
+                    &state,
+                    &mut tm,
+                    &snapshot,
+                    &[],
+                    Rect::new(0, 0, 100, 30),
+                );
+            };
+            // Let time pass, as far as the review and the key can tell.
+            let pass = |ui: &mut UiState, by: std::time::Duration| {
+                ui.trust_prompt.as_mut().expect("a review").opened_at -= by;
+                let key = ui.key_press.as_mut().expect("a key arrived");
+                key.began -= by;
+                key.last -= by;
+            };
+
+            press(&mut ui);
+            assert!(ui.trust_prompt.is_none(), "{code:?} answers the first");
+            open_next_trust_restore(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert_eq!(held_review(&ui), Some("second"), "precondition");
+
+            pass(&mut ui, ms(600));
+            assert!(
+                !ui.trust_prompt.as_ref().expect("open").unarmed(),
+                "precondition: the review has been on screen long enough"
+            );
+            press(&mut ui);
+            for _ in 0..30 {
+                assert_eq!(
+                    held_review(&ui),
+                    Some("second"),
+                    "a held {code:?} answered the second review"
+                );
+                pass(&mut ui, ms(33));
+                press(&mut ui);
+            }
+
+            pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+            press(&mut ui);
+            assert!(ui.trust_prompt.is_none(), "{code:?} pressed anew answers");
+        }
     }
 
     /// Scenario: Two saved orchestrations wait for approval at startup. A
