@@ -508,8 +508,9 @@ impl Agent {
         publish(&self.dir, "run", &serde_json::to_string(args).unwrap());
         assert!(
             wait_until(WAIT, || self.file("ran").len() > before),
-            "{} never ran {args:?}",
-            self.name
+            "{} never ran {args:?}; the order was taken: {}",
+            self.name,
+            !self.dir.join("run").exists()
         );
         let ran = self.file("ran")[before..].to_string();
         assert!(ran.contains("ExitStatus(ExitStatus(0))"), "{ran}");

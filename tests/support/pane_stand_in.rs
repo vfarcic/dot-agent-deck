@@ -165,8 +165,8 @@ mod windows {
     use serde_json::{Value, json};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, SetConsoleMode,
-        WINDOW_BUFFER_SIZE_EVENT, WriteConsoleW,
+        GetConsoleMode, GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+        SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleW,
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -247,6 +247,17 @@ mod windows {
         fn keys(&self) -> (String, bool) {
             // SAFETY: the handle is open for the whole call.
             if unsafe { WaitForSingleObject(self.input.as_raw_handle(), 50) } != WAIT_OBJECT_0 {
+                return (String::new(), false);
+            }
+            // The read below blocks when there is nothing to read, and the
+            // event that ended the wait may be gone: a stand-in blocked there
+            // takes no more orders.
+            let mut waiting = 0;
+            // SAFETY: the handle is open, and an out-parameter.
+            let asked =
+                unsafe { GetNumberOfConsoleInputEvents(self.input.as_raw_handle(), &mut waiting) };
+            assert_ne!(asked, 0, "{}", std::io::Error::last_os_error());
+            if waiting == 0 {
                 return (String::new(), false);
             }
             // SAFETY: a record is plain old data for which zeroes are valid.
@@ -351,12 +362,13 @@ mod windows {
             return;
         };
         let args: Vec<String> = serde_json::from_slice(&order).expect("a list of arguments");
+        // Before it runs, so that an order still there was never taken.
+        std::fs::remove_file(dir.join("run")).expect("take the order");
         let output = Command::new(std::env::var_os(DECK).expect("the deck's program"))
             .args(&args)
             .stdin(Stdio::null())
             .output()
             .expect("run the deck");
-        std::fs::remove_file(dir.join("run")).expect("take the order");
         append(dir, "ran", &format!("{args:?}: {output:?}\n"));
     }
 
