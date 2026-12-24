@@ -12746,6 +12746,17 @@ fn new_pane_spawn_agent_type(req: &NewPaneRequest) -> Option<AgentType> {
     }
 }
 
+/// The status line for an agent that was not started, and why. A refusal of the
+/// daemon's is shown in its own words, without the names of the layers it
+/// passed: they would push the end of a long one off the row (PRD #2828).
+fn new_agent_failed(error: &crate::pane::PaneError) -> String {
+    let error = error.to_string();
+    let why = error
+        .strip_prefix("Command failed: daemon: daemon returned error: start-agent: ")
+        .unwrap_or(&error);
+    format!("New agent failed: {why}")
+}
+
 /// The status line for a team that was not started, and why. It names a path
 /// the user chose: shown, never obeyed.
 fn team_not_started(why: &str) -> String {
@@ -14985,7 +14996,7 @@ fn dispatch_action(
                         }
                         Err(e) => {
                             ui.status_message =
-                                Some((format!("New agent failed: {e}"), std::time::Instant::now()));
+                                Some((new_agent_failed(&e), std::time::Instant::now()));
                         }
                     }
                 } // close else (non-orchestration path)
@@ -53381,6 +53392,25 @@ mod tests {
             Rect::new(0, 0, 200, 50),
         );
         ui
+    }
+
+    /// PRD #2828: how long to wait before starting a second agent like one the
+    /// deck just brought back is on the status line of a 180-column terminal.
+    #[test]
+    fn a_refused_second_start_says_on_the_status_line_how_long_to_wait() {
+        let refusal = crate::daemon_client::ClientError::Server(format!(
+            "start-agent: {}",
+            crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+        ));
+        let shown = new_agent_failed(&PaneError::CommandFailed(format!("daemon: {refusal}")));
+        assert_eq!(
+            shown,
+            format!(
+                "New agent failed: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            )
+        );
+        assert!(" COMMAND  ".len() + shown.len() <= 180, "{shown}");
     }
 
     /// PRD #2828: a team whose instructions cannot be written, and one the

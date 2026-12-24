@@ -725,6 +725,36 @@ desktopScenario("interrupted-work", async (page) => {
   await expect(dialog.getByTestId("interrupted-other-agents")).toHaveText("Other agents");
 });
 
+// PRD #2828 — Interrupted work's Restore on `Plan / architecture`
+// (`interrupted=restore-docs`): the question, and the two answers in which the
+// agent stays listed, its program missing and its restore not recorded
+// (`restore-refusal=`).
+async function restoreQuestion(page: Page, refusal?: string): Promise<Locator> {
+  await overview(page, "docs", `&interrupted=restore-docs${refusal ? `&restore-refusal=${refusal}` : ""}`);
+  await page.getByTestId("interrupted-banner-show").click();
+  const dialog = page.getByTestId("interrupted-dialog");
+  await dialog.getByTestId("interrupted-row").click();
+  await dialog.getByTestId("interrupted-restore").click();
+  await expect(dialog.getByTestId("interrupted-restore-continue")).toBeEnabled();
+  return dialog;
+}
+async function refusedRestore(page: Page, refusal: string, opening: string): Promise<void> {
+  const dialog = await restoreQuestion(page, refusal);
+  await dialog.getByTestId("interrupted-restore-continue").click();
+  await expect(dialog.getByTestId("interrupted-message")).toContainText(rustFormat("src/interrupted_work.rs", opening, []));
+  await expect(dialog.getByTestId("interrupted-row")).toHaveCount(1);
+  await expect(dialog.getByTestId("interrupted-restore")).toBeEnabled();
+}
+desktopScenario("restore-question", async (page) => {
+  await restoreQuestion(page);
+});
+desktopScenario("restore-program-missing", async (page) => {
+  await refusedRestore(page, "program-not-started", "The deck could not start the agent's program: it may be missing");
+});
+desktopScenario("restore-not-recorded", async (page) => {
+  await refusedRestore(page, "not-recorded", "The agent started, but the deck could not record it");
+});
+
 // PRD #1790 — the daemon brought the `docs` agents back on its own after a
 // restart (`interrupted=auto-docs`): the two Claude Code agents and the Codex
 // with their conversations, the Devin unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
@@ -1014,6 +1044,51 @@ desktopScenario("new-agent", async (page) => {
   await expect(page.getByTestId("new-agent-dialog")).toBeVisible();
   await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project");
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+
+// PRD #2828 — a team the deck cannot start because a file is in the place of
+// the project's `.dot-agent-deck` folder (`start-refusal=`): the form before
+// it is submitted, then the refusal with the form as it was typed.
+const TEAM_REFUSAL = `${rustString("src/daemon_protocol.rs", "PROJECT_ERR_PUBLISH_FAILED")}: ${rustFormat("src/orchestrator_context.rs", "{dir} could not be created or opened", ["/home/dev/demo-project/.dot-agent-deck"])}`;
+async function teamStartForm(page: Page, query = ""): Promise<void> {
+  await projectInNewAgent(page, query);
+  await page.getByTestId("new-agent-mode-orch:demo-loop").click();
+  await page.getByTestId("new-agent-name").fill("Checkout retry");
+  await expect(page.getByTestId("new-agent-start")).toBeEnabled();
+}
+desktopScenario("team-start-form", async (page) => {
+  await teamStartForm(page);
+  await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
+});
+desktopScenario("team-start-refused", async (page) => {
+  await teamStartForm(page, `&start-refusal=${encodeURIComponent(TEAM_REFUSAL)}`);
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("new-agent-error")).toContainText(TEAM_REFUSAL);
+  await expect(page.getByTestId("new-agent-name")).toHaveValue("Checkout retry");
+  await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
+});
+
+// PRD #2828 — a second start of the agent the deck just brought back, with the
+// same command in the same folder: the form, then the refusal that says how
+// long to wait.
+const ALREADY_BACK = `start-agent: ${rustString("src/interrupted_work.rs", "AUTO_RESTORE_ALREADY_BACK_WAIT")}`;
+async function secondStartForm(page: Page, query = ""): Promise<void> {
+  await projectInNewAgent(page, query);
+  await page.getByTestId("new-agent-mode-none").click();
+  await page.getByTestId("new-agent-name").fill("Second opinion");
+  await page.getByTestId("new-agent-command").fill("claude --model opus");
+  await expect(page.getByTestId("new-agent-start")).toBeEnabled();
+}
+desktopScenario("already-back-form", async (page) => {
+  await secondStartForm(page);
+  await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
+});
+desktopScenario("already-back-refused", async (page) => {
+  await secondStartForm(page, `&start-refusal=${encodeURIComponent(ALREADY_BACK)}`);
+  await page.getByTestId("new-agent-start").click();
+  await expect(page.getByTestId("new-agent-error")).toContainText(ALREADY_BACK);
+  await expect(page.getByTestId("new-agent-command")).toHaveValue("claude --model opus");
+  await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
 });
 
 desktopScenario("new-agent-schedule", async (page) => {

@@ -2080,7 +2080,7 @@ pub const AUTO_RESTORE_ALREADY_BACK: &str = "This agent is already back after th
 /// PRD #2828: [`AUTO_RESTORE_ALREADY_BACK`] for a start that does not come
 /// from a saved workspace, which is let through once the deck has run for
 /// [`crate::auto_restore::STABLE_AFTER`] after it brought the agents back.
-pub const AUTO_RESTORE_ALREADY_BACK_WAIT: &str = "This agent is already back after the deck restarted. To start another one with the same command in the same folder, wait until five minutes after the deck brought its agents back.";
+pub const AUTO_RESTORE_ALREADY_BACK_WAIT: &str = "This agent is already back after the deck restarted. To start another with the same command and folder, wait five minutes.";
 /// Review N2: a saved workspace's start of an agent that is, or may be,
 /// listed as interrupted and was not brought back.
 pub const AUTO_RESTORE_LISTED: &str = "The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. Open Interrupted work to restore it or start it over.";
