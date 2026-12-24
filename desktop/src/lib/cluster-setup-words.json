@@ -54,6 +54,7 @@
   "running": "Running; each step is shown as it runs",
   "beingRemovedState": "Being removed",
   "beingRemoved": "This deck is being removed: it starts no agent and no dispatch. Nothing was started.",
+  "refusedFromAgent": "Refused: this request came from an agent in a deck pane, and it is left to the person, from the TUI, the desktop app or their own terminal. Ask the person to do it there.",
   "fields": [
     {
       "field": "kubeconfig",

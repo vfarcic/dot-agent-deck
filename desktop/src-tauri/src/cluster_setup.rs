@@ -900,6 +900,82 @@ mod tests {
         );
     }
 
+    /// What the preview shows of a removal is what the app would, for each
+    /// of the ways it ends that the preview has.
+    #[test]
+    fn the_preview_s_removals_read_as_real_ones() {
+        use dot_agent_deck::cluster_deck_cli::{Target, owner};
+        use dot_agent_deck::substrate::removal::{DeckRemoval, Left};
+        use manage::{InstalledBy, RemoveOutcome, RemoveStep};
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../src/lib/cluster-removals-fixture.json"
+        );
+        let copy: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the copy is there"))
+                .unwrap();
+        let target = Target {
+            kubeconfig: None,
+            context: "prod".into(),
+            namespace: "agent-decks".into(),
+            name: "team-deck".into(),
+        };
+        let atespace = "dot-agent-deck-k7m2q4xa";
+        let deleted = |deleted, left| DeckRemoval {
+            atespace: atespace.into(),
+            deleted,
+            left,
+        };
+        let emptied = deleted(3, Vec::new());
+        let stuck = deleted(
+            2,
+            vec![Left {
+                what: "actor a-1".into(),
+                why: "the deck may not delete actors here".into(),
+                command: Some(format!("kubectl ate delete actor a-1 -a {atespace}")),
+            }],
+        );
+        let done = |step: RemoveStep, what: String| format!("✓ {}: {what}", step.label());
+        let by = |by: InstalledBy| done(RemoveStep::Access, format!("installed by {}", by.label()));
+        let helm = || {
+            by(InstalledBy::Helm {
+                release: "team-deck".into(),
+            })
+        };
+        let ending = |steps: Vec<String>, outcome: RemoveOutcome| {
+            serde_json::json!({
+                "steps": steps,
+                "lines": outcome.render().lines().collect::<Vec<_>>(),
+            })
+        };
+        let real = serde_json::json!({
+            "removed": ending(
+                vec![
+                    helm(),
+                    done(RemoveStep::Agents, emptied.headline()),
+                    done(RemoveStep::Uninstall, "release team-deck uninstalled".into()),
+                    done(RemoveStep::Forget, "deleted its keys and this entry".into()),
+                ],
+                RemoveOutcome::Removed {
+                    owner: owner::remove_commands(&target, "k7m2q4xa", None),
+                },
+            ),
+            "incomplete": ending(
+                vec![
+                    helm(),
+                    format!("✗ {}: {}", RemoveStep::Agents.label(), stuck.headline()),
+                ],
+                RemoveOutcome::Incomplete(stuck),
+            ),
+        });
+        assert_eq!(
+            copy,
+            real,
+            "desktop/src/lib/cluster-removals-fixture.json differs; write it again from:\n{}",
+            serde_json::to_string_pretty(&real).unwrap()
+        );
+    }
+
     #[test]
     fn a_key_in_any_field_is_refused_hidden_and_never_repeated() {
         let review = review(&form_with(TOKEN));

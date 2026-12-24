@@ -4377,6 +4377,14 @@ fn docs_screenshot_cluster_deck_no_kubectl() {
     );
 }
 
+/// What the `cluster-deck-*` removal scenes' `kubectl` answers beside the
+/// link's: the deck installed by Helm, and everything allowed.
+#[cfg(target_os = "linux")]
+const CLUSTER_DECK_INSTALLED: &str = r#"*' get statefulset '*) echo '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"team-deck"}}}' ;;
+*' get secrets '*) echo '{"items":[{"metadata":{"name":"sh.helm.release.v1.team-deck.v1"}}]}' ;;
+*' auth can-i '*) echo yes ;;
+*' delete secret '*) exit 0 ;;"#;
+
 /// A cluster deck without a cluster with one agent at work, its link listener,
 /// and a client's TUI on it through `connect` and a stand-in `kubectl` that
 /// hands out the client's half of the link and "forwards" to the listener
@@ -4393,9 +4401,20 @@ struct ConnectedClusterDeck {
 #[cfg(target_os = "linux")]
 impl ConnectedClusterDeck {
     fn open() -> Self {
+        Self::open_with(&[], (ROWS, COLS))
+    }
+
+    /// [`Self::open`], the TUI started with `extra` in its environment, in a
+    /// terminal of `size`.
+    fn open_with(extra: &[(&str, &str)], size: (u16, u16)) -> Self {
         use base64::Engine as _;
         use dot_agent_deck::cluster_deck_cli::{Target, keys::LinkKeys};
-        let deck = substrate_form();
+        let deck = substrate_form_with(|builder| {
+            builder.with_env(
+                dot_agent_deck::agent_link::direct::CREDENTIALS_ENV,
+                SUBSTRATE_CREDENTIALS,
+            )
+        });
         substrate_working(&deck);
 
         // Both halves of the link, as `cluster-deck prepare` makes them.
@@ -4450,6 +4469,7 @@ impl ConnectedClusterDeck {
             &kubectl,
             format!(
                 "#!/bin/sh\ncase \" $* \" in\n\
+                 {CLUSTER_DECK_INSTALLED}\n\
                  *' get secret '*) cat '{here}/secret.json' ;;\n\
                  *' port-forward '*)\n\
                  [ -e '{here}/lost' ] || echo 'Forwarding from 127.0.0.1:{port} -> 7432'\n\
@@ -4461,12 +4481,23 @@ impl ConnectedClusterDeck {
         .expect("write the stand-in kubectl");
         std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755))
             .expect("chmod the stand-in kubectl");
+        let helm = client.path("helm");
+        std::fs::write(&helm, "#!/bin/sh\nexit 0\n").expect("write the stand-in helm");
+        std::fs::set_permissions(&helm, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod the stand-in helm");
+        let mut env = client.env();
+        for (key, value) in &mut env {
+            if key == "PATH" {
+                *value = format!("{here}:{value}");
+            }
+        }
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
 
         let tui = cluster_terminal::Terminal::sized(
             &["connect", CLUSTER_DECK],
-            &client.env(),
+            &env,
             client.dir.path(),
-            (ROWS, COLS),
+            size,
         );
         Self {
             tui,
@@ -4494,6 +4525,207 @@ impl ConnectedClusterDeck {
             page.unwrap_or_else(|| panic!("{scenario} never showed:\n{}", self.tui.screen()));
         self.client.write(scenario, page);
     }
+}
+
+/// The screen's words with an overlay's borders and line breaks taken out.
+fn in_box(grid: &str) -> String {
+    grid.replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Open the deck in a cluster and press `key`.
+#[cfg(target_os = "linux")]
+fn cluster_deck_pressed(key: &str, extra: &[(&str, &str)]) -> ConnectedClusterDeck {
+    let connected = ConnectedClusterDeck::open_with(extra, (ROWS, COLS));
+    connected
+        .tui
+        .wait("Running cargo test checkout", Duration::from_secs(60));
+    connected.tui.send(key);
+    connected
+}
+
+/// Scenario: Open a deck in a cluster and press `?`. Capture the help, which
+/// lists the keys for Remove deck and Upgrade.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_actions() {
+    html_dir();
+    cluster_deck_pressed("?", &[])
+        .capture("cluster-deck-actions", |grid| grid.contains("Remove deck"));
+}
+
+/// Scenario: Open a deck in a cluster with one agent and press `D`. Capture
+/// the question, which counts the agent and says what is not deleted.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_remove() {
+    html_dir();
+    cluster_deck_pressed("D", &[]).capture("cluster-deck-remove", |grid| {
+        let text = in_box(grid);
+        text.contains("team-deck and its agent.") && text.contains("Not deleted:")
+    });
+}
+
+/// Scenario: Open a deck in a cluster in a terminal of a few lines and press
+/// `D`. Capture the overlay saying to make the window bigger.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_remove_short() {
+    html_dir();
+    let connected = ConnectedClusterDeck::open_with(&[], (10, 100));
+    connected
+        .tui
+        .wait("Running cargo test checkout", Duration::from_secs(60));
+    connected.tui.send("D");
+    connected.capture("cluster-deck-remove-short", |grid| {
+        in_box(grid).contains(dot_agent_deck::cluster_setup::manage::TOO_SMALL)
+    });
+}
+
+/// Scenario: Open a deck in a cluster, press `D` and Enter. Capture each step
+/// done and what is left for a Substrate owner.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_removed() {
+    html_dir();
+    let connected = cluster_deck_pressed("D", &[]);
+    connected
+        .tui
+        .wait("team-deck and its agent.", Duration::from_secs(60));
+    connected.tui.send("\r");
+    connected
+        .tui
+        .wait("Enter leaves this TUI", Duration::from_secs(60));
+    // Back up from the owner's commands at its end to the steps.
+    connected.tui.send("\x1b[5~\x1b[5~");
+    connected.capture("cluster-deck-removed", |grid| {
+        grid.contains("✓ Delete its keys and this entry") && grid.contains("Enter leaves this TUI")
+    });
+}
+
+/// Scenario: In an agent's pane, open a deck in a cluster, press `D` and
+/// Enter. Capture the refusal, which leaves it to the person.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_refused_agent_pane() {
+    html_dir();
+    let connected = cluster_deck_pressed("D", &[("DOT_AGENT_DECK_PANE_ID", "7")]);
+    connected
+        .tui
+        .wait("team-deck and its agent.", Duration::from_secs(60));
+    connected.tui.send("\r");
+    connected.capture("cluster-deck-refused-agent-pane", |grid| {
+        in_box(grid).contains("Refused: this request came from an agent in a deck pane")
+    });
+}
+
+/// Scenario: Open a deck in a cluster and press `u`. Capture the warning
+/// about a deck another tool manages, and what Upgrade runs.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_upgrade() {
+    html_dir();
+    cluster_deck_pressed("u", &[]).capture("cluster-deck-upgrade", |grid| {
+        grid.contains("Upgrade team-deck") && grid.contains("GitOps")
+    });
+}
+
+/// Scenario: With two decks in clusters on this computer's list, open one and
+/// press `U`. Capture the one warning naming both.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_upgrade_all() {
+    use dot_agent_deck::cluster_link::registry::{ClusterDeckEntry, ClusterDecksFile};
+    html_dir();
+    let connected = ConnectedClusterDeck::open();
+    connected
+        .tui
+        .wait("Running cargo test checkout", Duration::from_secs(60));
+    let list = connected.client.path("cluster-decks.toml");
+    let mut file = ClusterDecksFile::load(&list).expect("the deck list");
+    file.decks.push(ClusterDeckEntry {
+        name: "review".into(),
+        id: "r3v4wdkq".into(),
+        kubeconfig: None,
+        context: "prod".into(),
+        namespace: "team-b".into(),
+    });
+    std::fs::write(&list, toml::to_string_pretty(&file).expect("it encodes"))
+        .expect("write the deck list");
+    connected.tui.send("U");
+    connected.capture("cluster-deck-upgrade-all", |grid| {
+        in_box(grid).contains("team-deck, review")
+    });
+}
+
+/// Open a deck in a cluster's Change install settings and press `c`.
+#[cfg(target_os = "linux")]
+fn cluster_deck_credentials() -> ConnectedClusterDeck {
+    let connected = cluster_deck_pressed(",", &[]);
+    let limit = Duration::from_secs(60);
+    connected.tui.wait("sleep_after", limit);
+    connected.tui.send("\r");
+    connected.tui.wait("Change install settings", limit);
+    connected.tui.send("c");
+    connected.tui.wait("Credentials of team-deck", limit);
+    connected
+}
+
+/// Scenario: Open a deck in a cluster, press `,`, Enter on a setting its
+/// installation fixed, and `c`. Capture the deck's credentials list.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_credentials() {
+    html_dir();
+    cluster_deck_credentials().capture("cluster-deck-credentials", |grid| {
+        grid.contains("agent-secrets/anthropic/api-key")
+    });
+}
+
+/// Scenario: As `cluster-deck-credentials`, then press `a`. Capture the
+/// warning and the whole new list, before anything changes.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_credentials_confirm() {
+    html_dir();
+    let connected = cluster_deck_credentials();
+    connected.tui.send("a");
+    connected.capture("cluster-deck-credentials-confirm", |grid| {
+        in_box(grid).contains("git:github.com from agent-secrets/github")
+    });
+}
+
+/// Scenario: Start the deck of a deck in a cluster whose volume says it is
+/// being removed, and press `,`. Capture the settings under Being removed.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_cluster_deck_being_removed() {
+    html_dir();
+    let state = common::race_safe_tempdir();
+    std::fs::write(
+        state
+            .path()
+            .join(dot_agent_deck::substrate::removal::MARKER_FILE),
+        "{\"removing\":true}\n",
+    )
+    .expect("write the deck's note");
+    let deck = open_substrate_form_with(|builder| {
+        builder.with_env("DOT_AGENT_DECK_STATE_DIR", state.path().to_str().unwrap())
+    });
+    capture_substrate(&deck, "cluster-deck-being-removed", |grid| {
+        grid.contains(dot_agent_deck::substrate::removal::BEING_REMOVED_STATE)
+    });
 }
 
 /// Scenario: With an agent at work on a deck in a cluster, run
@@ -4804,8 +5036,13 @@ const SUBSTRATE_STAND_IN: &str = "stty -echo\n\
 /// direct test host, with the stand-in typed as its command; nothing started
 /// yet.
 fn substrate_form() -> TuiDeck {
+    substrate_form_with(|builder| builder)
+}
+
+/// [`substrate_form`], with `customize` applied to the builder.
+fn substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder) -> TuiDeck {
     let deck = launch_fixture_with("docs-screenshots", |builder| {
-        builder
+        customize(builder)
             .with_launch_subdir(DOCS_PROJECT_DIR)
             .with_env(DIRECT_ENV, "1")
             .with_env(DIRECTORIES_ENV, "1")

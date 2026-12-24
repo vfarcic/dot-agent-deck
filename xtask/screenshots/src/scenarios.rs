@@ -152,6 +152,16 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     // cluster deck without a cluster, and a stand-in `kubectl`.
     "cluster-deck-open",
     "cluster-deck-forward-lost",
+    // PRD #2662 M9e: opened over the deck's link, as `cluster-deck-open` is.
+    "cluster-deck-actions",
+    "cluster-deck-remove",
+    "cluster-deck-remove-short",
+    "cluster-deck-removed",
+    "cluster-deck-upgrade",
+    "cluster-deck-upgrade-all",
+    "cluster-deck-credentials",
+    "cluster-deck-credentials-confirm",
+    "cluster-deck-refused-agent-pane",
 ];
 
 /// Every scenario, in `--list` order.
@@ -419,6 +429,56 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "cluster-deck-forward-lost",
         description: "The same deck after its kubectl port-forward failed: the TUI's lines below its button bar, and the desktop's banner with Reconnect, with what kubectl said.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-actions",
+        description: "What can be done with the deck in a cluster: the ⋯ menu of its section on the desktop's Dashboard, with Upgrade, Upgrade decks in a cluster and Remove deck, and the TUI's help with the keys for them.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-remove",
+        description: "Remove deck's question on the deck in a cluster: what it deletes, how many agents that is, and what is not deleted.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-remove-short",
+        description: "The same question in a window too short for it: it says to make the window bigger, and cannot be confirmed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-removed",
+        description: "The deck in a cluster removed: each step done, and what is left for a Substrate owner.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-upgrade",
+        description: "Upgrade's question on the deck in a cluster: the warning about a deck another tool manages, and what it runs.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-upgrade-all",
+        description: "Upgrade decks in a cluster: the same warning once, naming every deck in a cluster on this computer's list.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-credentials",
+        description: "Change credentials, opened from Change install settings: the deck's own list, each row naming a Secret.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-credentials-confirm",
+        description: "Applying the credentials list: the warning, and the whole new list, before anything changes.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-being-removed",
+        description: "The Substrate settings of a deck that is being removed: Being removed, and what it means, above everything else.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "cluster-deck-refused-agent-pane",
+        description: "Remove deck confirmed in a client that an agent's pane started: refused, and left to the person.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

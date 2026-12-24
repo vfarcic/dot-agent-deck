@@ -139,6 +139,8 @@ pub struct Words {
     /// A deck being removed: its state, and what it means.
     pub being_removed_state: &'static str,
     pub being_removed: &'static str,
+    /// What a change asked for from an agent's pane is refused with.
+    pub refused_from_agent: &'static str,
     /// Each field's label and placeholder, in the screen's order.
     pub fields: Vec<FieldWords>,
     /// Each install step's label, in order.
@@ -233,6 +235,7 @@ pub fn words() -> Words {
         running: super::manage::RUNNING,
         being_removed_state: crate::substrate::removal::BEING_REMOVED_STATE,
         being_removed: crate::substrate::removal::BEING_REMOVED,
+        refused_from_agent: crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT,
         fields: Field::ALL
             .into_iter()
             .map(|field| FieldWords {

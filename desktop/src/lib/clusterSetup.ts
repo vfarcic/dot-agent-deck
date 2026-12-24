@@ -15,6 +15,7 @@
 import { fixtureAgentRegistry } from "../data/fixture";
 import COMMANDS from "./cluster-setup-commands.json";
 import WORDS from "./cluster-setup-words.json";
+import removals from "./cluster-removals-fixture.json";
 
 /** The shared words: labels, sentences and templates (`{name}`, `{path}`, `{seconds}`). */
 export const CLUSTER_SETUP_WORDS = WORDS;
@@ -277,10 +278,8 @@ export function tauriClusterSetupApi(invoke: () => Promise<Invoke>): ClusterSetu
 
 /** The deck the preview's changes are about. */
 const FIXTURE_DECK_NAME = "team-deck";
-/** The preview's removal that left an agent, with the command that deletes it. */
-const FIXTURE_INCOMPLETE = ["Removal is incomplete: the deck could not delete everything it made. The deck stays installed until nothing is left.", "actor a-1: the deck may not delete actors here", "kubectl ate delete actor a-1 -a deck-k7m2q4xa"];
-/** The preview's removal of a deck a repository installs. */
-const FIXTURE_FROM_REPOSITORY = ["team-deck was installed by Argo CD, so nothing was changed: remove it from the repository that installs it."];
+/** The preview's removals, done and with an agent left: their steps, and what is read at the end. A Rust test in `desktop/src-tauri/src/cluster_setup.rs` holds them to what the shared library writes. */
+const FIXTURE_REMOVALS: Readonly<Record<"removed" | "incomplete", { steps: string[]; lines: string[] }>> = removals;
 /** The fixture's two contexts, the TUI capture's. */
 const FIXTURE_CONTEXTS: Contexts = { names: ["kind-dot", "prod-eu"], current: "kind-dot" };
 /** The deck the fixture cluster already holds, the TUI capture's. */
@@ -358,7 +357,7 @@ function fixtureCheckLines(form: SetupForm): CheckLine[] {
  * button says anyway; `deckReady` makes every cluster deck's section ready
  * (the default), and `false` waits for the Substrate owner's step.
  */
-export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; removal?: "incomplete" | "repository" } = {}): ClusterSetupApi {
+export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; substrate?: "unread"; deckReady?: boolean; addedReady?: boolean; removal?: "incomplete" | "agent" } = {}): ClusterSetupApi {
   const helmFound = options.helm !== "missing";
   const label = (button: InstallButtonKind) => WORDS.buttons.find((entry) => entry.button === button)?.label ?? button;
   const buttonFor = (checked: boolean): InstallButtonView => {
@@ -531,14 +530,11 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
     },
     async manage(request, onLine) {
       const name = FIXTURE_DECK_NAME;
+      if (options.removal === "agent") return { ok: false, forgotten: false, lines: [WORDS.refusedFromAgent] };
       if (request.kind === "remove") {
-        if (options.removal === "repository") return { ok: false, forgotten: false, lines: FIXTURE_FROM_REPOSITORY };
-        if (options.removal === "incomplete") {
-          onLine("✗ Delete the agents: 1 of 2 could not be deleted");
-          return { ok: false, forgotten: false, lines: FIXTURE_INCOMPLETE };
-        }
-        for (const line of ["✓ Check your access: you may uninstall it", "✓ Delete the agents: 2 deleted", `✓ Uninstall the deck: release ${name} uninstalled`, `✓ Delete its keys and this entry: ${name} is no longer on this computer`]) onLine(line);
-        return { ok: true, forgotten: true, lines: [WORDS.notDeleted, "A Substrate owner now deletes its atespace and access."] };
+        const ending = options.removal === "incomplete" ? "incomplete" : "removed";
+        for (const line of FIXTURE_REMOVALS[ending].steps) onLine(line);
+        return { ok: ending === "removed", forgotten: ending === "removed", lines: FIXTURE_REMOVALS[ending].lines };
       }
       if (request.kind === "upgrade") {
         const names = request.selections.length === 1 ? [name] : [name, "review"];

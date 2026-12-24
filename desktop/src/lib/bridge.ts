@@ -2664,12 +2664,13 @@ const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
 /** The cluster setup fixture's options from the preview's URL (PRD #2662 M9d). */
 function clusterSetupFixtureOptions(search: string): Parameters<typeof fixtureClusterSetupApi>[0] {
   const params = new URLSearchParams(search);
+  const removal = params.get("cluster-removal");
   return {
     helm: params.get("cluster-helm") === "missing" ? "missing" : "found",
     ...(params.get("cluster-substrate") === "unread" ? { substrate: "unread" as const } : {}),
     deckReady: params.get("cluster-readiness") !== "owner",
     addedReady: params.get("cluster-added") === "ready",
-    ...(params.get("cluster-removal") === "incomplete" || params.get("cluster-removal") === "repository" ? { removal: params.get("cluster-removal") as "incomplete" | "repository" } : {}),
+    ...(removal === "incomplete" || removal === "agent" ? { removal } : {}),
   };
 }
 
@@ -2709,8 +2710,9 @@ class FixtureDeckBridge implements DeckBridge {
    * command, `cluster-substrate=unread` makes the check's Substrate line a
    * warning, `cluster-readiness=owner` makes every cluster deck's section wait for the
    * Substrate owner's step, and `cluster-added=ready` makes a deck added by
-   * hand ready at once. PRD #2662 M9e: `cluster-removal=incomplete` or
-   * `repository` ends Remove deck that way.
+   * hand ready at once. PRD #2662 M9e: `cluster-removal=incomplete`
+   * leaves an agent behind, and `cluster-removal=agent` refuses each change as
+   * an app started in an agent's pane is refused.
    */
   readonly clusterSetup = fixtureClusterSetupApi(clusterSetupFixtureOptions(typeof window === "undefined" ? "" : window.location.search));
   /**

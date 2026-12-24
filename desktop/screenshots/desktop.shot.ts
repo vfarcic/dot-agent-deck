@@ -2170,6 +2170,92 @@ desktopScenario("cluster-deck-forward-lost", async (page) => {
   await expect(note.getByRole("button", { name: "Reconnect" })).toBeVisible();
 });
 
+// PRD #2662 M9e — what can be done with that deck, from the ⋯ menu of its
+// section on the Dashboard. `scene` adds the cluster setup fixture's options.
+async function openClusterDeckMenu(page: Page, scene = ""): Promise<void> {
+  await chooseClusterDeck(page, `open${scene}`);
+  await page.getByTestId("daemon-more").click();
+  await expect(page.getByTestId("daemon-cluster-remove")).toBeVisible();
+}
+
+async function askToRemove(page: Page, scene = ""): Promise<Locator> {
+  await openClusterDeckMenu(page, scene);
+  await page.getByTestId("daemon-cluster-remove").click();
+  const dialog = page.getByTestId("cluster-manage-dialog");
+  await expect(dialog.getByTestId("cluster-manage-warning")).toContainText("its 2 agents");
+  return dialog;
+}
+
+desktopScenario("cluster-deck-actions", async (page) => {
+  await openClusterDeckMenu(page);
+  await expect(page.getByTestId("daemon-cluster-upgrade-all")).toBeVisible();
+});
+
+desktopScenario("cluster-deck-remove", async (page) => {
+  await expect((await askToRemove(page)).getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-remove-short", async (page) => {
+  const dialog = await askToRemove(page);
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 260 });
+  await expect(dialog.getByTestId("cluster-manage-too-small")).toBeInViewport();
+  await expect(dialog.getByTestId("cluster-manage-confirm")).toBeDisabled();
+});
+
+desktopScenario("cluster-deck-removed", async (page) => {
+  const dialog = await askToRemove(page);
+  await dialog.getByTestId("cluster-manage-confirm").click();
+  await expect(dialog.getByTestId("cluster-manage-result")).toContainText("A Substrate owner runs these.");
+  // Back up from the owner's commands at its end to the steps.
+  await dialog.getByTestId("cluster-manage-log").evaluate((log) => { log.scrollTop = 0; });
+  await expect(dialog.getByText("✓ Check your access")).toBeInViewport();
+});
+
+desktopScenario("cluster-deck-refused-agent-pane", async (page) => {
+  const dialog = await askToRemove(page, "&cluster-removal=agent");
+  await dialog.getByTestId("cluster-manage-confirm").click();
+  await expect(dialog.getByTestId("cluster-manage-result")).toContainText("Refused: this request came from an agent");
+});
+
+desktopScenario("cluster-deck-upgrade", async (page) => {
+  await openClusterDeckMenu(page);
+  await page.getByTestId("daemon-cluster-upgrade").click();
+  await expect(page.getByTestId("cluster-manage-warning")).toContainText("GitOps");
+  await expect(page.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-upgrade-all", async (page) => {
+  await openClusterDeckMenu(page);
+  await page.getByTestId("daemon-cluster-upgrade-all").click();
+  await expect(page.getByTestId("cluster-manage-detail")).toContainText("review");
+  await expect(page.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+async function openChangeCredentials(page: Page): Promise<Locator> {
+  const panel = await openSubstrateSettings(page);
+  await panel.getByRole("button", { name: "Change install settings: agent_image" }).click();
+  await panel.getByTestId("substrate-change-credentials").click();
+  const dialog = page.getByTestId("cluster-manage-dialog");
+  await expect(dialog.getByTestId("cluster-manage-apply")).toBeVisible();
+  return dialog;
+}
+
+desktopScenario("cluster-deck-credentials", async (page) => {
+  await openChangeCredentials(page);
+});
+
+desktopScenario("cluster-deck-credentials-confirm", async (page) => {
+  const dialog = await openChangeCredentials(page);
+  await dialog.getByTestId("cluster-manage-apply").click();
+  await expect(dialog.getByTestId("cluster-manage-detail")).toContainText("git:github.com from agent-secrets/github");
+  await expect(dialog.getByTestId("cluster-manage-confirm")).toBeEnabled();
+});
+
+desktopScenario("cluster-deck-being-removed", async (page) => {
+  const panel = await openSubstrateSettings(page, "&substrate-removing=1");
+  await expect(panel.getByText("Being removed")).toBeVisible();
+});
+
 desktopScenario("substrate-entry", async (page) => {
   await page.goto("/?fixture=1&state=docs&substrate=1");
   await page.getByTestId("open-settings").click();
