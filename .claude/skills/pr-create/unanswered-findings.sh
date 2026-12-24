@@ -153,7 +153,7 @@ read_qodo() {
   awk '
     function flush() {
       gsub(/<[^>]*>/, "", reason)
-      if (tolower(reason) ~ /(^|[^a-z0-9])no[ _-]*match/) resolved = "no"
+      if (tolower(reason) ~ /(^|[^a-z0-9])no[ _-]*match([^a-z]|$)/) resolved = "no"
       if (num != "") print "Qodo\t" num "\t" isev "\t" title "\t" resolved "\t" fid "\t\t" commit "\t" cited
       num = commit = cited = reason = ""
       why = ref = 0
@@ -253,8 +253,9 @@ wait
 echo '{}' >"$tmp/commit.none.json"
 for sha in $shas; do
   [ -s "$tmp/commit.$sha.json" ] && continue
-  # A commit GitHub does not have fixed nothing; any other failure is not a verdict.
-  grep -qE 'HTTP (404|422)' "$tmp/commit.$sha.err" || die "cannot read resolving commit $sha"
+  # A commit GitHub does not have fixed nothing. Any other failure is not a
+  # verdict; go by the message, since a 422 is also a request GitHub refused.
+  grep -q 'No commit found for SHA' "$tmp/commit.$sha.err" || die "cannot read resolving commit $sha"
   echo '{}' >"$tmp/commit.$sha.json"
 done
 jq -s 'add' "$tmp"/commit.*.json >"$tmp/changed.json" || die "cannot read the resolving commits"

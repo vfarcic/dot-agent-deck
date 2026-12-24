@@ -65,7 +65,7 @@ fn tools_present() -> bool {
 
 /// An offline `gh`: each surface answers from `$REVIEW_STUB/<surface>.json`,
 /// and fails when that file is missing. A commit is `commit_<sha>.json`, or
-/// `commit_<sha>.gone` for one GitHub says does not exist.
+/// `commit_<sha>.gone` holding the error GitHub answers with instead.
 const GH_STUB: &str = r#"#!/usr/bin/env bash
 answer() {
   if [ -f "$REVIEW_STUB/$1.json" ]; then cat "$REVIEW_STUB/$1.json"
@@ -83,7 +83,7 @@ case "$*" in
   "api repos/{owner}/{repo}/commits/"*" --paginate")
     sha=${2##*/}
     if [ -f "$REVIEW_STUB/commit_$sha.gone" ]; then
-      echo "gh: No commit found for SHA: $sha (HTTP 422)" >&2; exit 1
+      cat "$REVIEW_STUB/commit_$sha.gone" >&2; exit 1
     fi
     answer "commit_$sha" ;;
   *) echo "gh stand-in: unhandled invocation: $*" >&2; exit 1 ;;
@@ -769,6 +769,12 @@ fn review_findings_014_a_resolution_whose_reason_reports_no_match_is_unanswered(
             "{reason}:\n{text}"
         );
     }
+
+    // "No matching …" describes the code, not Qodo's verdict.
+    let items = qodo_resolved_item(1, HELD_PRESS, "It now errors when no matching row exists.");
+    sb.answer("comments", &json!([qodo_comment(HEAD, &items, "")]));
+    let text = stdout(&sb.run());
+    assert!(text.contains("ANSWERED=Qodo 1 fixed: "), "{text}");
 }
 
 #[test]
@@ -842,8 +848,17 @@ fn review_findings_016_a_resolving_commit_that_cannot_be_read_is_an_error_and_a_
     );
     assert!(!text.contains("FINDINGS="), "{text}");
 
-    fs::write(sb.stub.join(format!("commit_{OLD}.gone")), "").unwrap();
-    let out = sb.run();
+    let refuse = |error: &str| {
+        fs::write(sb.stub.join(format!("commit_{OLD}.gone")), error).unwrap();
+        sb.run()
+    };
+    // A 422 is also how GitHub refuses a request it is too busy for.
+    let out = refuse("gh: Validation Failed, or the endpoint has been spammed. (HTTP 422)");
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!text.contains("FINDINGS="), "{text}");
+
+    let out = refuse(&format!("gh: No commit found for SHA: {OLD} (HTTP 422)"));
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("UNANSWERED=Qodo 1 "), "{text}");
