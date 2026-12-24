@@ -499,7 +499,7 @@ fn chart_mounts() -> Vec<Value> {
 
 /// The pod spec the chart gives deck `id`, for a test's stand-in cluster:
 /// the StatefulSet's, or with `claim` the live pod's.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn chart_spec(id: &str, claim: Option<&str>) -> Value {
     let (pod, container) = chart_security();
     let volumes: Vec<Value> = chart_volumes(id, claim)
