@@ -17,6 +17,15 @@ async function openClusterDeck(page: Page): Promise<void> {
 }
 
 test.describe("a deck in a cluster", () => {
+  /** Scenario: open the ⋯ menu of a deck in a cluster. Each item shows its whole name, with none cut off. */
+  test("the deck's menu shows each item whole", async ({ page }) => {
+    await openClusterDeck(page);
+    await page.getByTestId("daemon-more").click();
+    await expect(page.getByTestId("daemon-cluster-upgrade-all")).toContainText("Upgrade decks in a cluster");
+    const cut = await page.getByRole("menu").locator(".more-menu-label").evaluateAll((labels) => labels.filter((label) => label.scrollWidth > label.clientWidth).map((label) => label.textContent));
+    expect(cut).toEqual([]);
+  });
+
   /** Scenario: open the deck's ⋯ menu, choose Remove deck, read the question, confirm it, and read each step and the result. */
   test("Remove deck asks once and shows each step", async ({ page }) => {
     await openClusterDeck(page);
