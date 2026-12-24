@@ -495,7 +495,8 @@ why you did not — AND RESOLVE THE THREAD; answer a summary item that has no
 thread in a PR comment quoting its title. After your last wait-reviews.sh,
 `.claude/skills/pr-create/unanswered-findings.sh <pr>` must print
 FINDINGS=answered, BEFORE you notify and stop; put its UNANSWERED_COUNT= in
-your report. Resolving is half the job: an unresolved thread blocks the merge button
+your report. A finding Qodo marked resolved still needs your reply when the
+script lists it: Qodo's own mark does not prove the fix landed. Resolving is half the job: an unresolved thread blocks the merge button
 AND the approval the merge needs, so a PR with every finding fixed still sits.
 REVIEWS=incomplete is a result, not a reason
 to keep waiting: an app that is out of quota produces nothing at all, so
