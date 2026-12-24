@@ -640,9 +640,17 @@ fn decks_started_by(parent: Process) -> Vec<Process> {
         if entry.th32ParentProcessID == parent.pid
             && name.eq_ignore_ascii_case("dot-agent-deck.exe")
         {
-            // An older one was started by a process that had this pid before.
+            // The snapshot is older than this line, so its pid may have gone
+            // to another process since. Held, the pid names one process, so
+            // its parent is asked of that process. An older one was started
+            // by a process that had the parent's pid before.
             let deck = Process::of(entry.th32ProcessID);
-            found.extend(deck.filter(|deck| deck.born >= parent.born));
+            found.extend(deck.filter(|deck| {
+                deck.born >= parent.born
+                    && deck.hold().is_some_and(|_held| {
+                        dot_agent_deck::platform::proc::parent_pid_of(deck.pid) == Some(parent.pid)
+                    })
+            }));
         }
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &mut entry) };
