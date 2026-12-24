@@ -24,7 +24,12 @@ This file is **project-local and owned by this repository** — it was forked ou
 2. the fix breaks compatibility between versions (CLAUDE.md rule 12);
 3. it is unrelated to the change **and** big enough to need its own review. CLAUDE.md rule 18's out-of-scope daemon change is this exception, not a fourth one.
 
-For each problem you leave out, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
+**Before you fix a problem that is unrelated to the change, make the work on it visible to other agents** (issue #2978). A fix inside a PR about something else is hard to find, so another agent that meets the same problem may fix it again. A problem this PR introduced, one that is not on `main`, needs neither step.
+
+1. **Search the open issues and open PRs for it**, by the symptom and by the file or function at fault: `gh issue list --state open --search '<words>'` and `gh pr list --state open --search '<words>'`. If an issue for it is claimed (it carries `in-progress`) or an open PR already fixes it, leave it to them, and name the problem and that issue or PR in the PR body and in your report. An issue this unit already holds the claim on is yours, not theirs. Leaving it is not a fourth exception: the problem is already being fixed.
+2. **Otherwise claim its issue, then fix it here.** Use the open issue the search found, or file one if there is none, and claim it as [`issue-claim`](../issue-claim/SKILL.md#claim)'s "Claim" section says, read-back included. Then fix the problem in this PR, with `Closes #<n>` in the PR body. The issue stays open and claimed until the PR merges, which is when another agent could start the same work. If you end up not fixing it here, release the claim as that skill's "Release" section says.
+
+For each problem you leave out under an exception, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
 
 ## 1. Before the PR
 
