@@ -578,18 +578,25 @@ const TREE_CHILD_JS: &str = "const { spawn } = require('child_process');\n\
 
 /// The processes whose pids a [`TREE_CHILD_JS`] or [`STANDALONE_CHILD_JS`]
 /// script wrote to `path`, once it has. Asked while they run: the scripts stay.
-fn processes_in(path: &Path, limit: Duration) -> Option<Vec<Process>> {
+/// The error says what went wrong and names the file.
+fn processes_in(path: &Path, limit: Duration) -> Result<Vec<Process>, String> {
     let deadline = Instant::now() + limit;
     loop {
         if let Some(pids) = std::fs::read_to_string(path)
             .ok()
             .and_then(|text| serde_json::from_str::<Vec<u32>>(&text).ok())
         {
-            let running = |pid| Process::of(pid).unwrap_or_else(|| panic!("{pid} has ended"));
-            return Some(pids.into_iter().map(running).collect());
+            let running = |pid| {
+                Process::of(pid)
+                    .ok_or_else(|| format!("{pid}, written to {}, has ended", path.display()))
+            };
+            return pids.into_iter().map(running).collect();
         }
         if Instant::now() >= deadline {
-            return None;
+            return Err(format!(
+                "the script wrote no pids to {} within {limit:?}",
+                path.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -612,7 +619,8 @@ fn codex_wrap_014_closing_a_codex_pane_ends_codex_and_what_it_started() {
     );
     let mut reaper = Reaper::default();
     pane.wait_for("W7:ready", SCREEN_LIMIT).unwrap();
-    let mut processes = processes_in(&pids_file, SCREEN_LIMIT).expect("the script wrote its pids");
+    let mut processes =
+        processes_in(&pids_file, SCREEN_LIMIT).unwrap_or_else(|why| panic!("{why}"));
     let child = pane.registry.child_pid(&pane.id);
     processes.extend(child.map(|pid| Process::of(pid).expect("the pane's process")));
     reaper.0.extend(&processes);
@@ -659,17 +667,20 @@ fn codex_wrap_015_codex_does_not_outlive_a_standalone_wrapper() {
         .expect("start the wrapper");
     let stderr = drain(wrapper.stderr.take().unwrap());
     let mut reaper = Reaper(vec![Process::of(wrapper.id()).expect("the wrapper")]);
-    let Some(processes) = processes_in(&pids_file, SCREEN_LIMIT) else {
-        let _ = wrapper.kill();
-        let status: Option<ExitStatus> = wrapper.wait().ok();
-        panic!(
-            "the script never ran; the wrapper ended {status:?} with stderr {:?}",
-            String::from_utf8_lossy(
-                &stderr
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap_or_default()
-            )
-        );
+    let processes = match processes_in(&pids_file, SCREEN_LIMIT) {
+        Ok(processes) => processes,
+        Err(why) => {
+            let _ = wrapper.kill();
+            let status: Option<ExitStatus> = wrapper.wait().ok();
+            panic!(
+                "{why}; the wrapper ended {status:?} with stderr {:?}",
+                String::from_utf8_lossy(
+                    &stderr
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap_or_default()
+                )
+            );
+        }
     };
     reaper.0.extend(&processes);
     assert!(processes[0].runs(), "precondition: the script runs");
