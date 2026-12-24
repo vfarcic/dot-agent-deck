@@ -2418,6 +2418,32 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
     }
 }
 
+/// Where the list, and the open details or confirmation, are scrolled to.
+pub(super) fn scroll(ui: &UiState) -> (usize, usize) {
+    let iw = &ui.interrupted;
+    let view = match &iw.view {
+        View::List => 0,
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll,
+    };
+    (iw.scroll, view)
+}
+
+/// Put back what [`scroll`] answered, for a draw that was only measured.
+pub(super) fn set_scroll(ui: &mut UiState, (list, view): (usize, usize)) {
+    let iw = &mut ui.interrupted;
+    iw.scroll = list;
+    match &mut iw.view {
+        View::List => {}
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll = view,
+    }
+}
+
 /// Draw the overlay in `area`, answering its click targets and, for a
 /// confirmation that asks, where it put its y/n question.
 pub(super) fn render_overlay(

@@ -2238,7 +2238,8 @@ struct UiState {
     /// laid out above them rather than over them ([`overlay_area`]).
     restart_notice_area: Option<Rect>,
     /// PRD #2828: where this frame drew a status message of more than one row
-    /// that the open dialog is laid out above ([`message_bar_area`]).
+    /// that the open dialog is laid out above, as it would cover part of it
+    /// over the whole frame ([`message_bar_area`]).
     status_message_area: Option<Rect>,
     /// PRD #1666 part 2 (G-fix7f): which of the open confirmation's choices
     /// the last frame showed, with the mode it drew them for; G-fix7i: read
@@ -25219,9 +25220,9 @@ fn render_frame(
 /// notice existed, covering the notice while it is open; the notice is still
 /// held, and is back once the modal closes.
 ///
-/// PRD #2828: a status message of more than one row is not covered either
-/// ([`message_bar_area`]), so without room above the notice the dialog goes
-/// above the message.
+/// PRD #2828: a dialog that would cover part of a status message of more than
+/// one row goes above the message ([`message_bar_area`]), so without room
+/// above the notice it is laid out there.
 fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
     let full = match ui.status_message_area {
         Some(message) => rows_above(frame.area(), message.y),
@@ -25232,7 +25233,7 @@ fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
         _ => return full,
     };
     // Nothing to lay out: no modal is open, or it is the notice's own list,
-    // which is drawn over the whole frame.
+    // which has no need of the notice's rows in view.
     if !overlay_blocks_mouse(&ui.mode) || ui.mode == UiMode::RestartNotice {
         return full;
     }
@@ -25252,12 +25253,16 @@ fn rows_above(area: Rect, y: u16) -> Rect {
 }
 
 /// PRD #2828: the part of the bottom bar's `area` its status message is drawn
-/// in. A dialog that covered the first of several rows would leave an end that
-/// can say the opposite ("approved." of "nothing was approved."), so the
-/// dialog is laid out above the message ([`overlay_area`]), where the whole of
-/// it can be read. A dialog that would lose a row, a choice or a button there,
-/// and cannot scroll to it, keeps the whole frame, and the message is cut to
-/// its beginning, on the last row.
+/// in. A dialog that, drawn over the whole frame, ends above the message's rows
+/// changes nothing: both stay where they are. One that covered the first of
+/// several rows would leave an end that can say the opposite ("approved." of
+/// "nothing was approved."), so it is laid out above the message
+/// ([`overlay_area`]), where the whole of it can be read. A dialog that would
+/// lose a row, a choice or a button there, and cannot scroll to it, keeps the
+/// whole frame, and the message is cut to its beginning, on the bar's last
+/// row. With another row below the bar (the experimental label, a hook
+/// notice), a tall dialog can cover that row too, as it can any one-row
+/// message.
 fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
     ui.status_message_area = None;
     let Some((message, _)) = &ui.status_message else {
@@ -25271,10 +25276,11 @@ fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
         return area;
     }
     let full = frame.area();
+    if modal_bottom(frame, full, ui) <= area.y {
+        return area;
+    }
     let above = rows_above(full, area.y);
     let fits = match ui.mode {
-        // Drawn over the whole frame ([`render_overlays`]).
-        UiMode::RestartNotice => false,
         // These two scroll, and keep their buttons and a few rows of what
         // they scroll at these heights.
         UiMode::TrustPrompt if above.height >= 12 => true,
@@ -25292,29 +25298,73 @@ fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
     }
 }
 
+/// Draw the open modal in `area` into a scratch buffer whose cells all start as
+/// `blank`, so nothing reaches the screen. What drawing changes in a dialog's
+/// own state, and a later frame or key reads, is put back: scroll positions,
+/// which rows of a question or an upgrade count as seen, and when the stop
+/// question was last drawn whole. The click targets, the confirmation drawing
+/// ([`UiState::confirm_drawing`]) and the review's scroll limit and place it
+/// writes are temporary, overwritten by the final draw that always follows in
+/// [`render_overlays`].
+fn draw_modal_to_scratch(
+    frame: &mut Frame,
+    area: Rect,
+    ui: &mut UiState,
+    blank: ratatui::buffer::Cell,
+) -> Buffer {
+    let mut scratch = Buffer::filled(frame.area(), blank);
+    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    let picker = ui.dir_picker.clone();
+    let upgrade = ui.upgrade_dialog.clone();
+    let upgrade_all = ui.upgrade_all.as_ref().map(|(dialog, _)| dialog.clone());
+    let review_scroll = ui.trust_prompt.as_ref().map(|prompt| prompt.scroll);
+    let stop_question = ui
+        .agent_permission_prompt
+        .as_ref()
+        .map(|prompt| (prompt.opened_at, prompt.drawn_whole));
+    let notice_scroll = ui.restart_notice.as_ref().map(|notice| notice.scroll);
+    let interrupted_scroll = interrupted_work_view::scroll(ui);
+    draw_modal(frame, area, ui);
+    ui.dir_picker = picker;
+    ui.upgrade_dialog = upgrade;
+    if let Some(((dialog, _), before)) = ui.upgrade_all.as_mut().zip(upgrade_all) {
+        *dialog = before;
+    }
+    if let Some((prompt, scroll)) = ui.trust_prompt.as_mut().zip(review_scroll) {
+        prompt.scroll = scroll;
+    }
+    if let Some((prompt, before)) = ui.agent_permission_prompt.as_mut().zip(stop_question) {
+        (prompt.opened_at, prompt.drawn_whole) = before;
+    }
+    if let Some((notice, scroll)) = ui.restart_notice.as_mut().zip(notice_scroll) {
+        notice.scroll = scroll;
+    }
+    interrupted_work_view::set_scroll(ui, interrupted_scroll);
+    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    scratch
+}
+
+/// PRD #2828: the row below the last one the open modal touches when laid out
+/// in `area`, the cells it only clears included; 0 when it draws nothing.
+fn modal_bottom(frame: &mut Frame, area: Rect, ui: &mut UiState) -> u16 {
+    // A symbol no dialog draws, so that a cleared cell differs from it.
+    let untouched = ratatui::buffer::Cell::new("\u{10ffff}");
+    let drawn = draw_modal_to_scratch(frame, area, ui, untouched.clone());
+    let rows = drawn.area;
+    (rows.top()..rows.bottom())
+        .rev()
+        .find(|y| (rows.left()..rows.right()).any(|x| drawn[(x, *y)] != untouched))
+        .map_or(0, |y| y + 1)
+}
+
 /// What the open modal shows when laid out in `area`: each visible symbol with
-/// its column, row by row from the first row showing one. Drawn into a blank
-/// scratch buffer, so nothing reaches the screen. The directory picker's and the
-/// trust prompt's scroll and what the upgrade dialog counts as seen are restored afterwards; the
-/// click targets and the confirmation drawing ([`UiState::confirm_drawing`])
-/// it writes are temporary, overwritten by the final draw that always follows
-/// in [`render_overlays`]. Two areas whose drawings are equal show
+/// its column, row by row from the first row showing one
+/// ([`draw_modal_to_scratch`]). Two areas whose drawings are equal show
 /// the same text, choices, buttons and borders, wherever each centres them;
 /// cleared cells are not compared, as a dialog that clears all of its area
 /// shows nothing more in a taller one.
 fn modal_drawing(frame: &mut Frame, area: Rect, ui: &mut UiState) -> Vec<Vec<(u16, String)>> {
-    let mut scratch = ratatui::buffer::Buffer::empty(frame.area());
-    std::mem::swap(frame.buffer_mut(), &mut scratch);
-    let picker = ui.dir_picker.clone();
-    let upgrade = ui.upgrade_dialog.clone();
-    let review_scroll = ui.trust_prompt.as_ref().map(|prompt| prompt.scroll);
-    draw_modal(frame, area, ui);
-    ui.dir_picker = picker;
-    if let Some((prompt, scroll)) = ui.trust_prompt.as_mut().zip(review_scroll) {
-        prompt.scroll = scroll;
-    }
-    ui.upgrade_dialog = upgrade;
-    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    let scratch = draw_modal_to_scratch(frame, area, ui, ratatui::buffer::Cell::EMPTY);
     let drawn = scratch.area;
     let mut rows: Vec<Vec<(u16, String)>> = (drawn.top()..drawn.bottom())
         .map(|y| {
@@ -25345,16 +25395,6 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
     ui.form_field_rects.clear();
     ui.form_chip_rects.clear();
     ui.form_button_rects.clear();
-    if ui.mode == UiMode::RestartNotice && ui.restart_notice.is_some() {
-        // The notice's own list: nothing it would cover needs to stay in view.
-        let full = frame.area();
-        // PRD #1790 stage 2: with a line leading to the interrupted work.
-        let hint = interrupted_work_view::restart_notice_hint(ui);
-        if let Some(notice) = ui.restart_notice.as_mut() {
-            ui.modal_button_rects =
-                render_restart_notice_overlay(frame, full, notice, &ui.keybindings, hint);
-        }
-    }
     // PRD #241 review F5, G-fix7g: an open confirmation's drawing becomes the
     // record of which choices this frame shows. The record is the render gate:
     // until a frame has recorded the open confirmation, the run loop drains its
@@ -25365,8 +25405,6 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
     draw_modal(frame, area, ui);
 }
 
-/// Draw the open modal overlay in `area`, recording its click targets on `ui`.
-/// The restart notice's own list is drawn by [`render_overlays`].
 /// The quit dialog's forecast, read off the event loop.
 type QuitForecastSlot =
     std::sync::Arc<std::sync::Mutex<Option<Vec<(String, crate::interrupted_work::ComesBack)>>>>;
@@ -25412,8 +25450,17 @@ fn follow_quit_forecast(ui: &mut UiState) {
     }
 }
 
+/// Draw the open modal overlay in `area`, recording its click targets on `ui`.
 fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     follow_quit_forecast(ui);
+    if ui.mode == UiMode::RestartNotice && ui.restart_notice.is_some() {
+        // PRD #1790 stage 2: with a line leading to the interrupted work.
+        let hint = interrupted_work_view::restart_notice_hint(ui);
+        if let Some(notice) = ui.restart_notice.as_mut() {
+            ui.modal_button_rects =
+                render_restart_notice_overlay(frame, area, notice, &ui.keybindings, hint);
+        }
+    }
     if ui.mode == UiMode::Help {
         ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
     }
@@ -54942,10 +54989,11 @@ mod tests {
     }
 
     /// Scenario: In an 80x24 terminal, a status message of several rows is up
-    /// while the directory picker or the New Agent form is open. The picker is
-    /// laid out above it. The form is too where all of it fits, and otherwise
-    /// keeps every row while the message is cut to its beginning: neither ever
-    /// leaves only a message's end.
+    /// while the directory picker or the New Agent form is open. Two rows are
+    /// clear of the picker, which stays where it is; it is laid out above more.
+    /// The form is too where all of it fits, and otherwise keeps every row
+    /// while the message is cut to its beginning: neither ever leaves only a
+    /// message's end.
     #[spec("dashboard/status-message/012")]
     #[test]
     fn status_message_012_the_picker_and_the_form_leave_a_message_readable() {
@@ -54972,17 +55020,12 @@ mod tests {
                 let shown = rows.join("\n");
                 let label = format!("{mode:?}, {repeats}:\n{shown}");
                 assert!(shown.contains("Not started: waiting"), "{label}");
-                if let Some(message) = ui.status_message_area {
-                    let words: Vec<&str> = rows[usize::from(message.y)..]
-                        .iter()
-                        .flat_map(|row| row.split_whitespace())
-                        .collect();
-                    assert!(words.join(" ").ends_with(&text), "{label}");
-                } else {
+                let words: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+                let whole = words.join(" ").ends_with(&text);
+                if !whole {
                     assert!(rows[23].contains("Not started: waiting"), "{label}");
                     assert!(!shown.contains("until then."), "{label}");
                 }
-                let whole = ui.status_message_area.is_some();
                 match mode {
                     UiMode::DirPicker => assert_eq!(whole, repeats < 70, "{label}"),
                     _ => assert!(whole || repeats > 15, "{label}"),
@@ -54992,6 +55035,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Scenario: A two-row status message is up while a dialog that ends above
+    /// it is open: the restart notice's list at 80x24, the directory picker at
+    /// 60x16, and the short star prompt at 80x24. The whole message can be read
+    /// and every row above it is as it was before the message appeared, so the
+    /// dialog neither moves nor shrinks.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_a_dialog_clear_of_the_message_changes_nothing() {
+        let tmp = tempdir().expect("tempdir");
+        for n in 0..30 {
+            std::fs::create_dir(tmp.path().join(format!("dir{n:02}"))).unwrap();
+        }
+        for (mode, width, height) in [
+            (UiMode::RestartNotice, 80u16, 24u16),
+            (UiMode::DirPicker, 60, 16),
+            (UiMode::StarPrompt, 80, 24),
+        ] {
+            let mut ui = default_ui();
+            ui.dir_picker = Some(DirPickerState::new(tmp.path().to_path_buf()));
+            if mode == UiMode::RestartNotice {
+                let mut notice = RestartNotice::default();
+                notice.join(
+                    StoppedIdentity {
+                        pane: Some("p1".to_string()),
+                        key: None,
+                        agent: Some("1".to_string()),
+                        process: crate::daemon_client::Incarnation::from(Some("old".to_string())),
+                    },
+                    crate::daemon_client::StoppedAgent {
+                        label: "coder".to_string(),
+                        role: None,
+                        orchestration: None,
+                    },
+                );
+                ui.restart_notice = Some(notice);
+            }
+            ui.mode = mode;
+            // The dialog's own cells: what is beside it is laid out anew for a
+            // taller message.
+            let dialog = |rows: &[String]| {
+                rows.iter()
+                    .enumerate()
+                    .skip_while(|(_, row)| !row.contains('┌'))
+                    .take_while(|(_, row)| row.contains(['┌', '│', '└']))
+                    .map(|(y, row)| {
+                        let left = row.find(['┌', '│', '└']).unwrap();
+                        let right = row.rfind(['┐', '│', '┘']).unwrap();
+                        let x = row[..left].chars().count();
+                        (y, x, row[left..right].to_string())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let alone = dialog(&draw_sized(&mut ui, width, height));
+            assert!(alone.len() > 4, "precondition: {mode:?} is drawn");
+            let words = usize::from(width) / 8;
+            let text = format!("Not started: {}until then.", "waiting ".repeat(words));
+            ui.status_message = Some((text.clone(), std::time::Instant::now()));
+            let rows = draw_sized(&mut ui, width, height);
+            let label = format!("{mode:?}:\n{}", rows.join("\n"));
+            assert!(
+                !rows[usize::from(height) - 1].contains("Not started"),
+                "precondition: two rows: {label}"
+            );
+            let shown: Vec<&str> = rows[usize::from(height) - 2..]
+                .iter()
+                .flat_map(|row| row.split_whitespace())
+                .collect();
+            assert!(shown.join(" ").ends_with(&text), "{label}");
+            assert_eq!(dialog(&rows), alone, "{label}");
+        }
+    }
+
+    /// Scenario: The "Let agents stop the deck?" question is open in a 60x8
+    /// terminal with a status message so long that the question does not fit
+    /// above it. Frames keep being drawn; once the short key delay has passed,
+    /// `Esc` closes the question.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_measuring_the_stop_question_does_not_restart_its_key_delay() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+        ui.status_message = Some(("waiting ".repeat(80), std::time::Instant::now()));
+        let area = Rect::new(0, 0, 60, 8);
+        let bar = bottom_bar_rows(&ui, area.width, area.height);
+        let above = rows_above(area, area.height - bar);
+        let request = &ui.agent_permission_prompt.as_ref().unwrap().request;
+        let whole = |rows: u16| {
+            crate::agent_permission_prompt::render_to_buffer_answerable(
+                request,
+                Default::default(),
+                area.width,
+                rows,
+            )
+            .1
+        };
+        assert!(whole(area.height), "precondition: the frame shows it whole");
+        assert!(!whole(above.height), "precondition: the rows above do not");
+
+        draw_sized(&mut ui, area.width, area.height);
+        let_agent_permission_arm(&mut ui);
+        draw_sized(&mut ui, area.width, area.height);
+        press(&mut ui, KeyCode::Esc);
+        assert!(ui.agent_permission_prompt.is_none(), "Esc was ignored");
     }
 
     /// Scenario: approve, with `a`, an orchestration whose config name

@@ -3930,10 +3930,10 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/012 — An open dialog leaves a wrapped message readable, never only its end (PRD #2828).
-- **Layer:** L1 (in-module `src/ui.rs` tests: draw the full frame with `render_frame` into an 80x24 ratatui `TestBackend`, with a trust prompt opened again by a mock `PaneController` that answers the text changed, and with the directory picker and the New Agent form).
+- **Layer:** L1 (in-module `src/ui.rs` tests: draw the full frame with `render_frame` into an 80x24 ratatui `TestBackend`, with a trust prompt opened again by a mock `PaneController` that answers the text changed, with the directory picker and the New Agent form, and with dialogs that end above the message: the restart notice's list and the star prompt at 80x24 and the picker at 60x16; the stop question is drawn at 60x8).
 - **Agent:** none.
-- **Asserts:** a review longer than the screen is laid out above the two-row message, which says "nothing was approved" in full, keeps its approve label and scrolls to its end; the picker is laid out above a message it has room for; a dialog that has none keeps its buttons, and the message is cut to its beginning on the last row.
-- **Does not assert:** the other dialogs, which take the form's path, or the restart notice's rows (`lifecycle/handshake/013`).
+- **Asserts:** a dialog that ends above the message neither moves nor shrinks, and the whole message is shown; a review longer than the screen is laid out above the two-row message, which says "nothing was approved" in full, keeps its approve label and scrolls to its end; the picker is laid out above a message it would cover, where it has room; a dialog that has none keeps its buttons, and the message is cut to its beginning on the bar's last row; the stop question, measured in rows too few for it on every frame, still takes a key once its delay has passed.
+- **Does not assert:** the other dialogs, which take the form's path, the restart notice's rows (`lifecycle/handshake/013`), or that a cut message stays in view when another row, such as the experimental label, is below the bar: a tall dialog can cover it there.
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/rename
