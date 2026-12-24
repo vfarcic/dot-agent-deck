@@ -9902,10 +9902,22 @@ fn observe_dropped_input(ui: &mut UiState, event: &Event, now: std::time::Instan
     }
 }
 
-/// Drop the input already queued ([`observe_dropped_input`]).
+/// Drop the input already queued ([`drop_input`]).
 fn drop_queued_input(ui: &mut UiState) -> std::io::Result<()> {
-    while crossterm::event::poll(std::time::Duration::ZERO)? {
-        let dropped = event::read()?;
+    drop_input(ui, || {
+        crossterm::event::poll(std::time::Duration::ZERO)?
+            .then(event::read)
+            .transpose()
+    })
+}
+
+/// Drop what `next` yields until it yields nothing, recording each key press
+/// ([`observe_dropped_input`]).
+fn drop_input(
+    ui: &mut UiState,
+    mut next: impl FnMut() -> std::io::Result<Option<Event>>,
+) -> std::io::Result<()> {
+    while let Some(dropped) = next()? {
         observe_dropped_input(ui, &dropped, std::time::Instant::now());
     }
     Ok(())
@@ -54918,7 +54930,9 @@ mod tests {
         for mode in [UiMode::StarPrompt, UiMode::AntigravityNotice] {
             let dir = tempdir().expect("tempdir");
             let mut ui = open_reminder(dir.path(), mode);
-            observe_dropped_input(&mut ui, &Event::Key(l), std::time::Instant::now());
+            let mut queued = vec![Event::FocusGained, Event::Key(l)].into_iter();
+            drop_input(&mut ui, || Ok(queued.next())).expect("drop the queue");
+            assert_eq!(queued.next(), None, "the whole queue is dropped");
             draw_sized(&mut ui, 120, 40);
             let by = std::time::Duration::from_millis(600);
             *ui.reminder_opened_at.as_mut().expect("a reminder") -= by;

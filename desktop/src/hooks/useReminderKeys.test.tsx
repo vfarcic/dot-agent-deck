@@ -122,6 +122,37 @@ describe("a reminder's keyboard", () => {
       expect(onChoose).toHaveBeenCalledOnce();
     });
 
+    /** Scenario: Cmd+Enter is pressed before the dialog takes an answer, and only the release of Cmd arrives, as on macOS. A Space pressed on the last button once the dialog takes an answer chooses. */
+    it.each(dialogs)("%s: an Enter let go under Command blocks no later key", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: "Meta", metaKey: true });
+      fireEvent.keyDown(button, { key: "Enter", metaKey: true });
+      fireEvent.keyUp(button, { key: "Meta" });
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
+    /** Scenario: Space goes down on the last button before the dialog takes an answer, Command is tapped while it is down, and Space is let go after the dialog takes an answer. Nothing is chosen. */
+    it.each(dialogs)("%s: tapping Command does not let a held Space choose", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyDown(button, { key: "Meta", metaKey: true });
+      fireEvent.keyUp(button, { key: "Meta" });
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).not.toHaveBeenCalled();
+    });
+
     /** Scenario: Space, or the mouse button, goes down on the dialog's last button before it takes an answer and is let go after it does: nothing is chosen. The same press begun after that chooses at once. */
     it.each(cases)("%s: %s let go after it arms chooses nothing", (_name, how, dialogOf, armMs) => {
       vi.useFakeTimers();

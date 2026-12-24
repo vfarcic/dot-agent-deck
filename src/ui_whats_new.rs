@@ -753,8 +753,8 @@ mod tests {
     }
 
     /// Scenario: `W` opens the list and stays down. Its repeats, the first of
-    /// them 600 ms later, do not close the list; `Esc` does at once, and so
-    /// does `W` once it has been let go.
+    /// them 600 ms later, do not close the list; once it has been let go, `W`
+    /// does. `Esc` closes a list that has only just opened.
     #[test]
     fn whats_new_tui_006_holding_the_key_that_opens_the_list_does_not_close_it() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
@@ -786,10 +786,12 @@ mod tests {
             );
             pass(&mut ui, std::time::Duration::from_millis(33));
         }
-        assert!(matches!(press(&mut ui, esc), Action::CloseWhatsNew));
 
         pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
         assert!(matches!(press(&mut ui, w), Action::CloseWhatsNew));
+
+        open(&mut ui);
+        assert!(matches!(press(&mut ui, esc), Action::CloseWhatsNew));
     }
 
     /// Scenario: with the dismiss key or the list's own key rebound to one of

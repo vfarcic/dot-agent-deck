@@ -13,7 +13,7 @@ export type PressStarts = {
   pointerEnd: (event: PointerEvent) => void;
   /**
    * The window lost focus, so the release of a key still down may never
-   * arrive: forget the keys. One still held on return arrives as a repeat.
+   * arrive: forget the keys. One still held on return usually arrives as a repeat.
    */
   blur: () => void;
   /**
@@ -48,6 +48,10 @@ export function pressStarts(answering: () => unknown): PressStarts {
       else if (!keys.has(event.key)) keys.set(event.key, { began: undefined, released: false });
     },
     keyUp: (event) => {
+      /* macOS sends no key-up for a key let go while Command is down, so the
+         `Enter` of a Cmd+Enter would stay recorded. `Space` is kept: it clicks
+         on its release, which can still come. */
+      if (event.key === "Meta") keys.delete("Enter");
       const press = keys.get(event.key);
       /* The click `Space` makes follows its release in the same task. */
       if (press) window.setTimeout(() => { if (keys.get(event.key) === press) keys.delete(event.key); }, 0);
