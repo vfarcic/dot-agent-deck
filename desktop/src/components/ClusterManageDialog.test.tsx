@@ -90,7 +90,7 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     expect(screen.getByTestId("cluster-manage-warning")).toHaveTextContent(WORDS.upgradeWarning);
     expect(screen.getByTestId("cluster-manage-detail")).toHaveTextContent("team-deck, review");
     fireEvent.click(button);
-    expect(run).toHaveBeenCalledWith({ kind: "upgrade", selections: ["cluster:k7m2q4xa", "cluster:r3v13wdk"] }, expect.any(Function));
+    expect(run).toHaveBeenCalledWith({ kind: "upgrade", selections: ["deck-k7m2q4xa", "deck-r3v13wdk"] }, expect.any(Function));
     expect(await screen.findByTestId("cluster-manage-result")).toHaveTextContent("review runs 0.41.0.");
   });
 
@@ -129,6 +129,70 @@ describe("Remove deck, Upgrade and Change credentials (PRD #2662 M9e)", () => {
     expect(run).toHaveBeenCalledWith({ kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "other/anthropic/api-key" }] }, expect.any(Function));
     await screen.findByTestId("cluster-manage-result");
     expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+  });
+
+  /// Scenario: Press Apply for one list, press Back before its question is answered, change the Secret and press Apply again. The first answer, arriving late, opens nothing; the second one's list is what is shown, and exactly that list is sent.
+  it("desktop/cluster-setup/015: the list that is confirmed is the list that is sent", async () => {
+    const api = fixtureClusterSetupApi();
+    const answer = api.manageQuestion;
+    const held: (() => void)[] = [];
+    api.manageQuestion = (request, count) => new Promise((resolve, reject) => { held.push(() => { answer(request, count).then(resolve, reject); }); });
+    const run = vi.spyOn(api, "manage");
+    open({ request: { kind: "credentials", selection: "cluster:k7m2q4xa", rows: [{ purpose: "anthropic", secret: "first/anthropic/api-key" }] } }, api);
+    const edit = (value: string) => act(async () => { fireEvent.change(screen.getByLabelText("Secret of credential 1"), { target: { value } }); });
+
+    fireEvent.click(screen.getByTestId("cluster-manage-apply"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await edit("second/anthropic/api-key");
+    await act(async () => held[0]());
+    expect(dialog()).toHaveAttribute("data-stage", "choose");
+
+    fireEvent.click(screen.getByTestId("cluster-manage-apply"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await edit("third/anthropic/api-key");
+    fireEvent.click(screen.getByTestId("cluster-manage-apply"));
+    await act(async () => held[2]());
+    await act(async () => held[1]());
+    expect(screen.getByTestId("cluster-manage-detail")).toHaveTextContent("anthropic from third/anthropic/api-key");
+    fireEvent.click(screen.getByTestId("cluster-manage-confirm"));
+    expect(run).toHaveBeenCalledExactlyOnceWith({ kind: "credentials", selection: "deck-k7m2q4xa", rows: [{ purpose: "anthropic", secret: "third/anthropic/api-key" }] }, expect.any(Function));
+  });
+
+  /// Scenario: Open Remove deck and press Enter without moving to a button: it is confirmed, and once it is done Enter closes the dialog. In a window too short for the warning Enter does nothing, nor does Enter held down, nor Enter on Cancel, which cancels.
+  it("desktop/cluster-setup/017: Enter confirms a warning shown whole, and closes the result", async () => {
+    let shown = 120;
+    laidOut(300, () => shown);
+    const { api, onClose } = open(REMOVE);
+    const run = vi.spyOn(api, "manage");
+    await confirm();
+    expect(dialog()).toHaveFocus();
+    fireEvent.keyDown(dialog(), { key: "Enter" });
+    shown = 300;
+    fireEvent(window, new Event("resize"));
+    fireEvent.keyDown(dialog(), { key: "Enter", repeat: true });
+    fireEvent.keyDown(screen.getByTestId("cluster-manage-cancel"), { key: "Enter" });
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog(), { key: "Enter" });
+    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(run).toHaveBeenCalledOnce();
+    await screen.findByTestId("cluster-manage-result");
+    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  /// Scenario: In Change credentials press `a` in a Secret's field, which only types, then `a` outside the fields. The second opens the confirmation, and Enter there applies the list.
+  it("desktop/cluster-setup/017: a applies the credentials list outside a field", async () => {
+    const { api } = open({ request: { kind: "credentials", selection: DECK, rows: [{ purpose: "anthropic", secret: "agent-secrets/anthropic/api-key" }] } });
+    const run = vi.spyOn(api, "manage");
+    fireEvent.keyDown(screen.getByLabelText("Secret of credential 1"), { key: "a" });
+    fireEvent.keyDown(dialog(), { key: "a", ctrlKey: true });
+    expect(dialog()).toHaveAttribute("data-stage", "choose");
+    fireEvent.keyDown(dialog(), { key: "a" });
+    await confirm();
+    expect(run).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(run).toHaveBeenCalledOnce();
+    await screen.findByTestId("cluster-manage-result");
   });
 
   /// Scenario: Paste a made-up key as a credential's Secret and press Apply. The field stops showing it, the list is refused, nothing runs, and the key is nowhere on the screen or in a field.

@@ -14,6 +14,7 @@
       "npx claude",
       "npx -y claude",
       "npx --yes -q codex",
+      "npx --yes=true claude",
       "pnpx pi",
       "bunx codex",
       "pnpm dlx opencode",

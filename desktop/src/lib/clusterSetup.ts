@@ -183,7 +183,7 @@ export interface ManageQuestion {
   detail: string;
   /** The confirming button's label. */
   confirm: string;
-  /** The decks it is about, which the run names. */
+  /** The entries it is about, each by an id that changes when the entry does: what the run names. */
   selections: string[];
 }
 
@@ -303,7 +303,7 @@ function runnerStartsKnownAgent(words: string[], flags: string[], windows: boole
   for (; words[at]?.startsWith("-") && words[at].length > 1; at += 1) {
     const option = words[at];
     if (option === "--") { at += 1; break; }
-    if (flags.includes(option)) continue;
+    if (flags.includes(option.startsWith("--") ? option.split("=", 1)[0] : option)) continue;
     if (option === "-p" || option === "--package") named.push(words[(at += 1)] ?? "");
     else if (option.startsWith("--package=")) named.push(option.slice("--package=".length));
     else if (/^-p/.test(option)) named.push(option.slice(2));
@@ -398,6 +398,8 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
     install.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field));
     return { check, install, hidden };
   };
+  /** The id of the entry `selection` names, as the app's questions answer it. */
+  const pinned = (selection: string) => selection.replace(/^cluster:/, "deck-");
   /** The question a request asks, for the preview's one deck. */
   const question = (request: ManageRequest, agents?: number): ManageQuestion => {
     const name = FIXTURE_DECK_NAME;
@@ -407,7 +409,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
         warning: `This deletes ${name} and ${agents === undefined ? "all its agents" : `its ${agents} agents`}. Every agent's sandbox and everything in it will be deleted. Nothing is saved first.`,
         detail: WORDS.notDeleted,
         confirm: WORDS.removeDeck,
-        selections: [request.selection],
+        selections: [pinned(request.selection)],
       };
     }
     if (request.kind === "upgrade") {
@@ -416,7 +418,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
         warning: WORDS.upgradeWarning,
         detail: `This runs helm upgrade to this client's version, 0.41.0, keeping each deck's values, for: ${request.selections.length === 1 ? name : `${name}, review`}.`,
         confirm: WORDS.upgrade,
-        selections: request.selections.length ? request.selections : ["cluster:k7m2q4xa", "cluster:r3v13wdk"],
+        selections: request.selections.length ? request.selections.map(pinned) : ["deck-k7m2q4xa", "deck-r3v13wdk"],
       };
     }
     if (request.rows.some((row) => FIXTURE_TOKEN.test(row.purpose) || FIXTURE_TOKEN.test(row.secret))) throw new Error("it looks like a credential, which is never typed here");
@@ -427,7 +429,7 @@ export function fixtureClusterSetupApi(options: { helm?: "found" | "missing"; su
       warning: WORDS.changeWarning,
       detail: `This replaces ${name}'s credentials list with ${request.rows.map((row) => `${row.purpose} from ${row.secret}`).join("; ") || "nothing"}. Its pod is replaced; running agents keep the credentials they started with until they are restarted.`,
       confirm: WORDS.apply,
-      selections: [request.selection],
+      selections: [pinned(request.selection)],
     };
   };
   let found: FoundDeck[] = [{ ...FIXTURE_FOUND }];

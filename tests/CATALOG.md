@@ -24221,9 +24221,15 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### desktop/cluster-setup/015 — Change credentials edits the deck's list, confirms it and applies it.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`), and a Rust unit in `desktop/src-tauri/src/cluster_setup.rs`.
 - **Agent:** none; the cluster setup and Substrate fixtures; a made-up key.
-- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit, and confirming sends it, after which the settings are read again; a key typed into the list is refused and shown nowhere.
+- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit and leaves an answer still on its way unused, and confirming sends the list the question was asked with, after which the settings are read again; a key typed into the list is refused and shown nowhere.
 - **Does not assert:** the change through Helm (`substrate/kind/055`).
 - **Platform coverage:** jsdom on Node; the unit on each platform.
+
+##### desktop/cluster-setup/017 — Enter confirms and `a` applies in the deck's dialogs, as in the TUI.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** Enter confirms Remove deck once its warning is shown whole, and closes the result; it does nothing while the warning is cut off, while the key is held down or while the change runs, and on Cancel it is Cancel's; in Change credentials `a` opens the confirmation from outside a field and is typed inside one.
+- **Platform coverage:** jsdom on Node.
 
 ##### desktop/cluster-setup/016 — A deck that is being removed says so above its settings.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/SubstratePanel.test.tsx`).
@@ -24234,7 +24240,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/056 — The desktop app's backend removes an installed cluster deck.
 - **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`), set up as `substrate/kind/032` is; self-skips as it does.
 - **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
-- **Asserts:** with one agent running, Remove deck's question counts the agent; the removal shows its four steps done, leaves no agent's sandbox in the atespace, uninstalls the deck and takes it off this computer's list.
+- **Asserts:** with one agent running, Remove deck's question counts the agent; the removal shows its four steps done, leaves an atespace with no sandbox, which `kubectl ate delete atespace` then deletes and so holds no template either, uninstalls the deck and takes it off this computer's list.
 - **Does not assert:** the webview, the Tauri commands' webview and agent-pane checks, or Upgrade, which installs a published chart (`substrate/kind/051` upgrades from the checkout's).
 - **Platform coverage:** Linux with KinD.
 

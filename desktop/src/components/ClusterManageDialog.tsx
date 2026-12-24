@@ -7,9 +7,10 @@
  * shared library (`src/cluster_setup/manage.rs`) through
  * {@link ClusterSetupApi}; this shows them. The confirming button works only
  * while the whole warning is on screen, and while a change runs the dialog
- * stays open.
+ * stays open. Enter confirms, and `a` applies the credentials list, as in the
+ * TUI.
  */
-import { createContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { CircleArrowUp, CircleStop, KeyRound } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { CLUSTER_SETUP_WORDS as WORDS, emptySetupForm, type ClusterSetupApi, type CredentialInput, type Managed, type ManageQuestion, type ManageRequest, type Review } from "../lib/clusterSetup";
@@ -31,10 +32,22 @@ export const ClusterManageOpener = createContext<((opening: ClusterManageOpening
 type Stage =
   | { at: "choose" }
   | { at: "asking" }
-  | { at: "confirm"; question: ManageQuestion }
+  /* `confirmed` is what runs: the request as it was asked about, whatever is edited since. */
+  | { at: "confirm"; question: ManageQuestion; confirmed: ManageRequest }
   | { at: "running"; question: ManageQuestion }
   | { at: "done"; question: ManageQuestion; done: Managed }
   | { at: "failed"; why: string };
+
+/** `asked`, on the decks `question` named: their ids say which entry was asked about, so a changed one is refused. */
+function confirmedRequest(asked: ManageRequest, question: ManageQuestion): ManageRequest {
+  if (asked.kind === "upgrade") return { kind: "upgrade", selections: question.selections };
+  return { ...asked, selection: question.selections[0] ?? asked.selection };
+}
+
+/** Whether `target` takes `key` itself: a field, or a button for Enter. */
+function takesKey(target: EventTarget, key: string): boolean {
+  return target instanceof Element && target.closest(key === "Enter" ? "input, textarea, select, button, a[href]" : "input, textarea, select") !== null;
+}
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -57,7 +70,7 @@ export function ClusterManageDialog({ api, opening, onClose }: { api: ClusterSet
     if (request.kind === "credentials") return undefined;
     let current = true;
     const show = (question: ManageQuestion) => {
-      if (current) setStage((now) => (now.at === "asking" || now.at === "confirm" ? { at: "confirm", question } : now));
+      if (current) setStage((now) => (now.at === "asking" || now.at === "confirm" ? { at: "confirm", question, confirmed: confirmedRequest(request, question) } : now));
     };
     api.manageQuestion(request, false).then(
       (question) => {
@@ -81,14 +94,21 @@ export function ClusterManageDialog({ api, opening, onClose }: { api: ClusterSet
     return () => { current = false; };
   }, [api, choosing, rows]);
 
+  /* Which Apply is waited for: Back and a newer Apply leave an older one's answer unused. */
+  const asking = useRef(0);
   const apply = () => {
     if (request.kind !== "credentials" || stage.at !== "choose") return;
     setRefusal(undefined);
     setStage({ at: "asking" });
-    api.manageQuestion({ ...request, rows }, false).then(
-      (question) => { if (mounted.current) setStage({ at: "confirm", question }); },
+    asking.current += 1;
+    const mine = asking.current;
+    const asked: ManageRequest = { ...request, rows: rows.map((row) => ({ ...row })) };
+    api.manageQuestion(asked, false).then(
+      (question) => {
+        if (mounted.current && asking.current === mine) setStage({ at: "confirm", question, confirmed: confirmedRequest(asked, question) });
+      },
       (error: unknown) => {
-        if (!mounted.current) return;
+        if (!mounted.current || asking.current !== mine) return;
         setRefusal(messageOf(error));
         setStage({ at: "choose" });
       },
@@ -97,11 +117,7 @@ export function ClusterManageDialog({ api, opening, onClose }: { api: ClusterSet
 
   const run = () => {
     if (stage.at !== "confirm" || !shownWhole) return;
-    const { question } = stage;
-    /* What runs is what the question named. */
-    const confirmed: ManageRequest = request.kind === "upgrade" ? { kind: "upgrade", selections: question.selections }
-      : request.kind === "remove" ? { kind: "remove", selection: question.selections[0] ?? request.selection }
-      : { ...request, selection: question.selections[0] ?? request.selection, rows };
+    const { question, confirmed } = stage;
     setLines([]);
     setStage({ at: "running", question });
     api.manage(confirmed, (line) => { if (mounted.current) setLines((now) => [...now, line]); }).then(
@@ -118,8 +134,25 @@ export function ClusterManageDialog({ api, opening, onClose }: { api: ClusterSet
   /** Escape, a click outside, and Cancel: nothing while a change runs, and back to the list from its confirmation. */
   const back = () => {
     if (stage.at === "running") return;
+    asking.current += 1;
     if (choosing && (stage.at === "confirm" || stage.at === "asking")) setStage({ at: "choose" });
     else onClose();
+  };
+
+  /** The TUI's keys, where no field or button takes the key: Enter confirms and closes the result, `a` applies the list. A key held down does nothing more. */
+  const press = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      back();
+      return;
+    }
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || takesKey(event.target, event.key)) return;
+    if (event.key === "a" && stage.at === "choose") apply();
+    else if (event.key === "Enter" && stage.at === "confirm") run();
+    else if (event.key === "Enter" && (stage.at === "done" || stage.at === "failed")) onClose();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
   };
 
   const section = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
@@ -158,11 +191,7 @@ export function ClusterManageDialog({ api, opening, onClose }: { api: ClusterSet
         data-testid="cluster-manage-dialog"
         data-stage={stage.at}
         onMouseDown={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
-          event.stopPropagation();
-          back();
-        }}
+        onKeyDown={press}
       >
         {confirming && !shownWhole && <p className="settings-error" role="alert" data-testid="cluster-manage-too-small">{WORDS.warningTooSmall}</p>}
         <div className={request.kind === "remove" || failed ? "danger-icon" : "upgrade-icon"}>
