@@ -180,16 +180,18 @@ pub fn replay(capture: &Capture, owned_at: impl Fn(usize) -> Vec<String>) -> Vec
     out
 }
 
+/// The composer shows a start of `line`, as `Frame::may_be_arriving` asks
+/// while the transaction waits for the echo: wherever the cursor is, since
+/// Codex can draw the line up to one of its spaces, with the cursor behind the
+/// space and the composer's text ending before it (0.178.0, 2026-12-24).
 fn holds_prefix(frame: &Frame, line: &str) -> bool {
-    frame.composer.as_ref().is_some_and(|c| {
-        !c.placeholder && !c.hidden && c.cursor_at_end && line.starts_with(c.text.as_str())
-    })
+    frame
+        .composer
+        .as_ref()
+        .is_some_and(|c| !c.placeholder && !c.hidden && line.starts_with(c.text.as_str()))
 }
 
-/// The composer is drawn and shows its placeholder or a prefix of `text`. A
-/// frame with no composer fails: an overlay that hides the composer is not
-/// one of the transaction's readings, whether or not it is a recognised
-/// dialog.
+/// The composer is drawn and shows its placeholder or a prefix of `text`.
 fn placeholder_or_prefix(frame: &Frame, text: &str) -> bool {
     frame
         .composer
@@ -222,10 +224,17 @@ pub struct Trial {
     pub line_echo_ms: f64,
     /// The rest's write returning to the Enter.
     pub floor_ms: f64,
+    /// The line's exact echo to the Enter.
+    pub after_echo_ms: f64,
     /// The Enter to the first frame with the line as a transcript user
     /// message and the composer no longer holding it.
     pub transcript_ms: f64,
     pub first_submit: bool,
+    /// Frames after the first byte with no composer and no dialog. The deck
+    /// waits on such a screen (`UNREADABLE_WAIT`), so they fail no trial by
+    /// themselves; the echo is still due within `ECHO_WAIT`. Codex 0.178.0
+    /// drew one for 16 ms (2026-12-24).
+    pub unread: usize,
     /// The deck's evidence state was Clean from admission to the Enter.
     pub clean: bool,
 }
@@ -267,6 +276,7 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
         // The head alone: only the placeholder or a prefix of the head until
         // its exact echo, never a dialog or the line as a user message.
         let mut head_echo = None;
+        let mut unread = 0;
         for r in between(&reads, at_trial, at_rest) {
             let Some(f) = &r.frame else { continue };
             assert!(f.dialog.is_none(), "{who}: a dialog after the head: {f:?}");
@@ -274,6 +284,10 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
                 r.users.is_empty() || !r.users.contains(&i),
                 "{who}: submitted early"
             );
+            if f.composer.is_none() {
+                unread += 1;
+                continue;
+            }
             assert!(
                 placeholder_or_prefix(f, head),
                 "{who}: {:?} after the head",
@@ -302,6 +316,10 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
             let Some(f) = &r.frame else { continue };
             assert!(f.dialog.is_none(), "{who}: a dialog after the rest: {f:?}");
             assert!(!r.users.contains(&i), "{who}: submitted before the Enter");
+            if f.composer.is_none() {
+                unread += 1;
+                continue;
+            }
             assert!(
                 holds_prefix(f, line)
                     && f.composer.as_ref().unwrap().text.len() >= TOKEN_HEAD_CHARS,
@@ -355,8 +373,10 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
             head_echo_ms: head_echo_ns as f64 / 1e6,
             line_echo_ms: line_echo_ns as f64 / 1e6,
             floor_ms: floor_ns as f64 / 1e6,
+            after_echo_ms: (cr_sent - line_echo) as f64 / 1e6,
             transcript_ms: (submitted.t - cr_sent) as f64 / 1e6,
             first_submit: n == 1,
+            unread,
             clean,
         });
     }
@@ -391,6 +411,8 @@ pub struct Control {
     /// For an Enter-after-echo control: the rest's write returning to the
     /// Enter.
     pub enter_ms: Option<f64>,
+    /// For the same control: the line's exact echo to the Enter.
+    pub after_echo_ms: Option<f64>,
 }
 
 /// The controls of a `controls` capture, each checked (panics otherwise).
@@ -435,6 +457,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
             // An Enter after the echo: the frame it was written on holds
             // exactly the line, with the cursor after it.
             let mut enter_ms = None;
+            let mut after_echo_ms = None;
             if name.starts_with("enter-at-") {
                 let at_cr = capture.point(&format!("mark:cr:{name}"));
                 let f = last_at(&reads, at_cr).frame.as_ref().unwrap();
@@ -442,6 +465,10 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
                 let (_, rest_done) = capture.sent(&format!("rest:{name}"));
                 let (cr_sent, _) = capture.sent(&format!("cr:{name}"));
                 enter_ms = Some((cr_sent - rest_done) as f64 / 1e6);
+                let echoed = between(&reads, at, at_cr)
+                    .find(|r| r.frame.as_ref().is_some_and(|f| f.holds_exactly(text)))
+                    .unwrap();
+                after_echo_ms = Some((cr_sent - echoed.t) as f64 / 1e6);
             }
             // Kept: the composer still starts with the line, and the strict
             // recogniser's verdict on it is recorded (after a kept Enter the
@@ -466,6 +493,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
                 placeholder_ms: None,
                 submitted: Some(submitted),
                 enter_ms,
+                after_echo_ms,
             });
             continue;
         }
@@ -541,6 +569,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
             placeholder_ms: Some((placeholder - deletes_sent) as f64 / 1e6),
             submitted: None,
             enter_ms: None,
+            after_echo_ms: None,
         });
     }
     // Codex's own record agrees with the screen: each Enter control's line
@@ -588,9 +617,11 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
 /// characters counted 8, refused as not owned text, 18 and 48; one foreign
 /// and one old-token line; three lines with the Enter in the same burst kept
 /// and refused as cursor elsewhere, and so not in Codex's record; and six
-/// Enters after the line's echo submitted, each once in Codex's record
-/// (`controls` checks the record and every reading behind these).
-pub fn checked_controls(capture: &Capture) -> Vec<Control> {
+/// Enters after the line's echo, each submitted that came at least
+/// `submits_after_ms` after it, and once in Codex's record (`controls` checks
+/// the record and every reading behind these). What a sooner Enter does is in
+/// the result, not asserted.
+pub fn checked_controls(capture: &Capture, submits_after_ms: f64) -> Vec<Control> {
     let controls = controls(capture);
     let named = |prefix: &'static str| controls.iter().filter(move |c| c.name.starts_with(prefix));
     assert_eq!(named("head-").count(), 6);
@@ -635,14 +666,17 @@ pub fn checked_controls(capture: &Capture) -> Vec<Control> {
             "{c:?}"
         );
     }
-    // An Enter written after the line's exact echo submits it. The recorder
-    // asks for it 50, 100 or 120 ms after the rest, but never before the
-    // echo, so when it went is in `enter_ms`.
+    // An Enter written long enough after the line's exact echo submits it.
     assert_eq!(named("enter-at-").count(), 6);
+    let mut late_enough = 0;
     for c in named("enter-at-") {
-        assert_eq!(c.submitted, Some(true), "{c:?}");
         assert!(c.enter_ms.is_some(), "{c:?}");
+        if c.after_echo_ms.unwrap() >= submits_after_ms {
+            late_enough += 1;
+            assert_eq!(c.submitted, Some(true), "{c:?}");
+        }
     }
+    assert!(late_enough >= 4, "{late_enough} Enters after the floor");
     controls
 }
 

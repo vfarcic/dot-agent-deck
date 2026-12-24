@@ -31,6 +31,7 @@ import {
   suggestOrchestrationName,
   type DeckChoice,
 } from "../lib/newAgent";
+import { startRefusalWords } from "../lib/startRefusal";
 import type { AuthoringKind, DaemonOrchestration, DeckDirectoryEntry, DeckDirectoryListing, DeckRuntimeState, NewAgentOption, NewAgentOptions, NewAgentOrchestrations } from "../types";
 import { draftHasEdits, draftWorthKeeping, type NO_MODE_ID, type NewAgentDraft } from "../lib/newAgentDraft";
 import { announceNewAgentStart } from "../lib/antigravityNotice";
@@ -542,7 +543,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       deckGone(message);
       return;
     }
-    setFormError(message);
+    setFormError(startRefusalWords(message));
     setFormCleanup(cleanup);
     setPhase("idle");
   };

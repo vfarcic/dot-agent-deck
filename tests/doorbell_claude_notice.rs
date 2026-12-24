@@ -1244,7 +1244,7 @@ fn doorbell_036_a_tip_in_two_colours_leaves_the_composer_ready() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: Take the recorded screens of Claude Code 2.1.353 at 81 and 119 columns and draw, on the row right above its empty input box, the `/buddy` hint it shows there, each letter in its own colour, ending two cells short of the right edge with a blank row above: the box reads as ready, so the doorbell can check it and wake the agent. The same hint one cell further left or right, with a space inside, with two letters in one colour, with a background, or under a row of a list is refused.
+/// Scenario: Take the recorded screens of Claude Code 2.1.353 at 81 and 119 columns and draw, on the row right above its empty input box, the `/buddy` hint it shows there, each letter in its own colour, ending two cells short of the right edge with a blank row above: the box reads as ready, so the doorbell can check it and wake the agent. The same hint one cell further left or right, with a space inside, with two letters in one colour (one such pair is allowed in the terminal's own sixteen colours, as the dark-ansi theme draws it), with a background, or under a row of a list is refused.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_a_hint_in_a_colour_per_letter_leaves_the_composer_ready() {
@@ -1287,6 +1287,27 @@ fn doorbell_036_a_hint_in_a_colour_per_letter_leaves_the_composer_ready() {
         let mut same = recorded.clone();
         same.cells[row][at + 4].fg = same.cells[row][at + 3].fg;
         cases.push(("two letters in one colour", false, same));
+        // The terminal's own sixteen colours, as 2.1.357's dark-ansi theme
+        // draws the hint (recorded 2026-12-24): one pair shares a colour.
+        let ansi = |colours: [u8; 6]| {
+            let mut grid = recorded.clone();
+            for (i, colour) in colours.into_iter().enumerate() {
+                grid.cells[row][at + i].fg = vt100::Color::Idx(colour);
+            }
+            grid
+        };
+        cases.push(("the dark-ansi hint", true, ansi([9, 9, 11, 10, 12, 13])));
+        cases.push((
+            "two pairs in one colour",
+            false,
+            ansi([9, 9, 11, 10, 10, 13]),
+        ));
+        cases.push(("a typed prefix marked", false, ansi([9, 9, 9, 12, 12, 12])));
+        cases.push((
+            "a pair in an indexed colour",
+            false,
+            ansi([99, 99, 11, 10, 12, 13]),
+        ));
         let mut background = recorded.clone();
         background.cells[row][at + 2].bg = vt100::Color::Idx(237);
         cases.push(("a background", false, background));

@@ -1231,7 +1231,8 @@ describe("journal/restore/009 — the desktop restore question", () => {
         args: mode ? [AGENT_ID, [RESTORE_ATTEMPT], mode, false] : [AGENT_ID, RESTORE_ATTEMPT, false],
       }]);
       await act(async () => { recorded.release(); });
-      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(DESKTOP_RESTORE_STILL_RUNNING);
+      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(mode ? `restore-second: ${DESKTOP_RESTORE_STILL_RUNNING}` : DESKTOP_RESTORE_STILL_RUNNING);
+      expect(within(dialog).getByTestId("interrupted-message")).not.toHaveTextContent(RESTORE_ATTEMPT);
       mounted.unmount();
     }
   });

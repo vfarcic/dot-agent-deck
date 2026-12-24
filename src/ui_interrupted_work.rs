@@ -454,6 +454,12 @@ fn item_name(item: &InterruptedItem) -> String {
     )
 }
 
+/// What the restore question and its answer call an agent: its own name, or
+/// its item's.
+fn agent_name(agent: &words::ItemAgent, item: &InterruptedItem) -> String {
+    agent.name.as_deref().map_or_else(|| item_name(item), clean)
+}
+
 fn directory_label(item: &InterruptedItem) -> &'static str {
     if item.kind == ItemKind::Agent {
         words::LABEL_FOLDER
@@ -1132,10 +1138,16 @@ fn apply_answer(ui: &mut UiState, answer: Answer) {
             request_list(iw, false);
         }
         Answer::Restored { id, result, .. } => {
+            let item = ui.interrupted.item(&id);
+            let name_of = |attempt: &crate::work_journal::AttemptId| {
+                let item = item?;
+                let agent = item.agents.iter().find(|a| a.attempt == *attempt)?;
+                Some(agent_name(agent, item))
+            };
             let outcome = result.map(|answer| {
                 answer.map(|outcome| {
                     let clean = restored_cleanly(&outcome.restored, !outcome.refused.is_empty());
-                    let said = crate::interrupted_cli::render_restore(&outcome);
+                    let said = crate::interrupted_cli::render_restore_naming(&outcome, name_of);
                     (clean, restore_message(said))
                 })
             });
@@ -1625,10 +1637,7 @@ fn ask_restore(ui: &mut UiState) {
     let view = View::Restore {
         id: item.id.as_str().to_string(),
         attempt: target.map(|agent| agent.attempt.as_str().to_string()),
-        name: target
-            .and_then(|agent| agent.name.as_deref())
-            .map(clean)
-            .unwrap_or_else(|| item_name(item)),
+        name: target.map_or_else(|| item_name(item), |agent| agent_name(agent, item)),
         verdict: target.map_or(RestoreVerdict::Unknown, |agent| agent.restore),
         scroll: 0,
     };

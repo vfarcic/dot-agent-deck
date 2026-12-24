@@ -36,6 +36,96 @@ use crate::daemon_protocol::{
 };
 use crate::event::{AgentType, BroadcastMsg};
 
+/// What stands in front of a daemon's own words in a [`ClientError`].
+const SERVER_ERROR: &str = "daemon returned error: ";
+
+/// What stands in front of a refusal's sentence in a daemon's answer to a
+/// start, or to the preparation before one: the request it answers, or a code.
+/// `desktop/src/lib/startRefusal.ts` holds the same list for the desktop app.
+const START_REFUSAL_LABELS: &[&str] = {
+    use crate::daemon_protocol::*;
+    &[
+        "start-agent",
+        "start-prepared-agent",
+        PROJECT_ERR_INVALID_PATH,
+        PROJECT_ERR_TASK_REJECTED,
+        PROJECT_ERR_UNIMPLEMENTED,
+        PROJECT_ERR_STALE_REVISION,
+        PROJECT_ERR_NO_ORCHESTRATION,
+        PROJECT_ERR_AMBIGUOUS_ORCHESTRATION,
+        PROJECT_ERR_NOT_APPROVED,
+        PROJECT_ERR_PREPARATION_EXPIRED,
+        PROJECT_ERR_PUBLISH_FAILED,
+        PROJECT_ERR_STALE_TOKEN,
+        PROJECT_ERR_STALE_PREPARATION,
+        PROJECT_ERR_PREPARATION_MISMATCH,
+        PROJECT_ERR_WRONG_START_VERB,
+        START_ERR_ORCHESTRATION_TITLE_IN_USE,
+        START_ERR_ORCHESTRATION_ID_REQUIRED,
+        START_ERR_CWD_NOT_A_DIRECTORY,
+        PROJECT_ERR_UNSUPPORTED_PLATFORM,
+        PROJECT_ERR_UNRESOLVED,
+        PROJECT_ERR_BUSY,
+    ]
+};
+
+/// A failed start's `error`, a [`ClientError`]'s words, as a person reads it:
+/// the daemon's sentence without [`SERVER_ERROR`] and the labels in front of
+/// it. `None` when the error is not a daemon's answer.
+pub(crate) fn start_refusal_words(error: &str) -> Option<&str> {
+    let mut words = error.strip_prefix(SERVER_ERROR)?;
+    while let Some(rest) = START_REFUSAL_LABELS
+        .iter()
+        .find_map(|label| words.strip_prefix(label)?.strip_prefix(": "))
+    {
+        words = rest;
+    }
+    Some(words)
+}
+
+#[cfg(test)]
+mod start_refusal_tests {
+    use super::*;
+
+    /// PRD #2828: the desktop app strips the same labels as the TUI, so a
+    /// refused start reads alike in both (CLAUDE.md rule 22).
+    #[test]
+    fn the_desktop_strips_the_same_labels() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/desktop/src/lib/startRefusal.ts"
+        );
+        let source = std::fs::read_to_string(path).expect("the desktop's copy");
+        let list = source
+            .split_once("const START_REFUSAL_LABELS = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .expect("the desktop's list")
+            .0;
+        let labels: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        assert_eq!(labels, START_REFUSAL_LABELS);
+        assert!(source.contains(&format!("const SERVER_ERROR = {SERVER_ERROR:?};")));
+    }
+
+    #[test]
+    fn a_refused_start_is_told_in_the_daemons_sentence() {
+        let words =
+            |error: ClientError| start_refusal_words(&error.to_string()).map(str::to_string);
+        for label in START_REFUSAL_LABELS {
+            let refused = format!("{label}: it cannot start: no room");
+            for error in [
+                ClientError::Server(refused.clone()),
+                ClientError::StartMayHaveSpawned(refused.clone()),
+            ] {
+                assert_eq!(words(error).as_deref(), Some("it cannot start: no room"));
+            }
+        }
+        assert_eq!(words(ClientError::Malformed("busy: x".into())), None);
+    }
+}
+
 /// Errors returned by the client. Server-side error responses are surfaced
 /// as [`ClientError::Server`] with the daemon's message (a failed start that
 /// may have started its agent as [`ClientError::StartMayHaveSpawned`]);
@@ -44,7 +134,7 @@ use crate::event::{AgentType, BroadcastMsg};
 pub enum ClientError {
     #[error("I/O error talking to daemon: {0}")]
     Io(#[from] io::Error),
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     Server(String),
     #[error("daemon attach socket {0} does not exist (is the daemon running?)")]
     SocketMissing(PathBuf),
@@ -116,7 +206,7 @@ pub enum ClientError {
     /// returned an error, before the agent's command could run is
     /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
     /// person reads does not change.
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     StartMayHaveSpawned(String),
 }
 

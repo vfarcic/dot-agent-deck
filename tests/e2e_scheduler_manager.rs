@@ -509,7 +509,20 @@ fn manager_019_run_now_keeps_the_manager_usable_and_shows_the_answer() {
         deck.snapshot_grid()
     );
     drop(halted);
-    deck.wait_for_string("Schedule 'alpha' not started: failed to create working_dir");
+    let answered = "Schedule 'alpha' not started: failed to create working_dir";
+    // On a starved machine the halt can outlast the request's own limit (5 s a
+    // step), and the answer is then that failure. The daemon answers now, so
+    // the schedule is run once more.
+    let gave_up = "Run-now failed:";
+    deck.wait_until_grid("the schedule's answer", |grid| {
+        grid.contains(answered) || grid.contains(gave_up)
+    });
+    if deck.snapshot_grid().contains(gave_up) {
+        deck.send_keys(b"k");
+        deck.wait_for_string("▶ alpha");
+        deck.send_keys(b"r");
+        deck.wait_for_string(answered);
+    }
     drop(scratch);
 }
 

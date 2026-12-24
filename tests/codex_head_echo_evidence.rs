@@ -158,6 +158,7 @@ fn doorbell_036_codex_164_head_echo_staged_captures() {
         // to the first ring's Enter was Clean, and a doorbell waiting for
         // one never admitted a fresh Codex at 24 × 80.
         assert!(trials.iter().all(|t| t.clean), "{stem}: {trials:?}");
+        assert!(trials.iter().all(|t| t.unread == 0), "{stem}: {trials:?}");
         if cols == 80 {
             let reads = head_echo::replay(&capture, |_| Vec::new());
             let first_trial = capture.point("mark:trial-1");
@@ -213,7 +214,7 @@ fn doorbell_036_codex_164_head_echo_staged_captures() {
 fn doorbell_036_codex_164_head_echo_controls_capture() {
     let capture = capture("controls");
     premise(&capture, Hooks::Trusted);
-    let controls = head_echo::checked_controls(&capture);
+    let controls = head_echo::checked_controls(&capture, 0.0);
     // The margin the committed capture supports: the six Enters after the
     // line's echo went 81.7 to 120.2 ms after the rest's write returned (the
     // ones asked for at 50 ms waited for the echo), each submitted.

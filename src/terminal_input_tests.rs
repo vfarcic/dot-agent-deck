@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use super::gather::{Gatherer, LOCAL_PASTE_KEYS, REMOTE_PASTE_KEYS, pasted_text};
+use super::gather::{Gatherer, LOCAL_PASTE_KEYS, REMOTE_PASTE_KEYS, WaitClock, pasted_text};
 
 const PRESS: KeyEventKind = KeyEventKind::Press;
 const RELEASE: KeyEventKind = KeyEventKind::Release;
@@ -361,12 +361,90 @@ fn the_rest_of_a_stalled_marked_paste_submits_nothing() {
             "{rest:?} with its end mark"
         );
     }
-    for rest in ["\rtwo", "two\r"] {
+    for rest in ["\rtwo", "two\r", "\r\r\r"] {
         let mut keyboard = cut_short_after("one");
         let got = keyboard.wait(3_000).batch(console_paste(rest)).at_rest();
         assert_eq!(got, paste(rest), "{rest:?} before its end mark");
         assert_eq!(keyboard.batch(console_paste("\x1b[201~")).at_rest(), []);
     }
+}
+
+/// Line breaks alone are the rest of such a paste only when each key was let
+/// go before the next: a held Enter still submits, and so do line breaks
+/// pasted where nothing was cut short.
+#[test]
+fn a_held_enter_is_no_rest_of_a_stalled_paste() {
+    let held = pressed("\r\r\r\r");
+    let mut keyboard = cut_short_after("one");
+    assert_eq!(keyboard.batch(held.clone()).at_rest(), held);
+
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    let alone = keyboard.batch(console_paste(&"\r".repeat(30))).at_rest();
+    assert_eq!(alone, pressed(&"\r".repeat(30)));
+}
+
+/// PR #2945 review: a paste whose end mark was lost is handed on when the next
+/// one starts, as its own, and the next has its whole time.
+#[test]
+fn a_second_marked_paste_has_its_own_text_and_time() {
+    let mut keyboard = Keyboard::new(REMOTE_PASTE_KEYS);
+    keyboard.batch(console_paste("\x1b[200~one"));
+    // Kept open by a key every 4 s, up to 28 s.
+    for _ in 0..7 {
+        keyboard.wait(4_000).batch(console_paste("."));
+    }
+    keyboard.batch(console_paste("\x1b[200~two\r"));
+    assert_eq!(keyboard.handed_on(), paste("one......."));
+    assert_eq!(keyboard.wait(4_000).handed_on(), []);
+    keyboard.batch(console_paste("three\x1b[201~"));
+    assert_eq!(keyboard.at_rest(), paste("two\rthree"));
+}
+
+/// The machine stands still in the middle of a paste for longer than a paste
+/// pauses: a line break that arrives alone after it still belongs to the text
+/// behind it, and one pressed by hand after a paste still submits.
+#[test]
+fn the_rest_of_an_interrupted_paste_presses_no_enter() {
+    let mut keyboard = Keyboard::local();
+    keyboard.batch(console_paste("first line")).wait(60);
+    keyboard.batch(console_paste("\r")).wait(20);
+    keyboard.gatherer.settle(keyboard.now);
+    keyboard.batch(console_paste("second line"));
+    let mut expected = paste("first line");
+    expected.extend(paste("\rsecond line"));
+    assert_eq!(keyboard.at_rest(), expected);
+
+    keyboard.batch(console_paste("\r"));
+    assert_eq!(keyboard.wait(60).handed_on(), pressed("\r"));
+}
+
+/// A reader that wakes late does not make a pause in a paste, and one that
+/// waited in vain does.
+#[test]
+fn a_reader_that_runs_late_splits_no_paste() {
+    let mut clock = WaitClock::new();
+    let mut gatherer = Gatherer::new(LOCAL_PASTE_KEYS);
+    let wait = |gatherer: &Gatherer, clock: &WaitClock| {
+        let idle = Duration::from_millis(50);
+        gatherer
+            .settles_in(clock.now())
+            .map_or(idle, |due| due.min(idle))
+    };
+    for event in console_paste("a\rb") {
+        let wait = wait(&gatherer, &clock);
+        gatherer.push(event, clock.event(wait, Duration::from_millis(80)));
+        assert!(!gatherer.is_ready(), "a key was handed on alone");
+    }
+    for _ in 0..3 {
+        let wait = wait(&gatherer, &clock);
+        gatherer.settle(clock.silence(wait));
+    }
+    assert_eq!(gatherer.next(), Some(Event::Paste("a\rb".into())));
+
+    let mut clock = WaitClock::new();
+    let began = clock.now();
+    let took = Duration::from_millis(3);
+    assert_eq!(clock.event(Duration::from_millis(50), took), began + took);
 }
 
 /// Once the end mark has come, or none has for a minute, a delayed packet of
@@ -719,6 +797,20 @@ mod console {
         });
         assert_eq!(pasted(&lines), expected, "{lines:#?}");
         assert!(keys(&lines).is_empty(), "{lines:#?}");
+
+        // A large paste again and again: a machine under load must not split
+        // one so that part of it arrives as typed keys.
+        let mut expected = expected;
+        for _ in 0..10 {
+            std::thread::sleep(APART);
+            console.send(&large);
+            expected.push_str(&large);
+            let lines = console.events_when("whole large paste", |lines| {
+                pasted(lines).chars().count() >= expected.chars().count() || !keys(lines).is_empty()
+            });
+            assert_eq!(pasted(&lines), expected, "{lines:#?}");
+            assert!(keys(&lines).is_empty(), "{lines:#?}");
+        }
 
         for typed in ["h", "i", "\r"] {
             console.send(typed);

@@ -16,6 +16,7 @@ import type { UpgradeChoice, UpgradeEvent } from "../lib/upgrade";
 import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
+import { startRefusalWords } from "../lib/startRefusal";
 import { useInterruptedWork } from "./useInterruptedWork";
 import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
@@ -335,7 +336,9 @@ export function useDeckRuntime(): DeckRuntimeState {
       const message = cause instanceof Error ? cause.message : String(cause);
       // PRD #1790 review R10: a refused Stop daemon is shown by the dialog that
       // asked, in full, so the toast does not say it a second time.
-      if (!(cause instanceof StopRefusedError)) setError(message);
+      // A refused start reads here as it does in the New Agent dialog.
+      const starts = action.type === "start_agent" || action.type === "start_orchestration";
+      if (!(cause instanceof StopRefusedError)) setError(starts ? startRefusalWords(message) : message);
       // Issue #1234: the roles as data (audit V7), in a queue of their own, so
       // a later rejection replacing the sentence above cannot take them too.
       if (cause instanceof LaunchCleanupError) {

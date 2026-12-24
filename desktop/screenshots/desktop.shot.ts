@@ -1049,7 +1049,9 @@ desktopScenario("new-agent", async (page) => {
 // PRD #2828 — a team the deck cannot start because a file is in the place of
 // the project's `.dot-agent-deck` folder (`start-refusal=`): the form before
 // it is submitted, then the refusal with the form as it was typed.
-const TEAM_REFUSAL = `${rustString("src/daemon_protocol.rs", "PROJECT_ERR_PUBLISH_FAILED")}: ${rustFormat("src/orchestrator_context.rs", "{dir} could not be created or opened", ["/home/dev/demo-project/.dot-agent-deck"])}`;
+// The dialog shows the refusal without the code in front of it.
+const TEAM_CODE = rustString("src/daemon_protocol.rs", "PROJECT_ERR_PUBLISH_FAILED");
+const TEAM_REFUSAL = rustFormat("src/orchestrator_context.rs", "{dir} could not be created or opened", ["/home/dev/demo-project/.dot-agent-deck"]);
 async function teamStartForm(page: Page, query = ""): Promise<void> {
   await projectInNewAgent(page, query);
   await page.getByTestId("new-agent-mode-orch:demo-loop").click();
@@ -1061,9 +1063,9 @@ desktopScenario("team-start-form", async (page) => {
   await page.getByTestId("new-agent-name").evaluate((input) => (input as HTMLInputElement).blur());
 });
 desktopScenario("team-start-refused", async (page) => {
-  await teamStartForm(page, `&start-refusal=${encodeURIComponent(TEAM_REFUSAL)}`);
+  await teamStartForm(page, `&start-refusal=${encodeURIComponent(`${TEAM_CODE}: ${TEAM_REFUSAL}`)}`);
   await page.getByTestId("new-agent-start").click();
-  await expect(page.getByTestId("new-agent-error")).toContainText(TEAM_REFUSAL);
+  await expect(page.getByTestId("new-agent-error")).toHaveText(TEAM_REFUSAL);
   await expect(page.getByTestId("new-agent-name")).toHaveValue("Checkout retry");
   await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
 });
@@ -1071,7 +1073,7 @@ desktopScenario("team-start-refused", async (page) => {
 // PRD #2828 — a second start of the agent the deck just brought back, with the
 // same command in the same folder: the form, then the refusal that says how
 // long to wait.
-const ALREADY_BACK = `start-agent: ${rustString("src/interrupted_work.rs", "AUTO_RESTORE_ALREADY_BACK_WAIT")}`;
+const ALREADY_BACK = rustString("src/interrupted_work.rs", "AUTO_RESTORE_ALREADY_BACK_WAIT");
 async function secondStartForm(page: Page, query = ""): Promise<void> {
   await projectInNewAgent(page, query);
   await page.getByTestId("new-agent-mode-none").click();
@@ -1084,9 +1086,9 @@ desktopScenario("already-back-form", async (page) => {
   await page.getByTestId("new-agent-command").evaluate((input) => (input as HTMLInputElement).blur());
 });
 desktopScenario("already-back-refused", async (page) => {
-  await secondStartForm(page, `&start-refusal=${encodeURIComponent(ALREADY_BACK)}`);
+  await secondStartForm(page, `&start-refusal=${encodeURIComponent(`start-agent: ${ALREADY_BACK}`)}`);
   await page.getByTestId("new-agent-start").click();
-  await expect(page.getByTestId("new-agent-error")).toContainText(ALREADY_BACK);
+  await expect(page.getByTestId("new-agent-error")).toHaveText(ALREADY_BACK);
   await expect(page.getByTestId("new-agent-command")).toHaveValue("claude --model opus");
   await page.getByTestId("new-agent-error").scrollIntoViewIfNeeded();
 });

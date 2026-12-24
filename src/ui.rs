@@ -12746,15 +12746,9 @@ fn new_pane_spawn_agent_type(req: &NewPaneRequest) -> Option<AgentType> {
     }
 }
 
-/// The status line for an agent that was not started, and why. A refusal of the
-/// daemon's is shown in its own words, without the names of the layers it
-/// passed: they would push the end of a long one off the row (PRD #2828).
+/// The status line for an agent that was not started, and why.
 fn new_agent_failed(error: &crate::pane::PaneError) -> String {
-    let error = error.to_string();
-    let why = error
-        .strip_prefix("Command failed: daemon: daemon returned error: start-agent: ")
-        .unwrap_or(&error);
-    format!("New agent failed: {why}")
+    format!("New agent failed: {}", error.start_failure_words())
 }
 
 /// The status line for a team that was not started, and why. It names a path
@@ -14810,6 +14804,7 @@ fn dispatch_action(
                         }
                         Err(e) => {
                             let message = e.to_string();
+                            let why = e.start_failure_words();
                             if let Some(form) = submitted_orchestration_form.filter(|_| {
                                 message.contains(
                                     crate::daemon_protocol::START_ERR_ORCHESTRATION_TITLE_IN_USE,
@@ -14818,7 +14813,7 @@ fn dispatch_action(
                                 restore_form_after_title_refusal(ui, form);
                             } else {
                                 ui.status_message = Some((
-                                    format!("Orchestration failed: {message}"),
+                                    format!("Orchestration failed: {why}"),
                                     std::time::Instant::now(),
                                 ));
                             }
@@ -53398,11 +53393,14 @@ mod tests {
     /// deck just brought back is on the status line of a 180-column terminal.
     #[test]
     fn a_refused_second_start_says_on_the_status_line_how_long_to_wait() {
-        let refusal = crate::daemon_client::ClientError::Server(format!(
-            "start-agent: {}",
-            crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
-        ));
-        let shown = new_agent_failed(&PaneError::CommandFailed(format!("daemon: {refusal}")));
+        let refused = |label: &str| {
+            let refusal = crate::daemon_client::ClientError::Server(format!(
+                "{label}: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            ));
+            new_agent_failed(&PaneError::CommandFailed(PaneError::of_daemon(refusal)))
+        };
+        let shown = refused("start-agent");
         assert_eq!(
             shown,
             format!(
@@ -53411,6 +53409,34 @@ mod tests {
             )
         );
         assert!(" COMMAND  ".len() + shown.len() <= 180, "{shown}");
+        // Another request's refusal, and one with a code, read the same.
+        for label in [
+            "start-prepared-agent",
+            crate::daemon_protocol::START_ERR_CWD_NOT_A_DIRECTORY,
+        ] {
+            assert_eq!(refused(label), shown, "{label}");
+        }
+        // A team's start tells it the same way, and how far the start got.
+        let refusal = |code: &str| {
+            let refused = crate::daemon_client::ClientError::Server(format!("{code}: no room"));
+            PaneError::CommandFailed(PaneError::of_daemon(refused))
+        };
+        let team = crate::tab::TabError::from(refusal("publish-failed"));
+        assert_eq!(team.start_failure_words(), "no room");
+        let partly = crate::tab::TabError::PartlyStarted {
+            started: 2,
+            source: refusal("start-agent"),
+        };
+        assert_eq!(
+            partly.start_failure_words(),
+            "after 2 of its roles started or may have started: no room"
+        );
+        // An error that is no refusal of the daemon's stays whole.
+        let other = PaneError::CommandFailed("start-agent: no answer".to_string());
+        assert_eq!(
+            new_agent_failed(&other),
+            "New agent failed: Command failed: start-agent: no answer"
+        );
     }
 
     /// PRD #2828: a team whose instructions cannot be written, and one the

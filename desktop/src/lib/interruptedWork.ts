@@ -832,9 +832,10 @@ export function restoreGitNote(git: InterruptedGitFacts | null | undefined): str
 
 /**
  * The TUI's sentence for a restore's answer: `interrupted_cli::render_restore`'s
- * lines, what it prints and then what it warns, on one line.
+ * lines, what it prints and then what it warns, on one line. `item` is the item
+ * restored: a refused agent is named as its question named it, not by its id.
  */
-export function restoreMessage(outcome: RestoreOutcome): string {
+export function restoreMessage(outcome: RestoreOutcome, item?: InterruptedItem): string {
   const said: string[] = [];
   const warned: string[] = [];
   for (const attempt of outcome.would_restore ?? []) said.push(`${RESTORE_WOULD} ${displayValue(attempt)}`);
@@ -846,7 +847,9 @@ export function restoreMessage(outcome: RestoreOutcome): string {
     if (!agent.recorded) warned.push(RESTORE_NOT_RECORDED);
   }
   for (const refused of outcome.refused) {
-    warned.push(typeof refused.attempt === "string" ? `${displayValue(refused.attempt)}: ${restoreRefusalText(refused)}` : restoreRefusalText(refused));
+    const agent = item?.agents?.find(({ attempt }) => attempt === refused.attempt);
+    const who = item && agent ? agentName(agent, item) : typeof refused.attempt === "string" ? displayValue(refused.attempt) : undefined;
+    warned.push(who === undefined ? restoreRefusalText(refused) : `${who}: ${restoreRefusalText(refused)}`);
   }
   const acted = outcome.restored.length > 0 || (outcome.would_restore?.length ?? 0) > 0;
   if (!acted && outcome.refused.length === 0) warned.push(NOTHING_RESTORED);
