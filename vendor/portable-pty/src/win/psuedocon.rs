@@ -1,7 +1,7 @@
 use super::WinChild;
 use crate::cmdbuilder::CommandBuilder;
 use crate::win::procthreadattr::ProcThreadAttributeList;
-use anyhow::{bail, ensure, Error};
+use anyhow::{ensure, Error};
 use filedescriptor::{FileDescriptor, OwnedHandle};
 use lazy_static::lazy_static;
 use shared_library::shared_library;
@@ -162,7 +162,8 @@ impl PsuedoCon {
                 err
             );
             log::error!("{}", msg);
-            bail!("{}", msg);
+            // Patched (VENDORED.md): the error keeps its cause.
+            return Err(Error::new(err).context(msg));
         }
 
         // Make sure we close out the thread handle so we don't leak it;

@@ -10,9 +10,11 @@ The deck ends an agent by ending its job. Upstream's `spawn_command` makes the `
 
 The job list was taken over `CREATE_SUSPENDED`, assigning and resuming, because it needs no second step: a daemon that dies in the middle leaves no suspended program behind. Windows refuses the whole call when it cannot use the job, so no program runs outside it unnoticed; what the deck does then is in `AgentProcessGroup::start` (`src/platform/proc/windows.rs`).
 
+The error of a failed `CreateProcessW` also carries the `std::io::Error` behind it, with the same text as before. The deck reads its code there: a missing program is not started a second time outside the job.
+
 ## Checking it
 
-`git diff --no-index` against the registry copy (`~/.cargo/registry/src/*/portable-pty-0.8.1`) shows the whole change: the places marked "Patched" in `src/cmdbuilder.rs`, `src/win/procthreadattr.rs` and `src/win/psuedocon.rs`, with the field's `job: None` in the three constructors and an import; two `cfg_attr(feature = "cargo-clippy", …)` lines removed from `src/unix.rs`, which current rustc warns about in a path crate and which had no effect; an empty `[workspace]` table in `Cargo.toml`; and the examples, `Cargo.lock` and `Cargo.toml.orig` not copied.
+`git diff --no-index` against the registry copy (`~/.cargo/registry/src/*/portable-pty-0.8.1`) shows the whole change: the places marked "Patched" in `src/cmdbuilder.rs`, `src/win/procthreadattr.rs` and `src/win/psuedocon.rs`, with the field's `job: None` in the three constructors and an import; two `cfg_attr(feature = "cargo-clippy", …)` lines removed from `src/unix.rs`, which current rustc warns about in a path crate and which had no effect; an empty `[workspace]` table in `Cargo.toml`; and the examples, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json` and cargo's own `.cargo-ok` not copied.
 
 `a_helper_of_an_agent_that_ended_at_once_is_in_its_job` (`src/platform/proc/windows/agent_job.rs`) covers it through a real pseudoconsole, in CI's `build-windows`. `tests/vendored_crates.rs` fails when `Cargo.lock` does not resolve to this copy, and `scripts/audit-vendored-upstream.sh` checks RustSec's advisories against the upstream version, as `vendor/crossterm/VENDORED.md` describes.
 

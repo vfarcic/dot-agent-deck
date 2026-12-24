@@ -27,6 +27,7 @@ const START_REFUSAL_LABELS = [
   "unsupported-platform",
   "unresolved",
   "busy",
+  "trust-text-changed",
 ];
 
 const SERVER_ERROR = "daemon returned error: ";

@@ -198,6 +198,32 @@ fn placeholder_or_prefix(frame: &Frame, text: &str) -> bool {
         .is_some_and(|c| c.placeholder || text.starts_with(c.text.as_str()))
 }
 
+/// How long the composer has shown something other than what is arriving, as
+/// the transaction's wait for an echo judges it (`await_echo` in
+/// `src/doorbell_txn.rs`): a mismatch only once it has lasted [`ECHO_WAIT`].
+/// A read can end in the middle of one of Codex's redraws, and the screen then
+/// shows a piece of it until the next read: Codex 0.178.0 left the `A` of its
+/// placeholder for 1.8 ms (2026-12-24).
+#[derive(Default)]
+pub struct OtherText {
+    since: Option<u64>,
+}
+
+impl OtherText {
+    /// `frame` was read at `t` (ns), while `owned` was arriving. `false` once
+    /// other text has lasted too long. A screen with no composer says nothing
+    /// either way.
+    pub fn allows(&mut self, frame: &Frame, owned: &str, t: u64) -> bool {
+        let lasted = self.since.map_or(0, |since| t - since);
+        if frame.may_be_arriving(owned) {
+            self.since = None;
+        } else if frame.composer.is_some() {
+            self.since.get_or_insert(t);
+        }
+        lasted < ECHO_WAIT.as_nanos() as u64
+    }
+}
+
 /// The last read that ends at or before `off`.
 fn last_at(reads: &[Read], off: usize) -> &Read {
     reads
@@ -237,6 +263,10 @@ pub struct Trial {
     /// Frames after the rest with the cursor somewhere else than behind the
     /// composer's text ([`holds_prefix`]).
     pub cursor_elsewhere: usize,
+    /// Frames whose composer held something other than the placeholder or a
+    /// prefix of the head, or after the rest a prefix of the line no shorter
+    /// than the head. They fail a trial only as [`OtherText`] says.
+    pub other: usize,
     /// The deck's evidence state was Clean from admission to the Enter.
     pub clean: bool,
 }
@@ -277,8 +307,11 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
 
         // The head alone: only the placeholder or a prefix of the head until
         // its exact echo, never a dialog or the line as a user message.
+        // Other text passes only as briefly as the deck lets it.
         let mut head_echo = None;
         let mut unread = 0;
+        let mut other = 0;
+        let mut other_text = OtherText::default();
         for r in between(&reads, at_trial, at_rest) {
             let Some(f) = &r.frame else { continue };
             assert!(f.dialog.is_none(), "{who}: a dialog after the head: {f:?}");
@@ -290,8 +323,9 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
                 unread += 1;
                 continue;
             }
+            other += usize::from(!placeholder_or_prefix(f, head));
             assert!(
-                placeholder_or_prefix(f, head),
+                other_text.allows(f, head, r.t),
                 "{who}: {:?} after the head",
                 f.composer
             );
@@ -312,8 +346,10 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
             "{who}: head echo {head_echo_ns} ns"
         );
 
-        // The rest: only prefixes of the line until it is held exactly.
+        // The rest: only prefixes of the line until it is held exactly, other
+        // text again only as briefly as the deck lets it.
         let mut line_echo = None;
+        let mut other_text = OtherText::default();
         let mut cursor_elsewhere = 0;
         for r in between(&reads, at_rest, at_cr) {
             let Some(f) = &r.frame else { continue };
@@ -323,9 +359,12 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
                 unread += 1;
                 continue;
             }
+            other += usize::from(
+                !holds_prefix(f, line)
+                    || f.composer.as_ref().unwrap().text.len() < TOKEN_HEAD_CHARS,
+            );
             assert!(
-                holds_prefix(f, line)
-                    && f.composer.as_ref().unwrap().text.len() >= TOKEN_HEAD_CHARS,
+                other_text.allows(f, line, r.t),
                 "{who}: {:?} after the rest",
                 f.composer
             );
@@ -382,6 +421,7 @@ pub fn staged_trials(capture: &Capture) -> Vec<Trial> {
             first_submit: n == 1,
             unread,
             cursor_elsewhere,
+            other,
             clean,
         });
     }
@@ -418,6 +458,9 @@ pub struct Control {
     pub enter_ms: Option<f64>,
     /// For the same control: the line's exact echo to the Enter.
     pub after_echo_ms: Option<f64>,
+    /// For the others: frames whose composer held something other than the
+    /// placeholder or a prefix of the text ([`OtherText`]).
+    pub other: usize,
 }
 
 /// The controls of a `controls` capture, each checked (panics otherwise).
@@ -499,22 +542,31 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
                 submitted: Some(submitted),
                 enter_ms,
                 after_echo_ms,
+                other: 0,
             });
             continue;
         }
         let deletes_at = capture.point(&format!("mark:deletes:{name}"));
         let (deletes_sent, _) = capture.sent(&format!("deletes:{name}"));
+        let arriving = if name.starts_with("second-") {
+            e["line"].as_str().unwrap()
+        } else {
+            text
+        };
         let mut echo = None;
+        let mut other = 0;
+        let mut other_text = OtherText::default();
         for r in between(&reads, at, deletes_at) {
             let Some(f) = &r.frame else { continue };
             assert!(f.dialog.is_none(), "{who}: a dialog {f:?}");
             assert!(r.users.is_empty(), "{who}: something was submitted");
-            if name.starts_with("second-") {
-                let line = e["line"].as_str().unwrap();
-                assert!(placeholder_or_prefix(f, line), "{who}: {:?}", f.composer);
-            } else {
-                assert!(placeholder_or_prefix(f, text), "{who}: {:?}", f.composer);
-            }
+            assert!(f.composer.is_some(), "{who}: no composer {f:?}");
+            other += usize::from(!placeholder_or_prefix(f, arriving));
+            assert!(
+                other_text.allows(f, arriving, r.t),
+                "{who}: {:?}",
+                f.composer
+            );
             if echo.is_none() && f.holds_exactly(text) {
                 echo = Some(r.t);
             }
@@ -575,6 +627,7 @@ pub fn controls(capture: &Capture) -> Vec<Control> {
             submitted: None,
             enter_ms: None,
             after_echo_ms: None,
+            other,
         });
     }
     // Codex's own record agrees with the screen: each Enter control's line

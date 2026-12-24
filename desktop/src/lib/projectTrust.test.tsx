@@ -92,6 +92,21 @@ describe("useProjectTrustReview (PRD #1885 review)", () => {
     });
   });
 
+  /** Scenario: the deck refuses the approval itself, once because its store cannot be written and once because the text changed and its new text cannot be read. The dialog shows each sentence without the code, as the TUI's status line does (PRD #2828). */
+  it.each([
+    ["unresolved: the approval store could not be read or written", "the approval store could not be read or written"],
+    ["trust-text-changed: the commands changed, so nothing was approved", "the commands changed, so nothing was approved"],
+  ])("tells a refused approval in the deck's sentence: %s", async (refusal, sentence) => {
+    const runtime = runtimeWith(new Map([[TARGET_A.path, reviewOf(TARGET_A, "aa")]]), async () => {
+      runtime.projectTrustState.mockRejectedValue(new Error("daemon returned error: busy: try again"));
+      throw new Error(`daemon returned error: ${refusal}`);
+    });
+    const { result } = renderHook(() => useProjectTrustReview(runtime));
+    await act(async () => { await result.current.check(TARGET_A, () => {}); });
+    await act(async () => { await result.current.approve(); });
+    expect(result.current.shown?.error).toBe(sentence);
+  });
+
   /**
    * Reviewer 2. Scenario: Approve and start is pressed against a slow deck;
    * while the approval is on its way the dialog says Cancel will start

@@ -439,7 +439,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
           // Said below, with the deck's own refusal.
         }
       }
-      update({ ...asked, busy: false, error: message });
+      update({ ...asked, busy: false, error: startRefusalWords(message) });
     }
   }, [runtime, show]);
 

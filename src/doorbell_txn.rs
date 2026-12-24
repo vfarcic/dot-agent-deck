@@ -667,7 +667,7 @@ impl Frame {
     /// The composer shows nothing but `owned`, the text the deck typed, or
     /// its start, or is empty: the text may still be arriving. Its cursor can
     /// be elsewhere, as while the agent redraws.
-    fn may_be_arriving(&self, owned: &str) -> bool {
+    pub fn may_be_arriving(&self, owned: &str) -> bool {
         self.dialog.is_none()
             && self.composer.as_ref().is_some_and(|c| {
                 !c.hidden && !c.selection && (c.placeholder || owned.starts_with(c.text.as_str()))

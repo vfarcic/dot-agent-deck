@@ -15452,7 +15452,9 @@ fn dispatch_action(
                 Err(e) => {
                     // The daemon's error can quote the config: shown, never
                     // obeyed.
-                    let e = crate::untrusted_text::escape_control_and_bidi(&e);
+                    let e = crate::untrusted_text::escape_control_and_bidi(
+                        crate::daemon_client::without_refusal_labels(&e),
+                    );
                     ui.status_message = Some((
                         format!("Orchestration '{name}' not approved: {e}"),
                         std::time::Instant::now(),
@@ -19433,8 +19435,9 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
             // The daemon's error can quote the config: shown, never obeyed.
             ui.status_message = Some((
                 crate::untrusted_text::escape_control_and_bidi(&format!(
-                    "Orchestration '{}' needs approval, but its review could not be read: {e}",
-                    request.orchestration
+                    "Orchestration '{}' needs approval, but its review could not be read: {}",
+                    request.orchestration,
+                    crate::daemon_client::without_refusal_labels(&e)
                 )),
                 std::time::Instant::now(),
             ));
@@ -54686,6 +54689,37 @@ mod tests {
         assert_eq!(scroll(&ui), Some(max - 1));
         assert_eq!(ui.mode, UiMode::TrustPrompt);
         assert!(pc.inner.recorded_orchestration_names().is_empty());
+    }
+
+    /// Scenario: approve, with `a`, an orchestration, against a daemon that
+    /// refuses because it cannot write its approval store, with a code in front
+    /// of its sentence. The status line shows the sentence alone, as the
+    /// desktop app's dialog does (PRD #2828).
+    #[test]
+    fn a_refused_approval_is_told_in_the_daemons_sentence() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
+            "{}: the approval store could not be read or written",
+            crate::daemon_protocol::PROJECT_ERR_UNRESOLVED
+        )));
+        dispatch_against(Action::ApproveProjectTrust, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(
+            ui.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some(
+                "Orchestration 'review' not approved: the approval store could not be read or \
+                 written"
+            )
+        );
     }
 
     /// Scenario: approve, with `a`, an orchestration whose config name

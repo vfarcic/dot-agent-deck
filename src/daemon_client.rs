@@ -40,7 +40,8 @@ use crate::event::{AgentType, BroadcastMsg};
 const SERVER_ERROR: &str = "daemon returned error: ";
 
 /// What stands in front of a refusal's sentence in a daemon's answer to a
-/// start, or to the preparation before one: the request it answers, or a code.
+/// start, to the preparation before one, or to a request about a project's
+/// approval: the request it answers, or a code.
 /// `desktop/src/lib/startRefusal.ts` holds the same list for the desktop app.
 const START_REFUSAL_LABELS: &[&str] = {
     use crate::daemon_protocol::*;
@@ -66,6 +67,7 @@ const START_REFUSAL_LABELS: &[&str] = {
         PROJECT_ERR_UNSUPPORTED_PLATFORM,
         PROJECT_ERR_UNRESOLVED,
         PROJECT_ERR_BUSY,
+        PROJECT_ERR_TRUST_TEXT_CHANGED,
     ]
 };
 
@@ -73,14 +75,19 @@ const START_REFUSAL_LABELS: &[&str] = {
 /// the daemon's sentence without [`SERVER_ERROR`] and the labels in front of
 /// it. `None` when the error is not a daemon's answer.
 pub fn start_refusal_words(error: &str) -> Option<&str> {
-    let mut words = error.strip_prefix(SERVER_ERROR)?;
+    error.strip_prefix(SERVER_ERROR).map(without_refusal_labels)
+}
+
+/// [`start_refusal_words`] for a daemon's own words, with nothing of the
+/// client library in front of them. Words without a label stay as they are.
+pub fn without_refusal_labels(mut words: &str) -> &str {
     while let Some(rest) = START_REFUSAL_LABELS
         .iter()
         .find_map(|label| words.strip_prefix(label)?.strip_prefix(": "))
     {
         words = rest;
     }
-    Some(words)
+    words
 }
 
 #[cfg(test)]

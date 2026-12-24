@@ -206,6 +206,10 @@ fn staged(rows: u16, cols: u16, trials: usize, hooks: Hooks) {
         measured.iter().filter(|t| t.clean).count(),
         measured.len()
     );
+    eprintln!(
+        "frames with other text in the composer, each ring: {:?}",
+        measured.iter().map(|t| t.other).collect::<Vec<_>>()
+    );
     let head: Vec<f64> = measured.iter().map(|t| t.head_echo_ms).collect();
     let line: Vec<f64> = measured.iter().map(|t| t.line_echo_ms).collect();
     let submit: Vec<f64> = measured.iter().map(|t| t.transcript_ms).collect();

@@ -69,7 +69,12 @@ pub use detached::{Detached, spawn_detached};
 
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BAD_EXE_FORMAT, ERROR_DIRECTORY, ERROR_ELEVATION_REQUIRED,
+    ERROR_EXE_MACHINE_TYPE_MISMATCH, ERROR_FILE_NOT_FOUND, ERROR_FILENAME_EXCED_RANGE,
+    ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    ERROR_VIRUS_INFECTED, HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -214,12 +219,15 @@ impl AgentProcessGroup {
     /// Start `cmd` on `slave` inside this group's job, so that nothing it
     /// starts, however early, is outside (review of PR #2945).
     ///
-    /// A job that cannot be used does not keep the agent from starting: where
-    /// Windows refuses to start it in the job, it is started without and then
-    /// put in ([`Self::adopting`]). The log says so, and the group gives no name
-    /// ([`Self::held_by`]), since the job may not hold all of it. An agent that
-    /// cannot be started at all is refused the second time as well, with the
-    /// same error.
+    /// A job that cannot be used does not keep the agent from starting: when
+    /// the start in the job fails, the agent is started without and then put in
+    /// ([`Self::adopting`]). The log says so, and the group gives no name
+    /// ([`Self::held_by`]), since the job may not hold all of it.
+    ///
+    /// There is no second try when the error is about the program or its folder
+    /// ([`is_about_the_program`]). Any other error may be the job's, "access
+    /// denied" included, which Windows gives for both. When the second try fails
+    /// too, its error is returned and the log has both.
     pub fn start(
         mut self,
         slave: &dyn portable_pty::SlavePty,
@@ -233,14 +241,21 @@ impl AgentProcessGroup {
         inside.start_in_job(job.0);
         let refused = match slave.spawn_command(inside) {
             Ok(child) => return Ok((child, self)),
+            Err(refused) if is_about_the_program(&refused) => return Err(refused),
             Err(refused) => refused,
         };
-        let child = slave.spawn_command(cmd)?;
+        let child = slave.spawn_command(cmd).inspect_err(|error| {
+            tracing::warn!(
+                in_job = %refused,
+                without_job = %error,
+                "the agent started neither inside its job nor without it"
+            );
+        })?;
         tracing::warn!(
             error = %refused,
-            "cannot start the agent inside its job; it is put in now, but what it started before \
-             may survive teardown, and after a restart of the daemon the agent is not brought back \
-             by itself"
+            "the agent did not start inside its job, but did without it; it is put in now, but \
+             what it started before may survive teardown, and after a restart of the daemon the \
+             agent is not brought back by itself"
         );
         self.name = None;
         let pid = child.process_id();
@@ -393,6 +408,29 @@ impl AgentProcessGroup {
         }
         true
     }
+}
+
+/// Whether a failed start is certain to be about the program or its folder, not
+/// the job it was to start in. An error that could be either answers `false`.
+fn is_about_the_program(error: &anyhow::Error) -> bool {
+    let code = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error);
+    code.is_some_and(|code| {
+        matches!(
+            code as u32,
+            ERROR_FILE_NOT_FOUND
+                | ERROR_PATH_NOT_FOUND
+                | ERROR_SHARING_VIOLATION
+                | ERROR_INVALID_NAME
+                | ERROR_BAD_EXE_FORMAT
+                | ERROR_FILENAME_EXCED_RANGE
+                | ERROR_EXE_MACHINE_TYPE_MISMATCH
+                | ERROR_VIRUS_INFECTED
+                | ERROR_DIRECTORY
+                | ERROR_ELEVATION_REQUIRED
+        )
+    })
 }
 
 /// A short-lived probe's process tree, in a Job Object that is terminated when
