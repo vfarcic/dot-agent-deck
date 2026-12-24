@@ -687,6 +687,18 @@ describe("issue #2944: a turn the person interrupted reaches the deck as one", (
 		assert.equal(reporter.sessions(), true);
 		assert.equal(reporter.level(), "detail");
 	});
+
+	test("a retry after a passing failure still says the turn was interrupted", async () => {
+		const calls: string[][] = [];
+		const reporter = createReporter(async (argv) => {
+			calls.push(argv);
+			if (calls.length === 1) {
+				throw new DeckExecError("busy", { code: 1, stderr: "error: socket busy\n" });
+			}
+		});
+		await reporter.send(settled);
+		assert.deepEqual(calls[1], ["agent-event", "--type", "finished", "--interrupted"]);
+	});
 });
 
 describe("issue #2495: Pi's own session id reaches the deck", () => {

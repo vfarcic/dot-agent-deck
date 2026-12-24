@@ -315,14 +315,21 @@ fn doorbell_070_an_interrupt_in_the_session_log_reads_idle_and_holds_the_mail() 
             bytes(pane)
         );
     }
+    // Each pane on its own: neither is typed into before the hold is over.
+    let typed = common::wait_until(
+        (hold - Duration::from_millis(200)).saturating_sub(interrupted.elapsed()),
+        || [&claude, &codex].iter().any(|pane| !bytes(pane).is_empty()),
+    );
+    assert!(
+        !typed,
+        "the mail must wait out the hold, but after {:?} claude received {:?} and codex {:?}",
+        interrupted.elapsed(),
+        bytes(&claude),
+        bytes(&codex)
+    );
     for (pane, id) in [(&claude, &ids[0]), (&codex, &ids[2])] {
         ring(&daemon, pane, id);
     }
-    assert!(
-        interrupted.elapsed() >= hold,
-        "the mail waited out the hold, but was typed after {:?}",
-        interrupted.elapsed()
-    );
     assert_eq!(card_status(&daemon, &running), "thinking");
     assert!(
         bytes(&running).is_empty(),

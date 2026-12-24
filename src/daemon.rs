@@ -2707,7 +2707,7 @@ where
                     .inbox()
                     .note_interrupt(pane_id, generation, std::time::Instant::now());
             }
-        } else if event.is_person_prompt() {
+        } else if state.is_person_prompt(&event) {
             registry.inbox().lift_interrupt_hold(pane_id, generation);
         }
     }
@@ -11670,6 +11670,12 @@ mod hook_ingestion_tests {
             .expect("spawn stand-in");
         let state: SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        // As the daemon does at its start: it keeps what each agent scheduled.
+        let ownership: Arc<dyn crate::state::AgentOwnership> = registry.clone();
+        state
+            .write()
+            .await
+            .set_agent_ownership(Arc::downgrade(&ownership));
         state.write().await.register_pane(PANE.to_string());
         let (event_tx, _rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
         let dir = tempfile::tempdir().unwrap();
@@ -11689,9 +11695,8 @@ mod hook_ingestion_tests {
             writeln!(file, "{record}").unwrap();
         };
         // The hook loop's order: note the event, then apply it.
-        let submit = || {
-            let mut event =
-                super::quota_admission_tests::quota_frame(crate::event::EventType::Thinking);
+        let report = |event_type, key: Option<(&str, &str)>| {
+            let mut event = super::quota_admission_tests::quota_frame(event_type);
             event.pane_id = Some(PANE.to_string());
             event.agent_id = Some(owner.clone());
             event.user_prompt = Some("do it".to_string());
@@ -11699,9 +11704,13 @@ mod hook_ingestion_tests {
                 crate::claude_interrupt::CLAUDE_TRANSCRIPT_PATH_METADATA_KEY.to_string(),
                 log.to_string_lossy().into_owned(),
             );
+            if let Some((key, value)) = key {
+                event.metadata.insert(key.to_string(), value.to_string());
+            }
             note_claude_turn(&registry, &event);
             ingest_event(&state, &event_tx, &registry, event)
         };
+        let submit = || report(crate::event::EventType::Thinking, None);
         let status = || async { state.read().await.sessions["s"].status.clone() };
         let held = || {
             registry
@@ -11711,6 +11720,12 @@ mod hook_ingestion_tests {
                 .is_some()
         };
         use crate::state::SessionStatus::{Idle, Thinking};
+
+        // A turn that ended by itself, with a prompt of the agent's scheduled.
+        submit().await;
+        let scheduled = (crate::event::SCHEDULED_PROMPTS_METADATA_KEY, "k1");
+        report(crate::event::EventType::Idle, Some(scheduled)).await;
+        assert!(!held(), "nobody interrupted it");
 
         // An interrupt from before the turn, as a resumed session copies it.
         interrupt();
@@ -11729,6 +11744,12 @@ mod hook_ingestion_tests {
         assert!(held(), "the interrupt holds the agent's mail");
         let (watcher, again) = poll_claude_interrupts(&registry, watcher).await;
         assert!(again.is_empty(), "reported once");
+
+        // The prompt the agent scheduled for itself is not the person's.
+        let fired = (crate::event::PROMPT_KEY_METADATA_KEY, "k1");
+        report(crate::event::EventType::Thinking, Some(fired)).await;
+        assert_eq!(status().await, Thinking);
+        assert!(held(), "the agent's own schedule lifts no hold");
 
         // The person's next prompt, which also lifts the hold; the older
         // report arriving after it is stale.

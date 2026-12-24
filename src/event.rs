@@ -1528,7 +1528,9 @@ impl AgentEvent {
     }
 
     /// Issue #2944: whether this is a prompt the person sent: not a deck
-    /// message, nor one the agent's own harness submitted.
+    /// message, nor one the agent's own harness submitted. The event alone
+    /// cannot tell a prompt the agent scheduled for itself:
+    /// [`crate::state::AppState::is_person_prompt`] does.
     pub fn is_person_prompt(&self) -> bool {
         self.event_type == EventType::Thinking
             && self.user_prompt.is_some()

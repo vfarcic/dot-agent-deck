@@ -99,7 +99,8 @@ impl ClaudeTurns {
 
     /// Note a hook event of the pane's live owner. A prompt starts a turn; so
     /// does other work reported with none under way (Claude Code starts a turn
-    /// for a background task without a prompt).
+    /// for a background task without a prompt). The end of a compaction, a
+    /// `Thinking` with no prompt, is part of the turn it happened in.
     pub fn note(&self, event: &AgentEvent) {
         if event.agent_type != AgentType::ClaudeCode
             || event.is_daemon_synthetic()
@@ -129,10 +130,11 @@ impl ClaudeTurns {
             session.path = Some(path.clone());
         }
         let starts = match event.event_type {
-            EventType::Thinking => true,
-            EventType::ToolStart | EventType::Compacting | EventType::PermissionRequest => {
-                session.started_at.is_none()
-            }
+            EventType::Thinking if event.user_prompt.is_some() => true,
+            EventType::Thinking
+            | EventType::ToolStart
+            | EventType::Compacting
+            | EventType::PermissionRequest => session.started_at.is_none(),
             EventType::Idle
             | EventType::Error
             | EventType::QuotaBlocked
@@ -470,6 +472,32 @@ mod tests {
             started_at: at(3),
             turn,
         }
+    }
+
+    /// A prompt starts a turn; a compaction inside it, whose end is a
+    /// `Thinking` with no prompt, does not.
+    #[test]
+    fn a_compaction_is_part_of_the_turn_it_happens_in() {
+        let turns = ClaudeTurns::default();
+        let note = |event_type: &str, prompt: Option<&str>, second| {
+            let mut event = json!({"session_id": "s", "agent_type": "claude_code",
+                "event_type": event_type, "timestamp": at(second), "pane_id": "p",
+                "agent_id": "a", "metadata": {"claude_transcript_path": "/x/s.jsonl"}});
+            if let Some(prompt) = prompt {
+                event["user_prompt"] = json!(prompt);
+            }
+            turns.note(&serde_json::from_value(event).unwrap());
+            turns.running(|_, _| true)
+        };
+        let turn = note("thinking", Some("go"), 3);
+        assert_eq!(turn, [running("/x/s.jsonl", 1)]);
+        note("compacting", None, 4);
+        assert_eq!(note("thinking", None, 5), turn);
+        assert!(turns.still_running(&turn[0]));
+        assert_eq!(note("thinking", Some("next"), 6)[0].turn, 2);
+        assert!(!turns.still_running(&turn[0]));
+        assert!(note("idle", None, 7).is_empty());
+        assert_eq!(note("thinking", None, 8)[0].turn, 3, "none was under way");
     }
 
     /// A turn is looked at for [`WATCH_AFTER_INPUT`] from its start and from

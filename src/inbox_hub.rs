@@ -460,7 +460,8 @@ pub struct DoorbellFacts {
     /// doorbell stays silent: no fetch could hand it anything.
     pub blocked: bool,
     /// Issue #2944: the person interrupted the agent, and its messages are
-    /// held back until then.
+    /// held back until then. `None` while a press of the user's own waits,
+    /// which is then first in [`Self::queued`].
     pub interrupt_hold_until: Option<Instant>,
 }
 
@@ -3104,6 +3105,17 @@ impl InboxHub {
                 queued.push(id);
             }
         }
+        // Issue #2944: a press of the user's own is not held after an
+        // interrupt. It is rung for first; once it is taken the
+        // hold stands again for the rest.
+        let mut interrupt_hold_until = st.receipts.interrupt_hold_until(&key);
+        if interrupt_hold_until.is_some_and(|until| Instant::now() < until)
+            && let Some(at) = queued.iter().position(|id| st.verbatim.contains(id))
+        {
+            let press = queued.remove(at);
+            queued.insert(0, press);
+            interrupt_hold_until = None;
+        }
         DoorbellFacts {
             queued,
             armed: st.waiters.get(&key).map_or(0, Vec::len),
@@ -3114,7 +3126,7 @@ impl InboxHub {
                 .map(|a| a.at)
                 .max(st.waiter_spent.get(&key).copied()),
             blocked: st.receipts.blocked(&key),
-            interrupt_hold_until: st.receipts.interrupt_hold_until(&key),
+            interrupt_hold_until,
         }
     }
 

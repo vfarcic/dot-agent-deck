@@ -604,10 +604,15 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 					// Issue #2495: a failure that is not a refused flag keeps the
 					// session id on the retry while the CLI takes it, so a resumed
 					// Pi's first report still names its conversation.
+					// Issue #2944: and the interrupt, without which the deck would
+					// hand the agent its waiting messages at once.
 					const id = withSession ? agentSessionId(report.session) : undefined;
-					await run(id === undefined ? fallback : [...fallback, `${AGENT_SESSION_FLAG}=${id}`], signal).catch(
-						() => {},
-					);
+					const retry = [
+						...fallback,
+						...(id === undefined ? [] : [`${AGENT_SESSION_FLAG}=${id}`]),
+						...(withInterrupted && report.type === "finished" ? [INTERRUPTED_FLAG] : []),
+					];
+					await run(retry, signal).catch(() => {});
 				}
 				return;
 			}

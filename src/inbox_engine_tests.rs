@@ -6344,4 +6344,23 @@ async fn an_interrupt_holds_pushed_mail_until_the_hold_ends_or_the_person_prompt
     hub.note_interrupt("p", "a", again);
     assert_eq!(until(), None, "nor does a late report bring it back");
     peer.close().await;
+
+    // With no stream to push to, the doorbell rings for the press alone.
+    let facts = || hub.doorbell_facts("q", "b");
+    hub.note_interrupt("q", "b", Instant::now());
+    let mail = hub
+        .post_direct(Recipient::bound("q", "b"), content("mail"))
+        .unwrap();
+    assert!(facts().interrupt_hold_until.is_some());
+    let press = hub
+        .post_verbatim_where(Recipient::bound("q", "b"), content("pressed"), &|| true)
+        .unwrap();
+    assert_eq!(facts().interrupt_hold_until, None);
+    assert_eq!(facts().queued, [press.as_str(), mail.as_str()]);
+    hub.test_hook_fetch("q", "b", None);
+    assert!(facts().queued.is_empty());
+    assert!(
+        facts().interrupt_hold_until.is_some(),
+        "with the press taken the hold stands for later mail"
+    );
 }
