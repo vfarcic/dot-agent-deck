@@ -107,6 +107,21 @@ describe("a reminder's keyboard", () => {
     ];
     const cases = dialogs.flatMap(([name, dialogOf, armMs]) => (["Space", "pointer"] as const).map((how) => [name, how, dialogOf, armMs] as const));
 
+    /** Scenario: Enter goes down before the dialog takes an answer and the window loses focus, so its release never arrives. A Space pressed on the last button once the dialog takes an answer chooses. */
+    it.each(dialogs)("%s: a release the window never saw blocks no later key", (_name, dialogOf, armMs) => {
+      vi.useFakeTimers();
+      const onChoose = vi.fn();
+      render(dialogOf(onChoose));
+      const button = screen.getAllByRole("button").at(-1)!;
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.blur(window);
+      act(() => { vi.advanceTimersByTime(armMs); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onChoose).toHaveBeenCalledOnce();
+    });
+
     /** Scenario: Space, or the mouse button, goes down on the dialog's last button before it takes an answer and is let go after it does: nothing is chosen. The same press begun after that chooses at once. */
     it.each(cases)("%s: %s let go after it arms chooses nothing", (_name, how, dialogOf, armMs) => {
       vi.useFakeTimers();

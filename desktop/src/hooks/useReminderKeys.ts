@@ -138,12 +138,15 @@ export function useReminderKeys<C>(ref: RefObject<HTMLElement | null>, keys: Rea
     window.addEventListener("pointerdown", presses.pointerDown, true);
     window.addEventListener("pointerup", presses.pointerEnd, true);
     window.addEventListener("pointercancel", presses.pointerEnd, true);
+    /* Not in the capture phase, which would see every element's blur too. */
+    window.addEventListener("blur", presses.blur);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("pointerdown", presses.pointerDown, true);
       window.removeEventListener("pointerup", presses.pointerEnd, true);
       window.removeEventListener("pointercancel", presses.pointerEnd, true);
+      window.removeEventListener("blur", presses.blur);
     };
   }, [keys, presses, ref]);
 

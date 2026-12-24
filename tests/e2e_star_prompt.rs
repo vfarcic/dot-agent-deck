@@ -14,7 +14,7 @@
 dot_agent_deck_test_harness::link!();
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{TuiDeck, wait_for_file_contains};
 use dot_agent_deck::config::StarPromptState;
@@ -139,33 +139,73 @@ fn star_002_later_in_the_tui_delays_the_desktop_app_ten_launches() {
 #[test]
 fn star_003_a_key_held_as_the_prompt_opens_does_not_answer_it() {
     let dir = common::harness_tempdir().expect("tempdir");
-    let path = dir.path().join("star-prompt-state.json");
-    desktop_launches(&path, 9);
-    let deck = tui(&path);
+    let deck = (0..5)
+        .find_map(|attempt| {
+            let path = dir.path().join(format!("star-prompt-state-{attempt}.json"));
+            desktop_launches(&path, 9);
+            hold_l_as_the_prompt_opens(&path)
+        })
+        .expect("every attempt stalled between two repeats");
 
-    // Held from before the first frame, so the press began before the prompt.
-    let opened = common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+    deck.wait_until_grid_then_hold(
+        "the star prompt, once the key is let go",
+        LET_GO + common::load_scaled(Duration::from_millis(300)),
+        |grid| grid.contains(TITLE),
+    );
+    // The deck times the silence from when it read the last held `l`, which
+    // can be late. An `l` it took for a repeat is pressed again after another
+    // silence.
+    let closed = (0..5).any(|_| {
         deck.send_keys(b"l");
-        deck.snapshot_grid().contains(TITLE)
+        common::wait_until(
+            LET_GO + common::load_scaled(Duration::from_millis(300)),
+            || !deck.snapshot_grid().contains(TITLE),
+        )
+    });
+    assert!(
+        closed,
+        "`l` pressed anew did not close it:\n{}",
+        deck.snapshot_grid()
+    );
+}
+
+/// The silence after which the deck reads a key as let go.
+const LET_GO: Duration = dot_agent_deck::trust_prompt::HELD_KEY_GAP;
+
+/// Start the TUI with `l` held from before its first frame, and keep holding it
+/// while the star prompt is open, asserting that it stays open. `None` when two
+/// repeats came so far apart that the deck may have read the key as let go.
+fn hold_l_as_the_prompt_opens(path: &Path) -> Option<TuiDeck> {
+    let deck = tui(path);
+    let last = std::cell::Cell::new(None::<Instant>);
+    let stalled = std::cell::Cell::new(false);
+    let repeat = || {
+        let before = Instant::now();
+        deck.send_keys(b"l");
+        if last
+            .replace(Some(before))
+            .is_some_and(|last| last.elapsed() > LET_GO - Duration::from_millis(200))
+        {
+            stalled.set(true);
+        }
+    };
+    let opened = common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+        repeat();
+        stalled.get() || deck.snapshot_grid().contains(TITLE)
     });
     assert!(opened, "no star prompt:\n{}", deck.snapshot_grid());
     // The 500 ms pause is longer than the prompt waits and shorter than what
     // reads as letting the key go.
     for pause_ms in [100, 100, 100, 500, 100, 100, 100] {
-        deck.send_keys(b"l");
+        repeat();
+        if stalled.get() {
+            return None;
+        }
         deck.wait_until_grid_then_hold(
             "the star prompt, under a held `l`",
             Duration::from_millis(pause_ms),
             |grid| grid.contains(TITLE),
         );
     }
-
-    deck.wait_until_grid_then_hold(
-        "the star prompt, once the key is let go",
-        dot_agent_deck::trust_prompt::HELD_KEY_GAP
-            + common::load_scaled(Duration::from_millis(300)),
-        |grid| grid.contains(TITLE),
-    );
-    deck.send_keys(b"l");
-    deck.wait_for_absence(TITLE);
+    Some(deck)
 }

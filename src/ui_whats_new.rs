@@ -53,6 +53,7 @@ struct List {
     scroll: std::cell::Cell<usize>,
     /// The range the list covers, for its first line and its empty state.
     since: Since,
+    opened_at: std::time::Instant,
 }
 
 /// Record this launch in the shared seen-state and show the hint when a list
@@ -202,6 +203,7 @@ pub(super) fn open(ui: &mut UiState) {
         notes: whats_new::select(&file, &since, &running),
         scroll: Default::default(),
         since,
+        opened_at: std::time::Instant::now(),
     });
     ui.mode = UiMode::WhatsNew;
 }
@@ -303,15 +305,24 @@ fn closes(kb: &KeybindingConfig, key: &KeyEvent) -> bool {
 /// scroll, `a` asks your agent about the whole list, and Escape, `q`, the
 /// dismiss key or the list's own key close it; Ctrl+C keeps its PRD #40 safety
 /// net. The two configured keys win over a fixed one they were rebound to, as
-/// in the restart notice's list.
+/// in the restart notice's list. A closing key first pressed before the list
+/// opened does nothing: `W` held to open the list would close it again, and
+/// closing marks it seen.
 pub(super) fn handle_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig) -> Action {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         ui.whats_new.list = None;
         open_quit_confirm(ui, false);
         return Action::Continue;
     }
+    let held = ui
+        .whats_new
+        .list
+        .as_ref()
+        .is_some_and(|list| key_held_since_before(ui, list.opened_at));
     match key.code {
+        _ if closes(kb, &key) && held => Action::Continue,
         _ if closes(kb, &key) => Action::CloseWhatsNew,
+        KeyCode::Esc | KeyCode::Char('q') if held => Action::Continue,
         KeyCode::Esc | KeyCode::Char('q') => Action::CloseWhatsNew,
         KeyCode::Down | KeyCode::Char('j') => Action::WhatsNewScroll(1),
         KeyCode::Up | KeyCode::Char('k') => Action::WhatsNewScroll(-1),
@@ -563,6 +574,7 @@ mod tests {
             }],
             scroll: Default::default(),
             since: Since::After(v("1.0.0")),
+            opened_at: std::time::Instant::now(),
         }
     }
 
@@ -590,6 +602,7 @@ mod tests {
             notes: Vec::new(),
             scroll: Default::default(),
             since: Since::RunningOnly,
+            opened_at: std::time::Instant::now(),
         });
         ui.mode = UiMode::WhatsNew;
         ask_in(&mut ui, Ok(std::env::temp_dir()));
@@ -737,6 +750,46 @@ mod tests {
         let (end, text) = press(&mut ui, KeyCode::PageDown);
         assert!(!text.contains('\u{2193}'), "nothing below the end:\n{text}");
         assert_eq!(press(&mut ui, KeyCode::Up).0, end - 1);
+    }
+
+    /// Scenario: `W` opens the list and stays down. Its repeats, the first of
+    /// them 600 ms later, do not close the list; `Esc` does at once, and so
+    /// does `W` once it has been let go.
+    #[test]
+    fn whats_new_tui_006_holding_the_key_that_opens_the_list_does_not_close_it() {
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let kb = KeybindingConfig::default();
+        // A due list, so opening it reads no state file.
+        ui.whats_new.running = Some(v("2.0.0"));
+        ui.whats_new.hint = Some(Since::After(v("1.0.0")));
+        let w = KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let press = |ui: &mut UiState, key| {
+            observe_key_press(ui, &key, std::time::Instant::now());
+            handle_key(key, ui, &kb)
+        };
+        // Let time pass, as far as the list and the key can tell.
+        let pass = |ui: &mut UiState, by: std::time::Duration| {
+            ui.whats_new.list.as_mut().expect("the list").opened_at -= by;
+            let key = ui.key_press.as_mut().expect("a key arrived");
+            key.began -= by;
+            key.last -= by;
+        };
+
+        observe_key_press(&mut ui, &w, std::time::Instant::now());
+        open(&mut ui);
+        pass(&mut ui, std::time::Duration::from_millis(600));
+        for _ in 0..30 {
+            assert!(
+                matches!(press(&mut ui, w), Action::Continue),
+                "a held `W` closed the list"
+            );
+            pass(&mut ui, std::time::Duration::from_millis(33));
+        }
+        assert!(matches!(press(&mut ui, esc), Action::CloseWhatsNew));
+
+        pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+        assert!(matches!(press(&mut ui, w), Action::CloseWhatsNew));
     }
 
     /// Scenario: with the dismiss key or the list's own key rebound to one of

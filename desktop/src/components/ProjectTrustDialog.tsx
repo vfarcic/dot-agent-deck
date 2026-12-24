@@ -269,9 +269,10 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
  * `undefined` while none does.
  */
 function usePressStart(answering: string | undefined): (click: Click) => boolean {
-  const now = useRef(answering);
-  now.current = answering;
-  const [presses] = useState(() => pressStarts(() => now.current));
+  /* Which arming this is: text that goes back to what it was has the same token. */
+  const now = useRef({ answering, arming: 0 });
+  if (now.current.answering !== answering) now.current = { answering, arming: now.current.arming + 1 };
+  const [presses] = useState(() => pressStarts(() => (now.current.answering === undefined ? undefined : now.current.arming)));
 
   useEffect(() => {
     window.addEventListener("keydown", presses.keyDown, true);
@@ -279,12 +280,15 @@ function usePressStart(answering: string | undefined): (click: Click) => boolean
     window.addEventListener("pointerdown", presses.pointerDown, true);
     window.addEventListener("pointerup", presses.pointerEnd, true);
     window.addEventListener("pointercancel", presses.pointerEnd, true);
+    /* Not in the capture phase, which would see every element's blur too. */
+    window.addEventListener("blur", presses.blur);
     return () => {
       window.removeEventListener("keydown", presses.keyDown, true);
       window.removeEventListener("keyup", presses.keyUp, true);
       window.removeEventListener("pointerdown", presses.pointerDown, true);
       window.removeEventListener("pointerup", presses.pointerEnd, true);
       window.removeEventListener("pointercancel", presses.pointerEnd, true);
+      window.removeEventListener("blur", presses.blur);
     };
   }, [presses]);
 

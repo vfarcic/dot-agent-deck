@@ -400,6 +400,64 @@ describe("a review of changed text (issue #2936)", () => {
     }
   });
 
+  /**
+   * Scenario: the pointer goes down on Approve once the review takes an answer.
+   * The review's text changes and changes back while it is down. Letting it go
+   * approves nothing; a click after that approves.
+   */
+  it("does not take a press held while the text changed and changed back", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      const shown = (view: ProjectTrustView) => <ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />;
+      const first = changedReview() as ProjectTrustView;
+      const { rerender } = render(shown(first));
+      const button = () => screen.getByRole("button", { name: "Approve" });
+      const settle = () => act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      const release = () => { fireEvent.pointerUp(button()); fireEvent.click(button(), { detail: 1 }); };
+
+      settle();
+      fireEvent.pointerDown(button());
+      rerender(shown({ ...first, digest: `${first.digest}-changed` }));
+      expect(button()).toHaveAttribute("aria-disabled", "true");
+      settle();
+      rerender(shown(first));
+      settle();
+      expect(button()).not.toHaveAttribute("aria-disabled");
+      release();
+      expect(onApprove).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(button());
+      release();
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * Scenario: Enter goes down before the review takes an answer, and the window
+   * loses focus before it is let go, so its release never arrives. Back in the
+   * window, Space on Approve approves.
+   */
+  it("takes a key pressed after a release the window never saw", () => {
+    vi.useFakeTimers();
+    try {
+      const onApprove = vi.fn();
+      render(<ProjectTrustDialog review={{ id: 1, target: TARGET_A, start: vi.fn(), view: changedReview() as ProjectTrustView, busy: false, request: { id: 1, askedBy: "dispatch" } }} onApprove={onApprove} onCancel={vi.fn()} />);
+      const button = screen.getByRole("button", { name: "Approve" });
+      fireEvent.keyDown(button, { key: "Enter" });
+      fireEvent.blur(window);
+      act(() => { vi.advanceTimersByTime(REQUEST_KEYS_ARM_MS); });
+      fireEvent.keyDown(button, { key: " " });
+      fireEvent.keyUp(button, { key: " " });
+      fireEvent.click(button, { detail: 0 });
+      expect(onApprove).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** Scenario: only the roles' order moved. The review says so and shows both orders. */
   it("says an order-only change", async () => {
     const { shown } = await openReview(changedReview({

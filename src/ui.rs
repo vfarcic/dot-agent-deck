@@ -2632,10 +2632,12 @@ struct UiState {
     /// app's `STAR_KEYS_ARM_MS` and `NOTICE_KEYS_ARM_MS` also hold. `None`
     /// takes an answer at once.
     reminder_opened_at: Option<std::time::Instant>,
-    /// The last key that reached [`handle_key_event`], and since when it has
-    /// been held: a trust prompt, the star reminder, the Antigravity notice and
-    /// the stop question ignore one first pressed before they took answers
-    /// ([`key_held_since_before_arming`]).
+    /// The last key that reached [`handle_key_event`] or was dropped before it
+    /// ([`observe_dropped_input`]), and since when it has been held: a trust
+    /// prompt, the star reminder, the Antigravity notice and the stop question
+    /// ignore one first pressed before they took answers
+    /// ([`key_held_since_before_arming`]), and What's new ignores a closing key
+    /// first pressed before it opened.
     key_press: Option<KeyPress>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
@@ -9889,14 +9891,37 @@ fn observe_key_press(ui: &mut UiState, key: &KeyEvent, now: std::time::Instant) 
     }
 }
 
+/// Record a key press the event loop drops instead of handling
+/// ([`observe_key_press`]): the key may still be held, and its next repeat must
+/// not read as a new press.
+fn observe_dropped_input(ui: &mut UiState, event: &Event, now: std::time::Instant) {
+    if let Event::Key(key) = event
+        && key.kind == crossterm::event::KeyEventKind::Press
+    {
+        observe_key_press(ui, key, now);
+    }
+}
+
+/// Drop the input already queued ([`observe_dropped_input`]).
+fn drop_queued_input(ui: &mut UiState) -> std::io::Result<()> {
+    while crossterm::event::poll(std::time::Duration::ZERO)? {
+        let dropped = event::read()?;
+        observe_dropped_input(ui, &dropped, std::time::Instant::now());
+    }
+    Ok(())
+}
+
+/// Whether the key being handled was first pressed before `at`.
+fn key_held_since_before(ui: &UiState, at: std::time::Instant) -> bool {
+    ui.key_press.as_ref().is_some_and(|press| press.began < at)
+}
+
 /// Whether the key being handled was first pressed before a dialog waiting
 /// since `opened_at` took answers, so what arrives now is its repeat and not
 /// an answer. Clicks need no such check: a label is clicked by the button's
 /// press, never by its release.
 fn key_held_since_before_arming(ui: &UiState, opened_at: std::time::Instant) -> bool {
-    ui.key_press
-        .as_ref()
-        .is_some_and(|press| press.began < opened_at + crate::trust_prompt::REQUEST_KEYS_ARM)
+    key_held_since_before(ui, opened_at + crate::trust_prompt::REQUEST_KEYS_ARM)
 }
 
 /// Whether the open trust prompt ignores the key being handled as one held
@@ -22301,9 +22326,7 @@ pub fn run_tui(
                 let _ = std::io::stdout().flush();
             }
             if confirmation_awaits_frame(&ui) {
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    let _ = event::read()?;
-                }
+                drop_queued_input(&mut ui)?;
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             draw_frame(
@@ -22479,9 +22502,7 @@ pub fn run_tui(
                 // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
                 // counts none of its choices as drawn.)
                 if confirmation_awaits_frame(&ui) {
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    drop_queued_input(&mut ui)?;
                     break;
                 }
 
@@ -22565,9 +22586,8 @@ pub fn run_tui(
                 {
                     ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
                     ui.mode = UiMode::Normal;
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    observe_dropped_input(&mut ui, &ev, std::time::Instant::now());
+                    drop_queued_input(&mut ui)?;
                     break;
                 }
 
@@ -54835,7 +54855,7 @@ mod tests {
     /// it answer the star reminder, or the Antigravity notice; once the key
     /// has been let go, pressing it does.
     #[test]
-    fn reminders_005_the_first_repeat_of_a_held_key_answers_no_reminder() {
+    fn reminders_008_the_first_repeat_of_a_held_key_answers_no_reminder() {
         let ms = std::time::Duration::from_millis;
         let tmp = tempdir().expect("tempdir");
         let config = make_orchestration("review");
@@ -54879,6 +54899,44 @@ mod tests {
             pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
             press(&mut ui);
             assert_ne!(ui.mode, mode, "`l` pressed anew answers");
+        }
+    }
+
+    /// Scenario: `l` goes down just before a reminder's first frame, so the
+    /// deck drops that press, and stays down. The first repeat comes 600 ms
+    /// later, after the reminder began to take answers, and answers neither
+    /// the star reminder nor the Antigravity notice.
+    #[test]
+    fn reminders_009_a_held_key_whose_first_press_was_dropped_answers_no_reminder() {
+        let l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        for mode in [UiMode::StarPrompt, UiMode::AntigravityNotice] {
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            observe_dropped_input(&mut ui, &Event::Key(l), std::time::Instant::now());
+            draw_sized(&mut ui, 120, 40);
+            let by = std::time::Duration::from_millis(600);
+            *ui.reminder_opened_at.as_mut().expect("a reminder") -= by;
+            if let Some(key) = ui.key_press.as_mut() {
+                key.began -= by;
+                key.last -= by;
+            }
+            let _ = handle_key_event(
+                l,
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                Rect::new(0, 0, 120, 40),
+            );
+            assert_eq!(ui.mode, mode, "a held `l` answered it");
         }
     }
 

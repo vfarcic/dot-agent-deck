@@ -12,6 +12,11 @@ export type PressStarts = {
   pointerDown: (event: PointerEvent) => void;
   pointerEnd: (event: PointerEvent) => void;
   /**
+   * The window lost focus, so the release of a key still down may never
+   * arrive: forget the keys. One still held on return arrives as a repeat.
+   */
+  blur: () => void;
+  /**
    * Whether the press behind this click began while the dialog took the
    * answers it takes now. Call it once per click: it forgets the press. A
    * click with no press behind it, as assistive technology makes, counts.
@@ -56,6 +61,7 @@ export function pressStarts(answering: () => unknown): PressStarts {
       const press = pointers.get(event.pointerId);
       if (press) press.released = true;
     },
+    blur: () => keys.clear(),
     beganArmed: (click) => {
       /* A key's click has no click count and does not say which key made it. */
       if (click.detail === 0) return [...keys.values()].every(meant);
