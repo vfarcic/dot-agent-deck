@@ -74,7 +74,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — both of the window's first settings reads are still out when a deck-list event and a cluster-deck event announce the deck `team`; the old reads then answer with no cluster decks. The Daemon selector keeps `team`, because the event is newer than every read sent before it. */
-  it("keeps a cluster-deck event newer than the settings reads sent before it", async () => {
+  it("cluster/registry/007: keeps a cluster-deck event newer than the settings reads sent before it", async () => {
     const decks: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
     let answer!: (snapshot: unknown) => void;
     const read = new Promise((resolve) => { answer = resolve; });
@@ -100,7 +100,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — the window has read its settings, with no cluster decks, when a deck is registered from a terminal before the window's cluster-deck listener is in place. Once the listener is installed the window reads the list again, and the Daemon selector shows the deck. */
-  it("reads the cluster decks again once a late listener is installed", async () => {
+  it("cluster/registry/007: reads the cluster decks again once a late listener is installed", async () => {
     const decks: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "kind-fixture", namespace: "decks" }];
     let installed!: (unsubscribe: () => void) => void;
     const registration = new Promise<() => void>((resolve) => { installed = resolve; });
@@ -121,7 +121,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — three of the window's settings reads are out; the first one sent is answered last, by a backend that had put the deck `team` into force by then, while the later-sent reads answer older lists. The Daemon selector keeps `team`: it orders the lists by the revision the backend put them into force at, not by when the window asked. */
-  it("orders cluster-deck lists by the backend's revision, not by when they were asked for", async () => {
+  it("cluster/registry/007: orders cluster-deck lists by the backend's revision, not by when they were asked for", async () => {
     const team: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
     const replies: ((snapshot: unknown) => void)[] = [];
     const runtime = {
@@ -141,7 +141,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — the window shows a list read at revision 3, naming the deck's context `ctx-new`, when a cluster-deck event the backend sent earlier, at revision 2 with `ctx-old`, arrives late. The Daemon selector keeps `ctx-new`. */
-  it("does not replace a newer list with an older event that arrived late", async () => {
+  it("cluster/registry/007: does not replace a newer list with an older event that arrived late", async () => {
     const team: ClusterDeckDto[] = [{ id: "cluster:abcdefgh", name: "team", context: "ctx-new", namespace: "decks" }];
     let emit!: (update: ClusterDecksUpdate) => void;
     const runtime = {
@@ -157,7 +157,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — the window keeps one listener of each kind over ordinary re-renders, removes both when it closes, and removes a listener whose registration finishes after it closed without reading its settings again. */
-  it("keeps one listener of each kind and removes both", async () => {
+  it("cluster/registry/007: keeps one listener of each kind and removes both", async () => {
     const remoteStop = vi.fn();
     const clusterStop = vi.fn();
     const snapshot = { settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/fixture/desktop.toml", clusterDecks: [], clusterDecksRevision: 1 };
@@ -196,7 +196,7 @@ describe("a deck in a cluster in the desktop app", () => {
   });
 
   /** Scenario: cluster/registry/007 — the app's settings read answers the decks in clusters and the revision they were put into force at, and a change event carries the same; the bridge hands both to the window, an empty list included, rather than dropping them. */
-  it("passes the cluster decks and their revision through the bridge", async () => {
+  it("cluster/registry/007: passes the cluster decks and their revision through the bridge", async () => {
     const team = { id: "cluster:abcdefgh", name: "team", context: "kind-deck", namespace: "decks" };
     const invoke = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS), path: "/fixture/desktop.toml", clusterDecks: [team], clusterDecksRevision: 4 }));
     const bridge = new TauriDeckBridge();

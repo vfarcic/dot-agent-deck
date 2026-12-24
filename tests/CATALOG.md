@@ -7,7 +7,9 @@
      heading is the section the parser keys on — keep it. An ID heads
      exactly one entry, though several tests may share it: linkage-check
      rule 20 fails on a heading used twice, which is what two branches
-     that each took the next free number merge to (issue #2513). -->
+     that each took the next free number merge to (issue #2513). The
+     desktop's tests may instead be listed as `- **<id>**` items, and
+     linkage-check rule 22 checks them against their entries. -->
 
 # Test-Case Catalog
 
@@ -1225,6 +1227,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** selecting the second row and pressing `s` only asks; `c` sends exactly one RestoreInterrupted with mode `continue`, `o` with `only`, and `w` sends StartOverInterrupted for the Start-over attempt. Every action targets the shown second item, uses `dry_run=false`, and repeats while pending send nothing extra. `Esc`, `q` and `n` go back and permit reopening without acting; unoffered choices send nothing; without `restore-agents`, neither action reaches the daemon and an on-screen explanation names the daemon's lack of restore support.
 - **Does not assert:** live daemon replies, reconnect/stale-answer behavior or the desktop (009/010).
 - **Platform coverage:** mac+linux.
+
+- **journal/restore/009** — the desktop restore question, vitest `journal/restore/009 …` in `desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/lib/interruptedWork.test.ts` and `desktop/src/lib/bridge.test.ts`, and Playwright in `desktop/e2e/interrupted-work.spec.ts`: the question names the stopped agent in the TUI's words and offers its available choices from the list and its details; a confirm sends one restore or start over to the named daemon, and every back key sends none; a question taller than the window is confirmed only once all of it was shown; unsupported and malformed replies are read safely.
 
 ##### journal/restore/011 — Restore and continue confirms the conversation before sending the first message.
 
@@ -21279,6 +21283,23 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ## Desktop Fleet view (webview)
 
 The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 026 is in `desktop/src/components/fleet-view-openers.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
+
+Fleet's first tests (PRD #2557), in the same tiers:
+
+- **desktop/fleet-view/001** (`desktop/src/components/fleet-view.test.tsx`): Fleet is offered only when both the experimental flag and the deck's fleet-view capability permit it; Table and Cards always are.
+- **desktop/fleet-view/002** (`desktop/src/components/fleet-view.test.tsx`): listing the views and staying in Table or Cards asks no agent for a view.
+- **desktop/fleet-view/003** (`desktop/src/components/fleet-view.test.tsx`): opening Fleet draws the saved view and its time at once and sends each dispatcher one request that is not forced; Refresh forces only its own dispatcher.
+- **desktop/fleet-view/004** (`desktop/src/components/fleet-view.test.tsx`): a dispatcher that has not answered is named with both times, its old view stays and its controls still work.
+- **desktop/fleet-view/005** (`desktop/src/components/fleet-view.test.tsx`): agents with no dispatcher keep their Table rows, in the Table view's columns, below every dispatcher's view, whether a view is there, loading, stale or missing.
+- **desktop/fleet-view/006** (`desktop/src/components/fleet-view.test.tsx`): a dispatcher's composition is drawn: its board, pictures, decisions and working section.
+- **desktop/fleet-view/007** (`desktop/src/components/fleet-view.test.tsx`): an unknown component is left out, and text that looks like HTML stays text.
+- **desktop/fleet-view/008** (`desktop/src/components/fleet-view.test.tsx`): a reference's badge shows the deck's own check (conflicts, needs a person), not the dispatcher's claim.
+- **desktop/fleet-view/009** (`desktop/src/components/fleet-view.test.tsx`): picks change a button's label before the press, and exactly that text, revision and component id are sent; the receipt then shows it queued and delivered.
+- **desktop/fleet-view/010** (`desktop/src/components/fleet-view.test.tsx`): Fleet is remembered as the chosen view, and is still not offered with the flag off.
+- **desktop/fleet-view/013** (`desktop/src/lib/fleet-view-bridge.test.ts`): listing the fixture's saved view returns it exactly and logs no request.
+- **desktop/fleet-view/014** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, Fleet is absent without the flag, and Table and Cards ask no agent.
+- **desktop/fleet-view/015** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, opening Fleet shows the saved view with one request, Refresh adds a forced one, a not-answering dispatcher keeps its view, and the rows with no dispatcher line up with the Table view's.
+- **desktop/fleet-view/016** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, a prompt button sends its label exactly once, and its receipt goes from waiting, with Cancel, to delivered.
 
 ##### desktop/fleet-view/017 — Checked issue and pull request titles open their in-app pages.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).

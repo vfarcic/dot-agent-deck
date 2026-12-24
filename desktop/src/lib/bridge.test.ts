@@ -1353,9 +1353,9 @@ describe("TauriDeckBridge", () => {
 
   /// Scenario: Refresh reads a warned coordinator and waits while the watcher publishes a newer ordinary agent from B, or a cleared warning from the same process. When the held bootstrap returns, the fleet handed to the dashboard must keep the newer card and connected status; an ordered bootstrap still updates the card.
   it.each([
-    { spec: "221", restart: true },
-    { spec: "222", restart: false },
-  ])("journal/restore/$spec keeps the newer fleet when a held bootstrap returns (restart=$restart)", async ({ restart }) => {
+    { spec: "journal/restore/221", restart: true },
+    { spec: "journal/restore/222", restart: false },
+  ])("$spec keeps the newer fleet when a held bootstrap returns (restart=$restart)", async ({ restart }) => {
     const { TauriDeckBridge } = await import("./bridge");
     const warned = structuredClone(snapshot);
     warned.snapshotSeq = 9;
