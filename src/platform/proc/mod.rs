@@ -282,8 +282,8 @@ pub enum ProcessProbe {
     /// "is it gone" check both read it as gone. On Linux the state read is
     /// the main thread's: a program whose main thread called `pthread_exit`
     /// shows `Z` while its other threads run on. [`probe_command`] tells the
-    /// two apart; [`probe_process`] and the session checks do not, and read
-    /// such a program as gone.
+    /// two apart; [`probe_process`], [`session_members`] and
+    /// [`session_has_members`] do not, and read such a program as gone.
     Exited,
     /// A process holds the pid, and started at this time
     /// ([`process_start_of`]'s unit).
