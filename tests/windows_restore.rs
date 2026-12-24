@@ -40,7 +40,7 @@ use dot_agent_deck::interrupted_work::{
     RestoreOutcome, RestoreReason, RestoreRefusal, RestoreVerdict, StartOverOutcome,
     auto_restore_notice, restore_refusal_sentence,
 };
-use dot_agent_deck::platform::proc::parent_pid_of;
+use dot_agent_deck::platform::proc::{parent_pid_of, process_start_of};
 use dot_agent_deck::worktree_owner::{MarkedLaunch, git_dir_of, marked_launch_in};
 use folder_links::windows_folders::{icacls, identity, junction, open_to_everyone, own_sid};
 use folder_links::{link_file, unlink_folder};
@@ -159,6 +159,7 @@ fn stand_in_agent() {
     std::fs::create_dir_all(&dir).expect("create the agent's folder");
     let start = json!({
         "pid": std::process::id(),
+        "born": process_start_of(std::process::id()).expect("when this process started"),
         "args": words,
         "session": session,
         "cwd": std::env::current_dir().expect("a working folder"),
@@ -427,7 +428,10 @@ impl Agent {
         }
     }
 
-    /// The stand-in that runs as the daemon's agent `id`.
+    /// The stand-in that runs as the daemon's agent `id`. A daemon counts its
+    /// agents from 1 again, and Windows gives an ended process's pid to a new
+    /// one, so a pid that runs is that start only if it also began when the
+    /// start says.
     fn running_as(daemon: &Daemon, id: &str) -> Self {
         let agents = daemon.dir.path().join("agents");
         let mut found = None;
@@ -440,7 +444,10 @@ impl Agent {
                 .find_map(|mut agent| {
                     let start = agent.starts().pop()?;
                     let pid = start["pid"].as_u64()? as u32;
-                    if start["agent"] != id || !alive(pid) {
+                    if start["agent"] != id
+                        || !alive(pid)
+                        || process_start_of(pid) != start["born"].as_u64()
+                    {
                         return None;
                     }
                     agent.cwd = start["cwd"].as_str()?.into();
@@ -508,9 +515,11 @@ impl Agent {
         publish(&self.dir, "run", &serde_json::to_string(args).unwrap());
         assert!(
             wait_until(WAIT, || self.file("ran").len() > before),
-            "{} never ran {args:?}; the order was taken: {}",
+            "{} never ran {args:?}; the order was taken: {}; asked in {}, its starts: {:?}",
             self.name,
-            !self.dir.join("run").exists()
+            !self.dir.join("run").exists(),
+            self.dir.display(),
+            self.starts()
         );
         let ran = self.file("ran")[before..].to_string();
         assert!(ran.contains("ExitStatus(ExitStatus(0))"), "{ran}");

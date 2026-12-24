@@ -5,7 +5,7 @@
 //! agent does, running the deck's real hooks.
 //!
 //! It sets its console's input mode as it is told, which is what the tests are
-//! about, and reads its keys with `ReadConsoleInputW`, which answers the same
+//! about, and reads its keys with `ReadConsoleInputExW`, which answers the same
 //! in either mode. So an Enter the deck should not have pressed is written
 //! down whatever the mode.
 
@@ -163,14 +163,29 @@ mod windows {
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, GetNumberOfConsoleInputEvents, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
-        SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT, WriteConsoleW,
+        GetConsoleMode, INPUT_RECORD, KEY_EVENT, SetConsoleMode, WINDOW_BUFFER_SIZE_EVENT,
+        WriteConsoleW,
     };
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
     use super::{COLS, Composer, Plays};
+
+    // `windows-sys` does not have it, nor do Windows' import libraries: it is
+    // looked up in the system's own library.
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn ReadConsoleInputExW(
+            input: HANDLE,
+            records: *mut INPUT_RECORD,
+            length: u32,
+            read: *mut u32,
+            flags: u16,
+        ) -> i32;
+    }
+    /// Answer at once, with no event when there is none.
+    const CONSOLE_READ_NOWAIT: u16 = 0x2;
 
     /// Names the folder a stand-in shares with its test; set only for one.
     pub const DIR: &str = "DAD_TEST_AGENT_DIR";
@@ -249,31 +264,25 @@ mod windows {
             if unsafe { WaitForSingleObject(self.input.as_raw_handle(), 50) } != WAIT_OBJECT_0 {
                 return (String::new(), false);
             }
-            // The read below blocks when there is nothing to read, and the
-            // event that ended the wait may be gone: a stand-in blocked there
-            // takes no more orders. Another program on this console can still
-            // take it between this look and the read.
-            let mut waiting = 0;
-            // SAFETY: the handle is open, and an out-parameter.
-            let asked =
-                unsafe { GetNumberOfConsoleInputEvents(self.input.as_raw_handle(), &mut waiting) };
-            assert_ne!(asked, 0, "{}", std::io::Error::last_os_error());
-            if waiting == 0 {
-                return (String::new(), false);
-            }
             // SAFETY: a record is plain old data for which zeroes are valid.
             let mut records: [INPUT_RECORD; 512] = unsafe { std::mem::zeroed() };
             let mut count = 0;
+            // The event that ended the wait may be gone, and a read that waits
+            // for the next one would keep the stand-in from taking orders.
             // SAFETY: the buffer, its true length and an out-parameter.
             let read = unsafe {
-                ReadConsoleInputW(
+                ReadConsoleInputExW(
                     self.input.as_raw_handle(),
                     records.as_mut_ptr(),
                     records.len() as u32,
                     &mut count,
+                    CONSOLE_READ_NOWAIT,
                 )
             };
             assert_ne!(read, 0, "{}", std::io::Error::last_os_error());
+            if count == 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let mut keys = Vec::new();
             let mut resized = false;
             for record in &records[..count as usize] {
