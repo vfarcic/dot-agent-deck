@@ -16,9 +16,10 @@
 //! recorded measurements.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::composer_probe::keymap::CodexRingKeys;
 use crate::doorbell_activation::{Activation, AgentFacts, LatchedRelease, NoGo, activation};
 use crate::doorbell_switch::DoorbellSwitch;
 use crate::doorbell_txn::{AttemptCounter, AttemptRing, Latch, LatchCell, RingToken};
@@ -179,6 +180,9 @@ pub struct GenerationDoorbell {
     switch: DoorbellSwitch,
     /// PRD #2905: the hold after a Codex dialog.
     dialog_quiet: Mutex<DialogQuiet>,
+    /// Issue #2956: the key bindings of the Codex this generation runs, if
+    /// it runs one, as the ring checks them.
+    ring_keys: Option<Arc<CodexRingKeys>>,
 }
 
 impl std::fmt::Debug for GenerationDoorbell {
@@ -211,7 +215,20 @@ impl GenerationDoorbell {
             on_moved: OnceLock::new(),
             switch: DoorbellSwitch::default(),
             dialog_quiet: Mutex::new(DialogQuiet::default()),
+            ring_keys: None,
         }
+    }
+
+    /// This generation with the key-binding check of its launch.
+    pub fn with_ring_keys(mut self, keys: Option<Arc<CodexRingKeys>>) -> Self {
+        self.ring_keys = keys;
+        self
+    }
+
+    /// The key-binding check a ring of a Codex runs first; `None` for a
+    /// generation built without one, whose bindings nobody can read.
+    pub fn ring_keys(&self) -> Option<&Arc<CodexRingKeys>> {
+        self.ring_keys.as_ref()
     }
 
     /// This generation with the doorbell switch the daemon read at its spawn.

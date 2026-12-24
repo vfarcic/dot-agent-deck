@@ -948,7 +948,7 @@ fn remedy_text(refusal: &super::path_rule::Refusal, uid: u32) -> String {
 /// As the kernel names it (what Codex's
 /// `getcwd` and the bound agent's `/proc/<pid>/cwd` read), so a symlink in
 /// the path isn't a different project chain.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn spawn_start_dir(
     cwd: Option<&str>,
     lookup: impl Fn(&str) -> Option<OsString>,
@@ -968,6 +968,39 @@ pub(crate) fn spawn_start_dir(
                 .unwrap_or_else(|| std::path::PathBuf::from("/"))
         });
     std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+/// Issue #2956: the key-binding check of a spawn running `command`, declared
+/// as `declared`, with `env` its own variables over the daemon's and `cwd` as
+/// [`spawn_start_dir`] reads it. A spawn that names Codex is read now, before
+/// its child exists; any other keeps its sources for a ring that finds it
+/// runs Codex. File I/O: off the executor, with no lock held.
+#[cfg(unix)]
+pub fn ring_keys_at_spawn(
+    command: Option<&str>,
+    declared: Option<&AgentType>,
+    agent_id: &str,
+    env: &[(String, String)],
+    cwd: Option<&str>,
+) -> Option<std::sync::Arc<super::keymap::CodexRingKeys>> {
+    let lookup = |name: &str| {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| OsString::from(v))
+            .or_else(|| std::env::var_os(name))
+    };
+    let here = std::env::current_dir().unwrap_or_default();
+    let start = spawn_start_dir(cwd, lookup, &here);
+    let keys = super::keymap::CodexRingKeys::for_launch(command, lookup, &start);
+    if matches!(
+        pane_class(command, declared),
+        PaneClass::Direct(ProbeAgent::Codex) | PaneClass::Launcher(ProbeAgent::Codex)
+    ) {
+        // What it finds is kept for the rings; nothing is decided here.
+        let _ = keys.check(agent_id);
+    }
+    Some(std::sync::Arc::new(keys))
 }
 
 /// How long after a failed attempt to make the daemon's instance the next

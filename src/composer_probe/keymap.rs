@@ -64,6 +64,11 @@
 //! ([`Hold::UnknownKey`]). A source present (a file that exists, a selected
 //! profile, a `-c`) that the record doesn't list has no known precedence and
 //! holds.
+//!
+//! The doorbell's own ring asks these sources a second, narrower question
+//! ([`CodexRingKeys`], issue #2956), on every unix and whether or not the
+//! editor helper is installed: does a `list` or `approval` binding act on a
+//! character of the line's head, the part the deck types as keys.
 
 use crate::doorbell_activation::{EditorProbe, KeymapSource, Measurement};
 use std::ffi::OsString;
@@ -3342,6 +3347,329 @@ fn codex_bindings(merged: &toml::Table) -> Result<(), Hold> {
     Ok(())
 }
 
+/// The two contexts a dialog that opens under the deck's token head reads its
+/// keys in.
+const FIRST_STAGE_CONTEXTS: [&str; 2] = ["list", "approval"];
+
+/// A `list` or `approval` action a person bound to a character the first
+/// stage of the deck's line types, or to something the deck can't read. It
+/// carries names from [`CODEX_KEYMAP`] alone, so logging it shows nothing
+/// else of the person's config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstStageBinding {
+    pub context: &'static str,
+    /// `None` for an action [`CODEX_KEYMAP`] doesn't list, or a context that
+    /// isn't a table.
+    pub action: Option<&'static str>,
+}
+
+impl std::fmt::Display for FirstStageBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.context, self.action.unwrap_or("(unknown)"))
+    }
+}
+
+/// Issue #2956: whether a `list` or `approval` action may be bound to a
+/// character the first stage of the deck's line can type
+/// ([`crate::doorbell_txn::first_stage_chars`]). The token head goes in as
+/// keys, so such a binding would act in a dialog that opens under it.
+///
+/// It reads the sources [`codex_keymap`] merges, in the same order, but asks
+/// a narrower question and answers for each action on its own: a binding
+/// elsewhere, or a name another release added, refuses nothing here. A
+/// binding acts when any of its strokes is one of those characters with no
+/// modifier. A `list` or `approval` value the deck can't read as keys counts
+/// as one.
+///
+/// Whether Codex loads a project file depends on a root and a trust the deck
+/// doesn't resolve ([`codex_project_files`]). So where no `-c` sets the
+/// action, each project file's value and the user's own are each taken as
+/// the one that may be in force.
+///
+/// `Err` when a source can't be read or parsed: nothing is known then.
+pub fn first_stage_binding(read: &CodexRead) -> Result<Option<FirstStageBinding>, Hold> {
+    let table = |reads: &[&SourceRead]| {
+        let mut merged = toml::Table::new();
+        for read in reads {
+            layer(&mut merged, read)?;
+        }
+        Ok(merged)
+    };
+    let mut overrides = toml::Table::new();
+    for value in &read.overrides {
+        merge(&mut overrides, override_table(value)?);
+    }
+    let own: Vec<&SourceRead> = std::iter::once(&read.config)
+        .chain(read.profile.as_ref())
+        .collect();
+    let mut may_be_in_force = vec![table(&own)?];
+    for project in &read.projects {
+        may_be_in_force.push(table(&[project])?);
+    }
+    for context in FIRST_STAGE_CONTEXTS {
+        let unreadable = Some(FirstStageBinding {
+            context,
+            action: None,
+        });
+        let Ok(set) = keymap_context(&overrides, context) else {
+            return Ok(unreadable);
+        };
+        for (action, keys) in set.into_iter().flatten() {
+            if acts_on_first_stage(keys) {
+                return Ok(Some(named(context, action)));
+            }
+        }
+        for layer in &may_be_in_force {
+            let Ok(bound) = keymap_context(layer, context) else {
+                return Ok(unreadable);
+            };
+            for (action, keys) in bound.into_iter().flatten() {
+                if !set.is_some_and(|set| set.contains_key(action)) && acts_on_first_stage(keys) {
+                    return Ok(Some(named(context, action)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `tui.keymap.<context>` of `table`: `None` where nothing sets it, `Err`
+/// where something on the way isn't a table.
+fn keymap_context<'t>(
+    table: &'t toml::Table,
+    context: &str,
+) -> Result<Option<&'t toml::Table>, Hold> {
+    let mut at = table;
+    for name in ["tui", "keymap", context] {
+        match at.get(name) {
+            None => return Ok(None),
+            Some(toml::Value::Table(inner)) => at = inner,
+            Some(_) => return Err(Hold::UnknownKey),
+        }
+    }
+    Ok(Some(at))
+}
+
+/// `action` in `context` by [`CODEX_KEYMAP`]'s own names.
+fn named(context: &'static str, action: &str) -> FirstStageBinding {
+    let action = CODEX_KEYMAP
+        .iter()
+        .find(|(known, _)| *known == context)
+        .and_then(|(_, actions)| actions.iter().find(|known| **known == action))
+        .copied();
+    FirstStageBinding { context, action }
+}
+
+/// Whether one of `keys` (a key, or a list of them) has a stroke the first
+/// stage can type, or can't be read as a key.
+fn acts_on_first_stage(keys: &toml::Value) -> bool {
+    let acts = |key: &toml::Value| {
+        key.as_str().and_then(codex_key).is_none_or(|strokes| {
+            strokes.iter().any(|stroke| {
+                crate::doorbell_txn::first_stage_chars().any(|typed| stroke.chars().eq([typed]))
+            })
+        })
+    };
+    match keys {
+        toml::Value::Array(keys) => keys.iter().any(acts),
+        key => acts(key),
+    }
+}
+
+/// Why the deck doesn't ring a Codex generation for its key bindings
+/// ([`CodexRingKeys`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingKeysHold {
+    /// A binding acts on the token head. It holds for the generation: Codex
+    /// may have loaded it, whatever the files say later.
+    Bound(FirstStageBinding),
+    /// The last read couldn't tell. It holds that ring alone.
+    Unreadable,
+}
+
+impl RingKeysHold {
+    /// The clause the doorbell holds and logs with.
+    pub fn clause(&self) -> &'static str {
+        match self {
+            RingKeysHold::Bound(_) => "key_binding",
+            RingKeysHold::Unreadable => "keymap_unreadable",
+        }
+    }
+}
+
+/// Issue #2956: one generation's key-binding check for the doorbell's own
+/// ring. It is read before the spawn and again before each ring, since
+/// Codex's `/keymap` changes bindings while it runs. It is the ring's alone:
+/// a typed press is a paste, which no single-key binding takes.
+///
+/// It shares [`CodexSources`] with the box check but none of its state: the
+/// box check's reads ([`CodexReads`]) hold on any edit of a source, and exist
+/// only where the editor helper is installed.
+#[derive(Debug)]
+pub struct CodexRingKeys {
+    sources: Result<CodexSources, Hold>,
+    bound: std::sync::OnceLock<FirstStageBinding>,
+    unreadable: AtomicBool,
+}
+
+impl CodexRingKeys {
+    /// The sources of the Codex that `command` starts in `cwd`, with `env`
+    /// the variables its child gets. Reads no file.
+    pub fn for_launch(
+        command: Option<&str>,
+        env: impl Fn(&str) -> Option<OsString>,
+        cwd: &Path,
+    ) -> CodexRingKeys {
+        Self::of(ring_sources(command.unwrap_or_default(), env, cwd))
+    }
+
+    fn of(sources: Result<CodexSources, Hold>) -> CodexRingKeys {
+        CodexRingKeys {
+            sources,
+            bound: std::sync::OnceLock::new(),
+            unreadable: AtomicBool::new(false),
+        }
+    }
+
+    /// Read the sources now and answer whether this ring may go. File I/O:
+    /// no lock held, off the executor.
+    pub fn check(&self, agent_id: &str) -> Result<(), RingKeysHold> {
+        if let Some(bound) = self.bound.get() {
+            return Err(RingKeysHold::Bound(*bound));
+        }
+        let found = self
+            .sources
+            .as_ref()
+            .map_err(|hold| *hold)
+            .and_then(|sources| first_stage_binding(&sources.read()));
+        self.unreadable.store(found.is_err(), Ordering::SeqCst);
+        match found {
+            Ok(None) => Ok(()),
+            Ok(Some(bound)) => {
+                if self.bound.set(bound).is_ok() {
+                    tracing::warn!(
+                        target: "doorbell",
+                        agent_id,
+                        clause = RingKeysHold::Bound(bound).clause(),
+                        action = %bound,
+                        "doorbell off: a Codex key binding acts on a character of the deck's line"
+                    );
+                }
+                Err(RingKeysHold::Bound(bound))
+            }
+            Err(hold) => {
+                tracing::debug!(
+                    target: "doorbell",
+                    agent_id,
+                    clause = RingKeysHold::Unreadable.clause(),
+                    ?hold,
+                    "Codex's key bindings can't be read; no ring this time"
+                );
+                Err(RingKeysHold::Unreadable)
+            }
+        }
+    }
+
+    /// What the reads so far say, with no file read.
+    pub fn hold(&self) -> Option<RingKeysHold> {
+        match self.bound.get() {
+            Some(bound) => Some(RingKeysHold::Bound(*bound)),
+            None => self
+                .unreadable
+                .load(Ordering::SeqCst)
+                .then_some(RingKeysHold::Unreadable),
+        }
+    }
+}
+
+/// The key-binding sources of the Codex `command` starts, as far as the
+/// command shows them: the words after its `codex`, the `NAME=value` words
+/// before it, and `-C`/`--cd`. A launcher's own options are never read as
+/// Codex's, and what a launcher adds that the command doesn't show isn't
+/// seen: such a Codex is read with the user's and the project's files alone.
+fn ring_sources(
+    command: &str,
+    env: impl Fn(&str) -> Option<OsString>,
+    cwd: &Path,
+) -> Result<CodexSources, Hold> {
+    let (set, args) = codex_words(command);
+    let home = env("HOME");
+    let lookup = |name: &str| match set.iter().rev().find(|(set, _)| set == name) {
+        Some((_, value)) => Some(expand_home(value, home.as_deref())),
+        None => env(name),
+    };
+    let codex_home = codex_home(lookup).ok_or(Hold::Unmeasured)?;
+    let cwd = match codex_cd(&args) {
+        Some(dir) => cwd.join(expand_home(&dir, home.as_deref())),
+        None => cwd.to_path_buf(),
+    };
+    let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+    CodexSources::from_launch(&codex_home, &args, codex_project_files(&cwd, &codex_home)?)
+}
+
+/// `value` with a leading `~/`, `$HOME/` or `${HOME}/` replaced by `home`, as
+/// the shell that runs the command does.
+fn expand_home(value: &str, home: Option<&std::ffi::OsStr>) -> OsString {
+    ["~/", "$HOME/", "${HOME}/"]
+        .iter()
+        .find_map(|prefix| value.strip_prefix(prefix))
+        .zip(home)
+        .map_or_else(
+            || OsString::from(value),
+            |(rest, home)| Path::new(home).join(rest).into_os_string(),
+        )
+}
+
+/// The `NAME=value` words before the first `codex` word of `command`, and the
+/// words after it. A word that is itself a command line (`sh -c 'codex …'`)
+/// is looked into; nothing after `codex` when no word names it.
+fn codex_words(command: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let words = super::observe::shell_words(command)
+        .unwrap_or_else(|| crate::event::tokenize_command(command));
+    let names = crate::agent_registry::spec(&crate::event::AgentType::Codex).detect_basenames;
+    let at = words.iter().position(|word| {
+        Path::new(word)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| names.contains(&name))
+    });
+    let before = &words[..at.unwrap_or(words.len())];
+    let set = before
+        .iter()
+        .filter(|word| crate::event::is_env_assignment(word))
+        .filter_map(|word| word.split_once('='))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect::<Vec<_>>();
+    if let Some(at) = at {
+        return (set, words[at + 1..].to_vec());
+    }
+    for word in &words {
+        if word.contains(char::is_whitespace) && word != command {
+            let (inner, args) = codex_words(word);
+            if !inner.is_empty() || !args.is_empty() {
+                return (set.into_iter().chain(inner).collect(), args);
+            }
+        }
+    }
+    (set, Vec::new())
+}
+
+/// The directory `-C`/`--cd` moves Codex to, the last one given.
+fn codex_cd(args: &[String]) -> Option<String> {
+    let mut cd = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        } else if arg == "-C" || arg == "--cd" {
+            cd = args.next().cloned();
+        } else if let Some(dir) = arg.strip_prefix("--cd=").or(arg.strip_prefix("-C")) {
+            cd = Some(dir.trim_start_matches('=').to_string());
+        }
+    }
+    cd
+}
+
 #[cfg(test)]
 mod tests {
     //! Codex's startup-answer trust writes ([`CODEX_TRUST_WRITES`]), on the
@@ -3623,5 +3951,202 @@ mod tests {
         let folder = format!("{replaced}\n[projects.\"/w/other\"]\ntrust_level = \"trusted\"\n");
         let adopted = reads.lock().adoptions;
         assert_eq!(settle(&folder, adopted), Ok(()), "a second trust rewrite");
+    }
+
+    fn first_stage(config: &str) -> Option<String> {
+        first_stage_binding(&read(config))
+            .unwrap()
+            .map(|bound| bound.to_string())
+    }
+
+    fn list_accept(value: &str) -> String {
+        format!("[tui.keymap.list]\naccept = {value}\n")
+    }
+
+    #[test]
+    fn a_first_stage_binding_is_found_in_every_shape_codex_acts_on() {
+        for typed in crate::doorbell_txn::first_stage_chars() {
+            for context in ["list", "approval"] {
+                let config = format!("[tui.keymap.{context}]\nsurprise = \"{typed}\"\n");
+                assert_eq!(
+                    first_stage(&config),
+                    Some(format!("{context}.(unknown)")),
+                    "{config}"
+                );
+            }
+        }
+        for value in [
+            r#""b""#,
+            r#""B""#,
+            r#"" b ""#,
+            r#""(""#,
+            r#"["ctrl-x", "b"]"#,
+            r#"["enter", "f12", "w"]"#,
+        ] {
+            assert_eq!(
+                first_stage(&list_accept(value)).as_deref(),
+                Some("list.accept"),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            first_stage("[tui.keymap.approval]\napprove = \"g\"\n").as_deref(),
+            Some("approval.approve")
+        );
+    }
+
+    #[test]
+    fn a_binding_that_cannot_act_on_the_first_stage_refuses_nothing() {
+        for value in [
+            r#""alt-b""#,
+            r#""shift-b""#,
+            r#""ctrl-b""#,
+            r#""u""#,
+            r#""enter""#,
+            "[]",
+        ] {
+            assert_eq!(first_stage(&list_accept(value)), None, "{value}");
+        }
+        for config in [
+            "",
+            "[tui.keymap.pager]\nscroll_down = \"b\"\n",
+            "[tui.keymap.pager]\nscroll_down = \"no such key\"\n",
+            "[tui.keymap.brand_new]\nact = \"b\"\n",
+            "[profiles.work.tui.keymap.list]\naccept = \"b\"\n",
+        ] {
+            assert_eq!(first_stage(config), None, "{config}");
+        }
+    }
+
+    #[test]
+    fn a_list_or_approval_value_the_deck_cannot_read_refuses() {
+        for value in [r#""hyper-b""#, r#""""#, "7", "[7]", "{ key = \"b\" }"] {
+            assert_eq!(
+                first_stage(&list_accept(value)).as_deref(),
+                Some("list.accept"),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            first_stage("[tui.keymap]\napproval = \"b\"\n").as_deref(),
+            Some("approval.(unknown)")
+        );
+        assert!(first_stage("[tui]\nkeymap = 1\n").is_some());
+    }
+
+    #[test]
+    fn each_source_is_read_and_an_override_settles_its_action() {
+        let harmless = list_accept(r#""f12""#);
+        let binds = list_accept(r#""b""#);
+        let found = |read: &CodexRead| first_stage_binding(read).unwrap().is_some();
+        let project = |config: &str, project: &str| CodexRead {
+            projects: vec![present(project)],
+            ..read(config)
+        };
+        assert!(found(&project(&harmless, &binds)), "project over user");
+        // The deck can't tell whether Codex trusts the project file, so the
+        // user's own binding may still be the one in force.
+        assert!(found(&project(&binds, &harmless)));
+        assert!(!found(&project(&harmless, &harmless)));
+        let profile = |config: &str, profile: &str| CodexRead {
+            profile: Some(present(profile)),
+            ..read(config)
+        };
+        assert!(found(&profile(&harmless, &binds)));
+        assert!(!found(&profile(&binds, &harmless)), "a profile replaces it");
+        let set = |config: &str, value: &str| CodexRead {
+            overrides: vec![value.to_string()],
+            ..project(config, config)
+        };
+        assert!(found(&set(&harmless, "tui.keymap.list.accept=\"b\"")));
+        assert!(!found(&set(&binds, "tui.keymap.list.accept=\"f12\"")));
+        assert!(found(&set(&binds, "tui.keymap.list.cancel=\"f12\"")));
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_read_is_no_binding() {
+        for bad in [
+            present("not toml ["),
+            SourceRead::Unreadable(Unreadable::Io(std::io::ErrorKind::PermissionDenied)),
+        ] {
+            let config = CodexRead {
+                config: bad.clone(),
+                ..read("")
+            };
+            assert!(first_stage_binding(&config).is_err());
+            let project = CodexRead {
+                projects: vec![bad],
+                ..read(&list_accept(r#""b""#))
+            };
+            assert!(first_stage_binding(&project).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_found_binding_latches_and_an_unreadable_source_does_not() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let keys = CodexRingKeys::for_launch(
+            Some("codex"),
+            |name| (name == "CODEX_HOME").then(|| dir.path().into()),
+            dir.path(),
+        );
+        assert_eq!(keys.hold(), None);
+        assert_eq!(keys.check("a"), Ok(()));
+        std::fs::write(&config, "not toml [").unwrap();
+        assert_eq!(keys.check("a"), Err(RingKeysHold::Unreadable));
+        assert_eq!(keys.hold(), Some(RingKeysHold::Unreadable));
+        // An unrelated edit is no reason to hold.
+        std::fs::write(&config, "model = \"x\"\n").unwrap();
+        assert_eq!(keys.check("a"), Ok(()));
+        assert_eq!(keys.hold(), None);
+        std::fs::write(&config, list_accept(r#""b""#)).unwrap();
+        let bound = keys.check("a").unwrap_err();
+        assert_eq!(bound.clause(), "key_binding");
+        std::fs::remove_file(&config).unwrap();
+        assert_eq!(keys.check("a"), Err(bound));
+        assert_eq!(keys.hold(), Some(bound));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_launch_is_read_where_its_codex_reads() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let other = dir.path().join("other");
+        let project = dir.path().join("project");
+        for made in [&home.join(".codex"), &other, &project.join(".codex")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        std::fs::write(other.join("config.toml"), list_accept(r#""b""#)).unwrap();
+        std::fs::write(project.join(".codex/config.toml"), list_accept(r#""b""#)).unwrap();
+        let bound = |command: &str| {
+            CodexRingKeys::for_launch(
+                Some(command),
+                |name| (name == "HOME").then(|| home.clone().into()),
+                dir.path(),
+            )
+            .check("a")
+            .is_err_and(|hold| matches!(hold, RingKeysHold::Bound(_)))
+        };
+        let (other, project) = (other.display(), project.display());
+        for harmless in [
+            "codex".to_string(),
+            "my-launcher -c tui.keymap.list.accept='\"b\"'".to_string(),
+            "codex -- -C /nowhere".to_string(),
+        ] {
+            assert!(!bound(&harmless), "{harmless}");
+        }
+        for binds in [
+            "codex -c 'tui.keymap.list.accept=\"b\"'".to_string(),
+            "npx codex --config 'tui.keymap.list.accept=\"b\"'".to_string(),
+            "sh -c \"codex -c tui.keymap.list.accept='b'\"".to_string(),
+            format!("CODEX_HOME={other} codex"),
+            format!("codex -C {project}"),
+            format!("codex --cd={project}"),
+        ] {
+            assert!(bound(&binds), "{binds}");
+        }
     }
 }

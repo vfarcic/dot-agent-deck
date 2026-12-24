@@ -2560,6 +2560,84 @@ fn docs_screenshot_inbox_attention() {
     write_page("inbox-attention", &page);
 }
 
+/// Scenario: Start the scripted Codex screen with a `config.toml` that binds
+/// `b` to accept a list row, and queue a message for it. The deck types
+/// nothing, and the card says a Codex key binding uses a letter the deck
+/// types. Capture that card.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_key_binding_hold() {
+    html_dir();
+    let cwd = tempfile::Builder::new()
+        .prefix("dad-docs")
+        .rand_bytes(4)
+        .tempdir_in("/tmp")
+        .expect("create the scene's working folder");
+    let cwd_text = cwd.path().to_str().expect("UTF-8 path").to_string();
+    let cwd_name = cwd.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(cwd_name.len(), INBOX_ATTENTION_DISPLAY_DIR.len());
+    let deck =
+        launch_with(|builder| builder.with_env("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "2000"));
+    deck.wait_for_string("No active agents");
+    let codex_home = deck.home_dir().join("codex-home");
+    std::fs::create_dir(&codex_home).unwrap();
+    std::fs::set_permissions(&codex_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        codex_home.join("config.toml"),
+        "[tui.keymap.list]\naccept = [\"enter\", \"b\"]\n",
+    )
+    .unwrap();
+    let bin = deck.home_dir().join("codex-screen");
+    std::fs::create_dir(&bin).unwrap();
+    let script = bin.join("codex-composer.py");
+    std::fs::write(&script, include_str!("support/codex_composer.py")).unwrap();
+    std::fs::write(
+        bin.join("composer_external_edit.py"),
+        include_str!("support/composer_external_edit.py"),
+    )
+    .unwrap();
+    let command = format!(
+        "exec python3 {} {} {} 0.164.0",
+        shell_word(&script),
+        shell_word(&bin.join("builder")),
+        shell_word(Path::new(env!("CARGO_BIN_EXE_dot-agent-deck")))
+    );
+    // The stand-in `codex app-server` the wrapper asks for its hooks.
+    let path = format!(
+        "{}/tests/fixtures/codex-synthetic:/usr/bin:/bin",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let request = |json: serde_json::Value| {
+        let request: dot_agent_deck::daemon_protocol::AttachRequest =
+            serde_json::from_value(json).expect("an attach request");
+        let reply = common::attach_request_on(deck.attach_socket_path(), &request)
+            .expect("the scene's daemon answers");
+        assert!(reply.ok, "{:?}", reply.error);
+        reply
+    };
+    let started = request(serde_json::json!({"op":"start-agent",
+        "command": common::capability_export_command(&command),
+        "agent_type": "codex", "cwd": cwd_text, "rows": 40, "cols": 140,
+        "env": [["DOT_AGENT_DECK_PANE_ID","codex-builder"], ["CODEX_HOME", codex_home],
+            ["PATH", path]],
+        "display_name": "builder"}));
+    request(
+        serde_json::json!({"op":"post-message","pane_id":"codex-builder",
+        "expected_agent_id": started.id.expect("the agent's id"),
+        "subject":"task","body":"Implement the checkout retry flow.","origin":"seed"}),
+    );
+    let page = deck.capture_screen_when("key-binding-hold", |screen| {
+        let grid = screen.contents();
+        (grid.contains("builder") && grid.contains("waiting: a Codex key binding uses a letter"))
+            .then(|| render_page(screen, "key-binding-hold (TUI)", &RenderOptions::default()))
+    });
+    let page = page.replace(cwd_name, INBOX_ATTENTION_DISPLAY_DIR);
+    for leak in ["/tmp/", "/var/tmp", "dad-tests-", "dad-e2e-", "dad-docs"] {
+        assert!(!page.contains(leak), "{leak} reaches the image");
+    }
+    write_page("key-binding-hold", &page);
+}
+
 /// Scenario: Start a deck daemon of its own running two stand-in agents,
 /// `api-fix` and `docs-review`, and attach the TUI to it. Stop that daemon and
 /// start a new one on the same sockets with no agents: the TUI removes both

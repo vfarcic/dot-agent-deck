@@ -302,7 +302,8 @@ pub struct InboxSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_hold: Option<crate::inbox_display::WakeHold>,
     /// PRD #1666 part 3 (Q35, OQ1): with [`Self::wake_hold`]
-    /// `cannot_check`, why. Absent from an older daemon's answer, and while
+    /// `cannot_check`, or `cannot_type` for a Codex key binding (issue
+    /// #2956), why. Absent from an older daemon's answer, and while
     /// there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_detail: Option<crate::inbox_display::HoldDetail>,
@@ -2932,8 +2933,8 @@ impl InboxHub {
         self.set_wake_hold_with_detail(pane_id, agent_id, hold, None);
     }
 
-    /// [`Self::set_wake_hold`], with why a `cannot_check` hold holds
-    /// (`detail`, PRD #1666 part 3 Q35-27, OQ1): shown in the summary and the
+    /// [`Self::set_wake_hold`], with why a `cannot_check` or a `cannot_type`
+    /// hold holds (`detail`, PRD #1666 part 3 Q35-27, OQ1; issue #2956): shown in the summary and the
     /// wake update while that hold is the one the card shows, and dropped
     /// with the hold. A detail with any other hold is not kept.
     pub fn set_wake_hold_with_detail(
@@ -2945,7 +2946,10 @@ impl InboxHub {
     ) {
         let mut st = self.lock();
         let key = (pane_id.to_string(), agent_id.to_string());
-        let detail = detail.filter(|_| hold == Some(crate::inbox_display::WakeHold::CannotCheck));
+        let detail = detail.filter(|_| {
+            use crate::inbox_display::WakeHold;
+            matches!(hold, Some(WakeHold::CannotCheck | WakeHold::CannotType))
+        });
         let before = st.wake_hold.get(&key).map(|(hold, _)| *hold);
         if before == hold && st.wake_hold_detail.get(&key) == detail.as_ref() {
             return;
@@ -3544,7 +3548,7 @@ fn shown_hold(st: &HubState, key: &AgentKey) -> Option<crate::inbox_display::Wak
 }
 
 /// Why the hold [`shown_hold`] shows holds, when it is the episode's
-/// `cannot_check` and one was told ([`InboxHub::set_wake_hold_with_detail`]);
+/// `cannot_check` or `cannot_type` and one was told ([`InboxHub::set_wake_hold_with_detail`]);
 /// never with a suspension in front of it.
 fn shown_detail(st: &HubState, key: &AgentKey) -> Option<crate::inbox_display::HoldDetail> {
     if st.wake_suspension.contains_key(key) {

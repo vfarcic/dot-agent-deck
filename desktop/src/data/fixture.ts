@@ -982,6 +982,19 @@ const docsAttentionAgents: AgentSession[] = [
   },
 ];
 
+/**
+ * Issue #2956: a Codex the deck types nothing into because the user bound one
+ * of the letters it types (`messaging=key-binding`), matching the TUI's
+ * key-binding-hold capture.
+ */
+const docsKeyBindingAgents: AgentSession[] = [
+  {
+    ...crowdedAgent({ id: "1", displayName: "builder", role: "builder", cli: "codex", status: "idle", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 4, quietForMinutes: 3, tab: { kind: "dashboard" } }),
+    inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "none", wakeStalled: true, wakeHold: "cannot_type", holdDetail: { cause: "key_binding" } },
+    transcript: "",
+  },
+];
+
 /** Synthetic pair matching the TUI's agent-messaging capture. */
 const docsMessagingAgents: AgentSession[] = [
   { ...crowdedAgent({ id: "1", displayName: "planner", role: "Planner", cli: "claude", status: "running", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 30, quietForMinutes: 0, activeTool: "Read", activeToolDetail: "src/checkout/flow.ts", lastUserPrompt: "Plan the checkout retry flow.", tab: orchestrationTab("docs-messaging", "demo-loop", "demo-loop", "planner", 0, true, "/home/dev/demo-project") }), inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "doorbell" }, transcript: "Planning the checkout retry flow\r\n" },
@@ -1899,7 +1912,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
           : docsAgents;
-  const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
+  const fleet = messagingParam === "attention" ? docsAttentionAgents : messagingParam === "key-binding" ? docsKeyBindingAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.
   const docs = state === "docs" || state === "docs-question" || state === "docs-restart";

@@ -2422,7 +2422,7 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
             .expect("folder trust measured")
             .keys
             .iter()
-            .map(|&(k, e)| (k, if k == b'p' { KeyEffect::Commits } else { e }))
+            .map(|&(k, e)| (k, if k == b'g' { KeyEffect::Commits } else { e }))
             .collect();
         let edited: Vec<DialogKeys<'_>> = dialogs
             .iter()
@@ -2444,7 +2444,7 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
             )),
             Activation::NoGo(NoGo::FirstStageCommits {
                 dialog: "trust".into(),
-                key: b'p'
+                key: b'g'
             }),
             "{}",
             record.release
@@ -2452,9 +2452,9 @@ fn doorbell_036_go_no_go_over_measured_key_effects() {
     }
 }
 
-/// The bytes the token head can contain: two parentheses and fifteen letters
-/// (sixteen until PRD #2905 took `t` out, for Codex 0.178.0's hooks browser).
-const TOKEN_HEAD_ALPHABET: usize = 17;
+/// The bytes the token head can contain: two parentheses and ten letters
+/// (issue #2956 took Codex's default approval keys out).
+const TOKEN_HEAD_ALPHABET: usize = 12;
 
 /// Scenario: Replay the staged composer series recorded on Codex 0.164.0 and 0.160.0 at 24 × 80 through the frame builder the transaction reads. On every trial the screen after the head's one write shows only the placeholder or a prefix of the head until the composer holds exactly the eight-character head with the cursor after it, and no dialog; after the rest's write it shows only prefixes of the line until it holds exactly the whole line; after the Enter a frame shows the line as a user message with the composer no longer holding it. On every head-only trial the composer holds exactly the head, and after the eight deletes it shows the placeholder again.
 #[spec("inbox/doorbell/036")]
@@ -2686,6 +2686,7 @@ fn replay_trial(
     let admission = Admission {
         activation: Ok(()),
         mode: Ok(()),
+        paste_mode: true,
         ledger_idle: true,
         watermark: 0,
         job_mark: 0,
@@ -2733,6 +2734,7 @@ fn replay_trial(
         job_mark: 0,
         frame: empty,
         mode: Ok(()),
+        paste_mode: true,
         open: true,
     });
     let mut actions = txn.start(&mut seam, start);
@@ -2746,7 +2748,7 @@ fn replay_trial(
                 Action::Enqueue(job, claim) => {
                     assert!(claim.start());
                     let accepted = match &job {
-                        Job::Line(text) => text.len(),
+                        Job::Line(_) | Job::Paste(_) => job.bytes().len(),
                         Job::Cr => 1,
                         Job::Deletes(_) | Job::Clears(_) => {
                             panic!("unexpected cleanup write: {job:?}")

@@ -679,7 +679,8 @@ pub struct HoldFacts {
     pub unchecked: Option<crate::inbox_display::WakeHold>,
     /// The deck may not type into the generation: its activation, its
     /// input-mode evidence, its spent attempt numbers or a missing submit
-    /// route says no, with this clause.
+    /// route says no, or, for the deck's own line alone, a Codex key binding
+    /// or a line that can't go in as a paste, with this clause.
     pub cannot_type: Option<&'static str>,
     /// The doorbell's last try found no screen it could type into (its
     /// composer not shown empty and ready, a dialog, a layout edge), or the
@@ -810,13 +811,17 @@ impl HoldEpisode {
 /// PRD #1666 part 3, round 5-wake: whether the doorbell's last try found no
 /// screen it could type into, after a ring that ended in `outcome`: a try
 /// whose admission frame showed no empty ready composer, a dialog or a layout
-/// edge holds as `awaiting_prompt` until a ring writes, and one that wrote
+/// edge, or that found an agent it must paste to without bracketed paste on,
+/// holds as `awaiting_prompt` until a ring writes, and one that wrote
 /// nothing for another reason leaves it as it was (`before`).
 fn unrecognised_after(outcome: RingOutcome, before: bool) -> bool {
     use crate::doorbell_txn::{NotTyped, Outcome};
     match outcome {
         RingOutcome::Txn(Outcome::NothingWritten(
-            NotTyped::AwaitingPrompt | NotTyped::Dialog(_) | NotTyped::Layout,
+            NotTyped::AwaitingPrompt
+            | NotTyped::Dialog(_)
+            | NotTyped::Layout
+            | NotTyped::PasteModeOff,
         )) => true,
         RingOutcome::Txn(
             Outcome::Submitted | Outcome::Withdrawn | Outcome::Unresolved(_) | Outcome::Retired,
@@ -1026,6 +1031,8 @@ struct Slot {
     rewake: RewakeClock,
     /// PRD #1666 part 3, round 5-wake.
     hold: HoldEpisode,
+    /// The detail last shown beside a `cannot_type` hold.
+    typing_detail: Option<crate::inbox_display::HoldDetail>,
     /// The last ring found no screen it could type into, and none has written
     /// since.
     unrecognised: bool,
@@ -1223,6 +1230,12 @@ async fn run_tick(
         let refused = wanted
             .then(|| registry.doorbell_refusal(&pane, &agent, hooked))
             .flatten();
+        // Issues #2955, #2956: what holds the deck's own line and not a
+        // press, so it is kept out of `refused`, which holds both.
+        let ring_refused = (queued && !receiver && refused.is_none())
+            .then(|| inbox.queued.first())
+            .flatten()
+            .and_then(|message| registry.doorbell_ring_refusal(&pane, &agent, message));
         // Q28: an agent whose first own hook comes with its first prompt may
         // be rung on its own measured proof before it reports.
         let ready = hooked
@@ -1307,7 +1320,7 @@ async fn run_tick(
             // A generation the deck won't type into at all keeps its
             // `cannot_type` clause.
             let failing = input.draft && registry.composer_probe_failing(&agent);
-            let unchecked = if refused.is_some() {
+            let unchecked = if refused.is_some() || ring_refused.is_some() {
                 None
             } else if failing {
                 Some(crate::inbox_display::WakeHold::CannotCheck)
@@ -1325,20 +1338,30 @@ async fn run_tick(
                 paste_open: input.paste_open,
                 draft: input.draft && !failing,
                 unchecked,
-                cannot_type: refused,
+                cannot_type: refused.or(ring_refused.as_ref().map(|r| r.clause)),
                 unrecognised: slot.unrecognised || dirty,
                 not_taken: slot.not_taken.is_some(),
                 turns: input.turns,
                 silent,
                 passed_over,
             };
-            if let Some(shown) = slot.hold.observe(&hold, now, config.wake_stall_after) {
+            let changed = slot.hold.observe(&hold, now, config.wake_stall_after);
+            let shown = slot.hold.published;
+            // Issue #2956: a found key binding can take over from another
+            // `cannot_type` reason, which the episode reads as the same hold.
+            let typing_detail = (shown == Some(crate::inbox_display::WakeHold::CannotType))
+                .then(|| ring_refused.as_ref().and_then(|r| r.detail.clone()))
+                .flatten();
+            if changed.is_some() || typing_detail != slot.typing_detail {
                 info!(pane_id = %pane, agent_id = %agent, hold = ?shown, ?hold, "doorbell hold");
                 // Q35-27: a box the deck can't check because it refused the
                 // agent's export directory says which directory and why.
-                let detail = (shown == Some(crate::inbox_display::WakeHold::CannotCheck))
-                    .then(|| registry.doorbell_hold_detail(&pane, &agent))
-                    .flatten();
+                let detail = if shown == Some(crate::inbox_display::WakeHold::CannotCheck) {
+                    registry.doorbell_hold_detail(&pane, &agent)
+                } else {
+                    typing_detail.clone()
+                };
+                slot.typing_detail = typing_detail;
                 hub.set_wake_hold_with_detail(&pane, &agent, shown, detail);
             }
             if slot.busy {
@@ -1348,6 +1371,7 @@ async fn run_tick(
             // own presses.
             let held = input.paste_open
                 || refused.is_some()
+                || ring_refused.as_ref().is_some_and(|r| r.lasting)
                 // Q35-21: a touched box no check can read is not typed
                 // into; an `Armable` one is still rung for, so the tick can
                 // ask its check first.

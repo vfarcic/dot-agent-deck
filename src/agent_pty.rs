@@ -6288,6 +6288,10 @@ enum Acceptance {
     /// Accepted at this enqueue: it moves the epoch and enters the in-flight
     /// count here.
     Now,
+    /// As [`Self::Now`], for a bracketed paste of the deck's own (issue
+    /// #2955): one the PTY takes only part of is finished before the thread
+    /// writes anything else ([`OwedPaste`]).
+    NowPaste,
     /// A reply that passed ahead of a closed fence: the gate's decision
     /// already accepted it, exempt ([`crate::composer_probe::epoch::GenerationInput::pass_ahead`]),
     /// so it only enters the in-flight count here (R-U2-04).
@@ -6819,7 +6823,7 @@ impl PaneWriter {
         bytes: Vec<u8>,
         claim: Arc<crate::doorbell_txn::JobClaim>,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Deck, None)
+        self.queue_deck_job_as(bytes, claim, ByteSource::Deck, None, Acceptance::Now)
     }
 
     /// [`Self::queue_deck_job`] for ring transaction `ring`'s job: its bytes
@@ -6830,7 +6834,25 @@ impl PaneWriter {
         claim: Arc<crate::doorbell_txn::JobClaim>,
         ring: crate::composer_probe::epoch::DeckJobId,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), None)
+        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), None, Acceptance::Now)
+    }
+
+    /// [`Self::queue_ring_job`] for the bracketed paste `bytes`, which the
+    /// writer finishes when the PTY takes only part of it (issue #2955,
+    /// [`OwedPaste`]). The answer still counts only the job's own bytes.
+    pub(crate) fn queue_ring_paste(
+        &self,
+        bytes: Vec<u8>,
+        claim: Arc<crate::doorbell_txn::JobClaim>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+    ) -> Option<DeckJob> {
+        self.queue_deck_job_as(
+            bytes,
+            claim,
+            ByteSource::Ring(ring),
+            None,
+            Acceptance::NowPaste,
+        )
     }
 
     /// Issue #2620 (review R4): [`Self::queue_ring_job`] for a typed press,
@@ -6846,7 +6868,13 @@ impl PaneWriter {
         ring: crate::composer_probe::epoch::DeckJobId,
         admitted: TypedAdmissionCheck,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), Some(admitted))
+        self.queue_deck_job_as(
+            bytes,
+            claim,
+            ByteSource::Ring(ring),
+            Some(admitted),
+            Acceptance::Now,
+        )
     }
 
     /// PRD #2905: queue the deck's answer to the agent's OSC 7501 support
@@ -6858,6 +6886,7 @@ impl PaneWriter {
             Arc::default(),
             ByteSource::TerminalReply,
             None,
+            Acceptance::Now,
         )
     }
 
@@ -6867,6 +6896,7 @@ impl PaneWriter {
         claim: Arc<crate::doorbell_txn::JobClaim>,
         source: ByteSource,
         admitted: Option<TypedAdmissionCheck>,
+        acceptance: Acceptance,
     ) -> Option<DeckJob> {
         let (tx, done) = oneshot::channel();
         let (refused_tx, refused) = oneshot::channel();
@@ -6876,7 +6906,7 @@ impl PaneWriter {
             PtyReply::Async(tx),
             None,
             claim,
-            Acceptance::Now,
+            acceptance,
             Some(start_check(
                 move |ctx| {
                     // Q35-20 (CX-H): no deck line goes past a closed fence.
@@ -7243,6 +7273,42 @@ struct PtyJob {
     /// PRD #1666 part 3 (Q35-16, core §4.3): the cut op it is a sub-op of,
     /// with this sub-op running until the job is dropped (the fix).
     part: Option<SubOpRun>,
+    /// Issue #2955: its bytes are one bracketed paste the thread finishes
+    /// when the PTY takes only part of it ([`Acceptance::NowPaste`]).
+    closes_paste: bool,
+}
+
+/// Issue #2955: what finishes a deck's paste the PTY took only part of
+/// ([`crate::doorbell_txn::paste_closing`]), owed by the writer thread. An
+/// agent swallows every key after an unfinished paste, an Enter and the
+/// user's own typing included, until the end marker comes, so the thread
+/// writes this before any other job's bytes: at once when the cut job fails,
+/// and, where the PTY refuses it then, ahead of each later job. A job that
+/// finds it still refused fails with none of its bytes written, and until it
+/// is paid the pane's input reads as inside a paste, so no deck line starts.
+struct OwedPaste {
+    closing: Vec<u8>,
+    source: ByteSource,
+}
+
+/// Write what is `owed`, keeping what the PTY did not take; the error that
+/// stopped it, if one did.
+fn pay_owed(
+    owed: &mut Option<OwedPaste>,
+    w: &mut (dyn std::io::Write + Send),
+    recorder: &InputRecorder,
+    tracking: &mut Tracking<'_>,
+) -> std::io::Result<()> {
+    let Some(debt) = owed.as_mut() else {
+        return Ok(());
+    };
+    let paid = write_all_recorded(w, &debt.closing, recorder, debt.source, tracking);
+    debt.closing.drain(..paid.accepted);
+    if debt.closing.is_empty() {
+        *owed = None;
+        let _ = w.flush();
+    }
+    paid.result
 }
 
 /// PRD #1666 part 3 (Q35-16, I-8): a job's start condition, type-erased: it
@@ -7654,6 +7720,7 @@ impl PtyWriterThread {
                 // PRD #1666 part 3 (Q35-16): the physical tracker, fed what
                 // the PTY took, one `write(2)` return at a time.
                 let mut tracker = crate::composer_probe::planner::PhysicalTracker::default();
+                let mut owed: Option<OwedPaste> = None;
                 while let Ok(job) = queue.recv() {
                     let PtyJob {
                         op,
@@ -7664,9 +7731,24 @@ impl PtyWriterThread {
                         start,
                         natives,
                         part,
+                        closes_paste,
                     } = job;
                     #[cfg(any(test, feature = "e2e"))]
                     thread_controls.at_dequeue(&recorder.retired);
+                    // Issue #2955: before the job's start condition, which
+                    // reads the boundary this moves.
+                    let unpaid = pay_owed(
+                        &mut owed,
+                        inner.as_mut(),
+                        &recorder,
+                        &mut Tracking {
+                            tracker: &mut tracker,
+                            physical: &thread_physical,
+                            natives: None,
+                            input: &thread_input,
+                        },
+                    )
+                    .err();
                     // PRD #1666 part 3 (Q35-16, I-8): a job with a start
                     // condition starts only if it holds against what this
                     // thread knows now, in the same serialization as the
@@ -7773,6 +7855,17 @@ impl PtyWriterThread {
                     #[cfg(any(test, feature = "e2e"))]
                     thread_controls.begin_job();
                     let done = match op {
+                        PtyOp::WriteAll(..) if unpaid.is_some() => PtyJobDone {
+                            accepted: 0,
+                            result: Err(unpaid.expect("just checked")),
+                            flushed: None,
+                        },
+                        #[cfg(test)]
+                        PtyOp::Write(..) if unpaid.is_some() => PtyJobDone {
+                            accepted: 0,
+                            result: Err(unpaid.expect("just checked")),
+                            flushed: None,
+                        },
                         #[cfg(test)]
                         PtyOp::Write(buf, source) => {
                             match write_once_recorded(
@@ -7804,6 +7897,27 @@ impl PtyWriterThread {
                             );
                             if flush {
                                 done.flushed = Some(inner.flush());
+                            }
+                            if closes_paste {
+                                let closing =
+                                    crate::doorbell_txn::paste_closing(&buf, done.accepted);
+                                if !closing.is_empty() {
+                                    owed = Some(OwedPaste { closing, source });
+                                    let paid = pay_owed(
+                                        &mut owed,
+                                        inner.as_mut(),
+                                        &recorder,
+                                        &mut tracking,
+                                    );
+                                    tracing::warn!(
+                                        target: "doorbell",
+                                        pane_id = recorder.pane_id_env.as_deref(),
+                                        accepted = done.accepted,
+                                        wanted = buf.len(),
+                                        finished = paid.is_ok(),
+                                        "the deck's paste was cut by a failed write"
+                                    );
+                                }
                             }
                             done
                         }
@@ -7971,14 +8085,15 @@ impl PtyWriterThread {
             crate::doorbell_txn::ClaimState::Queued,
             "a claim is queued once"
         );
-        let accept_now = matches!(acceptance, Acceptance::Now);
+        let accept_now = matches!(acceptance, Acceptance::Now | Acceptance::NowPaste);
+        let closes_paste = matches!(acceptance, Acceptance::NowPaste);
         let (released, part, planned) = match acceptance {
             Acceptance::Released(released, part) => (Some(released), part, None),
             Acceptance::Planned(natives) => {
                 self.in_flight.count.fetch_add(1, Ordering::SeqCst);
                 (None, None, natives)
             }
-            Acceptance::Now | Acceptance::PassedAhead => {
+            Acceptance::Now | Acceptance::NowPaste | Acceptance::PassedAhead => {
                 self.in_flight.count.fetch_add(1, Ordering::SeqCst);
                 (None, None, None)
             }
@@ -8031,6 +8146,7 @@ impl PtyWriterThread {
                 start,
                 natives: natives.map(crate::composer_probe::planner::Natives::run),
                 part,
+                closes_paste,
             };
             if let Err(std::sync::mpsc::SendError(job)) = self.jobs.send(job) {
                 // Q35-15 fix 2 (R-U2-02): nobody awaits a released job, so
@@ -8935,6 +9051,11 @@ pub struct AgentPtyRegistry {
     /// ([`Self::set_admission_seam`]).
     #[cfg(test)]
     admission_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test seam: run once right after the seam that read the screen and
+    /// queued a staged line's paste let its locks go
+    /// ([`Self::set_rest_seam`]).
+    #[cfg(test)]
+    rest_seam: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Test seam: the first-ring settle window every typed generation gets
     /// while set, in place of the one its agent's facts give
     /// (`inbox/doorbell/041`).
@@ -11691,6 +11812,8 @@ impl AgentPtyRegistry {
             publisher_gate: Mutex::new(None),
             #[cfg(test)]
             admission_seam: Mutex::new(None),
+            #[cfg(test)]
+            rest_seam: Mutex::new(None),
             #[cfg(test)]
             doorbell_settle_for_test: Mutex::new(None),
             #[cfg(test)]
@@ -16280,6 +16403,25 @@ impl AgentPtyRegistry {
             });
             installation
         });
+        // Issue #2956: the key bindings a ring of this generation is checked
+        // against, on every unix and whether or not the helper is installed.
+        // Any pane may turn out to run Codex by its hooks, so each keeps the
+        // sources; only a spawn that names Codex reads them now.
+        #[cfg(unix)]
+        let ring_keys = {
+            let (command, env, cwd) = (opts.command, &opts.env, opts.cwd);
+            crate::inbox_hub::off_the_executor(|| {
+                crate::composer_probe::install::ring_keys_at_spawn(
+                    command,
+                    opts.agent_type.as_ref(),
+                    &preallocated_id,
+                    env,
+                    cwd,
+                )
+            })
+        };
+        #[cfg(not(unix))]
+        let ring_keys = None;
         let opts = SpawnOptions {
             command: installed_command.as_deref().or(opts.command),
             ..opts
@@ -16650,7 +16792,8 @@ impl AgentPtyRegistry {
             #[cfg(unix)]
             master.as_raw_fd(),
         )
-        .with_switch(doorbell_switch);
+        .with_switch(doorbell_switch)
+        .with_ring_keys(ring_keys);
         #[cfg(feature = "e2e")]
         let doorbell = doorbell.with_standin(standin);
         let doorbell = Arc::new(doorbell);
@@ -31819,6 +31962,7 @@ mod spawn_tests {
             "stty raw -echo && exec cat > '{}'",
             typed.to_string_lossy().replace('\'', "'\\''")
         );
+        let cwd = dir.path().to_string_lossy().into_owned();
         // A spawn typed Codex goes through the deck's wrapper, whose
         // input-mode reports this pane has nothing to send, so its type is
         // learned after the spawn, as a hook reveals an agent in a shell.
@@ -31829,10 +31973,13 @@ mod spawn_tests {
                 rows,
                 cols,
                 agent_type: (!learned).then(|| agent.clone()),
-                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
-                    DOT_AGENT_DECK_PANE_ID.to_string(),
-                    pane.to_string(),
-                )]),
+                cwd: Some(&cwd),
+                // A ring of Codex reads its key bindings: the scratch
+                // directory's, never those of whoever runs the test.
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![
+                    (DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string()),
+                    ("CODEX_HOME".to_string(), cwd.clone()),
+                ]),
                 ..SpawnOptions::default()
             })
             .expect("spawn the recorded pane");
@@ -32178,6 +32325,172 @@ mod spawn_tests {
             TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::AgentNotReady)
         );
         assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+        registry.shutdown_all();
+    }
+
+    /// Codex 0.164.0's empty composer, recorded, in a raw pane with no
+    /// first-ring settle window, and what it was typed.
+    fn codex_empty_composer(
+        registry: &Arc<AgentPtyRegistry>,
+        pane: &str,
+    ) -> (String, std::path::PathBuf, tempfile::TempDir) {
+        registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
+        let spawned = recorded_pane(
+            registry,
+            pane,
+            AgentType::Codex,
+            "codex-inbox/r5wake/codex-0.164.0-layout-start-50x200",
+            "empty",
+        );
+        // A composer read for the first time is held until it has stood.
+        std::thread::sleep(crate::doorbell_generation::DIALOG_QUIET + Duration::from_millis(100));
+        spawned
+    }
+
+    async fn ring_codex(registry: &Arc<AgentPtyRegistry>, pane: &str, id: &str) -> RingReport {
+        registry
+            .ring_doorbell(
+                pane,
+                id,
+                crate::inbox::MessageId::parse("m-abcdefgh-0123456789abcdef").unwrap(),
+                true,
+                || async { true },
+            )
+            .await
+    }
+
+    /// Echo the token head in the recorded composer once the deck typed it.
+    async fn echo_the_head(registry: &AgentPtyRegistry, id: &str, typed: &std::path::Path) {
+        let bus = Arc::clone(&registry.inner.lock().agents[id].bus);
+        until("the token head", || {
+            std::fs::read(typed).unwrap().len() >= crate::doorbell_screen::TOKEN_HEAD_CHARS
+        })
+        .await;
+        let mut echo = std::fs::read(typed).unwrap();
+        echo.extend_from_slice(b"\x1b[K");
+        bus.push(echo);
+    }
+
+    /// Scenario: Ring recorded Codex 0.164.0 on its empty composer and echo the token head; right after the deck read that echo and queued the rest of its line, Codex's hooks review opens. The rest reaches the pane as one bracketed paste, whole, and neither an Enter nor a delete follows it. The second pane turns bracketed paste off after the head instead: the rest never reaches it, as a paste or as keys.
+    #[spec("inbox/doorbell/058")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_058_a_browser_opening_after_the_rest_s_seam_gets_one_paste() {
+        use crate::doorbell_txn::{Outcome, PASTE_END, PASTE_START};
+        const HEAD: usize = crate::doorbell_screen::TOKEN_HEAD_CHARS;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, _dir) = codex_empty_composer(&registry, "pane-codex-rest-browser");
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let browser =
+            std::fs::read(base.join("codex-inbox/r5wake/codex-0.164.0-hooks-50x200.bin")).unwrap();
+        let opened = Arc::new(AtomicBool::new(false));
+        let ran = Arc::clone(&opened);
+        registry.set_rest_seam(move || {
+            bus.push(browser);
+            ran.store(true, Ordering::SeqCst);
+        });
+        let (report, ()) = tokio::join!(
+            ring_codex(&registry, "pane-codex-rest-browser", &id),
+            echo_the_head(&registry, &id, &typed)
+        );
+        assert!(opened.load(Ordering::SeqCst), "{report:?}");
+        assert!(
+            matches!(report.outcome, RingOutcome::Txn(Outcome::Unresolved(_))),
+            "{report:?}"
+        );
+        assert!(!report.cr_reached, "{report:?}");
+        let bytes = std::fs::read(&typed).unwrap();
+        let rest = &bytes[HEAD..];
+        assert!(
+            rest.starts_with(PASTE_START) && rest.ends_with(PASTE_END),
+            "{:?}",
+            String::from_utf8_lossy(rest)
+        );
+        let text = &rest[PASTE_START.len()..rest.len() - PASTE_END.len()];
+        assert!(!text.is_empty() && !text.iter().any(u8::is_ascii_control));
+
+        let (id, typed, _dir) = codex_empty_composer(&registry, "pane-codex-rest-mode-off");
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let (report, ()) = tokio::join!(
+            ring_codex(&registry, "pane-codex-rest-mode-off", &id),
+            async {
+                until("the token head", || {
+                    std::fs::read(&typed).unwrap().len() >= HEAD
+                })
+                .await;
+                bus.push(b"\x1b[?2004l".to_vec());
+                echo_the_head(&registry, &id, &typed).await;
+            }
+        );
+        let bytes = std::fs::read(&typed).unwrap();
+        assert!(
+            bytes[HEAD..].iter().all(|byte| *byte == 0x7f),
+            "{report:?} {:?}",
+            String::from_utf8_lossy(&bytes)
+        );
+        registry.shutdown_all();
+    }
+
+    /// Scenario: While recorded Codex runs, its `config.toml` can't be parsed, then binds `b` to accept a list row, then binds nothing again, with a ring after each: none types a byte. The first refusal passes with the file and says nothing of key bindings; the binding holds for the generation and carries the `key_binding` detail. The user's own typed press still reaches that same Codex. In a second pane the unreadable file becomes a harmless one, and the next ring types its head.
+    #[spec("inbox/doorbell/058")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn doorbell_058_a_key_binding_holds_the_ring_and_not_a_typed_press() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        const PANE: &str = "pane-codex-key-binding";
+        const MESSAGE: &str = "m-abcdefgh-0123456789abcdef";
+        let refused =
+            |clause| RingOutcome::Txn(Outcome::NothingWritten(NotTyped::CannotType(clause)));
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, typed, dir) = codex_empty_composer(&registry, PANE);
+        let config = dir.path().join("config.toml");
+        assert_eq!(registry.doorbell_ring_refusal(PANE, &id, MESSAGE), None);
+
+        std::fs::write(&config, "not toml [").unwrap();
+        let report = ring_codex(&registry, PANE, &id).await;
+        assert_eq!(report.outcome, refused("keymap_unreadable"));
+        let hold = registry.doorbell_ring_refusal(PANE, &id, MESSAGE).unwrap();
+        assert!(!hold.lasting && hold.detail.is_none(), "{hold:?}");
+
+        for text in ["[tui.keymap.list]\naccept = \"b\"\n", ""] {
+            std::fs::write(&config, text).unwrap();
+            let report = ring_codex(&registry, PANE, &id).await;
+            assert_eq!(report.outcome, refused("key_binding"), "{text:?}");
+        }
+        let hold = registry.doorbell_ring_refusal(PANE, &id, MESSAGE).unwrap();
+        assert!(hold.lasting);
+        assert_eq!(
+            hold.detail.map(|detail| detail.cause),
+            Some(crate::inbox_display::HoldCause::KeyBinding)
+        );
+        assert!(std::fs::read(&typed).unwrap().is_empty(), "typed");
+
+        assert_eq!(registry.doorbell_refusal(PANE, &id, true), None);
+        let press = registry
+            .type_press(
+                PANE,
+                &id,
+                "delivery-key-binding",
+                "Merge it.",
+                true,
+                Arc::new(|| TypedAdmission::Holds),
+            )
+            .await;
+        assert!(
+            std::fs::read(&typed)
+                .unwrap()
+                .starts_with(b"\x1b[200~Merge it."),
+            "{press:?}"
+        );
+
+        let (id, typed, dir) = codex_empty_composer(&registry, "pane-codex-harmless-binding");
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "not toml [").unwrap();
+        let report = ring_codex(&registry, "pane-codex-harmless-binding", &id).await;
+        assert_eq!(report.outcome, refused("keymap_unreadable"));
+        std::fs::write(&config, "[tui.keymap.list]\naccept = \"alt-b\"\n").unwrap();
+        let report = ring_codex(&registry, "pane-codex-harmless-binding", &id).await;
+        assert!(report.attempt.is_some(), "{report:?}");
+        assert!(!std::fs::read(&typed).unwrap().is_empty());
         registry.shutdown_all();
     }
 
@@ -41840,6 +42153,7 @@ mod paced_withdrawal_tests {
                     ..Frame::default()
                 },
                 mode: Ok(()),
+                paste_mode: true,
                 open: true,
             })
         }
@@ -41893,6 +42207,7 @@ mod paced_withdrawal_tests {
         let admission = Admission {
             activation: Ok(()),
             mode: Ok(()),
+            paste_mode: true,
             ledger_idle: true,
             watermark: 0,
             job_mark: 0,
@@ -41961,12 +42276,7 @@ mod paced_withdrawal_tests {
             });
             actions = match queued {
                 Some((job, claim)) => {
-                    let bytes = match &job {
-                        Job::Line(text) => text.clone().into_bytes(),
-                        Job::Cr => b"\r".to_vec(),
-                        Job::Deletes(n) => vec![0x7f; *n],
-                        Job::Clears(n) => vec![0x15; *n],
-                    };
+                    let bytes = job.bytes();
                     let expected = std::fs::metadata(&typed).unwrap().len() as usize
                         + match &job {
                             Job::Deletes(_) | Job::Clears(_) if pace.is_none() => 1,
@@ -42088,6 +42398,7 @@ mod paced_withdrawal_tests {
                     ..Frame::default()
                 },
                 mode: Ok(()),
+                paste_mode: true,
                 open: true,
             })
         }
@@ -42150,6 +42461,7 @@ mod paced_withdrawal_tests {
         let admission = Admission {
             activation: Ok(()),
             mode: Ok(()),
+            paste_mode: true,
             ledger_idle: true,
             watermark: marks.watermark,
             job_mark: marks.job_mark,
@@ -42228,12 +42540,7 @@ mod paced_withdrawal_tests {
             actions = match queued {
                 Some((job, claim)) => {
                     jobs.push(job.clone());
-                    let bytes = match &job {
-                        Job::Line(text) => text.clone().into_bytes(),
-                        Job::Cr => b"\r".to_vec(),
-                        Job::Deletes(n) => vec![0x7f; *n],
-                        Job::Clears(n) => vec![0x15; *n],
-                    };
+                    let bytes = job.bytes();
                     let expected = std::fs::metadata(&typed).unwrap().len() as usize + bytes.len();
                     let mut queued = held
                         .queue_ring_job(

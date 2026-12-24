@@ -137,7 +137,7 @@ The deck accepts an agent's inbox requests only from a process carrying that pan
 ### An agent shows the doorbell instead of waking
 
 ```text
-(bmrtzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
+(bmrvzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
 ```
 
 This is the doorbell: a message waits and native wake is unavailable. It is expected for Claude Code when its own wake-up is not working, and for an idle Codex or Antigravity with an empty box ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)). For native wake, run `dot-agent-deck hooks install` (for OpenCode, `--agent opencode`) on the agent's host after upgrading, and restart the agent. If the install cannot edit OpenCode's `tui.json`, add the path it prints to that file's `plugin` list.
@@ -162,9 +162,22 @@ The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest 
 | `scanner_geometry`, `scanner_budget` | The pane was very large. Make the window smaller and start the agent afresh. |
 | `release_conflict`, `input_mode_conflict` | Restart the agent from the deck. |
 | `doorbell hold` names `CannotType` after `unchecked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, or macOS). For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
+| `key_binding` (Codex) | [A key binding uses a letter the deck types](#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
+| `keymap_unreadable` (Codex) | The deck couldn't read or parse one of Codex's `config.toml` files. Fix the file; the deck tries again on its own. |
 | `input_mode_unverified` | The pane runs an older `dot-agent-deck`; restart the agent. |
 
 **A broken `config.toml` holds the doorbell off** for Claude Code, Codex and Antigravity, and the log names it (`invalid config at` or `config at`). `dot-agent-deck config get doorbell.claude` prints `Invalid config at <path>: <error>` or `Failed to read config at <path>: …`. Fix the file by hand, then restart the agent.
+
+### A Codex card says a key binding uses a letter the deck types
+
+*Codex only, in the desktop app and the TUI.*
+
+The card says `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` In Codex you bound one of the characters `b f g i m r v w x z ( )`, on its own, to an action in lists or in approval prompts. The deck's notice starts with some of those characters, so a list or a prompt that opened at that moment could take one as your key. The deck therefore types no notice into that Codex.
+
+- **To hand over the waiting message now**, type a prompt in Codex's pane.
+- **To get automatic delivery back**, give the action another key. Look under `[tui.keymap.list]` and `[tui.keymap.approval]` in `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), in the project's `.codex/config.toml`, and in any `-c` option you start Codex with. A combination such as `alt-b`, or a letter not listed above, is fine. Then restart Codex from the deck once it has taken its messages.
+
+The [deck log](troubleshooting.md#enabling-debug-logs) names the action, such as `list.accept`, in its `clause="key_binding"` line. The card says the same when one of those two sections holds a key the deck can't read. What you send from Fleet control or a card still reaches Codex. Other agents are not affected: the deck reads these settings for Codex alone.
 
 ### The doorbell misbehaves after an agent update
 

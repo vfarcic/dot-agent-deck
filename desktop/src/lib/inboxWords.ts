@@ -48,6 +48,10 @@ export const INBOX_WORDS = {
     /** Issue #2389: the agent shows as busy, and its oldest message has waited the busy bound with nothing from the agent. */
     no_activity: "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.",
   } as Partial<Record<string, string>>,
+  /** Issue #2956: `cannot_type`'s words by its detail's cause; its generic words for any other. */
+  cannotTypeDetails: {
+    key_binding: "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.",
+  } as Partial<Record<string, string>>,
   /**
    * PRD #1666 part 3 (Q35): `cannot_check`'s words with a detail; `{cause}`
    * is the cause's sentence (`holdCauses`), `{remedy}` its remedy.
@@ -233,8 +237,9 @@ function inboxHoldText(inbox: AgentInbox): string | undefined {
 
 /**
  * The hold's words: `cannot_check`'s with the cause, path and remedy its
- * detail names, when this build knows the cause (`holdDetailWords`), and the
- * hold's own words otherwise; nothing for a hold with no words, which keeps
+ * detail names, when this build knows the cause (`holdDetailWords`),
+ * `cannot_type`'s for a cause in `cannotTypeDetails`, and the hold's own words
+ * otherwise; nothing for a hold with no words, which keeps
  * the stall's. The TUI's `CardInbox::hold_words` is the same.
  */
 function holdWords(inbox: AgentInbox): string | undefined {
@@ -242,6 +247,10 @@ function holdWords(inbox: AgentInbox): string | undefined {
   if (inbox.wakeHold === "cannot_check" && inbox.holdDetail) {
     const detailed = holdDetailWords(inbox.holdDetail);
     if (detailed !== undefined) return detailed;
+  }
+  if (inbox.wakeHold === "cannot_type" && inbox.holdDetail) {
+    const details: Partial<Record<string, string>> = INBOX_WORDS.cannotTypeDetails;
+    if (Object.prototype.hasOwnProperty.call(details, inbox.holdDetail.cause)) return details[inbox.holdDetail.cause];
   }
   const table: Partial<Record<string, string>> = INBOX_WORDS.wakeHolds;
   return Object.prototype.hasOwnProperty.call(table, inbox.wakeHold) ? table[inbox.wakeHold] : undefined;

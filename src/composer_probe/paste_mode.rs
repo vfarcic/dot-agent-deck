@@ -9,8 +9,11 @@
 //! pass over the bytes, hands the generation's input epoch the queries,
 //! `?2026h` and report modes it saw (Q35-06, `super::epoch::OutputNote`),
 //! taking the epoch's lock once for a push that has any, after advancing the
-//! generation's output offset by the push's length. No decision reads the
-//! tracker yet; of what the notes feed, only the query ledger is read, by a
+//! generation's output offset by the push's length. Two paths read the
+//! tracker before they paste: a typed press at its admission, and a staged
+//! doorbell line at its admission and at each of its two seams
+//! (`crate::doorbell_txn::SeamRead::paste_mode`). Off, or its lock contended,
+//! neither types. Of what the notes feed, only the query ledger is read, by a
 //! closed fence deciding whether a reply passes ahead (Q35-15), and only the
 //! `e2e` build closes one. The hook changes no byte that is published, kept
 //! or replayed. It is not free: it is one more pass over the bytes while the
@@ -37,10 +40,12 @@
 //! **What matching `vt100` does and doesn't establish.** `vt100` is this
 //! repository's consumer, so equality with it is what the tests check. It is
 //! not evidence of how xterm, xterm.js or the outer terminal read the same
-//! bytes, nor of how an agent's input reader treats a paste. Before anything
-//! uses this state to decide (core plan Q35-16/20), that caller has to handle
-//! a stale on as well as a stale off, and keep a candidate whenever the mode
-//! it needs isn't established.
+//! bytes, nor of how an agent's input reader treats a paste. The state can
+//! be stale both ways. A stale off costs a delivery that waits. A stale on
+//! hands a paste to an agent that has since turned the mode off, which reads
+//! its markers and text as keys: a caller reads the mode under the output
+//! lock its enqueue is made under, which leaves the output the agent has
+//! written and the deck has not read yet.
 //!
 //! [`MAX_SEQUENCE_BYTES`]: super::framing::MAX_SEQUENCE_BYTES
 

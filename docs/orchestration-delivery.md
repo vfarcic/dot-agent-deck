@@ -24,6 +24,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `not yet taken: the agent may be waiting at a prompt. Check its pane.` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
 | `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped its turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
+| `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` | You bound a key in Codex that the deck's notice would press. Send Codex a prompt to hand it the message, or [change the binding](troubleshooting-messages.md#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `waiting: the agent did not take the deck's Enter. Send it a prompt.` | Send the agent a prompt. |
 | `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until you submit or clear the box. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
@@ -83,7 +84,7 @@ If OpenCode 1.x's installation says it left `tui.json` unchanged, add the path i
 Native delivery does not type into your input box. When native wake is unavailable, the deck types a one-line doorbell into Claude Code, Codex or Antigravity, only when the agent is idle, its input box is on screen and empty, and nothing has been typed into it since the deck last knew it was empty:
 
 ```text
-(bmrtzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
+(bmrvzx) dot-agent-deck: message m-… waiting, run: /home/you/.local/bin/dot-agent-deck inbox fetch
 ```
 
 - The path is the `dot-agent-deck` the daemon runs from. To have agents use another copy, start the deck from that copy and restart its daemon ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)).

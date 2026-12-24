@@ -14,7 +14,8 @@ const G: u64 = 7;
 
 /// A PTY writer that keeps every `write` call's bytes, one chunk per call.
 /// While shut it takes nothing, after saying a write arrived; with a budget
-/// it takes that many bytes in all and then fails every write. With a
+/// it takes that many bytes in all and then fails every write, or only that
+/// many writes with `failures`, taking everything after them. With a
 /// per-call cap a call takes at most that many (a short write), and with
 /// `shut_after` the call after that many calls finds it shut. With
 /// `panic_on` that call (counted from 0) takes its bytes and then panics
@@ -26,6 +27,7 @@ struct Scripted {
     open: Arc<(Mutex<bool>, std::sync::Condvar)>,
     entered: std::sync::mpsc::Sender<()>,
     budget: Option<usize>,
+    failures: Option<usize>,
     per_call: Option<usize>,
     shut_after: Option<usize>,
     panic_on: Option<usize>,
@@ -61,7 +63,15 @@ impl std::io::Write for Scripted {
         let buf = &buf[..self.per_call.map_or(buf.len(), |cap| cap.min(buf.len()))];
         let n = match &mut self.budget {
             None => buf.len(),
-            Some(0) => return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+            Some(0) => {
+                if let Some(left) = &mut self.failures {
+                    *left -= 1;
+                    if *left == 0 {
+                        self.budget = None;
+                    }
+                }
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
             Some(left) => {
                 let n = (*left).min(buf.len());
                 *left -= n;
@@ -105,6 +115,7 @@ struct Rig {
 #[derive(Default)]
 struct Script {
     budget: Option<usize>,
+    failures: Option<usize>,
     per_call: Option<usize>,
     shut_after: Option<usize>,
     panic_on: Option<usize>,
@@ -143,6 +154,7 @@ impl Rig {
                 open: Arc::clone(&open),
                 entered: tx,
                 budget: script.budget,
+                failures: script.failures,
                 per_call: script.per_call,
                 shut_after: script.shut_after,
                 panic_on: script.panic_on,
@@ -1584,4 +1596,68 @@ async fn probe_076_the_writer_thread_drives_the_boundary_and_its_wake() {
         .expect("woken")
         .unwrap();
     assert_eq!(rig.writer.physical_boundary(), Boundary::Ground);
+}
+
+// ------------------------------------------------------------------------
+// inbox/doorbell/058: a deck paste the PTY takes only part of (issue #2955).
+
+/// Scenario: Queue a staged line's paste, a two-byte character in it, on a PTY that takes only its first bytes, for every number of them, and then fails once, twice or three times before it recovers; then type an ordinary key and queue an Enter. Whatever was cut, the paste's end marker reaches the PTY before the key, none of the text not yet taken follows it, and the answer counts the paste's own bytes alone. While the marker still can't be written, a job behind it fails with none of its bytes written.
+#[spec("inbox/doorbell/058")]
+#[tokio::test(flavor = "multi_thread")]
+async fn doorbell_058_a_cut_paste_is_finished_before_anything_else_is_written() {
+    use crate::composer_probe::epoch::DeckJobId;
+    use crate::doorbell_txn::{paste_bytes, paste_closing};
+    let whole = paste_bytes(" caf\u{e9} run it");
+    for cut in 0..=whole.len() {
+        for failures in 1..=3 {
+            let label = format!("cut at {cut}, {failures} failures");
+            let rig = Rig::scripted(
+                true,
+                Script {
+                    budget: Some(cut),
+                    failures: Some(failures),
+                    ..Script::default()
+                },
+            );
+            let mut job = rig
+                .writer
+                .queue_ring_paste(whole.clone(), Arc::default(), DeckJobId::ring(1))
+                .expect("queued");
+            let whole_taken = cut == whole.len();
+            assert_eq!(job.done().await, Some((cut, whole_taken)), "{label}");
+            // Failures the paste, and the closing it owes, did not use up.
+            let mut expected = whole[..cut].to_vec();
+            let closing = paste_closing(&whole, cut);
+            let left = if whole_taken {
+                failures
+            } else if closing.is_empty() {
+                failures - 1
+            } else {
+                failures.saturating_sub(2)
+            };
+            expected.extend(&closing);
+            for _ in 0..left {
+                let mut late = rig.writer.queue_deck_job(b"LATE".to_vec(), Arc::default());
+                match late.as_mut() {
+                    Some(job) => assert!(
+                        matches!(job.done().await, None | Some((0, false))),
+                        "{label}: written behind an open paste"
+                    ),
+                    None => panic!("{label}: not queued"),
+                }
+            }
+            rig.offer(b"k").await;
+            let mut enter = rig
+                .writer
+                .queue_deck_job(b"\r".to_vec(), Arc::default())
+                .expect("queued");
+            assert_eq!(enter.done().await, Some((1, true)), "{label}");
+            expected.extend(b"k\r");
+            assert_eq!(
+                String::from_utf8(rig.taken()).expect("whole characters"),
+                String::from_utf8(expected).unwrap(),
+                "{label}"
+            );
+        }
+    }
 }

@@ -3877,7 +3877,7 @@ pub struct InboxNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_hold: Option<crate::inbox_display::WakeHold>,
     /// PRD #1666 part 3 (Q35, OQ1): with [`Self::wake_hold`] `cannot_check`,
-    /// why; sent and cleared with it, so a later hold never inherits an
+    /// or `cannot_type` for a Codex key binding (issue #2956), why; sent and cleared with it, so a later hold never inherits an
     /// earlier one's path. Additive: a client that does not know it ignores
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

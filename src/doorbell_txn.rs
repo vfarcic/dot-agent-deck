@@ -45,15 +45,86 @@ pub const SEAM_RETRY: Duration = Duration::from_millis(1);
 /// The number of recent attempts the ring correlates (plan §3.4′).
 pub const RING_SLOTS: usize = 64;
 
-/// The six token letters' alphabet (plan §1.2): letters classed inert in every
-/// measured dialog, no digits and none of `y n q j k h l e s u`. No `t`
-/// either (PRD #2905): in Codex 0.178.0's hooks browser, which Codex can open
-/// on its own after the deck's seam read its frame (at start-up after
-/// **Review hooks**, after `/cd` or a resume into a folder whose hooks need
-/// review), `t` trusts every hook on the browser's first page and the
-/// highlighted one on a hook's page. That leaves fifteen letters, and
-/// `j`/`k`, which move its highlight, were already out.
-pub const TOKEN_ALPHABET: &[u8; 15] = b"abcdfgimoprvwxz";
+/// The six token letters' alphabet (plan §1.2). The token head is the one
+/// part of a staged line Codex takes as keys, so a letter stays out when a
+/// recorded table or Codex's default keymap gives it an action in a list or
+/// an approval prompt, the contexts a dialog that opens under the head reads:
+///
+/// - `y n q j k h l e s u`, and digits: keys of the recorded dialogs.
+/// - `t` (PRD #2905): in Codex 0.178.0's hooks browser it trusts every hook on
+///   the first page and the highlighted one on a hook's page.
+/// - `a c d o p` (issue #2956): default keys of Codex's approval prompts.
+///
+/// That leaves ten letters. A person's own binding on one of them is refused
+/// before a byte is typed ([`first_stage_chars`],
+/// [`crate::composer_probe::keymap::first_stage_binding`]).
+///
+/// Ten letters make 10^6 tokens. A token is checked against the admission
+/// screen and the last [`RING_SLOTS`] attempts before it is used
+/// ([`pick_token`]), so what the count has to carry is that [`TOKEN_DRAWS`]
+/// draws don't all collide, and that a token older than the ring's memory
+/// isn't drawn again while its line can still be mistaken for this one's.
+pub const TOKEN_ALPHABET: &[u8; 10] = b"bfgimrvwxz";
+
+/// Every character the first stage of a staged line can type: the token's
+/// letters and the parentheses around them.
+pub fn first_stage_chars() -> impl Iterator<Item = char> {
+    TOKEN_ALPHABET
+        .iter()
+        .map(|b| char::from(*b))
+        .chain(['(', ')'])
+}
+
+/// The bytes that open and close a bracketed paste.
+pub const PASTE_START: &[u8] = b"\x1b[200~";
+pub const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// The most characters a staged line's paste may hold. Codex folds a longer
+/// paste into a "[Pasted ...]" placeholder (over 1000 characters, by its
+/// source), which is no echo of the line.
+pub const PASTE_MAX_CHARS: usize = 1000;
+
+/// Why `rest`, the part of a staged line after its head, can't go in as one
+/// bracketed paste: it is long enough for Codex to fold, or it holds a
+/// control character, the ESC of an end marker included.
+pub fn paste_refusal(rest: &str) -> Option<&'static str> {
+    if rest.chars().any(char::is_control) {
+        Some("paste_control_byte")
+    } else if rest.chars().count() > PASTE_MAX_CHARS {
+        Some("paste_too_long")
+    } else {
+        None
+    }
+}
+
+/// `text` as one bracketed paste.
+pub fn paste_bytes(text: &str) -> Vec<u8> {
+    [PASTE_START, text.as_bytes(), PASTE_END].concat()
+}
+
+/// What finishes the paste `whole` ([`paste_bytes`]) once the PTY took only
+/// its first `accepted` bytes: the rest of a start marker cut in the middle,
+/// the rest of a character cut in the middle, then what is left of the end
+/// marker, and none of the text not yet taken. Empty when no byte was taken,
+/// or all were.
+pub fn paste_closing(whole: &[u8], accepted: usize) -> Vec<u8> {
+    if accepted == 0 || accepted >= whole.len() {
+        return Vec::new();
+    }
+    let text_end = whole.len() - PASTE_END.len();
+    if accepted >= text_end {
+        return whole[accepted..].to_vec();
+    }
+    let resume = if accepted < PASTE_START.len() {
+        PASTE_START.len()
+    } else {
+        // UTF-8 continuation bytes finish the character the cut fell in.
+        (accepted..text_end)
+            .find(|at| whole[*at] & 0xc0 != 0x80)
+            .unwrap_or(text_end)
+    };
+    [&whole[accepted..resume], PASTE_END].concat()
+}
 
 // ------------------------------------------------------------------------
 // The ring token
@@ -78,10 +149,10 @@ impl RingToken {
     }
 
     /// Six letters from [`TOKEN_ALPHABET`], each picked by `draw` modulo the
-    /// alphabet's length. The deck draws a random byte, and 256 is 17 times
-    /// 15 plus one, so `a` is drawn with odds 18/256 and each
-    /// other with 17/256; the token is checked against the screen and the
-    /// ring, not relied on to be unguessable ([`pick_token`]).
+    /// alphabet's length. The deck draws a random byte, and 256 is 25 times
+    /// ten plus six, so the first six letters are drawn with odds 26/256 and
+    /// the other four with 25/256; the token is checked against the screen
+    /// and the ring, not relied on to be unguessable ([`pick_token`]).
     pub fn from_draws(mut draw: impl FnMut() -> u8) -> Self {
         let letters: String = (0..6)
             .map(|_| char::from(TOKEN_ALPHABET[usize::from(draw()) % TOKEN_ALPHABET.len()]))
@@ -682,6 +753,9 @@ pub struct SeamRead {
     /// The input-mode evidence is usable at `now`, or the clause that says why
     /// not.
     pub mode: Result<(), &'static str>,
+    /// The agent has bracketed paste on, as its output says: what a staged
+    /// line's second stage needs, read with the frame.
+    pub paste_mode: bool,
     /// The generation is open and the writer's `pane_retired` flag clear.
     pub open: bool,
 }
@@ -709,6 +783,9 @@ pub enum NotTyped {
     HumanInput,
     /// A layout edge, or no Clean frame.
     Layout,
+    /// A staged line's second stage is a bracketed paste, and the agent
+    /// doesn't have bracketed paste on.
+    PasteModeOff,
     /// Inside the first-ring settle window.
     Settling,
     /// The generation stopped being fit for a ring before the first byte.
@@ -739,6 +816,8 @@ pub struct Admission {
     pub activation: Result<(), &'static str>,
     /// The input-mode evidence: usable with both bits clear, or the clause.
     pub mode: Result<(), &'static str>,
+    /// The agent has bracketed paste on ([`SeamRead::paste_mode`]).
+    pub paste_mode: bool,
     /// The ledger's outstanding set is empty and `until_idle` resolved.
     pub ledger_idle: bool,
     pub watermark: u64,
@@ -769,8 +848,14 @@ pub enum Outcome {
 /// A job the transaction hands the writer thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
-    /// One stage of the line.
+    /// The line typed as keys: all of it, or a staged line's head.
     Line(String),
+    /// Everything after a staged line's head, as one bracketed paste
+    /// ([`paste_bytes`]): a dialog that opens after the head takes a paste as
+    /// one event, not as its keys (issue #2955). The PTY writer finishes a
+    /// paste it could write only part of ([`paste_closing`]) before it writes
+    /// anything else.
+    Paste(String),
     /// The Enter.
     Cr,
     /// This many presses of the delete key, in one job.
@@ -780,6 +865,20 @@ pub enum Job {
     /// [`WithdrawKey::Clear`]). [`Txn::serve_keys`] sets that key only
     /// where it is Ctrl+U, which empties one logical line per press.
     Clears(usize),
+}
+
+impl Job {
+    /// The bytes the writer is handed.
+    pub fn bytes(&self) -> Vec<u8> {
+        match self {
+            Job::Line(text) => text.clone().into_bytes(),
+            Job::Paste(text) => paste_bytes(text),
+            Job::Cr => b"\r".to_vec(),
+            Job::Deletes(n) => vec![0x7f; *n],
+            // `Txn::serve_keys` sets the clear key only where it is Ctrl+U.
+            Job::Clears(n) => vec![0x15; *n],
+        }
+    }
 }
 
 const JOB_QUEUED: u8 = 0;
@@ -1202,6 +1301,17 @@ pub fn admit<'c>(
     }
     if !admission.frame.empty_and_ready() {
         return Err(NotTyped::AwaitingPrompt);
+    }
+    if caps.staged_head.is_some() {
+        // Everything after the head is one paste, so nothing is typed unless
+        // that paste can go in as it is; it never falls back to keys.
+        let rest = crate::doorbell::doorbell_line_naming(id.as_str(), &admission.command);
+        if let Some(clause) = paste_refusal(&rest) {
+            return Err(NotTyped::CannotType(clause));
+        }
+        if !admission.paste_mode {
+            return Err(NotTyped::PasteModeOff);
+        }
     }
     if cell.load() == Latch::Retired {
         return Err(NotTyped::Retired);
@@ -1712,14 +1822,14 @@ impl<'c> Txn<'c> {
         if !read.frame.clean || read.frame.epoch != self.epoch {
             return SeamVerdict::Layout;
         }
-        SeamVerdict::Pass(read.frame)
+        SeamVerdict::Pass(read.frame, read.paste_mode)
     }
 
     fn try_line(&mut self, stage: usize, seam: &mut dyn Seam, now: Instant) -> Vec<Action> {
         let first = stage == 0;
         match self.seam(seam, first, now) {
             SeamVerdict::Contended(at) => vec![Action::WakeAt(at)],
-            SeamVerdict::Pass(frame) => {
+            SeamVerdict::Pass(frame, paste_mode) => {
                 let ready = if first {
                     frame.empty_and_ready()
                 } else {
@@ -1735,8 +1845,22 @@ impl<'c> Txn<'c> {
                         self.unresolve(Cause::DialogAfterTyping, seam, now)
                     };
                 }
+                if self.caps.staged_head.is_some() && !paste_mode {
+                    // Never as keys: before the head nothing is typed, and
+                    // after it the head is withdrawn.
+                    if first {
+                        return self.nothing_written(NotTyped::PasteModeOff, now);
+                    }
+                    self.note_unresolved("try_line: bracketed paste is off");
+                    return self.unresolve(Cause::ModeChanged, seam, now);
+                }
                 let text = self.stages()[stage].clone();
-                self.enqueue(JobKind::Line, Job::Line(text), Phase::LineJob(stage), now)
+                let job = if first {
+                    Job::Line(text)
+                } else {
+                    Job::Paste(text)
+                };
+                self.enqueue(JobKind::Line, job, Phase::LineJob(stage), now)
             }
             SeamVerdict::Human if first => self.nothing_written(NotTyped::HumanInput, now),
             SeamVerdict::Layout if first => self.nothing_written(NotTyped::Layout, now),
@@ -1764,9 +1888,24 @@ impl<'c> Txn<'c> {
         now: Instant,
     ) -> Vec<Action> {
         let stages = self.stages();
-        let wanted = stages[stage].len();
+        let text = &stages[stage];
+        // A later stage is a paste: its markers are no text, so they count
+        // neither as typed nor as something to delete.
+        let (wanted, taken) = if stage == 0 {
+            (text.len(), accepted)
+        } else {
+            (
+                paste_bytes(text).len(),
+                accepted.saturating_sub(PASTE_START.len()),
+            )
+        };
         let before: usize = stages[..stage].iter().map(|s| s.chars().count()).sum();
-        let taken = stages[stage][..accepted.min(wanted)].chars().count();
+        // A character cut in the middle counts: the writer finishes it with
+        // the paste ([`paste_closing`]).
+        let taken = text
+            .char_indices()
+            .take_while(|(at, _)| *at < taken)
+            .count();
         self.accepted = before + taken;
         if accepted == 0 && stage == 0 {
             // Nothing reached the pane.
@@ -1894,7 +2033,7 @@ impl<'c> Txn<'c> {
         }
         match self.seam(seam, false, now) {
             SeamVerdict::Contended(at) => vec![Action::WakeAt(at)],
-            SeamVerdict::Pass(frame) => {
+            SeamVerdict::Pass(frame, _) => {
                 if frame.dialog.is_some() {
                     return self.unresolve(Cause::DialogBeforeSubmit, seam, now);
                 }
@@ -2151,7 +2290,7 @@ impl<'c> Txn<'c> {
         let (deletes, cause) = self.withdrawal.expect("a withdrawal has its deletes");
         match self.seam(seam, false, now) {
             SeamVerdict::Contended(at) => vec![Action::WakeAt(at)],
-            SeamVerdict::Pass(_) => {
+            SeamVerdict::Pass(..) => {
                 // A fresh frame, immediately before the deletes, read by the
                 // recogniser that started the withdrawal.
                 let view = if self.gap {
@@ -2263,7 +2402,7 @@ impl<'c> Txn<'c> {
         let (_, cause) = self.withdrawal.expect("a paced withdrawal has its deletes");
         match self.seam(seam, false, now) {
             SeamVerdict::Contended(at) => vec![Action::WakeAt(at)],
-            SeamVerdict::Pass(_) => self.enqueue_deletes(now),
+            SeamVerdict::Pass(..) => self.enqueue_deletes(now),
             SeamVerdict::Layout => vec![Action::WakeAt(self.next_wake(now))],
             SeamVerdict::Closed => self.retired(now),
             SeamVerdict::Expired => self.end(End::Expire, now),
@@ -2344,7 +2483,9 @@ impl<'c> Txn<'c> {
 /// The seam's verdict before one job.
 enum SeamVerdict {
     Contended(Instant),
-    Pass(Frame),
+    /// Every check passed: the frame, and whether the agent has bracketed
+    /// paste on.
+    Pass(Frame, bool),
     Human,
     JobMark,
     Mode(&'static str),
@@ -2493,6 +2634,7 @@ mod gap_withdrawal_tests {
                 job_mark: self.1.job_mark,
                 frame: self.0.clone(),
                 mode: self.1.mode,
+                paste_mode: true,
                 open: true,
             })
         }
@@ -2569,6 +2711,7 @@ mod gap_withdrawal_tests {
         let admission = Admission {
             activation: Ok(()),
             mode: Ok(()),
+            paste_mode: true,
             ledger_idle: true,
             watermark: 0,
             job_mark: 0,

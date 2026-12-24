@@ -1300,6 +1300,14 @@ desktopScenario("inbox-attention", async (page) => {
   await expect(pane.getByTestId("inbox-attention-tui-1")).toBeVisible();
 });
 
+desktopScenario("key-binding-hold", async (page) => {
+  await overview(page, "docs", "&messaging=key-binding");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByText("waiting: a Codex key binding uses a letter the deck types.").first()).toBeVisible();
+});
+
 desktopScenario("settings-daemons", async (page) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("dot-agent-deck.desktop-settings", JSON.stringify({

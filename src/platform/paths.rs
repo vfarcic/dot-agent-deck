@@ -2130,7 +2130,7 @@ fn reentrant_lookup<T>(
 
 /// `uid`'s home directory from the account database (`getpwuid_r`'s
 /// `pw_dir`), `None` when it has no entry or the lookup fails. Its callers:
-/// `composer_probe::install::spawn_start_dir` (Linux) and the launch folder
+/// `composer_probe::install::spawn_start_dir` and the launch folder
 /// a spawn records (`agent_pty::effective_launch_dir`, PRD #1790).
 #[cfg(unix)]
 pub(crate) fn passwd_home(uid: u32) -> Option<std::ffi::OsString> {
