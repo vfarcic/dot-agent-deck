@@ -27120,12 +27120,52 @@ fn render_mode_chip(frame: &mut Frame, mode: UiMode, area: Rect) -> Rect {
     }
 }
 
+/// The most rows a status message takes; the rest of a longer one is not shown.
+const STATUS_MESSAGE_ROWS: usize = 6;
+
+/// PRD #2828: a status message as it is drawn beside the mode chip, `width`
+/// columns wide. One that does not fit is wrapped, since the end of a refusal
+/// is where it says what to do; a word wider than the row, such as a path, is
+/// broken.
+fn status_message_lines(message: &str, width: u16) -> Vec<String> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let width = usize::from(width).max(1);
+    if message.width() <= width {
+        return vec![message.to_string()];
+    }
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for word in message.split_whitespace() {
+        if used > 0 {
+            if used + 1 + word.width() <= width {
+                lines.last_mut().expect("never empty").push(' ');
+                used += 1;
+            } else {
+                lines.push(String::new());
+                used = 0;
+            }
+        }
+        for c in word.chars() {
+            let cells = c.width().unwrap_or(0);
+            if used > 0 && used + cells > width {
+                lines.push(String::new());
+                used = 0;
+            }
+            lines.last_mut().expect("never empty").push(c);
+            used += cells;
+        }
+    }
+    lines.truncate(STATUS_MESSAGE_ROWS);
+    lines
+}
+
 /// PRD #144 — how many rows the bottom bar will occupy this frame, so the layout
 /// pass can reserve exactly that height (a wrapped 2-row bar must cede one row
 /// from the dashboard/pane region or the cards clip/overlap). Input / status
 /// modes render a single-row bar (an input field or a status message); the
 /// default button bar wraps via [`layout_button_bar`] across the full frame
-/// width. Mirrors the button set `render_bottom_bar` builds: the dashboard /
+/// width. In the modes that show that bar, a status message takes as many rows
+/// as it needs instead ([`status_message_lines`]). Mirrors the button set `render_bottom_bar` builds: the dashboard /
 /// orchestration views append the context buttons, the Mode view shows only the
 /// global commands. The enabled/disabled state never changes a button's width
 /// (disabled buttons render full-label-but-dimmed), so it is irrelevant here.
@@ -27138,7 +27178,10 @@ fn render_mode_chip(frame: &mut Frame, mode: UiMode, area: Rect) -> Rect {
 fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
     let rows = match ui.mode {
         UiMode::Filter | UiMode::Rename | UiMode::PaneInput | UiMode::CopyMode => 1,
-        _ if ui.status_message.is_some() => 1,
+        _ if let Some((msg, _)) = &ui.status_message => {
+            let (_, width) = mode_chip_bar_split(ui.mode, width);
+            status_message_lines(msg, width).len() as u16
+        }
         _ => {
             let mut buttons = global_bar_buttons(&ui.keybindings, ui.mode, true);
             // PRD #2119: reserved for `Generate`, the longer of the two
@@ -27347,9 +27390,12 @@ fn render_bottom_bar_below_notice(
         }
         _ => {
             if let Some((ref msg, _)) = ui.status_message {
-                let line = Line::styled(msg.as_str(), Style::default().fg(Color::Yellow));
-                frame.render_widget(Paragraph::new(line), area);
-                // A transient status message occupies the bar row this frame;
+                let lines: Vec<Line> = status_message_lines(msg, area.width)
+                    .into_iter()
+                    .map(|line| Line::styled(line, Style::default().fg(Color::Yellow)))
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), area);
+                // A transient status message occupies the bar's rows this frame;
                 // no buttons are drawn, so nothing is hit-testable.
                 ui.button_rects.clear();
             } else {
@@ -53393,7 +53439,8 @@ mod tests {
     }
 
     /// PRD #2828: how long to wait before starting a second agent like one the
-    /// deck just brought back is on the status line of a 180-column terminal.
+    /// deck just brought back is said without the names of the layers the
+    /// refusal passed. `status_message_010_…` draws it.
     #[test]
     fn a_refused_second_start_says_on_the_status_line_how_long_to_wait() {
         let refused = |label: &str| {
@@ -53411,7 +53458,6 @@ mod tests {
                 crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
             )
         );
-        assert!(" COMMAND  ".len() + shown.len() <= 180, "{shown}");
         // Another request's refusal, and one with a code, read the same.
         for label in [
             "start-prepared-agent",
@@ -57095,6 +57141,11 @@ mod tests {
     }
 
     fn glossary_frame_rows_at_width(state: &AppState, ui: &mut UiState, width: u16) -> Vec<String> {
+        frame_rows_at(state, ui, width, 1)
+    }
+
+    /// The same at `width`, with `bar_rows` rows for the bottom bar.
+    fn frame_rows_at(state: &AppState, ui: &mut UiState, width: u16, bar_rows: u16) -> Vec<String> {
         let backend = TestBackend::new(width, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         let filtered = filter_sessions(state, ui);
@@ -57111,7 +57162,8 @@ mod tests {
                     active_index: 0,
                     orchestration_statuses: vec![],
                 };
-                let layout = compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, 1);
+                let layout =
+                    compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, bar_rows);
                 render_frame(
                     frame,
                     state,
@@ -61360,6 +61412,75 @@ mod tests {
             Some("New agent failed: Command failed: daemon refused the start")
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  New agent failed: Command failed: daemon refused the start");
+    }
+
+    /// Scenario: In an 80-column terminal, start a second agent with the
+    /// command and folder of one the deck just brought back. The daemon refuses,
+    /// and the whole refusal is on screen, wrapped, the wait at its end
+    /// included; at 180 columns it is on one row.
+    #[spec("dashboard/status-message/010")]
+    #[test]
+    fn status_message_010_a_long_refusal_is_readable_at_80_columns() {
+        use tokio::sync::RwLock;
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(RwLock::new(snapshot.clone()));
+        let refusal = crate::daemon_client::ClientError::Server(format!(
+            "start-agent: {}",
+            crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+        ));
+        let pc = Arc::new(RefusingPaneController {
+            error: PaneError::of_daemon(refusal),
+            inner: CapturingPaneController::new(),
+        });
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        dispatch_action(
+            Action::SpawnPane(Box::new(plain_card_request("/work/card"))),
+            &mut ui,
+            &*pc,
+            &state,
+            &mut tab_manager,
+            &snapshot,
+            &[],
+            None,
+            Rect::new(0, 0, 80, 24),
+        );
+        let bar = |ui: &mut UiState, width: u16| {
+            let rows = bottom_bar_rows(ui, width, 24);
+            let shown = frame_rows_at(&snapshot, ui, width, rows);
+            shown[24 - usize::from(rows)..].to_vec()
+        };
+        assert_eq!(
+            bar(&mut ui, 80),
+            [
+                " COMMAND  New agent failed: This agent is already back after the deck restarted.",
+                "          To start another with the same command and folder, wait five minutes.",
+            ]
+        );
+        assert_eq!(
+            bar(&mut ui, 180),
+            [format!(
+                " COMMAND  New agent failed: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            )]
+        );
+    }
+
+    /// PRD #2828: a word wider than the row is broken rather than cut, wide
+    /// characters take two columns, and a message that fits stays as it is.
+    #[test]
+    fn a_status_message_is_wrapped_by_columns() {
+        assert_eq!(status_message_lines("a  b", 4), ["a  b"]);
+        assert_eq!(
+            status_message_lines("ab /12345678 c", 5),
+            ["ab", "/1234", "5678", "c"]
+        );
+        assert_eq!(status_message_lines("日本語 x", 4), ["日本", "語 x"]);
+        assert_eq!(
+            status_message_lines(&"x".repeat(100), 10).len(),
+            STATUS_MESSAGE_ROWS
+        );
+        assert_eq!(status_message_lines("", 0), [""]);
     }
 
     // --- Issue #1799: the dialogs that predate PRD #1666 part 2's guard ---
