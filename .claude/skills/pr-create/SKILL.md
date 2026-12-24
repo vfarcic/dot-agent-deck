@@ -105,8 +105,8 @@ It reads Qodo's comment for the head and Greptile's summary, prints `ANSWERED=` 
 
 A finding counts as **answered** when one of these holds, and nothing else counts:
 
-- **fixed** — Qodo itself marks the item resolved (struck through, `✓ Resolved`, naming the resolving commit). A fix commit you pushed is not enough on its own: Qodo re-reviews it, and until it marks the item, reply.
-- **thread** — the item's review thread is resolved, or has a reply from a person (not a bot account). Greptile's summary links its thread; Qodo's medium and above have one.
+- **fixed** — Qodo marks the item `✓ Resolved` and the resolving commit it names changes the file the finding cites. Qodo's mark alone does not count, because it can be wrong (issue #2980: on PR #2919 it marked a security finding resolved by a commit that never touched the cited file), and a resolution whose own reason says "no match" never counts. Nor does `✗ Dismissed` or `⊘ Outdated`, which name no commit. A fix commit you pushed is not enough on its own: Qodo re-reviews it, and until it marks the item, reply. When the fix is in another file than the one cited, reply saying where.
+- **thread** — the item's review thread was resolved by a person, or has a reply from a person (not a bot account). A thread Qodo resolved itself, with no such reply, does not count. Greptile's summary links its thread; Qodo's medium and above have one.
 - **comment** — a PR comment from a person quotes the item's **title** (or its Qodo finding id, the UUID in its "View" link). Quote the title, not the number: Qodo renumbers its items on every review, titles stay.
 
 ## 4. Answer and resolve every finding
