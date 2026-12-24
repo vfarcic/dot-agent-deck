@@ -635,7 +635,8 @@ pub(crate) struct QuestionDto {
     pub detail: String,
     /// The confirming button's label.
     pub confirm: &'static str,
-    /// The decks it is about, which the run names.
+    /// The entries it is about, each by its connection's id, which the run
+    /// names: an entry that changes gets another id.
     pub selections: Vec<String>,
 }
 
@@ -666,22 +667,29 @@ impl From<manage::Finished> for ManagedDto {
 /// do.
 fn named(decks: &[ClusterDeckEntry], name: &str) -> Result<ClusterDeckEntry, String> {
     selected(decks.to_vec(), name)
-        .or_else(|| {
-            decks
-                .iter()
-                .find(|deck| {
-                    crate::dto::deck_wire_id(&dot_agent_deck::daemon_client::Endpoint::Cluster(
-                        (*deck).clone(),
-                    )) == name
-                })
-                .cloned()
-        })
+        .or_else(|| pinned(decks, name))
         .ok_or_else(|| NOT_ON_THIS_COMPUTER.to_string())
 }
 
-/// `request` on the decks of `decks` it names.
-fn action_of(request: ManageRequest, decks: &[ClusterDeckEntry]) -> Result<manage::Action, String> {
-    let deck = |name: &str| named(decks, name);
+/// The id of `deck`'s connection, which every field of its entry goes into:
+/// a question answers it, so the run finds the entry that was asked about or
+/// none.
+fn pin(deck: &ClusterDeckEntry) -> String {
+    crate::dto::deck_wire_id(&dot_agent_deck::daemon_client::Endpoint::Cluster(
+        deck.clone(),
+    ))
+}
+
+/// The one of `decks` with the connection id `id`.
+fn pinned(decks: &[ClusterDeckEntry], id: &str) -> Option<ClusterDeckEntry> {
+    decks.iter().find(|deck| pin(deck) == id).cloned()
+}
+
+/// `request` on the decks it names, each found by `deck`.
+fn action_of(
+    request: ManageRequest,
+    deck: impl Fn(&str) -> Result<ClusterDeckEntry, String>,
+) -> Result<manage::Action, String> {
     Ok(match request {
         ManageRequest::Remove { selection } => manage::Action::Remove(deck(&selection)?),
         ManageRequest::Upgrade { selections } => manage::Action::Upgrade(
@@ -710,11 +718,11 @@ pub(crate) fn question_of(
 ) -> Result<QuestionDto, String> {
     let request = match request {
         ManageRequest::Upgrade { selections } if selections.is_empty() => ManageRequest::Upgrade {
-            selections: decks.iter().map(|deck| added(deck).selection).collect(),
+            selections: decks.iter().map(pin).collect(),
         },
         request => request,
     };
-    let action = action_of(request, decks)?;
+    let action = action_of(request, |name| named(decks, name))?;
     let (about, agents) = match &action {
         manage::Action::Remove(entry) => (vec![entry], count(entry)),
         manage::Action::Upgrade(entries) => (entries.iter().collect(), None),
@@ -725,15 +733,12 @@ pub(crate) fn question_of(
         warning: action.warning(agents),
         detail: action.detail(),
         confirm: action.confirm(),
-        selections: about
-            .into_iter()
-            .map(|entry| added(entry).selection)
-            .collect(),
+        selections: about.into_iter().map(pin).collect(),
     })
 }
 
-/// Do what `request` asks of the decks of `decks`, through `programs`; each
-/// step's line goes to `line`, escaped.
+/// Do what `request` asks of the decks of `decks`, each named as the question
+/// named it, through `programs`; each step's line goes to `line`, escaped.
 pub(crate) fn manage_now(
     request: ManageRequest,
     decks: &[ClusterDeckEntry],
@@ -743,7 +748,9 @@ pub(crate) fn manage_now(
     ask_deck: manage::AskDeck<'_>,
     line: &mut dyn FnMut(String),
 ) -> Result<ManagedDto, String> {
-    let action = action_of(request, decks)?;
+    let action = action_of(request, |id| {
+        pinned(decks, id).ok_or_else(|| manage::ENTRY_CHANGED.to_string())
+    })?;
     Ok(action
         .run(caller_is_agent, programs, remotes, ask_deck, &mut |text| {
             line(escape_control_and_bidi(&text))
@@ -1189,7 +1196,7 @@ mod tests {
             );
             assert_eq!(question.detail, manage::NOT_DELETED);
             assert_eq!(question.confirm, manage::REMOVE_DECK);
-            assert_eq!(question.selections, ["cluster:k7m2q4xa"]);
+            assert_eq!(question.selections, [wire.as_str()]);
         }
         let every = question_of(
             ManageRequest::Upgrade { selections: vec![] },
@@ -1200,7 +1207,7 @@ mod tests {
         assert_eq!(every.title, manage::UPGRADE_ALL);
         assert_eq!(every.warning, manage::UPGRADE_WARNING);
         assert!(every.detail.contains("team-deck, review"), "{every:?}");
-        assert_eq!(every.selections, ["cluster:k7m2q4xa", "cluster:bcdefghi"]);
+        assert_eq!(every.selections, [pin(&decks[0]), pin(&decks[1])]);
         assert_eq!(
             question_of(
                 ManageRequest::Remove {
@@ -1245,6 +1252,46 @@ mod tests {
         assert!(!refused.contains(TOKEN), "{refused}");
     }
 
+    /// A question about a deck whose entry then names another cluster, under
+    /// the same id: what the question named runs nothing, for each change,
+    /// and neither does the deck's id alone, which would find the new entry.
+    #[test]
+    fn a_confirmed_change_never_reaches_a_replaced_entry() {
+        let asked = [deck("team-deck", "k7m2q4xa")];
+        let moved = [ClusterDeckEntry {
+            context: "another-cluster".into(),
+            ..asked[0].clone()
+        }];
+        let remove = |selection: String| ManageRequest::Remove { selection };
+        let question = question_of(remove("cluster:k7m2q4xa".into()), &asked, |_| None).unwrap();
+        let named = question.selections[0].clone();
+        for request in [
+            remove(named.clone()),
+            remove("cluster:k7m2q4xa".into()),
+            ManageRequest::Upgrade {
+                selections: vec![named.clone()],
+            },
+            ManageRequest::Credentials {
+                selection: named,
+                rows: Vec::new(),
+            },
+        ] {
+            let refused = manage_now(
+                request,
+                &moved,
+                || panic!("nothing is run"),
+                &manage::Programs {
+                    kubectl: "/nonexistent/kubectl".into(),
+                    helm: "/nonexistent/helm".into(),
+                },
+                std::path::Path::new("/nonexistent/remotes.toml"),
+                &mut |_| panic!("the deck is not asked"),
+                &mut |line| panic!("{line}"),
+            );
+            assert_eq!(refused.unwrap_err(), manage::ENTRY_CHANGED);
+        }
+    }
+
     /// The webview's requests, as it sends them.
     #[test]
     fn the_webview_s_requests_are_read() {
@@ -1279,11 +1326,12 @@ mod tests {
             helm: dir.path().join("no-helm").into(),
         };
         let decks = [deck("team-deck", "k7m2q4xa")];
+        dot_agent_deck::cluster_link::registry::add(&remotes, decks[0].clone()).unwrap();
         let remove = |agent: fn() -> bool, failed: Option<manage::AskFailed>| {
             let mut lines = Vec::new();
             let done = manage_now(
                 ManageRequest::Remove {
-                    selection: "cluster:k7m2q4xa".into(),
+                    selection: pin(&decks[0]),
                 },
                 &decks,
                 agent,

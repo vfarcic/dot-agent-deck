@@ -38,9 +38,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
-use crate::deck_list::{HIDDEN_CREDENTIAL, hide_credentials};
+use crate::deck_list::{HIDDEN_CREDENTIAL, hides};
 use crate::substrate::check::PieceState;
-use crate::substrate::repository::holds_credential;
 
 // The kubectl to run, the deck's labels and names, and its id's form are
 // the link's (`crate::cluster_link`), which reads what `prepare` and the
@@ -97,10 +96,10 @@ pub struct Target {
 /// A part of a shown command: [`HIDDEN_CREDENTIAL`] when the deck list hides
 /// it, and otherwise escaped and whole.
 pub fn shown_value(value: &str) -> String {
-    if hide_credentials(value) == value {
-        crate::untrusted_text::escape_control_and_bidi(value)
-    } else {
+    if hides(value) {
         HIDDEN_CREDENTIAL.to_string()
+    } else {
+        crate::untrusted_text::escape_control_and_bidi(value)
     }
 }
 
@@ -610,10 +609,10 @@ impl Report {
 /// commands print it: escaped, cut to length and framed as text from outside
 /// ([`crate::untrusted_text::mark_substrate_text`]), since an agent may be
 /// reading. A diagnostic is framed even when it is one word; only
-/// [`outside_name`] leaves a name unframed. Text that holds a known token is
-/// withheld.
+/// [`outside_name`] leaves a name unframed. Text a part of which the deck list
+/// would hide ([`hides`]) is withheld.
 pub fn outside_text(text: &str) -> String {
-    if holds_credential(text) {
+    if hides(text) {
         return HIDDEN_CREDENTIAL.into();
     }
     let escaped = crate::untrusted_text::escape_control_and_bidi(text);
@@ -638,7 +637,7 @@ pub fn outside_name(text: &str) -> String {
         && text.chars().all(inner)
         && !text.contains("//")
         && !text.contains("..")
-        && !holds_credential(text);
+        && !hides(text);
     if named {
         text.to_string()
     } else {

@@ -175,7 +175,7 @@ It works for decks in clusters. For a deck on a server you reach over ssh, run t
 
 Removing a deck deletes every one of its agents and their sandboxes, uninstalls the deck and deletes its keys and this computer's entry for it, after one confirmation. Nothing is saved first. Your credential Secrets, the namespace and branches on the remote are not deleted.
 
-- **Desktop app:** on the Dashboard, open the deck's **⋯** menu and choose **Remove deck**. The dialog names the deck and how many agents it has; **Remove deck** removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. The deck then leaves the Dashboard within a few seconds.
+- **Desktop app:** on the Dashboard, open the deck's **⋯** menu and choose **Remove deck**. The dialog names the deck and how many agents it has; **Remove deck** (or `Enter`) removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. The deck then leaves the Dashboard within a few seconds.
 - **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the same things, `Enter` removes it, and the same steps are shown. Once the deck is gone, `Enter` closes the TUI.
 - **Command line:** `dot-agent-deck remote remove <name> --uninstall` asks the same question on the terminal; add `--yes` to skip it. It exits 0 when the deck is removed, 1 when it refused, failed or got no answer, and 4 when the removal is incomplete or waits for you to remove the deck from its repository.
 
@@ -189,6 +189,7 @@ When something stops it, nothing after that step runs, and running Remove again 
 - **A deck installed from a repository** (Argo CD, Flux, or a plain render applied with `kubectl`): its agents are deleted and it starts no more, but it is not uninstalled. Remove it from the repository its tool applies, then press Remove again to delete its keys and this entry.
 - **The removal did not reach the deck, or the deck refused it**: nothing was removed, and the message gives the `helm uninstall` command and the commands a Substrate owner runs to remove it by hand.
 - **The deck's answer was lost**: the deck may have deleted some or all of its agents, and once it has begun it starts no agent. Nothing was uninstalled. Press Remove again: the deck carries on and says what is left. The message also gives the commands to remove it by hand.
+- **The deck's entry on this computer changed after you were asked**, for example because another window removed it: nothing was changed. Open the deck again and try again; Upgrade and Change credentials do the same.
 - **The deck is no longer in the cluster**: its keys and this entry are deleted, and the message says its sandboxes could not be checked, with the commands a Substrate owner runs to check and delete what is left.
 
 ## Upgrade a deck in a cluster
@@ -199,9 +200,9 @@ When something stops it, nothing after that step runs, and running Remove again 
 - **TUI:** attached to the deck, `u` upgrades it and `U` upgrades every deck in a cluster on this computer's list, each after the warning. The warning stays at the top while `↑`/`↓` and `PgUp`/`PgDn` scroll a long list of decks or a long result.
 - **Command line:** `dot-agent-deck remote upgrade <name>` asks first, and `--yes` skips the question. `remote upgrade --all` includes decks in clusters; with `--json`, which asks nothing, each one is listed as skipped, saying to upgrade it by name, and the command exits non-zero. `remote upgrade <name> --json` for a deck in a cluster is refused before anything runs.
 
-In both clients, a window too small to show the whole warning says so, and nothing can be confirmed until it is bigger.
+In both clients, `Enter` confirms and `Esc` cancels. A window too small to show the whole warning says so, and nothing can be confirmed until it is bigger.
 
-A deck that already runs this version is left as it is, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
+A deck that already runs this version is left as it is once its pod runs, and one that runs a newer version is not downgraded. Running agents come back after the pod is replaced, as they do after any restart.
 
 If a field of the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm refuses to upgrade it or change its credentials. The message names the field and the tool that set it, and for a label or an annotation gives the `kubectl` command that undoes the change; run it, then try again.
 
@@ -209,7 +210,7 @@ If a field of the deck's workload was changed with `kubectl`, for example with `
 
 The deck's credentials are one list, fixed at install. Changing it replaces the deck's pod through Helm, with the same warning as Upgrade about decks managed another way. Agents started afterwards get the new list; a running agent keeps the credentials it started with until it is restarted.
 
-- **Desktop app:** under **Settings** → **Substrate**, open **Change install settings** with the button beside a setting marked **set at install**, then press **Change credentials** (or `c`). Edit, add and remove rows; **Apply** asks once with the new list before it runs.
+- **Desktop app:** under **Settings** → **Substrate**, open **Change install settings** with the button beside a setting marked **set at install**, then press **Change credentials** (or `c`). Edit, add and remove rows; **Apply** (or `a`, when the keyboard is not in a field) asks once with the new list before it runs.
 - **TUI:** in **Change install settings**, press `c` (**Change credentials**). `↑`/`↓` choose a row, `Enter` edits its Secret, `p` what it is for, `n` adds one, `d` deletes one, and `a` (**Apply**) asks once with the new list before it runs.
 - **Command line:** `dot-agent-deck cluster-deck credentials --context <context> --namespace <namespace> --name <name> --credential anthropic=agent-secrets/anthropic/api-key …` with the whole new list, or `--none` for no credentials. It asks first; `--yes` skips the question.
 

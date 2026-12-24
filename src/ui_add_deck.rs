@@ -1540,7 +1540,7 @@ fn body_lines(deck: &AddDeck, width: usize) -> Vec<Line<'static>> {
 /// What a field shows of `value`: a value that looks like a credential is
 /// not drawn, so a key pasted into the wrong field does not stay on screen.
 fn shown_value(value: &str) -> String {
-    if crate::substrate::repository::holds_credential(value) {
+    if crate::deck_list::hides(value) {
         setup::words::NOT_SHOWN_CREDENTIAL.to_string()
     } else {
         escape_control_and_bidi(value)

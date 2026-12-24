@@ -1327,7 +1327,13 @@ mod tests {
                     atespace: "dot-agent-deck-k7m2q4xa".into(),
                 },
             };
-            crate::substrate::removal::sweep(&mut listed, "dot-agent-deck-k7m2q4xa", &[]).await
+            crate::substrate::removal::sweep(
+                &crate::substrate::removal::sweep_turn().await,
+                &mut listed,
+                "dot-agent-deck-k7m2q4xa",
+                &[],
+            )
+            .await
         });
         assert!(!removal.complete(), "{removal:?}");
         let outcome = manage::RemoveOutcome::Incomplete(removal);

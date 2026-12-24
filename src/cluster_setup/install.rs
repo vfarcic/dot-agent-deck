@@ -455,9 +455,11 @@ pub fn install(
 
     // 4. Start.
     report(Step::Start, StepUpdate::Running);
-    let started = wait_started(&target, request.start_timeout, &mut |note| {
-        report(Step::Start, StepUpdate::Note(note))
-    });
+    let started = wait_started(
+        &|| verify::run(&target),
+        request.start_timeout,
+        &mut |note| report(Step::Start, StepUpdate::Note(note)),
+    );
     if let Err(why) = started {
         return fail(&mut report, Step::Start, why);
     }
@@ -500,18 +502,18 @@ pub fn install(
     }
 }
 
-/// Wait until the deck of `target` runs as the chart made it, within
+/// Wait until `check` finds the deck running as the chart made it, within
 /// `timeout`: each new reason it does not yet goes to `note`. PRD #2662 M9e:
 /// an upgrade and a changed credentials list wait the same way.
 pub(crate) fn wait_started(
-    target: &crate::cluster_deck_cli::Target,
+    check: &dyn Fn() -> Result<Report, String>,
     timeout: Duration,
     note: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let mut last_note = String::new();
     loop {
-        let found = verify::run(target);
+        let found = check();
         let failing = match &found {
             Ok(found) => found
                 .lines

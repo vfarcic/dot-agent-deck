@@ -6731,6 +6731,10 @@ fn run_cluster_remove(name: &str, yes: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let remotes = dot_agent_deck::remote::default_remotes_path();
+    if let Err(why) = manage::still_listed(&remotes, std::slice::from_ref(&entry)) {
+        eprintln!("Error: {why}");
+        return ExitCode::FAILURE;
+    }
     let outcome = manage::remove(
         &manage::Programs::this_computer(),
         &entry,
@@ -6785,6 +6789,11 @@ fn run_cluster_upgrade(
         eprintln!("Nothing was upgraded.");
         return ExitCode::FAILURE;
     }
+    let remotes = dot_agent_deck::remote::default_remotes_path();
+    if let Err(why) = manage::still_listed(&remotes, entries) {
+        eprintln!("Error: {why}");
+        return ExitCode::FAILURE;
+    }
     let mut failed = false;
     for entry in entries {
         let request = manage::ChangeRequest {
@@ -6804,7 +6813,7 @@ fn run_cluster_upgrade(
                     "{}: {why}",
                     dot_agent_deck::deck_list::shown_field(&entry.name)
                 );
-                failed |= !why.contains("already runs");
+                failed = true;
             }
         }
     }

@@ -50,17 +50,31 @@ const OWNERSHIP_MARKS: [&str; 10] = [
 /// Run `verify`. An error is an option that was refused before anything ran.
 pub fn run(target: &Target) -> Result<Report, String> {
     let target = target.clone().validated()?;
-    let kubectl = target.kubectl();
-    Ok(Report {
-        lines: match installed(&kubectl, &target) {
-            Ok((id, running)) => lines(&kubectl, &target, &id, running),
-            Err(line) => vec![line],
-        },
-    })
+    Ok(checked(&target.kubectl(), &target, None))
 }
 
-/// The id of the one deck of this name that is installed, and its line.
-fn installed(kubectl: &Kubectl, target: &Target) -> Result<(String, Line), Line> {
+/// [`run`] for deck `id` of this computer's list, through `kubectl`. Its
+/// `target` was accepted when it was registered
+/// ([`crate::cluster_link::registry::ClusterDeckEntry::validate`]), which
+/// keeps a value that only holds what looks like a credential: it is not
+/// refused here as a typed one is, and is shown hidden.
+pub(crate) fn run_registered(kubectl: &Kubectl, target: &Target, id: &str) -> Report {
+    checked(kubectl, target, Some(id))
+}
+
+/// The lines for the deck of `target`: the one with `id`, or with its name.
+fn checked(kubectl: &Kubectl, target: &Target, id: Option<&str>) -> Report {
+    Report {
+        lines: match installed(kubectl, target, id) {
+            Ok((id, running)) => lines(kubectl, target, &id, running),
+            Err(line) => vec![line],
+        },
+    }
+}
+
+/// The id of the one deck with `id`, or of this name, that is installed, and
+/// its line.
+fn installed(kubectl: &Kubectl, target: &Target, id: Option<&str>) -> Result<(String, Line), Line> {
     let title = "Deck";
     let shown = target.shown();
     let (name, namespace) = (&shown.name, &shown.namespace);
@@ -73,7 +87,10 @@ fn installed(kubectl: &Kubectl, target: &Target) -> Result<(String, Line), Line>
             ))
         })?
         .into_iter()
-        .filter(|deck| deck.name == target.name)
+        .filter(|deck| match id {
+            Some(id) => deck.id == id,
+            None => deck.name == target.name,
+        })
         .map(|deck| deck.id)
         .collect();
     match (ids.pop(), ids.is_empty()) {
@@ -315,7 +332,7 @@ fn last_words(said: &str) -> String {
     const LIMIT: usize = 400;
     let said = said.trim();
     let cut = said.chars().count().saturating_sub(LIMIT);
-    if cut == 0 || crate::substrate::repository::holds_credential(said) {
+    if cut == 0 || crate::deck_list::hides(said) {
         return outside_text(said);
     }
     let tail: String = said.chars().skip(cut).collect();
@@ -356,9 +373,8 @@ fn differing(expected: &Value, live: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What of the pod's and its container's isolation is not the chart's.
-fn security(spec: &Spec, workload: &str) -> Vec<String> {
-    let mut found = Vec::new();
+/// The chart's security contexts, the pod's and its container's.
+fn chart_security() -> (Value, Value) {
     let pod = json!({
         "runAsNonRoot": true,
         "runAsUser": 65532,
@@ -372,6 +388,13 @@ fn security(spec: &Spec, workload: &str) -> Vec<String> {
         "readOnlyRootFilesystem": true,
         "capabilities": {"drop": ["ALL"]},
     });
+    (pod, container)
+}
+
+/// What of the pod's and its container's isolation is not the chart's.
+fn security(spec: &Spec, workload: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let (pod, container) = chart_security();
     for (whose, expected, live) in [
         ("pod", &pod, &spec.spec["securityContext"]),
         (
@@ -464,6 +487,41 @@ fn chart_volumes(id: &str, claim: Option<&str>) -> BTreeMap<String, Value> {
     volumes
 }
 
+/// The mounts the chart gives the deck's container.
+fn chart_mounts() -> Vec<Value> {
+    vec![
+        json!({"name": "cluster", "mountPath": "/run/dot-agent-deck/cluster", "readOnly": true}),
+        json!({"name": "link", "mountPath": "/run/dot-agent-deck/link", "readOnly": true}),
+        json!({"name": "state", "mountPath": "/var/lib/dot-agent-deck"}),
+        json!({"name": "tmp", "mountPath": "/tmp"}),
+    ]
+}
+
+/// The pod spec the chart gives deck `id`, for a test's stand-in cluster:
+/// the StatefulSet's, or with `claim` the live pod's.
+#[cfg(test)]
+pub(crate) fn chart_spec(id: &str, claim: Option<&str>) -> Value {
+    let (pod, container) = chart_security();
+    let volumes: Vec<Value> = chart_volumes(id, claim)
+        .into_iter()
+        .map(|(name, mut volume)| {
+            volume["name"] = name.into();
+            volume
+        })
+        .collect();
+    json!({
+        "securityContext": pod,
+        "automountServiceAccountToken": false,
+        "serviceAccountName": workload_name(id),
+        "containers": [{
+            "name": CONTAINER,
+            "securityContext": container,
+            "volumeMounts": chart_mounts(),
+        }],
+        "volumes": volumes,
+    })
+}
+
 /// What the API server writes into a volume or mount that does not set it.
 const SERVER_DEFAULTS: [(&str, u64); 1] = [("maxExpirationSeconds", 86400)];
 
@@ -548,12 +606,7 @@ fn mounts(spec: &Spec, id: &str) -> Vec<String> {
     }
     found.extend(volumes.keys().map(|name| format!("has no volume {name}")));
 
-    let mut expected = vec![
-        json!({"name": "cluster", "mountPath": "/run/dot-agent-deck/cluster", "readOnly": true}),
-        json!({"name": "link", "mountPath": "/run/dot-agent-deck/link", "readOnly": true}),
-        json!({"name": "state", "mountPath": "/var/lib/dot-agent-deck"}),
-        json!({"name": "tmp", "mountPath": "/tmp"}),
-    ];
+    let mut expected = chart_mounts();
     for mount in spec.container()["volumeMounts"]
         .as_array()
         .into_iter()

@@ -144,7 +144,7 @@ pub const HIDDEN_CREDENTIAL: &str = "(hidden: it looks like a credential)";
 /// deck reaches, `kubectl`'s context included, is the field as written.
 pub fn shown_field(value: &str) -> String {
     const MAX_CHARS: usize = 120;
-    if hide_credentials(value) != value {
+    if hides(value) {
         return HIDDEN_CREDENTIAL.to_string();
     }
     let shown = crate::untrusted_text::escape_control_and_bidi(value);
@@ -153,6 +153,12 @@ pub fn shown_field(value: &str) -> String {
     } else {
         format!("{}…", shown.chars().take(MAX_CHARS).collect::<String>())
     }
+}
+
+/// Whether a deck list hides `value`, or a part of it: what every other text
+/// that repeats a saved value, or what a program said about one, asks too.
+pub fn hides(value: &str) -> bool {
+    hide_credentials(value) != value
 }
 
 /// Whether `text` holds a known token

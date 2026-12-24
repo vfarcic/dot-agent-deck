@@ -16386,8 +16386,10 @@ impl AgentPtyRegistry {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let sweeping = Arc::clone(self);
                 runtime.spawn(async move {
-                    let unanswered = crate::substrate::removal::unanswered();
-                    let removal = crate::daemon_protocol::sweep_deck(&sweeping, &unanswered).await;
+                    let turn = crate::substrate::removal::sweep_turn().await;
+                    let unanswered = turn.unanswered();
+                    let removal =
+                        crate::daemon_protocol::sweep_deck(&turn, &sweeping, &unanswered).await;
                     tracing::info!(
                         left = removal.left.len(),
                         deleted = removal.deleted,

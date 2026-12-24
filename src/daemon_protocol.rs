@@ -8737,7 +8737,9 @@ async fn remove_deck(
         Ok(Err(why)) => return AttachResponse::err(why),
         Err(_) => return AttachResponse::err("Nothing was removed: the removal did not start."),
     }
-    let unanswered = removal::wait_for_creates(removal::CREATE_WAIT).await;
+    // Another client's removal, or the one a restart carried on, ends first.
+    let turn = removal::sweep_turn().await;
+    let unanswered = turn.wait_for_creates(removal::CREATE_WAIT).await;
     for record in registry.agent_records() {
         let (outcome, hold) = stop_agent_request(
             &record.id,
@@ -8754,14 +8756,15 @@ async fn remove_deck(
         drop(hold);
     }
     AttachResponse {
-        deck_removal: Some(sweep_deck(registry, &unanswered).await),
+        deck_removal: Some(sweep_deck(&turn, registry, &unanswered).await),
         ..AttachResponse::ok()
     }
 }
 
 /// PRD #2662 M9e: empty this deck's atespace ([`crate::substrate::removal::sweep`]),
-/// counting `unanswered` creates as left.
+/// counting `unanswered` creates as left. `turn` is this sweep's.
 pub(crate) async fn sweep_deck(
+    turn: &crate::substrate::removal::SweepTurn,
     registry: &AgentPtyRegistry,
     unanswered: &[crate::substrate::removal::Pending],
 ) -> crate::substrate::removal::DeckRemoval {
@@ -8796,7 +8799,7 @@ pub(crate) async fn sweep_deck(
                         control,
                         atespace: atespace.clone(),
                     };
-                    sweep(&mut space, &atespace, unanswered).await
+                    sweep(turn, &mut space, &atespace, unanswered).await
                 }
                 // A deck that never created anything in its atespace, such as
                 // one installed before the Substrate owner's step, has
@@ -8815,7 +8818,7 @@ pub(crate) async fn sweep_deck(
         // nothing is left once they are closed, but an unanswered create.
         _ => {
             let mut nothing = NoAtespace;
-            sweep(&mut nothing, "", unanswered).await
+            sweep(turn, &mut nothing, "", unanswered).await
         }
     }
 }

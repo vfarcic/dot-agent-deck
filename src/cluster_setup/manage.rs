@@ -47,6 +47,10 @@ pub const UPGRADE_ALL: &str = "Upgrade decks in a cluster";
 /// nothing can be confirmed then.
 pub const TOO_SMALL: &str = "Make this window bigger: it cannot show the whole warning.";
 
+/// Said when a confirmed change is refused since the deck's entry on this
+/// computer is not the one the question was about.
+pub const ENTRY_CHANGED: &str = "Nothing was changed: the entry of a deck this was about is gone from this computer or was changed since you were asked. Open the deck again, then try again.";
+
 /// Said while a change runs.
 pub const RUNNING: &str = "Running; each step is shown as it runs";
 
@@ -422,14 +426,10 @@ pub fn remove(
         Err(why) => return failed(progress, RemoveStep::Access, why),
     };
     if installed == InstalledBy::Missing {
-        if let Err(why) = forget(programs, entry, &target, remotes) {
-            return failed(progress, RemoveStep::Forget, why);
+        match forget(programs, entry, &target, remotes) {
+            Ok(what) => done(progress, RemoveStep::Forget, what),
+            Err(why) => return failed(progress, RemoveStep::Forget, why),
         }
-        done(
-            progress,
-            RemoveStep::Forget,
-            "deleted its keys and this entry".into(),
-        );
         return Ok(RemoveOutcome::NotInCluster {
             message: format!(
                 "{name} is no longer in the cluster. DOT Deck could not check whether its sandboxes were deleted. A Substrate owner can check and delete what is left in {atespace}:",
@@ -507,14 +507,10 @@ pub fn remove(
     );
 
     // 4. Its keys and the entry.
-    if let Err(why) = forget(programs, entry, &target, remotes) {
-        return failed(progress, RemoveStep::Forget, why);
+    match forget(programs, entry, &target, remotes) {
+        Ok(what) => done(progress, RemoveStep::Forget, what),
+        Err(why) => return failed(progress, RemoveStep::Forget, why),
     }
-    done(
-        progress,
-        RemoveStep::Forget,
-        "deleted its keys and this entry".into(),
-    );
     Ok(RemoveOutcome::Removed {
         owner: owner::remove_commands(&target, &entry.id, None),
     })
@@ -604,13 +600,15 @@ fn uninstall_access(programs: &Programs, target: &Target) -> Result<Option<Strin
     }))
 }
 
-/// Delete the link's two key Secrets and the entry on this computer.
+/// Delete the link's two key Secrets and the entry on this computer, and say
+/// so. An entry that changed meanwhile is another deck's, or this one's in
+/// another place, and stays.
 fn forget(
     programs: &Programs,
     entry: &ClusterDeckEntry,
     target: &Target,
     remotes: &Path,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let args: Vec<String> = [
         "delete".to_string(),
         "secret".to_string(),
@@ -625,7 +623,13 @@ fn forget(
         .kubectl(target)
         .run(&args, None)
         .map_err(|e: KubectlError| format!("deleting the link's keys failed: {e}"))?;
-    crate::cluster_link::registry::remove(remotes, &entry.name).map(|_| ())
+    let gone = crate::cluster_link::registry::remove_entry(remotes, entry)?;
+    Ok(if gone {
+        "deleted its keys and this entry"
+    } else {
+        "deleted its keys; its entry on this computer was changed meanwhile and is kept"
+    }
+    .into())
 }
 
 /// [`remove`]'s `ask_deck` through the deck's link. `from_agent_pane` is
@@ -761,11 +765,7 @@ pub fn credential_list(rows: &[(String, String)]) -> Result<CredentialList, Stri
 /// A part of a credential's row as it is shown: never one that looks like a
 /// credential itself.
 pub fn shown_credential(value: &str) -> String {
-    if crate::substrate::repository::holds_credential(value) {
-        crate::deck_list::HIDDEN_CREDENTIAL.to_string()
-    } else {
-        crate::untrusted_text::escape_control_and_bidi(value)
-    }
+    crate::cluster_deck_cli::shown_value(value)
 }
 
 impl Action {
@@ -830,9 +830,19 @@ impl Action {
         }
     }
 
+    /// The entries it changes.
+    fn entries(&self) -> &[ClusterDeckEntry] {
+        match self {
+            Self::Remove(entry) | Self::Credentials(entry, _) => std::slice::from_ref(entry),
+            Self::Upgrade(entries) => entries,
+        }
+    }
+
     /// Do it, once a person confirmed it; it blocks until it is done. It is
     /// refused, as the CLI's commands are, when `caller_is_agent` says that
-    /// an agent in a deck pane asks. Each step's line goes to `line`;
+    /// an agent in a deck pane asks, and when an entry it is about is no
+    /// longer on the list beside `remotes` as it was asked about
+    /// ([`still_listed`]). Each step's line goes to `line`;
     /// `ask_deck` is [`remove`]'s.
     pub fn run(
         &self,
@@ -846,6 +856,9 @@ impl Action {
             return Finished::failed(
                 crate::daemon_protocol::CLIENT_ONLY_REFUSED_FROM_AGENT.to_string(),
             );
+        }
+        if let Err(why) = still_listed(remotes, self.entries()) {
+            return Finished::failed(why);
         }
         match self {
             Self::Remove(entry) => {
@@ -879,7 +892,7 @@ impl Action {
                     }) {
                         Ok(done) => text.push(done),
                         Err(why) => {
-                            ok &= why.contains("already runs");
+                            ok = false;
                             text.push(format!("{name}: {why}"));
                         }
                     }
@@ -912,6 +925,17 @@ impl Action {
     }
 }
 
+/// Refuse a change a person confirmed when one of `entries`, which the
+/// question was about, is not on the list beside `remotes` as it was then:
+/// it would reach a deck nobody asked about.
+pub fn still_listed(remotes: &Path, entries: &[ClusterDeckEntry]) -> Result<(), String> {
+    if crate::cluster_link::registry::holds(remotes, entries)? {
+        Ok(())
+    } else {
+        Err(ENTRY_CHANGED.to_string())
+    }
+}
+
 /// A change made through `helm upgrade`: a new version, or a new credentials
 /// list. `chart` is a chart in place of the published one, such as a
 /// checkout's `charts/dot-agent-deck`.
@@ -939,6 +963,16 @@ pub fn change(
     request: &ChangeRequest,
     note: &mut dyn FnMut(String),
 ) -> Result<String, String> {
+    change_within(programs, request, super::install::START_TIMEOUT, note)
+}
+
+/// [`change`], which gives up on each wait after `timeout`.
+fn change_within(
+    programs: &Programs,
+    request: &ChangeRequest,
+    timeout: std::time::Duration,
+    note: &mut dyn FnMut(String),
+) -> Result<String, String> {
     let entry = &request.entry;
     let release = match installed_by(programs, entry)? {
         InstalledBy::Helm { release } => release,
@@ -956,16 +990,22 @@ pub fn change(
             ));
         }
     };
+    let target = target_of(entry);
     let deck = deck_version(programs, entry)?.unwrap_or_default();
     let (version, values) = match &request.change {
         Change::Upgrade => match upgrade_plan(&deck, &client_version()) {
             UpgradePlan::Upgrade { to, .. } => (to, Vec::new()),
             UpgradePlan::Current(_) if request.chart.is_some() => (deck.clone(), Vec::new()),
+            // The label says which version was asked for. An upgrade that
+            // did not finish leaves it too, so the pod is looked at.
+            plan @ UpgradePlan::Current(_) => {
+                wait_running(programs, &target, &entry.id, timeout, note)?;
+                return Ok(plan.describe(&entry.name));
+            }
             plan => return Err(plan.describe(&entry.name)),
         },
         Change::Credentials(list) => (deck.clone(), credential_values(list)),
     };
-    let target = target_of(entry);
     let args = upgrade_args(
         &target,
         &release,
@@ -983,17 +1023,7 @@ pub fn change(
             .unwrap_or(said)
     })?;
     note("helm upgraded the release; waiting for the new pod to replace the old one".into());
-    // The old pod stays ready until it is replaced, so the deck is checked
-    // only once the StatefulSet runs the new revision (review of M9e, E4).
-    wait_rolled_out(
-        programs,
-        &target,
-        &entry.id,
-        super::install::START_TIMEOUT,
-        ROLLOUT_POLL,
-        note,
-    )?;
-    super::install::wait_started(&target, super::install::START_TIMEOUT, note)?;
+    wait_running(programs, &target, &entry.id, timeout, note)?;
     Ok(match &request.change {
         Change::Upgrade => format!(
             "{} now runs {}.",
@@ -1054,6 +1084,29 @@ fn field_conflict(said: &str, target: &Target, id: &str) -> Option<String> {
         text.push_str(&noted(target, command));
     }
     Some(text)
+}
+
+/// Wait until deck `id` runs its newest revision, as the chart made it. The
+/// old pod stays ready until it is replaced, so the deck is checked only
+/// once the StatefulSet runs the new one (review of M9e, E4).
+fn wait_running(
+    programs: &Programs,
+    target: &Target,
+    id: &str,
+    timeout: std::time::Duration,
+    note: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    wait_rolled_out(programs, target, id, timeout, ROLLOUT_POLL, note)?;
+    let kubectl = programs.kubectl(target);
+    super::install::wait_started(
+        &|| {
+            Ok(crate::cluster_deck_cli::verify::run_registered(
+                &kubectl, target, id,
+            ))
+        },
+        timeout,
+        note,
+    )
 }
 
 /// How often [`wait_rolled_out`] reads the StatefulSet.
@@ -1431,7 +1484,16 @@ mod order_tests {
 dir="$(dirname "$0")"
 printf 'kubectl %s\n' "$*" >> "$dir/calls"
 case " $* " in
-  *" get statefulset "*) cat "$dir/set" 2>/dev/null; exit 0 ;;
+  *" get statefulset "*)
+    if [ -e "$dir/get.err" ]; then cat "$dir/get.err" >&2; exit 1; fi
+    cat "$dir/set" 2>/dev/null; exit 0 ;;
+  *" get statefulsets "*) printf 'team-a\tteam-deck\tk7m2q4xa\t1\n'; exit 0 ;;
+  *" get pod "*) cat "$dir/pod" 2>/dev/null; exit 0 ;;
+  *" get services "*) exit 0 ;;
+  *" get configmap "*) echo '# no credentials'; exit 0 ;;
+  *" get secrets dot-agent-deck-"*)
+    for word in "$@"; do case "$word" in dot-agent-deck-*) echo "$word there" ;; esac; done
+    exit 0 ;;
   *" get secrets "*) cat "$dir/releases" 2>/dev/null; exit 0 ;;
   *" auth can-i "*)
     asked=$(printf '%s' "$*" | sed 's/.*auth can-i delete \([^ ]*\).*/\1/')
@@ -1449,6 +1511,7 @@ dir="$(dirname "$0")"
 printf 'helm %s\n' "$*" >> "$dir/calls"
 case "$1" in
   uninstall) rm -f "$dir/set"; exit 0 ;;
+  upgrade) exit 0 ;;
 esac
 echo "the stand-in helm refuses: $*" >&2; exit 3
 "#;
@@ -1499,6 +1562,71 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
                 programs,
                 remotes,
             }
+        }
+
+        /// The deck runs `version` as the chart made it: rolled out when
+        /// `replaced`, and otherwise with its old pod still the ready one.
+        fn runs(&self, version: &str, replaced: bool) {
+            use crate::cluster_deck_cli::verify::chart_spec;
+            let id = "k7m2q4xa";
+            let path = self.root.join("set");
+            let mut set: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            set["metadata"]["labels"][VERSION_LABEL] = version.into();
+            set["metadata"]["generation"] = json!(2);
+            set["spec"] = json!({
+                "replicas": 1,
+                "template": {"metadata": {"labels": {}}, "spec": chart_spec(id, None)},
+                "volumeClaimTemplates": [{"metadata": {"name": "state"}}],
+            });
+            let current = if replaced { "r2" } else { "r1" };
+            set["status"] = json!({
+                "observedGeneration": 2,
+                "currentRevision": current,
+                "updateRevision": "r2",
+                "updatedReplicas": i32::from(replaced),
+                "readyReplicas": 1,
+            });
+            std::fs::write(&path, set.to_string()).unwrap();
+            let claim = format!("state-{}-0", workload_name(id));
+            let pod = json!({
+                "metadata": {"labels": {}},
+                "spec": chart_spec(id, Some(&claim)),
+                "status": {"containerStatuses": [{"name": "deck", "ready": true}]},
+            });
+            std::fs::write(self.root.join("pod"), pod.to_string()).unwrap();
+        }
+
+        /// `action`, asked by a person; the deck, asked to remove itself,
+        /// deletes everything after `meanwhile` ran.
+        fn run(&self, action: &Action, mut meanwhile: impl FnMut()) -> (Vec<String>, Finished) {
+            let mut lines = Vec::new();
+            let finished = action.run(
+                || false,
+                &self.programs,
+                &self.remotes,
+                &mut |_| {
+                    meanwhile();
+                    Ok(emptied())
+                },
+                &mut |line| lines.push(line),
+            );
+            (lines, finished)
+        }
+
+        fn list(&self) -> Vec<ClusterDeckEntry> {
+            crate::cluster_link::registry::ClusterDecksFile::load(&registry_path(&self.remotes))
+                .unwrap()
+                .decks
+        }
+
+        /// The list holds `entries` and nothing else.
+        fn now_lists(&self, entries: &[ClusterDeckEntry]) {
+            crate::cluster_link::registry::ClusterDecksFile {
+                decks: entries.to_vec(),
+            }
+            .save(&registry_path(&self.remotes))
+            .unwrap();
         }
 
         fn calls(&self) -> Vec<String> {
@@ -1704,6 +1832,195 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             )
             .is_ok()
         );
+    }
+
+    /// An upgrade that did not finish leaves the new version's label on the
+    /// deck. Upgrading again says it already runs that version only once the
+    /// new pod does, and until then says what the first upgrade said.
+    #[test]
+    fn already_upgraded_is_said_only_once_the_new_pod_runs() {
+        let cluster = Cluster::with("helm");
+        cluster.runs(&client_version(), false);
+        let request = ChangeRequest {
+            entry: entry(),
+            change: Change::Upgrade,
+            chart: None,
+        };
+        let mut notes = Vec::new();
+        let why = change_within(
+            &cluster.programs,
+            &request,
+            std::time::Duration::from_millis(50),
+            &mut |note| notes.push(note),
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("the deck's new pod did not replace the old one")
+                && !why.contains("already"),
+            "{why}"
+        );
+        assert_eq!(notes, ["the old pod is being replaced by the new one"]);
+
+        cluster.runs(&client_version(), true);
+        let (_, again) = cluster.run(&Action::Upgrade(vec![entry()]), || ());
+        assert!(again.ok, "{again:?}");
+        assert!(again.text.contains("already runs"), "{again:?}");
+        assert!(
+            !cluster.calls().iter().any(|c| c.starts_with("helm ")),
+            "nothing is upgraded twice"
+        );
+    }
+
+    /// A deck saved with a context that holds what looks like a credential
+    /// inside a longer value is upgraded, and its credentials are changed:
+    /// the check of the deck afterwards accepts the saved context, which is
+    /// never shown.
+    #[test]
+    fn a_saved_context_the_list_hides_is_checked_after_a_change() {
+        const TOKEN: &str = "glpat-aaaaaaaaaaaaaaaaaaaa";
+        let cluster = Cluster::with("helm");
+        let saved = ClusterDeckEntry {
+            context: format!("prod:{TOKEN}"),
+            ..entry()
+        };
+        saved.validate().expect("the list keeps such a context");
+        assert!(
+            target_of(&saved).validated().is_err(),
+            "a typed one is refused"
+        );
+        cluster.now_lists(std::slice::from_ref(&saved));
+        cluster.runs("0.1.0", true);
+        for (action, said) in [
+            (Action::Upgrade(vec![saved.clone()]), "team-deck now runs"),
+            (
+                Action::Credentials(saved.clone(), Vec::new()),
+                "team-deck now gives new agents no credentials",
+            ),
+        ] {
+            let (lines, finished) = cluster.run(&action, || ());
+            assert!(finished.ok, "{lines:?} {finished:?}");
+            assert!(finished.text.contains(said), "{finished:?}");
+            let shown = format!("{lines:?} {finished:?}");
+            assert!(!shown.contains("glpat-"), "{shown}");
+        }
+        let context = format!("--context={}", saved.context);
+        assert!(
+            cluster.calls().iter().any(|c| c.contains(" get pod ")
+                && (c.contains(&context) || c.contains(&format!("--context {}", saved.context)))),
+            "the check runs with the saved context: {:#?}",
+            cluster.calls()
+        );
+    }
+
+    /// Between the question and the confirmation the entry is replaced by
+    /// one of the same id in another cluster, or by another deck of its
+    /// name: nothing runs, whatever was asked.
+    #[test]
+    fn a_change_is_refused_once_the_entry_it_was_about_changed() {
+        let cluster = Cluster::with("helm");
+        cluster.runs("0.1.0", true);
+        let moved = ClusterDeckEntry {
+            context: "another-cluster".into(),
+            ..entry()
+        };
+        let named_the_same = ClusterDeckEntry {
+            id: "bcdefghi".into(),
+            ..entry()
+        };
+        for now in [vec![moved], vec![named_the_same], Vec::new()] {
+            cluster.now_lists(&now);
+            for action in [
+                Action::Remove(entry()),
+                Action::Upgrade(vec![entry()]),
+                Action::Credentials(entry(), Vec::new()),
+            ] {
+                let (lines, finished) = cluster.run(&action, || panic!("the deck is not asked"));
+                assert_eq!(finished, Finished::failed(ENTRY_CHANGED.into()));
+                assert!(lines.is_empty(), "{lines:?}");
+            }
+            assert!(cluster.calls().is_empty(), "{:#?}", cluster.calls());
+            assert_eq!(cluster.list(), now);
+        }
+    }
+
+    /// While a removal runs, the deck's entry is replaced by another deck of
+    /// its name, or by one of its id in another cluster: the entry now there
+    /// is not the removed deck's, and stays. The removed deck's own entry
+    /// goes even when it was given another name.
+    #[test]
+    fn a_removal_forgets_only_the_entry_it_removed() {
+        let other = ClusterDeckEntry {
+            id: "bcdefghi".into(),
+            context: "another-cluster".into(),
+            ..entry()
+        };
+        let moved = ClusterDeckEntry {
+            context: "another-cluster".into(),
+            ..entry()
+        };
+        let renamed = ClusterDeckEntry {
+            name: "new-name".into(),
+            ..entry()
+        };
+        for (now, kept, said) in [
+            (
+                other.clone(),
+                vec![other],
+                "deleted its keys and this entry",
+            ),
+            (
+                moved.clone(),
+                vec![moved],
+                "was changed meanwhile and is kept",
+            ),
+            (renamed, Vec::new(), "deleted its keys and this entry"),
+        ] {
+            let cluster = Cluster::with("helm");
+            let (lines, finished) = cluster.run(&Action::Remove(entry()), || {
+                cluster.now_lists(std::slice::from_ref(&now))
+            });
+            assert!(finished.ok && finished.forgotten, "{finished:?}");
+            assert!(lines[3].contains(said), "{lines:?}");
+            assert_eq!(cluster.list(), kept);
+        }
+    }
+
+    /// `kubectl` fails and repeats a saved context that holds a token split
+    /// by a direction character. The deck list hides that context, and so
+    /// does the result: neither piece of it shows.
+    #[test]
+    fn a_failure_never_shows_what_the_deck_list_hides() {
+        let cluster = Cluster::with("helm");
+        let saved = ClusterDeckEntry {
+            context: "prod:glpat-aaaaaaaaaa\u{202e}bbbbbbbbbb".into(),
+            ..entry()
+        };
+        assert_eq!(
+            shown_field(&saved.context),
+            crate::deck_list::HIDDEN_CREDENTIAL
+        );
+        cluster.now_lists(std::slice::from_ref(&saved));
+        std::fs::write(
+            cluster.root.join("get.err"),
+            format!("error: context \"{}\" does not exist", saved.context),
+        )
+        .unwrap();
+        for action in [
+            Action::Remove(saved.clone()),
+            Action::Upgrade(vec![saved.clone()]),
+        ] {
+            let (lines, finished) = cluster.run(&action, || panic!("the deck is not asked"));
+            let shown = format!("{lines:?} {}", finished.text);
+            assert!(!finished.ok, "{shown}");
+            assert!(
+                !shown.contains("aaaaaaaaaa") && !shown.contains("bbbbbbbbbb"),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(crate::deck_list::HIDDEN_CREDENTIAL),
+                "{shown}"
+            );
+        }
     }
 
     /// Without the access to uninstall, nothing is asked or removed; a deck

@@ -336,7 +336,7 @@ pub fn resume() {
 
 /// Wait up to `limit` for the creates under way to be answered; then every
 /// create without an answer: still under way, or ended without one.
-pub async fn wait_for_creates(limit: Duration) -> Vec<Pending> {
+async fn wait_for_creates(limit: Duration) -> Vec<Pending> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         // Registered before the set is read, so an answer in between wakes it.
@@ -349,8 +349,34 @@ pub async fn wait_for_creates(limit: Duration) -> Vec<Pending> {
     }
 }
 
+/// One removal sweep runs at a time in this daemon, whoever asked for it: a
+/// client, another one, or the restart of a deck that was being removed.
+static SWEEPING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The one removal sweep under way. [`sweep`] takes it, and the creates it
+/// counts are read while it is held: two sweeps that read them together
+/// would both count one deleted object, and settle two creates with it.
+pub struct SweepTurn(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+
+/// Wait until no other removal sweep runs, then take the turn.
+pub async fn sweep_turn() -> SweepTurn {
+    SweepTurn(SWEEPING.lock().await)
+}
+
+impl SweepTurn {
+    /// [`wait_for_creates`], once no other sweep can settle what it finds.
+    pub async fn wait_for_creates(&self, limit: Duration) -> Vec<Pending> {
+        wait_for_creates(limit).await
+    }
+
+    /// [`unanswered`], once no other sweep can settle what it finds.
+    pub fn unanswered(&self) -> Vec<Pending> {
+        unanswered()
+    }
+}
+
 /// Every create without an answer now, one entry each.
-pub fn unanswered() -> Vec<Pending> {
+fn unanswered() -> Vec<Pending> {
     gate().open_creates()
 }
 
@@ -489,6 +515,7 @@ fn unanswered_left(pending: &Pending, atespace: &str) -> Left {
 /// deleted, once for each entry, or the atespace is gone. A deck that never created anything there
 /// ([`never_created`]) is done when the atespace cannot be listed.
 pub async fn sweep(
+    _turn: &SweepTurn,
     space: &mut impl Atespace,
     atespace: &str,
     unanswered: &[Pending],
@@ -497,7 +524,7 @@ pub async fn sweep(
 }
 
 /// [`sweep`] within `settle`.
-pub async fn sweep_within(
+async fn sweep_within(
     space: &mut impl Atespace,
     atespace: &str,
     unanswered: &[Pending],
@@ -967,6 +994,65 @@ mod tests {
         let removal = quick(&mut s, "ns-a", &unanswered()).await;
         assert!(removal.complete(), "{removal:?}");
         assert!(unanswered().is_empty());
+        fresh_gate();
+    }
+
+    /// Two removals asked for at once, over an atespace that shows one
+    /// object for two unanswered creates of it, settle one create between
+    /// them: the second sweep starts once the first has ended, and does not
+    /// count the first one's deletion again.
+    #[tokio::test]
+    async fn two_overlapping_removals_settle_one_create_with_one_object() {
+        /// The atespace both see. Each answer lets the other sweep run, and
+        /// a deletion of what is gone succeeds, as Substrate's does.
+        struct Shared(std::rc::Rc<std::cell::RefCell<Space>>);
+        impl Atespace for Shared {
+            async fn actors(&mut self) -> Result<Vec<String>, Listing> {
+                tokio::task::yield_now().await;
+                Ok(self.0.borrow().actors.keys().cloned().collect())
+            }
+            async fn delete_actor(&mut self, _: &str) -> Result<(), DeleteError> {
+                Ok(())
+            }
+            async fn templates(&mut self) -> Result<Vec<String>, Listing> {
+                let listed = self.0.borrow().templates.keys().cloned().collect();
+                tokio::task::yield_now().await;
+                Ok(listed)
+            }
+            async fn delete_template(&mut self, name: &str) -> Result<(), DeleteError> {
+                tokio::task::yield_now().await;
+                self.0.borrow_mut().templates.remove(name);
+                Ok(())
+            }
+        }
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        let template = Pending::template("t-shared");
+        for _ in 0..2 {
+            drop(begin_create(template.clone()).unwrap());
+        }
+        let shown = std::rc::Rc::new(std::cell::RefCell::new(space(&[], &["t-shared"])));
+        let removal = || {
+            let mut space = Shared(shown.clone());
+            async move {
+                let turn = sweep_turn().await;
+                let creates = turn.wait_for_creates(CREATE_WAIT).await;
+                sweep(&turn, &mut space, "ns-a", &creates).await
+            }
+        };
+        let (first, second) = tokio::join!(removal(), removal());
+        assert_eq!(
+            first.deleted + second.deleted,
+            1,
+            "one object was deleted: {first:?} {second:?}"
+        );
+        assert!(!first.complete() && !second.complete(), "{second:?}");
+        assert_eq!(
+            unanswered(),
+            vec![template],
+            "the other create can still make it"
+        );
         fresh_gate();
     }
 

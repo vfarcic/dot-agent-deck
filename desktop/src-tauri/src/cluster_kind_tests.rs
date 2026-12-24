@@ -366,7 +366,7 @@ fn kind_032_the_desktop_backend_opens_a_cluster_deck_and_starts_an_agent() {
     outcome.unwrap_or_else(|why| panic!("{why}\n{}", install.deck_log()));
 }
 
-/// Scenario: Install a deck on KinD as a person does, register it and start an agent on it through the desktop's backend. Remove deck's question counts the agent; confirmed, it shows each step done, leaves no sandbox in the deck's atespace, uninstalls the deck and takes it off this computer's list.
+/// Scenario: Install a deck on KinD as a person does, register it and start an agent on it through the desktop's backend. Remove deck's question counts the agent; confirmed, it shows each step done, leaves no sandbox in the deck's atespace and no template, so that the atespace can be deleted, uninstalls the deck and takes it off this computer's list.
 #[spec::spec("substrate/kind/056")]
 #[test]
 fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
@@ -415,15 +415,23 @@ fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
         (lines, done)
     };
 
-    let remove = || ManageRequest::Remove {
-        selection: wire.clone(),
+    let actors = || -> Vec<serde_json::Value> {
+        let out = install.ate(&["get", "actors", "-a", &install.atespace(), "-o", "json"]);
+        let listed: serde_json::Value = serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("kubectl ate lists the actors as JSON ({e}): {out}"));
+        listed["actors"].as_array().cloned().unwrap_or_default()
     };
-    let question = question_of(remove(), &decks(), manage::agent_count).unwrap();
+    assert!(!actors().is_empty(), "the agent has a sandbox to delete");
+    let remove = |selection: &str| ManageRequest::Remove {
+        selection: selection.into(),
+    };
+    let question = question_of(remove(&wire), &decks(), manage::agent_count).unwrap();
     assert_eq!(
         question.warning,
         manage::remove_confirmation(&install.name, Some(1))
     );
-    let (lines, removed) = run(remove());
+    // What runs names the deck as the question did, as the dialog does.
+    let (lines, removed) = run(remove(&question.selections[0]));
     assert!(
         removed.ok && removed.forgotten,
         "{lines:?} {removed:?}\n{}",
@@ -431,8 +439,10 @@ fn kind_056_the_desktop_backend_removes_a_cluster_deck() {
     );
     assert_eq!(lines.len(), 4, "each step is shown: {lines:?}");
     assert!(lines.iter().all(|line| line.starts_with("✓ ")), "{lines:?}");
-    let left = install.ate(&["get", "actors", "-a", &install.atespace()]);
-    assert!(!left.contains("kind056"), "no sandbox is left: {left}");
+    let left = actors();
+    assert!(left.is_empty(), "no sandbox is left: {left:?}");
+    // Substrate refuses this while a sandbox or a template is in it.
+    install.ate(&["delete", "atespace", &install.atespace()]);
     let workload = install.kubectl(&[
         "-n",
         &install.namespace,

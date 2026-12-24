@@ -322,6 +322,41 @@ pub fn remove(remotes: &Path, name: &str) -> Result<bool, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Whether `a` and `b` are one deck in one place: the same id, reached
+/// through the same kubeconfig, context and namespace. A name can be given to
+/// another deck, so it does not tell.
+fn same_deck(a: &ClusterDeckEntry, b: &ClusterDeckEntry) -> bool {
+    a.id == b.id
+        && a.kubeconfig == b.kubeconfig
+        && a.context == b.context
+        && a.namespace == b.namespace
+}
+
+/// Remove `entry`'s own row from the cluster decks file beside `remotes`, as
+/// [`remove`] does by name: a row that took its name since, or one of its id
+/// that now names another place, is another deck's and stays. Whether no row
+/// has its id any more.
+pub fn remove_entry(remotes: &Path, entry: &ClusterDeckEntry) -> Result<bool, String> {
+    crate::deck_list::while_locked(remotes, || {
+        let path = path_beside(remotes);
+        let mut file = ClusterDecksFile::load(&path).map_err(|e| e.to_string())?;
+        let before = file.decks.len();
+        file.decks.retain(|deck| !same_deck(deck, entry));
+        if file.decks.len() != before {
+            file.save(&path).map_err(|e| e.to_string())?;
+        }
+        Ok(!file.decks.iter().any(|deck| deck.id == entry.id))
+    })
+    .map_err(|e| e.to_string())?
+}
+
+/// Whether every one of `entries` is on the list beside `remotes` exactly as
+/// given.
+pub fn holds(remotes: &Path, entries: &[ClusterDeckEntry]) -> Result<bool, String> {
+    let file = ClusterDecksFile::load(&path_beside(remotes)).map_err(|e| e.to_string())?;
+    Ok(entries.iter().all(|entry| file.decks.contains(entry)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

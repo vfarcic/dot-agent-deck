@@ -23,8 +23,17 @@ const TITLE: &str = "Credentials";
 /// The list deck `id` was installed with, from its install ConfigMap; `None`
 /// when the deck is not installed yet.
 pub fn installed(target: &Target, id: &str) -> Result<Option<CredentialList>, String> {
+    installed_through(&target.kubectl(), target, id)
+}
+
+/// [`installed`], read through `kubectl`.
+fn installed_through(
+    kubectl: &Kubectl,
+    target: &Target,
+    id: &str,
+) -> Result<Option<CredentialList>, String> {
     let map = format!("{}-install", workload_name(id));
-    let text = config_map(&target.kubectl(), &map, &target.namespace, INSTALL_FILE)
+    let text = config_map(kubectl, &map, &target.namespace, INSTALL_FILE)
         .map_err(|e| format!("reading the deck's ConfigMap {map} failed: {e}"))?;
     if text.trim().is_empty() {
         return Ok(None);
@@ -46,7 +55,7 @@ pub(super) fn wanted(kubectl: &Kubectl, list: &CredentialList) -> Vec<Line> {
 /// The lines for the list deck `id` was installed with.
 pub(super) fn installed_lines(kubectl: &Kubectl, target: &Target, id: &str) -> Vec<Line> {
     let one = |state, message: String| vec![Line::new(state, TITLE, message)];
-    let list = match installed(target, id) {
+    let list = match installed_through(kubectl, target, id) {
         Ok(Some(list)) => list,
         Ok(None) => {
             return one(
