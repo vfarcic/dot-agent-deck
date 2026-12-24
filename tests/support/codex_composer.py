@@ -20,6 +20,9 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
                   send every byte to it instead of the composer
   .dialog_on_head open folder trust the moment the composer holds a whole
                   token head `(xxxxxx)`, in the same write as the head
+  .browser_on_rest open the hooks browser on reading the first byte after a
+                  whole token head, before that byte is acted on, so the
+                  browser takes it and everything after it (issue #2955)
   .keep           an Enter keeps the draft (Codex's paste-burst Enter)
   .swallow        an Enter empties the composer and submits nothing
   .extra          a transcript row to draw above the composer (dim `›`)
@@ -33,8 +36,23 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
 At 24 rows or fewer it draws no logo before the first prompt, as Codex does
 at 24 x 80, so that frame has no width witness.
 It writes .pid, .bytes (every byte read), .inputs (each read with its
-CLOCK_MONOTONIC time), .dialog_bytes, .turns (each submitted line) and .hooks
-(what the prompt hook printed).
+CLOCK_MONOTONIC time), .dialog_bytes, .turns (each submitted line), .hooks
+(what the prompt hook printed) and, once the browser opened, .browser_state
+(its page, its hooks, and the keys and pastes it was sent).
+
+It turns bracketed paste mode on as it starts and reads a bracketed paste as
+Codex 0.178.0 was measured to (issue #2955, contained runs): nothing shows
+until the end marker, then the text goes into the composer in one piece, BEL
+removed, an Enter inside it a character rather than a submit; the dialogs and
+the hooks browser ignore it; and an unfinished paste swallows whatever
+follows, Enter included, until its end marker comes.
+
+The hooks browser is Codex 0.178.0's (`codex-0.178.0-hooks-list-50x200`, and
+`HooksBrowserView::handle_key_event` in its source), over three hooks that all
+need review: on the list of events `t` trusts every hook and Enter opens the
+highlighted event; on an event's page `t` trusts its hook, and a space or
+Enter turns a trusted hook off or on and does nothing to an untrusted one;
+`j`/`k`, the arrows and Ctrl+N/P/J/K move; Esc goes back, then closes it.
 
 Optional fixture knobs (unset by default):
   DOT_AGENT_DECK_TEST_COMPOSER_EXTERNAL_EDIT=1 enables Ctrl+G; copy
@@ -142,6 +160,120 @@ if os.environ.get("DOT_AGENT_DECK_TEST_COMPOSER_EXTERNAL_EDIT") == "1":
     support = runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "composer_external_edit.py"))
     external_edit = support["ExternalEdit"](base, 'codex', original_terminal)
 
+PASTE_START, PASTE_END = b'\x1b[200~', b'\x1b[201~'
+
+
+class Input:
+    """What was read, split into keys and whole bracketed pastes."""
+
+    def __init__(self):
+        self.pending = b''  # keys that may be the start of a paste marker
+        self.paste = None   # an open paste's text so far
+
+    def feed(self, chunk):
+        out = []
+        data, self.pending = self.pending + chunk, b''
+        while True:
+            if self.paste is not None:
+                self.paste += data
+                text, end, data = self.paste.partition(PASTE_END)
+                if not end:
+                    return out
+                out.append(('paste', text))
+                self.paste = None
+            keys, start, data = data.partition(PASTE_START)
+            if start:
+                self.paste = b''
+            else:
+                held = next((n for n in range(len(PASTE_START) - 1, 0, -1)
+                             if keys.endswith(PASTE_START[:n])), 0)
+                if held:
+                    keys, self.pending = keys[:-held], keys[-held:]
+            if keys:
+                out.append(('keys', keys))
+            if not start:
+                return out
+
+    def idle(self):
+        """Nothing followed: a lone Esc is the Esc key."""
+        if self.pending != b'\x1b':
+            return []
+        self.pending = b''
+        return [('keys', b'\x1b')]
+
+
+class HooksBrowser:
+    EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop']
+
+    def __init__(self):
+        self.page, self.row = 'list', 0
+        self.hooks = [{'event': e, 'trusted': False, 'enabled': True} for e in self.EVENTS]
+        self.keys, self.pastes = b'', 0
+        self.save()
+
+    def save(self):
+        with open(base + '.browser_state.tmp', 'w') as f:
+            json.dump({'page': self.page, 'hooks': self.hooks,
+                       'keys': self.keys.decode('latin-1'), 'pastes': self.pastes}, f)
+        os.replace(base + '.browser_state.tmp', base + '.browser_state')
+
+    def take(self, data):
+        """Act on `data` as keys; what follows the Esc that closes the
+        browser is returned, else None while it stays open."""
+        for m in re.finditer(rb'\x1b\[[0-9;]*[@-~]|[\x00-\xff]', data, re.S):
+            key = m.group()
+            self.keys += key
+            hook = self.hooks[self.row]
+            if key in (b'j', b'\x0e', b'\x0a', b'\x1b[B'):
+                if self.page == 'list':
+                    self.row = (self.row + 1) % len(self.hooks)
+            elif key in (b'k', b'\x10', b'\x0b', b'\x1b[A'):
+                if self.page == 'list':
+                    self.row = (self.row - 1) % len(self.hooks)
+            elif key == b't':
+                for h in self.hooks if self.page == 'list' else [hook]:
+                    h['trusted'] = True
+            elif key == b'\r' and self.page == 'list':
+                self.page = 'event'
+            elif key in (b' ', b'\r'):
+                if self.page == 'event' and hook['trusted']:
+                    hook['enabled'] = not hook['enabled']
+            elif key == b'\x1b':
+                if self.page == 'list':
+                    return data[m.end():]
+                self.page = 'list'
+        return None
+
+    def draw(self, row, cols):
+        """Its frame from `row`: a title, what needs review, a highlighted
+        row drawn to the right edge, and the footer the deck reads."""
+        waiting = sum(not h['trusted'] for h in self.hooks)
+        out = bytearray()
+        if self.page == 'list':
+            out += at(row, 2) + b'\x1b[1mHooks\x1b[0m'
+            out += at(row + 1, 2) + b'\x1b[2mLifecycle hooks from config and enabled plugins.\x1b[0m'
+            if waiting:
+                out += at(row + 3, 2) + ('⚠ %d hooks need review before they can run.' % waiting).encode()
+            out += at(row + 5, 2) + b'Event                 Installed   Active      Review'
+            lines = ['%-22s1           %d           %d' % (
+                h['event'], h['trusted'] and h['enabled'], not h['trusted']) for h in self.hooks]
+            chosen, footer = self.row, 't trust all · enter review · esc close'
+        else:
+            hook = self.hooks[self.row]
+            out += at(row, 2) + b'\x1b[1m' + hook['event'].encode() + b' hooks\x1b[0m'
+            lines = ['[%s] hooks.json  %s' % (
+                'x' if hook['trusted'] and hook['enabled'] else ' ',
+                'trusted' if hook['trusted'] else 'needs review')]
+            chosen, footer = 0, 't trust · esc back'
+        for i, line in enumerate(lines):
+            if i == chosen:
+                out += at(row + 7 + i, 0) + b'\x1b[1;7m' + ('› ' + line).ljust(cols)[:cols].encode() + b'\x1b[0m'
+            else:
+                out += at(row + 7 + i, 2) + line.encode()
+        return bytes(out + at(row + 8 + len(lines), 2) + footer.encode())
+
+
+browser = None
 transcript = []
 MARKER = b'\x1b[?2026h\x1b[1;1H\x1b[J'
 DIALOGS = {
@@ -300,6 +432,11 @@ def redraw():
     if external_edit and external_edit.error:
         out += at(row, 0) + external_edit.error
         row += 2
+    if browser:
+        out += browser.draw(row, cols)
+        out += b'\x1b[?2026l'
+        os.write(1, bytes(out))
+        return
     if flag('.hidden'):
         out += at(row, 0) + b'Working (esc to interrupt)'
         out += b'\x1b[?2026l'
@@ -353,6 +490,10 @@ def is_head(text):
             and all(0x61 <= c <= 0x7a for c in text[1:7]))
 
 
+typed = Input()
+if not external_edit:
+    # Codex turns it on before its first frame; ExternalEdit does it itself.
+    os.write(1, b'\x1b[?2004h')
 redraw()
 geometry = os.get_terminal_size(0)
 seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
@@ -367,41 +508,64 @@ while True:
         os.remove(base + '.redraw')
         redraw()
     if not select.select([0], [], [], 0.025)[0]:
-        continue
-    chunk = os.read(0, 4096)
-    if not chunk:
-        break
-    capture.write(chunk)
-    inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
-                             'bytes': chunk.decode('latin-1')}) + '\n')
-    if dialog_now():
-        dialog_bytes.write(chunk)
-        continue
+        read = typed.idle()
+        if not read:
+            continue
+    else:
+        chunk = os.read(0, 4096)
+        if not chunk:
+            break
+        capture.write(chunk)
+        inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
+                                 'bytes': chunk.decode('latin-1')}) + '\n')
+        read = typed.feed(chunk)
+        if dialog_now():
+            # Every byte counts, a paste's too, though a dialog ignores one.
+            dialog_bytes.write(chunk)
+            continue
+        if flag('.browser_on_rest') and is_head(bytes(composer)):
+            os.remove(base + '.browser_on_rest')
+            browser = HooksBrowser()
     submitted = None
-    for value in external_edit.tokens(chunk) if external_edit else chunk:
-        if value is None:
-            drop_suffix = external_edit.invoke(composer)
-            redraw()
-            if drop_suffix:
-                break
+    dropped = False
+    for kind, data in read:
+        if dropped:
+            break
+        if kind == 'paste':
+            if browser:
+                browser.pastes += 1
+            else:
+                composer.extend(data.replace(b'\x07', b''))
             continue
-        if isinstance(value, bytes):
-            composer.extend(value)
-            continue
-        if value == 13:
-            if flag('.keep'):
+        if browser:
+            data = browser.take(data)
+            if data is None:
                 continue
-            line = bytes(composer)
-            composer.clear()
-            if line and not flag('.swallow'):
-                submitted = line
-        elif value == 21:
-            composer.clear()
-        elif value in (8, 127):
-            if composer:
-                composer.pop()
-        elif value >= 32:
-            composer.append(value)
+            browser.save()
+            browser = None
+        for value in external_edit.tokens(data) if external_edit else data:
+            if value is None:
+                dropped = external_edit.invoke(composer)
+                redraw()
+                if dropped:
+                    break
+                continue
+            if value == 13:
+                if flag('.keep'):
+                    continue
+                line = bytes(composer)
+                composer.clear()
+                if line and not flag('.swallow'):
+                    submitted = line
+            elif value == 21:
+                composer.clear()
+            elif value in (8, 127):
+                if composer:
+                    composer.pop()
+            elif value >= 32:
+                composer.append(value)
+    if browser:
+        browser.save()
     if flag('.dialog_on_head') and is_head(bytes(composer)):
         os.remove(base + '.dialog_on_head')
         with open(base + '.dialog', 'w') as f:

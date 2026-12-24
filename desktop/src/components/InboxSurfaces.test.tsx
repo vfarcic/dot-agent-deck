@@ -176,6 +176,38 @@ describe("inbox cards and hand-offs (S13)", () => {
     expect(screen.getByRole("article", { name: "test / Coder" })).not.toHaveTextContent("do-not-inherit");
   });
 
+  /// Scenario: inbox/probe/018 — the deck cannot type for a waiting message because a Codex key binding uses a letter it types, first in a snapshot and then in a streamed wake notice. The tile names the binding and what to do, in the words the TUI uses; with no detail, or a cause this client does not know, it keeps the generic words.
+  it("inbox/probe/018: a key-binding hold says what to change", async () => {
+    const tileText = () => screen.getByRole("article", { name: "test / Coder" }).textContent;
+    const generic = `${words.glyph}1 ${words.wakeHolds.cannot_type}`;
+    const binding = `${words.glyph}1 ${words.cannotTypeDetails.key_binding}`;
+    const held = (holdDetail?: object) => {
+      const dto = snapshot(1);
+      Object.assign(dto.agents[0].inbox!, { wakeHold: "cannot_type", holdDetail });
+      return dto;
+    };
+    const view = render(card(mapDesktopSnapshot(held()).agents[0]));
+    expect(tileText(), "control: no detail").toContain(generic);
+    view.rerender(card(mapDesktopSnapshot(held({ cause: "future_cause" })).agents[0]));
+    expect(tileText(), "control: an unknown cause").toContain(generic);
+    view.rerender(card(mapDesktopSnapshot(held({ cause: "key_binding" })).agents[0]));
+    expect(tileText()).toContain(binding);
+    expect(tileText()).not.toContain(words.wakeHolds.cannot_type);
+
+    invoke.mockResolvedValue(snapshot(1));
+    const bridge = new TauriDeckBridge();
+    let fleet: DeckFleet = [];
+    try {
+      await bridge.subscribe((next) => { fleet = next; }, vi.fn());
+      fleet = await bridge.connect();
+      listeners.get("desktop://daemon-event")?.({ payload: inbox("queued", {
+        wake_update: true, wake_hold: "cannot_type", hold_detail: { cause: "key_binding" },
+      }) });
+      view.rerender(card(fleet[0].agents[0], fleet[0].evidence));
+      expect(tileText(), "streamed").toContain(binding);
+    } finally { await bridge.dispose(); }
+  });
+
   /// Scenario: inbox/probe/018 — an older client receives a future hold without the stalled bit. Its card retains the generic waiting-to-wake fallback.
   it("inbox/probe/018: an unrecognized wordless hold keeps the generic fallback", () => {
     const dto = snapshot(1);

@@ -42,6 +42,9 @@
     "history-only": "Terminal input unavailable: this agent has no live terminal, only its history",
     "none": "Terminal input unavailable: this agent has no live terminal"
   },
+  "cannotTypeDetails": {
+    "key_binding": "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex."
+  },
   "cannotCheckDetail": "waiting: the deck can't check this agent's input box: {cause}. {remedy}",
   "holdCauses": {
     "filesystem": "{path} is on {filesystem}, which the check doesn't support",

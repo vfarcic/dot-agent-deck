@@ -318,6 +318,31 @@ fn doorbell_036_codex_token_head_bytes_do_nothing_in_the_hooks_browser() {
     }
 }
 
+/// The plain keys Codex 0.178.0's approval prompts act on with no key binding
+/// of the person's own (`codex-rs/tui/src/keymap.rs`): `y` approves, `a` for
+/// the session, `p` the command's prefix for good, `d` denies, `n` declines,
+/// `c` cancels and `o` opens the thread. `p` typed alone in a real prompt was
+/// measured to run the command (issue #2956).
+const CODEX_DEFAULT_APPROVAL_KEYS: &[u8] = b"acdnopy";
+
+/// Scenario: Check every byte the doorbell's first stage can type against the keys Codex's approval prompts act on by default. None may be one, since a prompt can open after the deck read the screen and `p` there approves the command; the token's letters are exactly the ten inert ones left.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_token_head_bytes_do_nothing_in_an_approval_prompt() {
+    let acting: String = first_stage_bytes()
+        .filter(|byte| CODEX_DEFAULT_APPROVAL_KEYS.contains(byte))
+        .map(char::from)
+        .collect();
+    assert_eq!(
+        acting, "",
+        "first-stage letters that act in Codex's approval prompt"
+    );
+    assert_eq!(
+        std::str::from_utf8(TOKEN_ALPHABET.as_slice()).unwrap(),
+        "bfgimrvwxz"
+    );
+}
+
 /// `python3 -I <script> <args>` from the checkout, with a cleared
 /// environment apart from `PATH`; panics with its output unless it exits 0.
 #[cfg(unix)]

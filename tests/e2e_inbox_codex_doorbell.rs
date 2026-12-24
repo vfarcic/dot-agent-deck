@@ -380,6 +380,8 @@ impl Deck {
             "hidden",
             "redraw",
             "noheader",
+            "browser_on_rest",
+            "browser_state",
         ] {
             let _ = std::fs::remove_file(base.with_extension(suffix));
         }
@@ -433,6 +435,12 @@ fn head(line: &str) -> &str {
     &line[..8]
 }
 
+/// Every byte the deck writes to ring `line` into a Codex pane: the token
+/// head as keys, the rest as one bracketed paste, and one Enter.
+fn typed_ring(line: &str) -> String {
+    format!("{}\r", ring_bytes("codex", line))
+}
+
 /// Ring `id` into `codex` and wait for it to be submitted and the task taken
 /// by the prompt hook; returns the line.
 fn delivered(deck: &Deck, codex: &Codex, id: &str) -> String {
@@ -446,7 +454,7 @@ fn delivered(deck: &Deck, codex: &Codex, id: &str) -> String {
     codex.rung(id).unwrap()
 }
 
-/// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper, report its own SessionStart and Stop, and queue a task. No byte reaches it before its settle window (the slowest recorded start-up dialog plus half, 6.69 s after the anchor) has passed; then the deck types the token head `(xxxxxx)` alone, the rest of the line once the head is on screen, and one Enter, nothing else; Codex's own prompt hook hands the task over and it is acknowledged, and the record's WAKE names Codex's turn-end hand-over with nothing holding the doorbell.
+/// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper, report its own SessionStart and Stop, and queue a task. No byte reaches it before its settle window (the slowest recorded start-up dialog plus half, 6.69 s after the anchor) has passed; then the deck types the token head `(xxxxxx)` alone, the rest of the line as one bracketed paste once the head is on screen, and one Enter, nothing else; Codex's own prompt hook hands the task over and it is acknowledged, and the record's WAKE names Codex's turn-end hand-over with nothing holding the doorbell.
 #[spec("inbox/codex/027")]
 #[test]
 fn codex_027_a_measured_codex_is_rung_in_two_stages_after_its_settle_window() {
@@ -459,8 +467,8 @@ fn codex_027_a_measured_codex_is_rung_in_two_stages_after_its_settle_window() {
     assert!(is_ring_line(&line, &id), "{line}");
     assert_eq!(
         codex.typed(),
-        format!("{line}\r"),
-        "the head, the rest and one Enter, nothing else"
+        typed_ring(&line),
+        "the head as keys, the rest as one bracketed paste, and one Enter, nothing else"
     );
     let inputs = codex.inputs();
     assert_eq!(
@@ -560,7 +568,7 @@ fn codex_027_a_dialog_at_admission_gets_no_byte() {
 
         codex.clear(".dialog");
         let line = delivered(&deck, &codex, &id);
-        assert_eq!(codex.typed(), format!("{line}\r"), "{dialog}");
+        assert_eq!(codex.typed(), typed_ring(&line), "{dialog}");
     }
 }
 
@@ -611,6 +619,160 @@ fn codex_027_a_dialog_on_the_head_gets_nothing_more() {
         "{}",
         deck.record(&codex)
     );
+}
+
+/// Scenario: Measured Codex 0.164.0 opens its hooks browser on reading the first byte after the deck's token head, so the browser, drawn as Codex 0.178.0 draws it, takes the rest of the line. No hook is trusted or turned off and no Enter reaches the pane; the browser still says three hooks need review and the task stays queued, and once the user closes it and clears the box their own prompt hands the task over.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_hooks_browser_that_takes_the_rest_trusts_no_hook() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-027-browser",
+        MEASURED,
+        Some("codex"),
+        &[(".browser_on_rest", "")],
+    );
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || !deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .is_empty()),
+        "the attempt ends: {}",
+        deck.log()
+    );
+    unchanged(&codex.pane, Duration::from_millis(1500));
+    let browser: Value = std::fs::read_to_string(codex.base.with_extension("browser_state"))
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or_else(|error| {
+            panic!(
+                "set-up: the rest opens the browser: {error}\n{:?}\n{}",
+                codex.typed(),
+                deck.log()
+            )
+        });
+    for hook in browser["hooks"].as_array().unwrap() {
+        assert_eq!(
+            (&hook["trusted"], &hook["enabled"]),
+            (&json!(false), &json!(true)),
+            "the deck's line acted on a hook in Codex's hooks browser: {browser}"
+        );
+    }
+    assert!(
+        !codex.typed().contains('\r'),
+        "no Enter: {:?}",
+        codex.typed()
+    );
+    let shown = screen(&deck.daemon, &codex.pane);
+    assert!(
+        shown.contains("3 hooks need review") && shown.contains("esc close"),
+        "the browser as it opened: {shown}"
+    );
+    state(&deck.daemon, &codex.pane, &id, "queued");
+
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+    user.write("\x1b");
+    assert!(
+        common::wait_until(WAIT, || !screen(&deck.daemon, &codex.pane)
+            .contains("esc close")),
+        "Esc closes the browser"
+    );
+    user.write("\x15user-prompt\r");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+    assert!(codex.rung(&id).is_none(), "{:?}", codex.typed());
+}
+
+/// A direct Codex whose `$CODEX_HOME/config.toml` is `config`, idle with a
+/// task queued for it.
+fn codex_with_config(name: &str, config: &str) -> (Deck, Codex, String) {
+    let deck = Deck::with(PREPARED);
+    let home = codex_home(&deck);
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let codex = deck.direct_codex(name, MEASURED);
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    (deck, codex, id)
+}
+
+/// Scenario: Start a direct Codex stand-in whose `config.toml` binds `b`, a letter the token head can hold, to accept a list row, and separately to approve a command, and queue a task. The deck types nothing, through the settle window and past it; the record holds with `cannot_type` and the cause `key_binding`, an attached TUI's card says a Codex key binding uses a letter the deck types, and the user's own prompt hands the task over.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_key_binding_on_a_head_letter_is_never_rung() {
+    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
+    // A sidebar card cuts its notice row short; `inbox/probe/017` reads the
+    // whole sentence.
+    let expected: String = words["cannotTypeDetails"]["key_binding"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .take(40)
+        .collect();
+    for (context, config) in [
+        ("list", "[tui.keymap.list]\naccept = [\"enter\", \"b\"]\n"),
+        (
+            "approval",
+            "[tui.keymap.approval]\napprove = [\"y\", \"b\"]\n",
+        ),
+    ] {
+        let (deck, codex, id) = codex_with_config(&format!("codex-027-bound-{context}"), config);
+        let held = || {
+            let inbox = &deck.record(&codex)["inbox"];
+            inbox["wake_hold"] == "cannot_type" && inbox["hold_detail"]["cause"] == "key_binding"
+        };
+        common::wait_until(RING_WAIT, || !bytes(&codex.pane).is_empty() || held());
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "{context}: the deck rang a Codex whose key binding uses `b`: {:?}",
+            codex.typed()
+        );
+        assert!(held(), "{context}: {}", deck.record(&codex));
+        unchanged(&codex.pane, MEASURED_SETTLE + Duration::from_secs(3));
+        state(&deck.daemon, &codex.pane, &id, "queued");
+
+        let tui = common::TuiDeck::builder()
+            .with_pty_size(200, 50)
+            .with_env(
+                "DOT_AGENT_DECK_ATTACH_SOCKET",
+                deck.daemon.attach_socket.to_string_lossy(),
+            )
+            .with_env(
+                "DOT_AGENT_DECK_SOCKET",
+                deck.daemon.hook_socket.to_string_lossy(),
+            )
+            .launch_with_fixture("minimal");
+        assert!(
+            common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
+            "{context}: the card says why:\n{}",
+            tui.snapshot_grid()
+        );
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "{context}: {:?}",
+            codex.typed()
+        );
+
+        let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+        user.write("user-prompt\r");
+        state(&deck.daemon, &codex.pane, &id, "acknowledged");
+        assert!(
+            codex.rung(&id).is_none(),
+            "{context}: the prompt route, not a ring: {:?}",
+            codex.typed()
+        );
+    }
+}
+
+/// Scenario: The control for the test above: the same direct Codex stand-in whose `config.toml` binds a modified stroke (`alt-b`) and a letter the token head never holds (`u`) to accept a list row, and `b` to scroll the pager. None of them can act on the head, so the deck rings and the task is delivered.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_harmless_key_binding_is_still_rung() {
+    let (deck, codex, id) = codex_with_config(
+        "codex-027-harmless",
+        "[tui.keymap.list]\naccept = [\"enter\", \"alt-b\", \"u\"]\n\n[tui.keymap.pager]\nscroll_up = [\"up\", \"b\"]\n",
+    );
+    delivered(&deck, &codex, &id);
 }
 
 /// Scenario: Type a doorbell-shaped line naming another message into measured Codex 0.164.0's composer, as a user would, and queue a task: the deck adds no byte (no line, no Enter, no delete) through its settle window and well past it. Clearing the composer leaves a box no check can read (the deck never finds a Codex process below this launched stand-in to check it with), so the task stays held, the card saying the box can't be checked, and nothing is typed; the user's own prompt hands it over. The deck's own old line typed back is `codex_027_the_decks_own_line_typed_back_gets_no_byte_and_the_next_ring_a_fresh_token`, where a check can read the box.
@@ -671,7 +833,7 @@ fn codex_027_a_pane_its_hooks_call_codex_is_rung() {
     codex.set(".redraw", "");
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     assert_eq!(head(&codex.inputs()[0].1), head(&line));
 }
 
@@ -771,7 +933,7 @@ fn codex_028_a_fresh_codex_is_rung_before_its_first_prompt() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
@@ -809,7 +971,7 @@ fn codex_028_a_fresh_pre_release_codex_is_rung_before_its_first_prompt() {
     deck.latched(&codex, PRE_RELEASE);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
@@ -881,7 +1043,7 @@ fn codex_028_a_predecessors_idle_never_readies_its_replacement() {
 
     new.clear(".hidden");
     let line = delivered(&deck, &new, &id);
-    assert_eq!(new.typed(), format!("{line}\r"));
+    assert_eq!(new.typed(), typed_ring(&line));
     assert!(
         !new.typed().contains(&old_id),
         "the predecessor's task rang"
@@ -921,7 +1083,7 @@ fn codex_028_a_fresh_codex_behind_a_dialog_gets_no_byte_until_it_closes() {
 
         codex.clear(".dialog");
         let line = delivered(&deck, &codex, &id);
-        assert_eq!(codex.typed(), format!("{line}\r"), "{dialog}");
+        assert_eq!(codex.typed(), typed_ring(&line), "{dialog}");
     }
 }
 
@@ -972,7 +1134,7 @@ fn codex_028_launcher_output_is_no_readiness() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
 
     let base = deck.daemon.home.join("codex-028-launcher-only");
     let capture = base.with_extension("bytes");
@@ -1033,7 +1195,7 @@ fn codex_028_a_small_fresh_codex_without_a_width_witness_is_rung() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
