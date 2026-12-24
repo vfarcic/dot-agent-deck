@@ -3841,6 +3841,13 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Does not assert:** browser invocation, covered by `session/pr/004`.
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/help/004 — Dashboard help shows every shortcut on a 40-row terminal.
+- **Layer:** L1 widget (`tests/render_help_overlay.rs`).
+- **Agent:** none.
+- **Asserts:** every row of the overlay drawn on a 60-row terminal is also drawn at 120×40, Remove deck included.
+- **Does not assert:** a terminal shorter than 40 rows or narrower than 120 columns, where the overlay is cut.
+- **Platform coverage:** mac+linux+windows.
+
 #### dashboard/host-metrics
 
 The attached deck's host measurements, supplied by the daemon. Desktop browser coverage of several decks is in `desktop/e2e/host-metrics.spec.ts`; the catalog IDs below name the Rust harness tests.

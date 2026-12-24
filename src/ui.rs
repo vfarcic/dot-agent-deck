@@ -29490,9 +29490,10 @@ fn render_help_overlay(
         }
     };
 
+    // Each column fits a 40-row terminal, headings without a blank row
+    // below them; `dashboard/help/004` holds that.
     let left: Vec<Line> = vec![
         Line::styled("  Global (chords work from any pane)", cyan),
-        Line::from(""),
         // PRD #241 M4: the old "Command mode (dashboard)" named only the
         // outbound trip, so a user already in command mode read it as dead
         // text and could not find the way back to their pane (issue #88).
@@ -29512,7 +29513,6 @@ fn render_help_overlay(
         help_key_line("Ctrl+c", "Quit"),
         Line::from(""),
         Line::styled("  Tab Navigation", cyan),
-        Line::from(""),
         help_key_line(
             &format!("Tab / Right / {}", n(KbAction::MoveRight)),
             "Next tab",
@@ -29521,11 +29521,12 @@ fn render_help_overlay(
             &format!("Shift+Tab / Left / {}", n(KbAction::MoveLeft)),
             "Prev tab",
         ),
-        help_key_line(&format!("{MOD_KEY}+PgDn"), "Next tab"),
-        help_key_line(&format!("{MOD_KEY}+PgUp"), "Prev tab"),
+        help_key_line(
+            &format!("{MOD_KEY}+PgDn / {MOD_KEY}+PgUp"),
+            "Next / prev tab",
+        ),
         Line::from(""),
         Line::styled("  Dashboard (command mode)", cyan),
-        Line::from(""),
         help_key_line(
             &format!("{} / Down", n(KbAction::MoveDown)),
             "Select next card",
@@ -29623,21 +29624,18 @@ fn render_help_overlay(
     let right: Vec<Line> = vec![
         // These lines describe every pane.
         Line::styled("  Mouse", cyan),
-        Line::from(""),
         Line::from("  Mouse click     Focus pane"),
         // PRD #385: in the pane under the pointer, copied on release.
         Line::from("  Drag            Select & copy"),
         Line::from("  Ctrl+click      Open hyperlink"),
         Line::from(""),
         Line::styled("  New Agent Form", cyan),
-        Line::from(""),
         Line::from("  Tab             Switch field"),
         Line::from("  \u{25c0}/\u{25b6}             Cycle mode"),
         Line::from("  Enter           Next field / confirm"),
         Line::from("  Esc             Cancel"),
         Line::from(""),
         Line::styled("  Directory Picker", cyan),
-        Line::from(""),
         Line::from("  j / Down        Select next"),
         Line::from("  k / Up          Select previous"),
         Line::from("  l / Right / Enter   Enter directory"),
@@ -29648,15 +29646,12 @@ fn render_help_overlay(
         Line::from("  q               Cancel"),
         Line::from(""),
         Line::styled("  Session", cyan),
-        Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
         Line::from(""),
-        // PRD #2662: a command-mode key like the Dashboard ones, listed here
-        // because the left column is already as tall as a 120x40 terminal
-        // lets Help be.
+        // PRD #2662: command-mode keys like the Dashboard ones, listed here
+        // because the left column has no row to spare.
         Line::styled("  Deck settings (command mode)", cyan),
-        Line::from(""),
         Line::from(format!(
             "  {:<16}Substrate connection",
             n(KbAction::SubstrateConnection)

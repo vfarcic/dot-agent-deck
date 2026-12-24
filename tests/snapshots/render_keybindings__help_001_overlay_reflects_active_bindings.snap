@@ -1,45 +1,42 @@
 ---
 source: tests/render_keybindings.rs
-assertion_line: 111
 expression: text
 ---
                                                                                                                         
+                                                                                                                        
+                                                                                                                        
         ┌ Help ───────────────────────────────────────────────────────────────────────────────────────────────┐         
         │  Global (chords work from any pane)                 Mouse                                           │         
-        │                                                                                                     │         
         │  d / Ctrl+d         Toggle command / pane           Mouse click     Focus pane                      │         
         │  Alt+Shift+l        Create new agent                Drag            Select & copy                   │         
         │  Ctrl+c             Quit                            Ctrl+click      Open hyperlink                  │         
         │                                                                                                     │         
         │  Tab Navigation                                     New Agent Form                                  │         
-        │                                                                                                     │         
         │  Tab / Right / l    Next tab                        Tab             Switch field                    │         
         │  Shift+Tab / Left / h Prev tab                      ◀/▶             Cycle mode                      │         
-        │  Ctrl+PgDn          Next tab                        Enter           Next field / confirm            │         
-        │  Ctrl+PgUp          Prev tab                        Esc             Cancel                          │         
-        │                                                                                                     │         
-        │  Dashboard (command mode)                           Directory Picker                                │         
-        │                                                                                                     │         
-        │  j / Down           Select next card                j / Down        Select next                     │         
-        │  k / Up             Select previous card            k / Up          Select previous                 │         
-        │  1-9                Jump to card N                  l / Right / Enter   Enter directory             │         
-        │  Enter              Focus selected pane             h / Left / Bksp     Go up one level             │         
-        │  w / Ctrl+w         Close selected agent (confirms) Space           Confirm current directory       │         
-        │  Ctrl+l             Toggle orch tab split ratio     /               Filter (case-insensitive)       │         
-        │  z / Ctrl+z         Zoom focused pane               Esc             Clear filter (twice = close)    │         
-        │  /                  Filter agents                   q               Cancel                          │         
-        │  Esc                Clear filter                                                                    │         
-        │  r / Ctrl+r         Rename agent                    Session                                         │         
-        │  g / Ctrl+g         Generate .dot-agent-deck.toml                                                   │         
+        │  Ctrl+PgDn / Ctrl+PgUp Next / prev tab              Enter           Next field / confirm            │         
+        │                                                     Esc             Cancel                          │         
+        │  Dashboard (command mode)                                                                           │         
+        │  j / Down           Select next card                Directory Picker                                │         
+        │  k / Up             Select previous card            j / Down        Select next                     │         
+        │  1-9                Jump to card N                  k / Up          Select previous                 │         
+        │  Enter              Focus selected pane             l / Right / Enter   Enter directory             │         
+        │  w / Ctrl+w         Close selected agent (confirms) h / Left / Bksp     Go up one level             │         
+        │  Ctrl+l             Toggle orch tab split ratio     Space           Confirm current directory       │         
+        │  z / Ctrl+z         Zoom focused pane               /               Filter (case-insensitive)       │         
+        │  /                  Filter agents                   Esc             Clear filter (twice = close)    │         
+        │  Esc                Clear filter                    q               Cancel                          │         
+        │  r / Ctrl+r         Rename agent                                                                    │         
+        │  g / Ctrl+g         Generate .dot-agent-deck.toml   Session                                         │         
         │  y / n              Approve / deny permission       Panes auto-saved continuously.                  │         
         │  s / Ctrl+s         Schedules manager               Restored automatically on launch.               │         
         │  m / Ctrl+m         Host of this deck                                                               │         
         │  i                  Deck messages: Retry or Cancel  Deck settings (command mode)                    │         
-        │  o                  Open pull request                                                               │         
-        │  u / Ctrl+u         Upgrade (update badge)          ,               Substrate connection            │         
-        │  U                  Upgrade all daemons             b               Blocked hosts                   │         
-        │  a / c              Restart notice: list / dismiss  A               Add a deck                      │         
-        │  I / X              Interrupted work: list / hide   D               Remove deck                     │         
+        │  o                  Open pull request               ,               Substrate connection            │         
+        │  u / Ctrl+u         Upgrade (update badge)          b               Blocked hosts                   │         
+        │  U                  Upgrade all daemons             A               Add a deck                      │         
+        │  a / c              Restart notice: list / dismiss  D               Remove deck                     │         
+        │  I / X              Interrupted work: list / hide                                                   │         
         │  PageUp / PageDown  Scroll focused pane                                                             │         
         │  v                  Copy mode (select & copy)                                                       │         
         │  F1                 Toggle this help                                                                │         
