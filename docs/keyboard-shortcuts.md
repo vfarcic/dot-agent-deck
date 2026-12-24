@@ -202,6 +202,7 @@ In each dialog, `Up` / `Down` (or `k` / `j`) choose, `Enter` confirms, and a but
 | **Host of this deck** | `m` (or `Ctrl+M`) | `Esc`, `q`, `m` or `Ctrl+M` closes |
 | **Restart notice** | `a`, or `[Agents]` in the footer | `PageUp` / `PageDown` scroll · `c` dismisses the notice · `Esc`, `q` or `a` closes · `I` opens **Interrupted work** |
 | **Interrupted work** | `I`, or `[Show I]` | `Enter` opens an item's details (`n` / `p` page its reports) · `r` reclaims after a `y` / `n` question · `d` dismisses one, `D` all · `Esc` or `q` goes back · `X` hides the row ([Interrupted Work](interrupted-work.md)) |
+| **What's new** | `W`, or `[What's new W]` on the line shown after an upgrade | `j` / `k`, the arrow keys or `PageUp` / `PageDown` scroll · `a` or **[Ask your agent a]** closes the list and opens the New Agent form to ask an agent about all of it · `Esc`, `q`, `W`, `H` or **[Dismiss H]** closes the list and dismisses it until the next upgrade ([What's New](whats-new.md#in-the-tui)) |
 
 The Quit, Close, Stop and configuration confirmations discard keys typed ahead before they opened. A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger. The Schedules manager's delete confirmation, the star prompt and the directory picker lack that protection, so enlarge a tiny terminal before answering them.
 
@@ -270,6 +271,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `copy_mode` | `v` | Open copy mode |
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |
 | `send_saved_task` | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) |
+| `whats_new` / `dismiss_whats_new` | `W` / `H` | Open the What's new list (what changed since the version you ran before) / dismiss its footer hint |
 
 Not remappable, and working alongside your bindings: `Down` / `Up` for cards, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for Schedules, and `Ctrl+C`, which always opens the quit dialog from command mode.
 

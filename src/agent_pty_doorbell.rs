@@ -22,6 +22,7 @@
 //! deck will type into the generation at all (Q16, Q18).
 
 use super::*;
+use crate::doorbell_generation::Shown;
 use crate::doorbell_txn as txn;
 
 /// A transaction job the writer started and has not answered after this
@@ -155,6 +156,23 @@ impl Generation {
         }
     }
 
+    /// PRD #2905: notes `frame`, just read from `state`, for the hold after a
+    /// Codex dialog, and whether the hold stands. `frame` says what the
+    /// screen shows, its `touched` unset: the person's answer to the question
+    /// is a key that touches the box, and the composer drawn after it is the
+    /// one the hold is for. With no clock to date the frame by, it holds.
+    fn after_dialog(&self, state: &AgentBusState, frame: &txn::Frame) -> bool {
+        if self.agent != Some(AgentType::Codex) {
+            return false;
+        }
+        let shown = Shown::of(frame);
+        let held = crate::input_mode::monotonic_ns()
+            .is_none_or(|now| self.doorbell.after_dialog(shown, state.last_output_ns, now));
+        // A dialog frame restarts the wait but is not held here: admission
+        // refuses it and logs the dialog as why, as it always has.
+        held && shown != Shown::Dialog
+    }
+
     fn open(&self) -> bool {
         !self.retired.load(Ordering::SeqCst) && !self.exited.load(Ordering::SeqCst)
     }
@@ -256,6 +274,11 @@ struct AdmissionReads {
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
+    /// PRD #2905: the frame is inside the hold after a Codex dialog. The tick
+    /// and the typed driver ask before they decide, on an earlier frame: one
+    /// that showed the dialog, or nothing whole yet, holds nothing there, and
+    /// the composer can be drawn before admission reads its own.
+    after_dialog: bool,
     /// PRD #1666 part 3 (Q35-21, R3 §3.5): `E_admit`, the box's input epoch
     /// in the same hold as the frame: what the ring's `Submitted` reconcile
     /// compares with.
@@ -511,10 +534,11 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
-        let (frame, ready, shown) = match &typing {
+        let (frame, ready, shown, after_dialog) = match &typing {
             Ok(typing) => {
                 let (frame, ready, shown) =
                     frame_ready_shown(&state, typing.profile, generation.agent.as_ref());
+                let after_dialog = generation.after_dialog(&state, &frame);
                 (
                     txn::Frame {
                         touched: epoch.touched(),
@@ -522,9 +546,10 @@ impl AgentPtyRegistry {
                     },
                     ready,
                     shown,
+                    after_dialog,
                 )
             }
-            Err(_) => (txn::Frame::default(), false, None),
+            Err(_) => (txn::Frame::default(), false, None, false),
         };
         let reads = AdmissionReads {
             marks: ledger.marks(),
@@ -534,6 +559,7 @@ impl AgentPtyRegistry {
             mode: generation.mode_now(&store),
             anchor: store.anchor(),
             nudge_in_flight: false,
+            after_dialog,
             typing,
             epoch,
         };
@@ -665,6 +691,35 @@ impl AgentPtyRegistry {
         }
         let anchor = generation.mode.lock().unwrap().anchor();
         generation.doorbell.settling(anchor, typing.settle, now)
+    }
+
+    /// PRD #2905: whether a Codex generation waits out the hold after a
+    /// dialog ([`crate::doorbell_generation::DialogQuiet`]): reads the
+    /// generation's frame now, notes it, and says whether a box check, a
+    /// ring or a typed press must wait. The doorbell's tick and the typed
+    /// driver both ask. A frame that shows a dialog is left to admission,
+    /// which refuses it. Every other agent, and a generation the deck won't
+    /// type into, waits for nothing here.
+    pub fn doorbell_after_dialog(&self, pane_id: &str, agent_id: &str, hook_route: bool) -> bool {
+        self.doorbell_generation(pane_id, agent_id)
+            .is_some_and(|generation| self.generation_after_dialog(&generation, hook_route))
+    }
+
+    /// [`Self::doorbell_after_dialog`] for a generation already looked up:
+    /// the box check's admission asks it with the writer held.
+    pub(crate) fn generation_after_dialog(
+        &self,
+        generation: &Generation,
+        hook_route: bool,
+    ) -> bool {
+        if generation.agent != Some(AgentType::Codex) {
+            return false;
+        }
+        let Ok(typing) = self.doorbell_typing(generation, hook_route) else {
+            return false;
+        };
+        let state = generation.bus.state.lock().unwrap();
+        generation.after_dialog(&state, &frame_of(&state, typing.profile, None))
     }
 
     /// Whether `agent_id`'s doorbell is suspended on an attempt.
@@ -837,7 +892,7 @@ impl AgentPtyRegistry {
             .await
             .is_some();
         #[cfg(test)]
-        self.ring_admission_seam_run();
+        self.admission_seam_run();
         let reads = loop {
             if let Some(reads) = self.admission_reads(&generation, hook_route) {
                 break reads;
@@ -854,6 +909,7 @@ impl AgentPtyRegistry {
             mode,
             anchor,
             nudge_in_flight,
+            after_dialog,
             epoch: admitted_epoch,
             ready: _,
             shown: _,
@@ -867,7 +923,7 @@ impl AgentPtyRegistry {
             generation.doorbell.note_ready_frame(now_ns);
         }
         let settle = typing.as_ref().map_or(Duration::ZERO, |t| t.settle);
-        let settling = generation.doorbell.settling(anchor, settle, now_ns);
+        let settling = generation.doorbell.settling(anchor, settle, now_ns) || after_dialog;
         let Some(still) = within_real_time(left(), still_admitted()).await else {
             return expired(guard);
         };
@@ -1518,17 +1574,18 @@ impl AgentPtyRegistry {
         }
     }
 
-    /// Test seam: run `seam` once, in the next ring, after its ledger drained
-    /// and before admission reads the ledger.
+    /// Test seam: run `seam` once, in the next ring, typed press or box
+    /// check, with the writer held and right before its admission reads the
+    /// ledger and the frame.
     #[cfg(test)]
     #[cfg(unix)]
-    pub(crate) fn set_ring_admission_seam(&self, seam: impl FnOnce() + Send + 'static) {
-        *self.ring_admission_seam.lock().unwrap() = Some(Box::new(seam));
+    pub(crate) fn set_admission_seam(&self, seam: impl FnOnce() + Send + 'static) {
+        *self.admission_seam.lock().unwrap() = Some(Box::new(seam));
     }
 
     #[cfg(test)]
-    fn ring_admission_seam_run(&self) {
-        let seam = self.ring_admission_seam.lock().unwrap().take();
+    pub(super) fn admission_seam_run(&self) {
+        let seam = self.admission_seam.lock().unwrap().take();
         if let Some(seam) = seam {
             seam();
         }
@@ -2035,6 +2092,8 @@ impl AgentPtyRegistry {
         let drained = within_real_time(Duration::from_millis(100).min(left()), guard.until_idle())
             .await
             .is_some();
+        #[cfg(test)]
+        self.admission_seam_run();
         let reads = loop {
             if let Some(reads) = self.admission_reads(&generation, hook_route) {
                 break reads;
@@ -2052,6 +2111,7 @@ impl AgentPtyRegistry {
             shown,
             mode,
             anchor,
+            after_dialog,
             epoch: admitted_epoch,
             nudge_in_flight,
             ..
@@ -2112,7 +2172,7 @@ impl AgentPtyRegistry {
         if !generation.doorbell.wrapped() {
             generation.doorbell.note_ready_frame(now_ns);
         }
-        if generation.doorbell.settling(anchor, typing.settle, now_ns) {
+        if generation.doorbell.settling(anchor, typing.settle, now_ns) || after_dialog {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
         }
         // The paste is only a paste to an agent that turned bracketed paste

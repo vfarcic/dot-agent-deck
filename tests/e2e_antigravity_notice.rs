@@ -83,8 +83,14 @@ fn start(deck: &TuiDeck, command: &str) {
     stand_in_started(deck);
 }
 
+/// Wait for the notice, and for it to take keys: it ignores them for
+/// [`dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM`] after it opens.
 fn notice(deck: &TuiDeck) {
-    deck.wait_for_string(TITLE);
+    deck.wait_until_grid_then_hold(
+        "the notice, until it takes an answer",
+        dot_agent_deck::trust_prompt::REQUEST_KEYS_ARM + Duration::from_millis(300),
+        |grid| grid.contains(TITLE),
+    );
 }
 
 fn no_notice(deck: &TuiDeck) {

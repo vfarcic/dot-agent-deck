@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { APPROVAL_PEER_PROPS, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { approvalsWaitingLabel, REVIEW_WAITING } from "../lib/projectTrust";
+import { useStartupClear, useStartupTurn } from "../hooks/useStartupTurn";
 import { useTrustRequests, type TrustRequestNotice, type TrustRequestRuntime } from "../lib/trustRequests";
 import type { DeckFleet } from "../types";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
@@ -10,10 +11,10 @@ import { ProjectTrustDialog } from "./ProjectTrustDialog";
 /**
  * Issue #2330 — the review a deck asked for, shown over whichever screen is
  * up: one request at a time, from any deck the app observes, once `ready`
- * (the shell's list of what it waits behind, the star reminder's) and no
+ * (the shell's list of what it waits behind, the star reminder's), no
  * overlay is open at all, read from the overlay stack so whatever the user is
- * in is never covered. Once up it stays up until answered, since it is then on
- * the stack itself.
+ * in is never covered, and it is its turn among the prompts that open by
+ * themselves ({@link useStartupTurn}). Once up it stays up until answered.
  *
  * Issue #2511 — a review held back that way is not silent. While a request is
  * waiting and something holds its review back (an agent's pane, any dialog or
@@ -28,17 +29,18 @@ import { ProjectTrustDialog } from "./ProjectTrustDialog";
  */
 export function TrustRequestGate({ runtime, fleet, ready, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; ready: boolean; onNotice: (notice: TrustRequestNotice) => void }) {
   const nothingOpen = useOverlayStackEmpty();
-  const free = ready && nothingOpen;
+  const clear = useStartupClear("trust");
+  const free = ready && nothingOpen && clear;
   /* The user asked for the review over whatever is open: set by the marker,
      cleared once the review is drawn or nothing is left to show. */
   const [summoned, setSummoned] = useState(false);
   const asked = summoned;
   const { review, approve, deny, waiting, opening } = useTrustRequests(runtime, fleet, free, onNotice, asked);
-  /* The review that is up, by its number: drawn once the app was free (or the
-     user asked for it) while it was shown, and kept drawn while its own
-     dialog is what is open. */
+  /* The review that is up, by its number: drawn once it was its turn (or the
+     user asked for it), and kept drawn while its own dialog is what is open. */
   const [up, setUp] = useState<number>();
-  if (review && up !== review.id && (free || asked)) setUp(review.id);
+  const open = useStartupTurn("trust", { due: review !== undefined, mayOpen: ready && nothingOpen, forced: asked || (review !== undefined && up === review.id) });
+  if (review && open && up !== review.id) setUp(review.id);
   const drawn = review !== undefined && up === review.id;
   /* Requests not shown yet, and a review read but held back undrawn. */
   const held = waiting + (review && !drawn ? 1 : 0);

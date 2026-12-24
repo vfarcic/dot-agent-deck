@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
+import { freshPress, unavailableUntil } from "../hooks/useReminderKeys";
+import { pressStarts, type Click, type PressStarts } from "../lib/pressStarts";
 import {
   APPROVAL_IN_FLIGHT_NOTE,
   APPROVE,
@@ -60,9 +62,22 @@ import {
  * the TUI's sentence saying why it is open and what asked, and its buttons are
  * **Deny** and **Approve**: approving starts nothing here, and Deny — like
  * `Esc` — declines the request. It opens on its own, so
- * `Esc` does nothing for {@link REQUEST_KEYS_ARM_MS} after it is drawn, and a
- * held key's repeats never answer it: a key typed into whatever was open
- * before cannot decline it by accident (the star reminder's guard).
+ * `Esc`, Approve and Deny do nothing until {@link REQUEST_KEYS_ARM_MS} has
+ * passed with no key and no click since it was drawn, and again after its text
+ * changes, and a held key's repeats never answer it: a key or a click meant for whatever was open before cannot
+ * approve or decline it unread (the star reminder's guard). A press that
+ * began before that and is let go after it is refused too
+ * ({@link usePressStart}): a button answers on the release.
+ *
+ * **A review a click opened waits too** (`review.waits`): one the New Agent
+ * dialog's Start opened with a pointer, and one re-shown because its text
+ * changed. The second click of the double click that drew it cannot approve
+ * it, whatever the webview counts that click as. One the keyboard opened
+ * answers at once, as in the TUI.
+ *
+ * **A click counted as the second of a double click does not approve**, in a
+ * review the user opened too: the first may have been what drew this text
+ * (`freshPress`).
  *
  * **A review after a save** (issue #824, `review.approveOnly`) is the one the
  * role-commands editor offers for the commands it just wrote: its approve
@@ -83,15 +98,21 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
   /* On the overlay stack, so the rest of the window is fenced and `Escape` is Cancel. */
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
-  /* A review the deck opened on its own answers no key until it has been on
-     screen a moment (`data-keys-ready`), so a key already being typed
-     elsewhere cannot decline it. One the user opened answers at once. */
-  const [keysReady, setKeysReady] = useState(asked === undefined);
+  /* A review the deck opened on its own, or that a click opened or a text
+     change re-drew (`review.waits`), takes no answer until its text has been
+     on screen a moment with no key and no click (`data-keys-ready`), so typing
+     or clicking already under way elsewhere cannot answer it. One the keyboard opened answers at once. */
+  const waits = asked !== undefined || review.waits === true;
+  const [armedFor, setArmedFor] = useState<string>();
+  const keysReady = !waits || armedFor === token;
+  /* The keys and clicks ignored so far: each starts the wait again, as in the TUI. */
+  const [ignored, setIgnored] = useState(0);
+  const ignore = () => setIgnored((count) => count + 1);
   useEffect(() => {
-    if (asked === undefined) return;
-    const timer = window.setTimeout(() => setKeysReady(true), REQUEST_KEYS_ARM_MS);
+    if (!waits) return;
+    const timer = window.setTimeout(() => setArmedFor(token), REQUEST_KEYS_ARM_MS);
     return () => window.clearTimeout(timer);
-  }, [asked]);
+  }, [ignored, token, waits]);
 
   /* Bound to the text it was pressed for: text that changed while it was shown
      opens on its own changes. */
@@ -104,13 +125,30 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
     if (body.current) body.current.scrollTop = 0;
   };
 
-  /* The button's own press: never refused, since the button is disabled while an approval is under way. */
-  const approveHere = () => {
-    onApprove(token);
-    return undefined;
+  const beganArmed = usePressStart(keysReady ? token : undefined);
+
+  /* The button waits as the others do. It answers nothing, so a second click only switches back. */
+  const toggleHere = (event: Click) => {
+    const meant = beganArmed(event);
+    if (!keysReady) ignore();
+    else if (meant) toggleText();
+  };
+
+  /* The button is disabled while an approval is under way. */
+  const approveHere = (event: Click) => {
+    const meant = beganArmed(event);
+    if (!keysReady) ignore();
+    if (meant && freshPress(keysReady, event)) onApprove(token);
+  };
+  /* Deny is remembered by the deck until it restarts, so it waits as Approve does; Cancel changes nothing, but waits with it, as in the TUI. */
+  const cancelHere = (event: Click) => {
+    const meant = beganArmed(event);
+    if (!keysReady) ignore();
+    if (!waits || (meant && freshPress(keysReady, event))) onCancel();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!keysReady) ignore();
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
@@ -217,12 +255,44 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
       {review.notice && <p className="trust-notice" role="status" data-testid="project-trust-notice">{review.notice}</p>}
       {review.error && <p className="trust-error" role="alert" data-testid="project-trust-error">{review.error}</p>}
       <div>
-        {change && <button className="button secondary" aria-keyshortcuts={TOGGLE_TEXT_KEY} title={`${changesOnly ? SHOW_FULL_TEXT : SHOW_CHANGES} (${TOGGLE_TEXT_KEY})`} onClick={toggleText}>{changesOnly ? SHOW_FULL_TEXT : SHOW_CHANGES}</button>}
-        <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => onCancel()}>{asked === undefined ? CANCEL : DENY}</button>
-        <button className="button danger" disabled={review.busy} onClick={() => approveHere()}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
+        {change && <button className="button secondary" aria-keyshortcuts={TOGGLE_TEXT_KEY} title={`${changesOnly ? SHOW_FULL_TEXT : SHOW_CHANGES} (${TOGGLE_TEXT_KEY})`} {...unavailableUntil(keysReady)} onClick={toggleHere}>{changesOnly ? SHOW_FULL_TEXT : SHOW_CHANGES}</button>}
+        <button className="button secondary" disabled={asked !== undefined && review.busy} {...unavailableUntil(keysReady)} onClick={cancelHere}>{asked === undefined ? CANCEL : DENY}</button>
+        <button className="button danger" disabled={review.busy} {...unavailableUntil(keysReady)} onClick={approveHere}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
       </div>
     </section>
   </div>;
+}
+
+/**
+ * {@link PressStarts.beganArmed} for a dialog's clicks, fed by the window's
+ * presses. `answering` is the token of the review that takes an answer now,
+ * `undefined` while none does.
+ */
+function usePressStart(answering: string | undefined): (click: Click) => boolean {
+  /* Which arming this is: text that goes back to what it was has the same token. */
+  const now = useRef({ answering, arming: 0 });
+  if (now.current.answering !== answering) now.current = { answering, arming: now.current.arming + 1 };
+  const [presses] = useState(() => pressStarts(() => (now.current.answering === undefined ? undefined : now.current.arming)));
+
+  useEffect(() => {
+    window.addEventListener("keydown", presses.keyDown, true);
+    window.addEventListener("keyup", presses.keyUp, true);
+    window.addEventListener("pointerdown", presses.pointerDown, true);
+    window.addEventListener("pointerup", presses.pointerEnd, true);
+    window.addEventListener("pointercancel", presses.pointerEnd, true);
+    /* Not in the capture phase, which would see every element's blur too. */
+    window.addEventListener("blur", presses.blur);
+    return () => {
+      window.removeEventListener("keydown", presses.keyDown, true);
+      window.removeEventListener("keyup", presses.keyUp, true);
+      window.removeEventListener("pointerdown", presses.pointerDown, true);
+      window.removeEventListener("pointerup", presses.pointerEnd, true);
+      window.removeEventListener("pointercancel", presses.pointerEnd, true);
+      window.removeEventListener("blur", presses.blur);
+    };
+  }, [presses]);
+
+  return presses.beganArmed;
 }
 
 /** What marks each row, so colour is never the only sign. The TUI's markers. */

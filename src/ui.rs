@@ -410,6 +410,10 @@ pub enum UiMode {
     /// keyboard, so nothing typed reaches the new pane behind it; closing it
     /// returns to `UiState::antigravity_notice_resume`.
     AntigravityNotice,
+    /// PRD #2905: the What's new list, opened by the `whats_new` key (default
+    /// `W`), the footer hint's `[What's new]` button or from Help. Its state
+    /// lives in `UiState::whats_new`.
+    WhatsNew,
 }
 
 /// Describes which panes to render and how to lay them out, based on the active tab.
@@ -1254,6 +1258,39 @@ struct NewPaneFormState {
     /// [`Self::name_touched`] is `false`, so it can never overwrite a human
     /// edit.
     name_prefill: String,
+    /// PRD #2905: the fields this form does not show. Nothing is hidden on the
+    /// ordinary `Ctrl+n` form; a hidden field keeps the value the form opened
+    /// with.
+    hidden: HiddenFields,
+    /// PRD #2905: what the caller that opened the form fixes about the agent
+    /// it starts, beyond the hidden fields. `None` on the `Ctrl+n` and
+    /// schedule forms.
+    preset: Option<FormPreset>,
+}
+
+/// PRD #2905: the fields a caller of the New Agent form hides. Command is
+/// hidden by the selection instead ([`NewPaneFormState::command_visible`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct HiddenFields {
+    dir: bool,
+    name: bool,
+    mode: bool,
+}
+
+/// PRD #2905: a New Agent form opened for one purpose: its words, and the seed
+/// of the plain agent it starts.
+struct FormPreset {
+    /// The modal's title.
+    title: &'static str,
+    /// What the form starts, above its fields.
+    intro: &'static str,
+    /// The command a blank Command starts: the one the form opened with.
+    default_command: String,
+    /// The started agent's first message.
+    seed: String,
+    /// Why this form cannot start an agent, when it cannot: the form says so,
+    /// offers no `[Submit]` and Enter does nothing.
+    refusal: Option<&'static str>,
 }
 
 impl NewPaneFormState {
@@ -1303,6 +1340,8 @@ impl NewPaneFormState {
             // pre-fill below is not one.
             name_touched: false,
             name_prefill,
+            hidden: HiddenFields::default(),
+            preset: None,
         }
     }
 
@@ -1494,11 +1533,49 @@ impl NewPaneFormState {
             // No cycler and no orchestration on this form, so nothing ever
             // reverts to it.
             name_prefill: SCHEDULE_MODE_NAME.to_string(),
+            hidden: HiddenFields {
+                name: true,
+                mode: true,
+                ..Default::default()
+            },
+            preset: None,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
         form.selection_index = form.schedule_index();
         form
+    }
+
+    /// PRD #2905: a form that starts a plain agent in `dir` named `name` and
+    /// seeded as `preset` says, showing only Command, pre-filled with
+    /// `command`.
+    fn new_command_only(dir: PathBuf, name: String, command: String, preset: FormPreset) -> Self {
+        let mut form = Self::new(dir, name, command, Vec::new());
+        form.selection_index = form.no_mode_index();
+        form.focused = FormField::Command;
+        form.hidden = HiddenFields {
+            dir: true,
+            name: true,
+            mode: true,
+        };
+        form.preset = Some(preset);
+        form
+    }
+
+    /// Whether the form shows its Mode row.
+    fn mode_visible(&self) -> bool {
+        self.has_mode_field && !self.hidden.mode
+    }
+
+    /// Why the form cannot start an agent at all (a preset's refusal).
+    fn refusal(&self) -> Option<&'static str> {
+        self.preset.as_ref().and_then(|preset| preset.refusal)
+    }
+
+    /// Whether submitting is refused as the form stands: its name is taken
+    /// ([`Self::name_collision`]), or it cannot start an agent at all.
+    fn submit_refused(&self) -> bool {
+        self.name_collision() || self.refusal().is_some()
     }
 
     /// Issue #2895: cycler index of `No mode` — `1`, after the `dispatcher`
@@ -1623,60 +1700,34 @@ impl NewPaneFormState {
         self.selected_orchestration().is_none()
     }
 
+    /// The fields the form shows, in the order Tab visits them.
+    fn visible_fields(&self) -> Vec<FormField> {
+        [
+            (FormField::Mode, self.mode_visible()),
+            (FormField::Name, !self.hidden.name),
+            (FormField::Command, self.command_visible()),
+        ]
+        .into_iter()
+        .filter_map(|(field, shown)| shown.then_some(field))
+        .collect()
+    }
+
     fn next_field(&self) -> FormField {
-        // PRD #170: the locked schedule form has a single navigable field
-        // (Command) — Mode + Name are hidden, so Tab is a no-op.
-        if self.schedule_locked {
-            return FormField::Command;
-        }
-        let cmd_visible = self.command_visible();
-        match self.focused {
-            FormField::Mode => FormField::Name,
-            FormField::Name => {
-                if cmd_visible {
-                    FormField::Command
-                } else if self.has_mode_field {
-                    FormField::Mode
-                } else {
-                    FormField::Name
-                }
-            }
-            FormField::Command => {
-                if self.has_mode_field {
-                    FormField::Mode
-                } else {
-                    FormField::Name
-                }
-            }
-        }
+        self.field_after(1)
     }
 
     fn prev_field(&self) -> FormField {
-        // PRD #170: symmetric to `next_field` — the locked schedule form's only
-        // navigable field is Command.
-        if self.schedule_locked {
-            return FormField::Command;
-        }
-        let cmd_visible = self.command_visible();
-        match self.focused {
-            FormField::Mode => {
-                if cmd_visible {
-                    FormField::Command
-                } else {
-                    FormField::Name
-                }
-            }
-            FormField::Name => {
-                if self.has_mode_field {
-                    FormField::Mode
-                } else if cmd_visible {
-                    FormField::Command
-                } else {
-                    FormField::Name
-                }
-            }
-            FormField::Command => FormField::Name,
-        }
+        self.field_after(-1)
+    }
+
+    /// The field `by` places after the focused one, wrapping. A form with one
+    /// field (the schedule and What's new forms) stays on it.
+    fn field_after(&self, by: isize) -> FormField {
+        let fields = self.visible_fields();
+        let Some(at) = fields.iter().position(|field| *field == self.focused) else {
+            return fields.first().copied().unwrap_or(self.focused);
+        };
+        fields[(at as isize + by).rem_euclid(fields.len() as isize) as usize]
     }
 }
 
@@ -1955,10 +2006,18 @@ struct TrustPromptState {
     /// it scrolls the review. `None` until a frame has drawn it.
     drawn_inner: Option<Rect>,
     purpose: TrustPromptPurpose,
-    /// When it opened, or last took a key while unarmed: a review the deck
-    /// opened on its own ignores keys until
-    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with none
-    /// (issue #2330).
+    /// Whether it answers nothing for its first moment on screen
+    /// ([`Self::unarmed`]): a review the deck opened on its own, one the
+    /// user's own key or click opened in the place of another
+    /// ([`wait_before_answering`]), and one whose labels first appeared after
+    /// its first frame ([`start_wait_when_drawn`]).
+    waits: bool,
+    /// When it was first drawn, or last showed its approve or cancel label
+    /// after a frame that did not ([`record_flushed_confirmation`]; until it is
+    /// drawn, when it opened), or last ignored a key or a click: a review the
+    /// deck opened on its own ignores both until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither
+    /// (issue #2330, [`trust_prompt_ignores_input`]).
     opened_at: std::time::Instant,
 }
 
@@ -1980,6 +2039,7 @@ impl TrustPromptState {
     }
 
     /// The request this review answers, when the deck asked (issue #2330).
+    #[cfg(test)]
     fn request_id(&self) -> Option<u64> {
         self.request_key().map(|(id, _)| id)
     }
@@ -1992,14 +2052,17 @@ impl TrustPromptState {
         }
     }
 
-    /// Whether a key reaching it now is ignored: a review the deck opened on
-    /// its own answers nothing until [`crate::trust_prompt::REQUEST_KEYS_ARM`]
-    /// has passed since it opened or since the last key it ignored, so typing
-    /// that was under way in a pane when it appeared — however long it goes
-    /// on — cannot answer it (issue #2330).
-    fn keys_unarmed(&self) -> bool {
-        self.request_id().is_some()
-            && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
+    /// Whether a key or a click reaching it now is ignored: a review the deck
+    /// opened on its own answers nothing until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed since it opened or
+    /// since the last one it ignored, so typing that was under way in a pane
+    /// when it appeared, however long it goes on, cannot answer it (issue
+    /// #2330). A held-back restore's review opens as soon as the one before it
+    /// is answered, so it waits too: a repeated key or a double click is meant
+    /// for that one. A review the user opened answers at once, unless it took
+    /// the place of another ([`Self::waits`]).
+    fn unarmed(&self) -> bool {
+        self.waits && self.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM
     }
 }
 
@@ -2143,6 +2206,8 @@ struct UiState {
     /// overlay's view of it and the footer row's state
     /// ([`interrupted_work_view`]).
     interrupted: interrupted_work_view::InterruptedWork,
+    /// PRD #2905: the What's new hint and list ([`whats_new_view`]).
+    whats_new: whats_new_view::WhatsNewUi,
     /// PRD #1885: the open trust prompt (`UiMode::TrustPrompt`).
     trust_prompt: Option<TrustPromptState>,
     /// PRD #1886 part B: the open "Let agents stop the deck?" prompt.
@@ -2251,6 +2316,10 @@ struct UiState {
     /// a record for another mode, means this opening of the open confirmation
     /// has not been drawn yet ([`confirmation_awaits_frame`]).
     confirm_choices_drawn: Option<(UiMode, ChoicesShown)>,
+    /// Which of the open confirmation's buttons its last flushed frame showed,
+    /// by index in the order its renderer lists them. Read only beside a
+    /// [`UiState::confirm_choices_drawn`] record for the same mode.
+    confirm_buttons_drawn: ChoicesShown,
     /// PRD #1666 part 2 (G-fix7i): what the draw in progress put in the open
     /// confirmation — its choices and its buttons — with the mode it drew. It
     /// counts for nothing until [`record_flushed_confirmation`] reads it back
@@ -2551,6 +2620,25 @@ struct UiState {
     /// PRD #211: a notice due while the star reminder is open, shown once
     /// that closes (one dialog at a time).
     antigravity_notice_pending: bool,
+    /// When the star reminder or the Antigravity notice was first drawn since it
+    /// opened, or came back from a cancelled quit, or last showed a choice or a
+    /// button the frame before did not ([`record_flushed_confirmation`]; until
+    /// it is drawn, when it opened), or last ignored a key or a click: until
+    /// [`crate::trust_prompt::REQUEST_KEYS_ARM`] has passed with neither, it
+    /// answers nothing ([`reminder_ignores_input`]). Each opens without being
+    /// asked for, the notice the moment the star reminder closes or a click
+    /// on [Submit] starts Antigravity, so a repeated key or the second click
+    /// of a double click was meant for what was there before, as the desktop
+    /// app's `STAR_KEYS_ARM_MS` and `NOTICE_KEYS_ARM_MS` also hold. `None`
+    /// takes an answer at once.
+    reminder_opened_at: Option<std::time::Instant>,
+    /// The last key that reached [`handle_key_event`] or was dropped before it
+    /// ([`observe_dropped_input`]), and since when it has been held: a trust
+    /// prompt, the star reminder, the Antigravity notice and the stop question
+    /// ignore one first pressed before they took answers
+    /// ([`key_held_since_before_arming`]), and What's new ignores a closing key
+    /// first pressed before it opened.
+    key_press: Option<KeyPress>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3146,6 +3234,7 @@ impl UiState {
             last_focused_pane_id: None,
             restart_notice: None,
             interrupted: Default::default(),
+            whats_new: Default::default(),
             trust_prompt: None,
             agent_permission_prompt: None,
             agent_permission_dismissed: None,
@@ -3163,6 +3252,7 @@ impl UiState {
             trust_requests_held: 0,
             restart_notice_area: None,
             confirm_choices_drawn: None,
+            confirm_buttons_drawn: ChoicesShown::default(),
             confirm_drawing: None,
             last_pane_input_target: None,
             // PRD #113 revision: defaults to card 0 so first-launch Enter (before
@@ -3222,6 +3312,8 @@ impl UiState {
             antigravity_notice_resume: UiMode::PaneInput,
             quit_confirm_over_antigravity_notice: false,
             antigravity_notice_pending: false,
+            reminder_opened_at: None,
+            key_press: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -7241,6 +7333,19 @@ pub enum Action {
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
+    /// PRD #2905: open the What's new list — its key (default `W`), the
+    /// hint's `[What's new]` button and the key from Help.
+    OpenWhatsNew,
+    /// PRD #2905: dismiss the What's new hint without opening the list — its
+    /// key (default `H`) and the hint's `[Dismiss]` button.
+    DismissWhatsNew,
+    /// PRD #2905: close the What's new list (Escape, `q`, `[Dismiss]`).
+    CloseWhatsNew,
+    /// PRD #2905: scroll the What's new list by this many rows.
+    WhatsNewScroll(isize),
+    /// PRD #2905: Ask your agent about the whole list (`a`, `[Ask your agent
+    /// a]`): close it and open the What's new New Agent form.
+    AskWhatsNew,
     /// Issue #1635: open the upgrade dialog. Shared by the `open_upgrade` key
     /// (default `u`) and a click on the footer's update badge.
     OpenUpgrade,
@@ -9662,6 +9767,8 @@ fn open_trust_prompt(
         scroll: 0,
         max_scroll: 0,
         drawn_inner: None,
+        // A review the user opened from the New Agent form answers at once.
+        waits: !matches!(purpose, TrustPromptPurpose::Open { .. }),
         purpose,
         opened_at: std::time::Instant::now(),
     });
@@ -9740,12 +9847,130 @@ fn scroll_trust_prompt(ui: &mut UiState, up: bool, col: u16, row: u16) {
     };
 }
 
+/// Make a review that `opened` has just opened wait before it answers, as one
+/// the deck opens on its own does: a repeat of the key, or the second click of
+/// a double click, that opened it was not meant for it. Returns `opened`.
+fn wait_before_answering(ui: &mut UiState, opened: Flow) -> Flow {
+    if ui.mode == UiMode::TrustPrompt
+        && let Some(prompt) = ui.trust_prompt.as_mut()
+    {
+        prompt.waits = true;
+    }
+    opened
+}
+
+/// A key as it reaches the deck, repeats included ([`observe_key_press`]).
+struct KeyPress {
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    /// When it was first pressed, as far as its arrivals tell.
+    began: std::time::Instant,
+    /// When it last arrived.
+    last: std::time::Instant,
+}
+
+/// Record `key`, taking one that arrives within
+/// [`crate::trust_prompt::HELD_KEY_GAP`] of itself as the same press held.
+fn observe_key_press(ui: &mut UiState, key: &KeyEvent, now: std::time::Instant) {
+    match ui.key_press.as_mut() {
+        Some(press)
+            if press.code == key.code
+                && press.modifiers == key.modifiers
+                && now.duration_since(press.last) < crate::trust_prompt::HELD_KEY_GAP =>
+        {
+            press.last = now;
+        }
+        _ => {
+            ui.key_press = Some(KeyPress {
+                code: key.code,
+                modifiers: key.modifiers,
+                began: now,
+                last: now,
+            });
+        }
+    }
+}
+
+/// Record a key press the event loop drops instead of handling
+/// ([`observe_key_press`]): the key may still be held, and its next repeat must
+/// not read as a new press.
+fn observe_dropped_input(ui: &mut UiState, event: &Event, now: std::time::Instant) {
+    if let Event::Key(key) = event
+        && key.kind == crossterm::event::KeyEventKind::Press
+    {
+        observe_key_press(ui, key, now);
+    }
+}
+
+/// Drop the input already queued ([`drop_input`]).
+fn drop_queued_input(ui: &mut UiState) -> std::io::Result<()> {
+    drop_input(ui, || {
+        crossterm::event::poll(std::time::Duration::ZERO)?
+            .then(event::read)
+            .transpose()
+    })
+}
+
+/// Drop what `next` yields until it yields nothing, recording each key press
+/// ([`observe_dropped_input`]).
+fn drop_input(
+    ui: &mut UiState,
+    mut next: impl FnMut() -> std::io::Result<Option<Event>>,
+) -> std::io::Result<()> {
+    while let Some(dropped) = next()? {
+        observe_dropped_input(ui, &dropped, std::time::Instant::now());
+    }
+    Ok(())
+}
+
+/// Whether the key being handled was first pressed before `at`.
+fn key_held_since_before(ui: &UiState, at: std::time::Instant) -> bool {
+    ui.key_press.as_ref().is_some_and(|press| press.began < at)
+}
+
+/// Whether the key being handled was first pressed before a dialog waiting
+/// since `opened_at` took answers, so what arrives now is its repeat and not
+/// an answer. Clicks need no such check: a label is clicked by the button's
+/// press, never by its release.
+fn key_held_since_before_arming(ui: &UiState, opened_at: std::time::Instant) -> bool {
+    key_held_since_before(ui, opened_at + crate::trust_prompt::REQUEST_KEYS_ARM)
+}
+
+/// Whether the open trust prompt ignores the key being handled as one held
+/// since before it took answers ([`key_held_since_before_arming`]). Restarts
+/// the wait, as every ignored key does.
+fn trust_prompt_ignores_held_key(ui: &mut UiState) -> bool {
+    let held = ui
+        .trust_prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt.waits && key_held_since_before_arming(ui, prompt.opened_at));
+    let Some(prompt) = ui.trust_prompt.as_mut().filter(|_| held) else {
+        return false;
+    };
+    prompt.opened_at = std::time::Instant::now();
+    true
+}
+
+/// Whether the open trust prompt ignores a key or a click now
+/// ([`TrustPromptState::unarmed`]). Each ignored one restarts the wait, so a
+/// stream of typing never reaches a key that answers.
+fn trust_prompt_ignores_input(ui: &mut UiState) -> bool {
+    let Some(prompt) = ui.trust_prompt.as_mut().filter(|prompt| prompt.unarmed()) else {
+        return false;
+    };
+    prompt.opened_at = std::time::Instant::now();
+    true
+}
+
 /// PRD #1885: the trust prompt's keys. `a` approves and starts (or restores);
 /// `Esc` cancels; `f` switches between what changed and the full text (issue
 /// #2936); `↑`/`↓`/`PgUp`/`PgDn` (and `Home`/`End`) scroll. Enter does
 /// NOT approve: a key that confirms every other dialog must not approve
 /// commands by habit.
 fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if trust_prompt_ignores_input(ui) || trust_prompt_ignores_held_key(ui) {
+        return Action::Continue;
+    }
     let Some(prompt) = ui.trust_prompt.as_mut() else {
         ui.mode = UiMode::Normal;
         return Action::Continue;
@@ -9754,14 +9979,6 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
     let plain = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-    // Issue #2330: a review the deck opened on its own takes no key until it
-    // has been on screen a moment.
-    if prompt.keys_unarmed() {
-        // Each ignored key restarts the wait, so a stream of typing never
-        // reaches a key that answers.
-        prompt.opened_at = std::time::Instant::now();
-        return Action::Continue;
-    }
     match key.code {
         KeyCode::Char('a') if plain => return Action::ApproveProjectTrust,
         KeyCode::Char('f') if plain => toggle_trust_prompt_text(ui),
@@ -9790,7 +10007,42 @@ fn report_star_save(ui: &mut UiState, saved: Result<(), String>) {
     }
 }
 
+/// Whether the open star reminder or Antigravity notice ignores a key or a
+/// click now ([`UiState::reminder_opened_at`]). Each ignored one restarts the
+/// wait, as the trust review's do.
+fn reminder_ignores_input(ui: &mut UiState) -> bool {
+    let now = std::time::Instant::now();
+    match ui.reminder_opened_at {
+        Some(at) if now.duration_since(at) < crate::trust_prompt::REQUEST_KEYS_ARM => {
+            ui.reminder_opened_at = Some(now);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// [`trust_prompt_ignores_held_key`] for the star reminder and the Antigravity
+/// notice.
+fn reminder_ignores_held_key(ui: &mut UiState) -> bool {
+    let held = ui
+        .reminder_opened_at
+        .is_some_and(|at| key_held_since_before_arming(ui, at));
+    if held {
+        ui.reminder_opened_at = Some(std::time::Instant::now());
+    }
+    held
+}
+
+/// Open the star reminder, which answers nothing for its first moment.
+fn open_star_prompt(ui: &mut UiState) {
+    ui.mode = UiMode::StarPrompt;
+    ui.reminder_opened_at = Some(std::time::Instant::now());
+}
+
 fn handle_star_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if reminder_ignores_input(ui) || reminder_ignores_held_key(ui) {
+        return Action::Continue;
+    }
     match key.code {
         KeyCode::Char('s') => {
             let msg = star_repo_and_report();
@@ -9848,6 +10100,7 @@ fn open_antigravity_notice(ui: &mut UiState) {
         mode => {
             ui.antigravity_notice_resume = mode;
             ui.mode = UiMode::AntigravityNotice;
+            ui.reminder_opened_at = Some(std::time::Instant::now());
         }
     }
 }
@@ -9905,6 +10158,9 @@ fn choose_antigravity_notice(ui: &mut UiState, choice: Action) {
 }
 
 fn handle_antigravity_notice_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    if reminder_ignores_input(ui) || reminder_ignores_held_key(ui) {
+        return Action::Continue;
+    }
     // A key with Ctrl, Alt or a platform modifier held chooses nothing, as in
     // the desktop app: such a chord was meant for something else (`Ctrl+D` is
     // command mode's), and `d` makes a permanent choice. `Ctrl+C`'s quit flow
@@ -11290,6 +11546,14 @@ fn handle_normal_key(
     if interrupted_work_view::holds_saved_task(ui) && kb.matches(KbAction::SendSavedTask, &key) {
         return Action::SendSavedTask;
     }
+    // PRD #2905: the What's new list (default `W`), at any time, and
+    // dismissing its hint (default `H`) while the footer shows it.
+    if kb.matches(KbAction::WhatsNew, &key) {
+        return Action::OpenWhatsNew;
+    }
+    if whats_new_view::hint_shown(ui) && kb.matches(KbAction::DismissWhatsNew, &key) {
+        return Action::DismissWhatsNew;
+    }
     // Issue #1635: open the upgrade dialog the footer badge names (default
     // `u`), shared with a click on the badge.
     if pressed(KbAction::OpenUpgrade) {
@@ -11435,7 +11699,11 @@ fn handle_filter_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
-fn handle_help_key(key: KeyEvent, ui: &mut UiState) -> Action {
+fn handle_help_key(key: KeyEvent, ui: &mut UiState, kb: &KeybindingConfig) -> Action {
+    // PRD #2905: Help lists What's new, and its key opens the list from here.
+    if kb.matches(KbAction::WhatsNew, &key) {
+        return Action::OpenWhatsNew;
+    }
     match key.code {
         KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q') => {
             ui.mode = UiMode::Normal;
@@ -12451,9 +12719,15 @@ fn transition_after_dir_pick(ui: &mut UiState) {
 /// A daemon that does not answer within [`FORM_SEED_TIMEOUT`] is treated like
 /// one that keeps nothing: the form opens on this TUI's own value.
 fn form_seed_command(ui: &UiState) -> String {
+    form_seed_command_or(ui, &ui.config.default_command)
+}
+
+/// [`form_seed_command`] with `default_command` as the configured one, so a
+/// caller that reads a whitespace-only one as unset passes it trimmed.
+fn form_seed_command_or(ui: &UiState, default_command: &str) -> String {
     use crate::daemon_client::LastCommandKeeper;
     let session = ui.last_command.as_deref();
-    let daemon = if ui.config.default_command.is_empty() {
+    let daemon = if default_command.is_empty() {
         ui.last_command_reader
             .as_ref()
             .and_then(|reader| reader.read(FORM_SEED_TIMEOUT))
@@ -12473,7 +12747,7 @@ fn form_seed_command(ui: &UiState) -> String {
     {
         reader.seed(command.to_string(), DAEMON_REQUEST_TIMEOUT);
     }
-    resolve_form_seed_command(&ui.config.default_command, daemon_command, keeper, session)
+    resolve_form_seed_command(default_command, daemon_command, keeper, session)
 }
 
 /// Issue #1540: the budget for reading the daemon's last command when the
@@ -12558,6 +12832,24 @@ fn record_candidate(command: &str) -> Option<String> {
 /// (PRD #127 chose a card over a tab for the schedule options, and PRD #220 for
 /// the dispatcher: a single agent has nothing to put beside it.)
 fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> NewPaneRequest {
+    // PRD #2905: a preset form starts a plain agent with the preset's seed. A
+    // blank Command falls back to the agent the form offered, never to a shell
+    // that cannot act on the seed.
+    if let Some(preset) = &form.preset {
+        let command = if form.command.trim().is_empty() {
+            preset.default_command.clone()
+        } else {
+            form.command.clone()
+        };
+        return NewPaneRequest {
+            dir: form.dir.clone(),
+            name: form.name.clone(),
+            command,
+            orchestration_config: None,
+            seed_prompt: Some(preset.seed.clone()),
+            authoring_kind: None,
+        };
+    }
     if let Some(builtin) = form.selected_builtin() {
         // PRD #170 M2.1: the seeded agent must be a real conversational agent
         // (it has to act on the seed prompt and call the `schedule add` /
@@ -12705,7 +12997,7 @@ fn handle_new_pane_form_key(key: KeyEvent, ui: &mut UiState) -> Action {
                 // building the request so a stale/resubmitted taken name
                 // (e.g. the user typed over the suggestion) never reaches the
                 // daemon as a second orchestration under the same title.
-                if form.name_collision() {
+                if form.submit_refused() {
                     return Action::Continue;
                 }
                 // The blank-command -> `default_command` authoring default now
@@ -13181,6 +13473,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             | UiMode::RestartNotice
             // PRD #1790 stage 2: and the interrupted work list's.
             | UiMode::InterruptedWork
+            // PRD #2905: and the What's new list's.
+            | UiMode::WhatsNew
             // PRD #127 finding #4: the Schedules dialog is a
             // topmost modal too — its [Add]/[Edit]/[Delete]/[Run now]
             // buttons live in `modal_button_rects` and any miss is
@@ -13240,6 +13534,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::RestartNotice
         // PRD #1790 stage 2: and the interrupted work list.
         | UiMode::InterruptedWork
+        // PRD #2905: and the What's new list.
+        | UiMode::WhatsNew
         // PRD #385 M5: copy mode's pane shows a frozen screen, so the wheel
         // must not scroll the live one behind it (the run loop ignores the
         // mouse in copy mode altogether).
@@ -14715,9 +15011,9 @@ fn dispatch_action(
                             // pane's first inbox message, which the daemon
                             // posts for every agent type at spawn.
                             seed: req.seed_prompt.clone(),
-                            // Issue #1540: this IS a New agent form submit,
-                            // so a deck that keeps the last command records
-                            // it once it has accepted the start.
+                            // Issue #1540: a New agent form submit, so a
+                            // deck that keeps the last command records it
+                            // once it has accepted the start.
                             remember_command: true,
                             // Issue #1496: a built-in option's card is an
                             // authoring agent; the daemon records which.
@@ -14875,6 +15171,16 @@ fn dispatch_action(
             ui.config_gen_agent = None;
             ui.mode = UiMode::Normal;
         }
+        // The star reminder's and the Antigravity notice's buttons take a
+        // click only once the dialog has been on screen a moment, as their
+        // keys do.
+        Action::StarConfirm
+        | Action::StarSnooze
+        | Action::StarDismiss
+        | Action::AntigravityNoticeOpen
+        | Action::AntigravityNoticeLater
+        | Action::AntigravityNoticeDismiss
+            if reminder_ignores_input(ui) => {}
         // star-prompt [Star]: open the repo and stop asking (== `s`).
         Action::StarConfirm => {
             let msg = star_repo_and_report();
@@ -14981,8 +15287,11 @@ fn dispatch_action(
         }
         // click a mode chip → select that option (== Left/Right/h/l cycler).
         Action::FormSelectMode(idx) => {
+            // PRD #2905: a form that hides Mode draws no chips, so a click
+            // cannot name one; refused here rather than trusted.
             if let Some(form) = ui.new_pane_form.as_mut()
                 && idx < form.mode_option_count()
+                && form.mode_visible()
             {
                 form.selection_index = idx;
                 form.focused = FormField::Mode;
@@ -14999,11 +15308,11 @@ fn dispatch_action(
             // already hides this button in that state
             // (`render_new_pane_form`), but a routed click event is guarded
             // here too rather than trusted to have been unreachable.
-            let collision = ui
+            let refused = ui
                 .new_pane_form
                 .as_ref()
-                .is_some_and(|f| f.name_collision());
-            if collision {
+                .is_some_and(|f| f.submit_refused());
+            if refused {
                 return Flow::Continue;
             }
             if let Some(form) = ui.new_pane_form.take() {
@@ -15015,7 +15324,7 @@ fn dispatch_action(
                 // Issue #555: kept, not dropped, while the start is in flight.
                 ui.submitted_orchestration_form =
                     Some(form).filter(|f| f.selected_orchestration().is_some());
-                return dispatch_action(
+                let opened = dispatch_action(
                     Action::SpawnPane(Box::new(req)),
                     ui,
                     pane,
@@ -15026,6 +15335,10 @@ fn dispatch_action(
                     selected_id,
                     frame_area,
                 );
+                // Only a click on [Submit] comes here (`Enter` submits by
+                // `SpawnPane`), and the review it opens can put its approve
+                // label where [Submit] was.
+                return wait_before_answering(ui, opened);
             }
         }
         // [Cancel] → close the form without spawning (== Esc). PRD #170 finding 5:
@@ -15170,6 +15483,11 @@ fn dispatch_action(
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
+        Action::OpenWhatsNew => whats_new_view::open(ui),
+        Action::DismissWhatsNew => whats_new_view::dismiss(ui),
+        Action::CloseWhatsNew => whats_new_view::close(ui),
+        Action::WhatsNewScroll(by) => whats_new_view::scroll(ui, by),
+        Action::AskWhatsNew => whats_new_view::ask(ui),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
                 // The overlay clamps it to the last screenful when it draws.
@@ -15224,15 +15542,20 @@ fn dispatch_action(
                 ui.confirm_choices_drawn = None;
             }
         }
+        // A click on any of the trust prompt's labels comes straight here,
+        // and one made too soon after the review opened was meant for what was
+        // there before. A key that answers has already passed this check.
+        Action::CancelTrustPrompt | Action::ApproveProjectTrust | Action::ToggleTrustPromptText
+            if trust_prompt_ignores_input(ui) => {}
+        Action::CancelTrustPrompt => {
+            cancel_trust_prompt(ui);
+        }
+        Action::ToggleTrustPromptText => toggle_trust_prompt_text(ui),
         // PRD #1885: `a` in the trust prompt. The daemon approves exactly the
         // text the prompt showed (its digest), then what the prompt was shown
         // for goes through its own gate again — which opens it now that it is
         // approved, or, when the file changed in the meantime, shows the new
         // text instead.
-        Action::CancelTrustPrompt => {
-            cancel_trust_prompt(ui);
-        }
-        Action::ToggleTrustPromptText => toggle_trust_prompt_text(ui),
         Action::ApproveProjectTrust => {
             let Some(prompt) = ui.trust_prompt.take() else {
                 ui.mode = UiMode::Normal;
@@ -15298,9 +15621,11 @@ fn dispatch_action(
                 return Flow::Continue;
             }
             match prompt.purpose {
+                // A file that changed while it was shown opens the review of
+                // its new text in its place.
                 TrustPromptPurpose::Open { req, form } => {
                     ui.submitted_orchestration_form = form;
-                    return dispatch_action(
+                    let opened = dispatch_action(
                         Action::SpawnPane(req),
                         ui,
                         pane,
@@ -15311,6 +15636,7 @@ fn dispatch_action(
                         selected_id,
                         frame_area,
                     );
+                    return wait_before_answering(ui, opened);
                 }
                 TrustPromptPurpose::Restore(pending) => {
                     restore_held_orchestration(ui, pane, state, tab_manager, frame_area, pending);
@@ -19340,11 +19666,15 @@ fn dismiss_agent_permission_prompt(ui: &mut UiState) {
 /// person, `a` lets agents do it, `Esc` decides later; `Tab`, `←`, `→` move
 /// the focus and `Enter` answers with the focused choice.
 fn handle_agent_permission_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    let held = ui
+        .agent_permission_prompt
+        .as_ref()
+        .is_some_and(|prompt| key_held_since_before_arming(ui, prompt.opened_at));
     let Some(prompt) = ui.agent_permission_prompt.as_mut() else {
         ui.mode = UiMode::Normal;
         return Action::Continue;
     };
-    if prompt.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM {
+    if held || prompt.opened_at.elapsed() < crate::trust_prompt::REQUEST_KEYS_ARM {
         // Each ignored key restarts the wait.
         prompt.opened_at = std::time::Instant::now();
         return Action::Continue;
@@ -19993,6 +20323,7 @@ fn handle_key_event(
     frame_area: Rect,
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
+    observe_key_press(ui, &key, std::time::Instant::now());
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
     // classified and before any handler can return — so it is structurally
@@ -20148,7 +20479,7 @@ fn handle_key_event(
                 dispatch_normal_mode_key(key, ui, total, selected_status, filtered, pane, &kb)
             }
             UiMode::Filter => handle_filter_key(key, ui),
-            UiMode::Help => handle_help_key(key, ui),
+            UiMode::Help => handle_help_key(key, ui, &kb),
             UiMode::Rename => {
                 // Capture commit intent before the handler clears
                 // `rename_text`. M2.11 fixup 5 — the dispatch
@@ -20220,6 +20551,7 @@ fn handle_key_event(
             UiMode::InboxAttention => handle_inbox_attention_key(key, ui, &kb),
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
+            UiMode::WhatsNew => whats_new_view::handle_key(key, ui, &kb),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
             // while an upgrade runs; the running upgrade's dialog is kept so the
             // upgrade key reopens it on the same run.
@@ -20541,11 +20873,15 @@ pub fn run_tui(
     let saved_focus = restored_session.focus;
     let mut tab_manager = TabManager::new(Arc::clone(&pane));
 
+    // PRD #2905: record this launch in the What's new state, and show its hint
+    // when a list is due. Before the star reminder counts the launch, which is
+    // one of the signs that an earlier version ran.
+    whats_new_view::launch(&mut ui);
     let mut star_state = config::StarPromptState::load();
     let should_show_star = star_state.increment_and_check();
     ui.star_prompt_state = star_state;
     if should_show_star {
-        ui.mode = UiMode::StarPrompt;
+        open_star_prompt(&mut ui);
     }
 
     // PRD #111: preferred landing tab after both the hydration block and the
@@ -22002,9 +22338,7 @@ pub fn run_tui(
                 let _ = std::io::stdout().flush();
             }
             if confirmation_awaits_frame(&ui) {
-                while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                    let _ = event::read()?;
-                }
+                drop_queued_input(&mut ui)?;
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             draw_frame(
@@ -22180,9 +22514,7 @@ pub fn run_tui(
                 // screen. (Should a key reach it first anyway, `refuse_undrawn_choice`
                 // counts none of its choices as drawn.)
                 if confirmation_awaits_frame(&ui) {
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    drop_queued_input(&mut ui)?;
                     break;
                 }
 
@@ -22266,9 +22598,8 @@ pub fn run_tui(
                 {
                     ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
                     ui.mode = UiMode::Normal;
-                    while crossterm::event::poll(std::time::Duration::from_millis(0))? {
-                        let _ = event::read()?;
-                    }
+                    observe_dropped_input(&mut ui, &ev, std::time::Instant::now());
+                    drop_queued_input(&mut ui)?;
                     break;
                 }
 
@@ -22376,6 +22707,16 @@ pub fn run_tui(
                                 matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                             dialog.scroll_by(if up { -1 } else { 1 });
                         }
+                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // PRD #2905: the wheel scrolls the What's new list, as `j`/`k` do.
+                    if is_scroll && ui.mode == UiMode::WhatsNew {
+                        let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
+                        whats_new_view::scroll(&mut ui, if up { -1 } else { 1 });
                         if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
@@ -25199,6 +25540,10 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
     }
+    // PRD #2905: the What's new list.
+    if ui.mode == UiMode::WhatsNew {
+        ui.modal_button_rects = whats_new_view::render_overlay(frame, area, ui);
+    }
     if ui.mode == UiMode::InboxAttention
         && let Some(dialog) = ui.inbox_attention.as_ref()
     {
@@ -25369,6 +25714,33 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     ui.confirm_drawing = confirmation.map(|drawing| (ui.mode, drawing));
 }
 
+/// Start the wait of a trust review, the star reminder or the Antigravity
+/// notice from a frame that shows it: how long it answers nothing is counted
+/// from when the user can see it, not from when it opened. The startup prompts
+/// open before the agents are listed and the session is restored, which can
+/// outlast the whole wait, and a cancelled quit brings the notice back with
+/// the key that cancelled it perhaps still held.
+///
+/// `later` is a frame after the opening's first, which shows a choice the one
+/// before it did not. A review the user opened with `Enter` answers at once
+/// when its first frame shows its labels; one whose labels appear only later
+/// (the terminal was enlarged) waits as the others do, since a key or click
+/// already on its way would otherwise land on a label that has only just
+/// appeared.
+fn start_wait_when_drawn(ui: &mut UiState, mode: UiMode, later: bool) {
+    let now = std::time::Instant::now();
+    match mode {
+        UiMode::StarPrompt | UiMode::AntigravityNotice => ui.reminder_opened_at = Some(now),
+        UiMode::TrustPrompt => {
+            if let Some(prompt) = ui.trust_prompt.as_mut() {
+                prompt.opened_at = now;
+                prompt.waits |= later;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// PRD #1666 part 2 (G-fix7i): record what the open confirmation showed in
 /// `flushed`, the buffer the draw just sent to the terminal, once every write
 /// of that draw is in it — the experimental footer, the hook notice and the
@@ -25380,13 +25752,29 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
 /// rest are refused for keys and the mouse alike. Takes the draw's
 /// [`UiState::confirm_drawing`]: a draw that drew no confirmation leaves no
 /// record.
+///
+/// The first such frame of an opening also starts the wait of the prompts that
+/// have one ([`start_wait_when_drawn`]), and so does a later one showing a
+/// choice or a button the frame before it did not: a terminal too small for
+/// the prompt was enlarged, say, and what it now offers has only just appeared.
 fn record_flushed_confirmation(ui: &mut UiState, flushed: &Buffer) {
+    let before = ui
+        .confirm_choices_drawn
+        .map(|(mode, shown)| (mode, shown, ui.confirm_buttons_drawn));
     ui.confirm_choices_drawn = match ui.confirm_drawing.take() {
         Some((mode, drawing)) => {
             if mode == UiMode::InterruptedWork {
                 interrupted_work_view::record_question(ui, &drawing.choices, flushed);
             }
-            let (shown, buttons) = drawing.read_back(flushed);
+            let (shown, buttons_shown, buttons) = drawing.read_back(flushed);
+            let before = before.filter(|(drawn_for, ..)| *drawn_for == mode);
+            let appeared = before.is_none_or(|(_, choices, buttons)| {
+                shown.adds_to(choices) || buttons_shown.adds_to(buttons)
+            });
+            if appeared {
+                start_wait_when_drawn(ui, mode, before.is_some());
+            }
+            ui.confirm_buttons_drawn = buttons_shown;
             ui.modal_button_rects = buttons;
             Some((mode, shown))
         }
@@ -27014,7 +27402,9 @@ fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
             )
         })
         // PRD #1790 stage 2: and the interrupted work's row, below it.
-        + interrupted_work_view::footer_rows(ui, interrupted_keys_act(ui.mode), width);
+        + interrupted_work_view::footer_rows(ui, interrupted_keys_act(ui.mode), width)
+        // PRD #2905: and the What's new hint's, below that.
+        + whats_new_view::footer_rows(ui, whats_new_view::keys_act(ui.mode), width);
     // Reserve at most `frame_height - 1` rows so the content region keeps ≥1 row.
     rows.min(frame_height.saturating_sub(1))
 }
@@ -27075,6 +27465,33 @@ fn render_bottom_bar(
         Rect {
             y: area.y + interrupted_rows,
             height: area.height - interrupted_rows,
+            ..area
+        }
+    } else {
+        area
+    };
+    // PRD #2905: the What's new hint's row(s), right above the bar, on the
+    // same terms.
+    let whats_new_keys = whats_new_view::keys_act(ui.mode);
+    let whats_new_rows = whats_new_view::footer_rows(ui, whats_new_keys, area.width);
+    let area = if whats_new_rows > 0 && area.height > whats_new_rows {
+        let rows = Rect {
+            height: whats_new_rows,
+            ..area
+        };
+        notice_rects.extend(whats_new_view::render_footer(
+            frame,
+            ui,
+            whats_new_keys,
+            rows,
+        ));
+        ui.restart_notice_area = Some(match ui.restart_notice_area {
+            Some(notice) => notice.union(rows),
+            None => rows,
+        });
+        Rect {
+            y: area.y + whats_new_rows,
+            height: area.height - whats_new_rows,
             ..area
         }
     } else {
@@ -27679,6 +28096,11 @@ impl ChoicesShown {
     fn contains(self, choice: usize) -> bool {
         choice < 8 && self.0 & (1 << choice) != 0
     }
+
+    /// Whether it has a choice `before` does not.
+    fn adds_to(self, before: Self) -> bool {
+        self.0 & !before.0 != 0
+    }
 }
 
 /// PRD #1666 part 2 (G-fix7h): what a confirmation's renderer drew: its
@@ -27691,20 +28113,21 @@ struct ConfirmDrawing {
 }
 
 impl ConfirmDrawing {
-    /// The choices `flushed` shows, and the click targets of the buttons it
-    /// shows whole inside the popup where they were drawn.
-    fn read_back(self, flushed: &Buffer) -> (ChoicesShown, Vec<(Action, Rect)>) {
-        let buttons = self
-            .buttons
-            .into_iter()
-            .filter(|(_, rect, label)| {
-                rect.height == 1
-                    && usize::from(rect.width) == label.chars().count()
-                    && self.choices.intact(rect.x, rect.y, label, flushed)
-            })
-            .map(|(action, rect, _)| (action, rect))
-            .collect();
-        (self.choices.shown(flushed), buttons)
+    /// The choices `flushed` shows, and which buttons it shows whole inside the
+    /// popup where they were drawn, with their click targets.
+    fn read_back(self, flushed: &Buffer) -> (ChoicesShown, ChoicesShown, Vec<(Action, Rect)>) {
+        let mut shown = ChoicesShown::default();
+        let mut buttons = Vec::new();
+        for (i, (action, rect, label)) in self.buttons.into_iter().enumerate() {
+            if rect.height == 1
+                && usize::from(rect.width) == label.chars().count()
+                && self.choices.intact(rect.x, rect.y, &label, flushed)
+            {
+                shown.insert(i);
+                buttons.push((action, rect));
+            }
+        }
+        (self.choices.shown(flushed), shown, buttons)
     }
 }
 
@@ -29057,6 +29480,21 @@ fn render_help_overlay(
         Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
+        // PRD #2905: the What's new list stays reachable after its hint is
+        // dismissed. In this column, which has rows to spare, so the overlay
+        // does not grow taller.
+        Line::from(""),
+        Line::styled("  Updates", cyan),
+        Line::from(""),
+        // This column's key width, as its fixed rows above use.
+        Line::from(format!(
+            "  {:<16}What's new: list / dismiss",
+            format!(
+                "{} / {}",
+                n(KbAction::WhatsNew),
+                n(KbAction::DismissWhatsNew)
+            )
+        )),
     ];
 
     let column_width: u16 = 50;
@@ -30291,30 +30729,33 @@ fn render_dir_picker(
 /// `name_submits` is true when focus is on Name and the Command field is
 /// hidden (orchestration selected) — i.e. Enter on Name submits the form.
 ///
-/// PRD #170 round 2 (reviewer finding 6): the mode-locked schedule form has a
-/// single navigable field (Command), so the generic "Tab: switch field" hint is
-/// misleading — `schedule_locked` shows a Command-only `Enter: confirm  Esc:
-/// cancel` instead.
+/// PRD #170 round 2 (reviewer finding 6): a form whose one field is Command
+/// (the schedule form, and What's new's, PRD #2905) has nothing to switch to,
+/// so the generic "Tab: switch field" hint is misleading — `command_only` shows
+/// `Enter: confirm  Esc: cancel` instead.
 ///
-/// Issue #589: `submit_refused` is [`NewPaneFormState::name_collision`] — the
+/// Issue #589: `submit_refused` is [`NewPaneFormState::submit_refused`] — the
 /// SAME predicate the Enter guard returns `Action::Continue` on and the same
 /// one that drops `[Submit]` from the action row. When it holds, the hint drops
 /// the `Enter:` clause entirely rather than naming a key the guard will
 /// silently refuse, matching how the button row handles it (removed, not
-/// dimmed). The caller passes the one `form.name_collision()` it already
+/// dimmed). The caller passes the one `form.submit_refused()` it already
 /// computed for the button row, so the two cannot drift apart the way the
 /// old `name_submits`-alone wording did — that boolean cannot see a collision.
-/// Only the `has_mode_field` arm consults it: a collision requires a selected
-/// orchestration, and the arms below are reachable only from the mode-locked
-/// schedule form, which offers none.
+/// The last arm does not consult it: a collision requires a selected
+/// orchestration, which a form without a Mode row cannot have.
 fn new_pane_form_footer_hint(
     has_mode_field: bool,
     name_submits: bool,
     submit_refused: bool,
-    schedule_locked: bool,
+    command_only: bool,
 ) -> &'static str {
-    if schedule_locked {
-        return "  Enter: confirm  Esc: cancel";
+    if command_only {
+        return if submit_refused {
+            "  Esc: cancel"
+        } else {
+            "  Enter: confirm  Esc: cancel"
+        };
     }
     if has_mode_field {
         match (name_submits, submit_refused) {
@@ -30749,8 +31190,11 @@ fn render_new_pane_form(
     // unaffected: with `schedule_locked == false`, `show_mode == has_mode_field`
     // and `show_name == true`, so every branch below reduces to the prior
     // behavior and the render stays byte-identical.
-    let show_mode = form.has_mode_field && !form.schedule_locked;
-    let show_name = !form.schedule_locked;
+    // PRD #2905: what is hidden is the form's own `hidden`, which the caller
+    // that opened it set.
+    let show_mode = form.mode_visible();
+    let show_name = !form.hidden.name;
+    let show_dir = !form.hidden.dir;
     // PRD #144: the modal is content-sized via `modal_rect`, wide enough to hold
     // the whole Mode chip row on one line whenever the terminal allows it.
     // PRD #168: once that width reaches `modal_rect`'s 90% cap, the chips WRAP
@@ -30803,6 +31247,7 @@ fn render_new_pane_form(
     // Decided once and reused below to also drop `[Submit]` from the action
     // row.
     let name_collision = form.name_collision();
+    let submit_refused = form.submit_refused();
     // PRD #140 M4.0: the warning/refusal block — a blank
     // separator row plus the copy lines. A name collision takes priority over
     // the non-blocking same-cwd warning (it's the more urgent of the two and
@@ -30814,11 +31259,6 @@ fn render_new_pane_form(
         &SAME_CWD_ORCHESTRATION_WARNING
     } else {
         &[]
-    };
-    let warning_rows: u16 = if warning_lines.is_empty() {
-        0
-    } else {
-        warning_lines.len() as u16 + 1
     };
     // Widest warning line, so the modal grows to show the copy un-clipped
     // instead of truncating the `/worktree-prd` pointer.
@@ -30835,11 +31275,45 @@ fn render_new_pane_form(
     // PRD #140 M4.0: the warning block widens the modal when its copy is wider
     // than the chip row (`warning_w` is 0 when no warning shows, so the width is
     // unchanged in every other state).
-    let desired_w = chip_row_w.max(warning_w).saturating_add(4).max(56);
+    // PRD #2905: a preset form opens with its command filled in for the user to
+    // check, so the modal widens to show it whole, and the intro on lines of up
+    // to `PRESET_INTRO_WIDTH` (still capped by `modal_rect`, where both give way).
+    const PRESET_INTRO_WIDTH: usize = 84;
+    let preset_w: u16 = form.preset.as_ref().map_or(0, |preset| {
+        let command = cmd_label_w + form.command.chars().count() + 1;
+        let intro = preset.intro.chars().count().min(PRESET_INTRO_WIDTH) + 2;
+        u16::try_from(command.max(intro)).unwrap_or(u16::MAX)
+    });
+    let desired_w = chip_row_w
+        .max(warning_w)
+        .max(preset_w)
+        .saturating_add(4)
+        .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
     // settled before the height — the chip rows, and with them the Mode block's
     // height, depend on it.
     let popup_width = modal_rect(desired_w, 0, area, 56, 10).width;
+    // PRD #2905: the preset's intro, and why it cannot start an agent, wrapped
+    // to the modal. The refusal sits where the warnings above sit.
+    let wrapped = |text: &str| {
+        crate::upgrade_dialog::wrap(text, usize::from(popup_width.saturating_sub(6)).max(1))
+            .into_iter()
+            .map(|row| format!("  {row}"))
+            .collect::<Vec<String>>()
+    };
+    let intro_lines = form
+        .preset
+        .as_ref()
+        .map_or_else(Vec::new, |preset| wrapped(preset.intro));
+    let warning_lines: Vec<String> = match form.refusal() {
+        Some(refusal) => wrapped(refusal),
+        None => warning_lines.iter().map(|line| line.to_string()).collect(),
+    };
+    let warning_rows: u16 = if warning_lines.is_empty() {
+        0
+    } else {
+        warning_lines.len() as u16 + 1
+    };
     // `(row, x-offset)` of each chip, the offset relative to the inner area. A
     // chip that would end within the 2-col right margin `desired_w` reserves
     // starts a new row, unless it would be the row's first chip: one chip wider
@@ -30863,12 +31337,17 @@ fn render_new_pane_form(
     // The mode field (when modes exist) or the tip line (when they don't) needs
     // its content line(s) plus one spacing row before the next field. PRD #170:
     // the locked schedule form drops the whole mode block.
-    let mode_extra: u16 = if form.schedule_locked {
-        0
-    } else {
-        mode_lines + 1
-    };
-    let desired_h = 9 + name_rows + mode_extra + cmd_rows + schedule_rows + warning_rows;
+    let mode_extra: u16 = if form.hidden.mode { 0 } else { mode_lines + 1 };
+    // The directory row and the blank one below it.
+    let dir_rows: u16 = if show_dir { 2 } else { 0 };
+    let desired_h = 7
+        + dir_rows
+        + intro_lines.len() as u16
+        + name_rows
+        + mode_extra
+        + cmd_rows
+        + schedule_rows
+        + warning_rows;
     let popup_area = modal_rect(desired_w, desired_h, area, 56, 10);
 
     frame.render_widget(Clear, popup_area);
@@ -30892,13 +31371,17 @@ fn render_new_pane_form(
     };
 
     let dir_display = form.dir.display().to_string();
-    let mut lines = vec![
-        Line::styled(
+    let mut lines: Vec<Line> = intro_lines
+        .into_iter()
+        .map(|line| Line::styled(line, text_primary()))
+        .collect();
+    if show_dir {
+        lines.push(Line::styled(
             format!("  Dir: {dir_display}"),
             Style::default().fg(Color::Yellow),
-        ),
-        Line::from(""),
-    ];
+        ));
+        lines.push(Line::from(""));
+    }
 
     // PRD #80 M8: the Mode field is now a row of clickable chips (one per
     // option, including "No mode"), overlaid after the Paragraph render so each
@@ -30915,7 +31398,7 @@ fn render_new_pane_form(
             lines.push(Line::from(""));
         }
         lines.push(Line::from(""));
-    } else if !form.schedule_locked {
+    } else if !form.hidden.mode {
         // No Mode row — show a contextual hint.
         lines.push(Line::styled(
             "  Tip: press g on dashboard to create a config",
@@ -31000,7 +31483,7 @@ fn render_new_pane_form(
         lines.push(Line::from(""));
         for text in warning_lines {
             lines.push(Line::styled(
-                *text,
+                text,
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD),
@@ -31025,14 +31508,16 @@ fn render_new_pane_form(
     let footer = new_pane_form_footer_hint(
         show_mode,
         name_submits,
-        name_collision,
-        form.schedule_locked,
+        submit_refused,
+        form.hidden.mode && form.hidden.name,
     );
     lines.push(Line::styled(footer, text_primary()));
 
     // PRD #170: the locked schedule form retitles the modal by action; otherwise
     // the title reflects the selected mode (unchanged).
-    let title = if form.schedule_locked {
+    let title = if let Some(preset) = &form.preset {
+        format!(" {} ", preset.title)
+    } else if form.schedule_locked {
         if form.schedule_existing.is_some() {
             " Edit Schedule ".to_string()
         } else {
@@ -31165,7 +31650,7 @@ fn render_new_pane_form(
     // [Submit] from the row entirely (not merely disabled —
     // `render_modal_button_row` still paints a disabled button's label
     // dimmed, and the refusal must not even show the action as available).
-    let buttons: Vec<Button> = if name_collision {
+    let buttons: Vec<Button> = if submit_refused {
         vec![Button::new("Cancel", "", Action::FormCancel, true)]
     } else {
         vec![
@@ -32660,6 +33145,46 @@ where
     terminal.backend().buffer().clone()
 }
 
+/// L1 test seam (PRD #2905): draw the What's new list for `notes`, the range
+/// `since` at `running`, scrolled `scroll` rows down (clamped to the end) over
+/// a `width`×`height` frame.
+#[doc(hidden)]
+pub fn render_whats_new_list_to_buffer(
+    notes: &[crate::whats_new::ReleaseNotes],
+    since: &crate::whats_new::Since,
+    running: &semver::Version,
+    scroll: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let area = frame.area();
+        let kb = KeybindingConfig::default();
+        whats_new_view::render_list(frame, area, notes, since, running, scroll, &kb);
+    })
+}
+
+/// L1 test seam (PRD #2905): draw the New Agent form What's new's Ask your
+/// agent opens, with `command` filled in, over a `width`×`height` frame;
+/// `folder` is whether there is a folder to start the agent in.
+#[doc(hidden)]
+pub fn render_whats_new_ask_form_to_buffer(
+    command: &str,
+    folder: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    let dir = match folder {
+        true => Ok(PathBuf::from("/home/user/whats-new-agent")),
+        false => Err(crate::whats_new::ASK_NO_FOLDER),
+    };
+    let form = whats_new_view::ask_form(dir, command.to_string(), "seed".to_string());
+    render_overlay_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_new_pane_form(frame, frame_area, &form);
+    })
+}
+
 /// L1 test seam: render `render_stats_bar` into a standalone Buffer.
 /// Mirrors `render_card_to_buffer` so integration tests (which can only
 /// reach `pub` items) can pin the stats-bar styling. The underlying
@@ -33674,6 +34199,7 @@ pub fn render_orchestration_frame_to_buffer(
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -34432,6 +34958,7 @@ impl CopyModeSeam {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -35120,6 +35647,7 @@ pub fn observe_dashboard_geometry(width: u16, height: u16, card_count: usize) ->
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -38152,6 +38680,7 @@ mod tests {
                 orchestration_orphaned: false,
                 subagent_wait: None,
                 output_set_status: false,
+                startup_question: None,
                 pending_question: None,
                 pull_request: None,
                 pull_request_revision: 0,
@@ -42522,6 +43051,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -44392,7 +44922,11 @@ mod tests {
         assert_eq!(ui.mode, UiMode::Help);
 
         // Help -> Normal
-        handle_help_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        handle_help_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut ui,
+            &KeybindingConfig::default(),
+        );
         assert_eq!(ui.mode, UiMode::Normal);
 
         // Normal -> Rename: PRD #80 M4 routes `r` through `dispatch_action`
@@ -46212,6 +46746,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -47122,6 +47657,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -48472,6 +49008,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -48519,6 +49056,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -48557,6 +49095,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,
@@ -53393,6 +53932,65 @@ mod tests {
         );
     }
 
+    /// Scenario: `a` is held down as "Let agents stop the deck?" opens over
+    /// the pane, on a keyboard that waits longer before its first repeat than
+    /// the question does before it takes an answer. Neither that repeat nor
+    /// the ones after it let agents stop the deck; once the key has been let
+    /// go, pressing it does.
+    #[test]
+    fn agent_permission_the_first_repeat_of_a_held_key_does_not_answer() {
+        let ms = std::time::Duration::from_millis;
+        let pc = Arc::new(AnsweringPaneController::new());
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        ui.mode = UiMode::PaneInput;
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), pc.as_ref());
+        assert_eq!(ui.mode, UiMode::AgentPermissionPrompt);
+        draw_agent_permission(&mut ui, 100, 30);
+        let mut press = |ui: &mut UiState| {
+            let _ = handle_key_event(
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+                ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                Rect::new(0, 0, 100, 30),
+            );
+        };
+        // Let time pass, as far as the question and the key can tell.
+        let pass = |ui: &mut UiState, by: std::time::Duration| {
+            let prompt = ui.agent_permission_prompt.as_mut().expect("the question");
+            prompt.opened_at -= by;
+            let key = ui.key_press.as_mut().expect("a key arrived");
+            key.began -= by;
+            key.last -= by;
+        };
+
+        press(&mut ui);
+        pass(&mut ui, ms(600));
+        press(&mut ui);
+        for _ in 0..30 {
+            assert!(
+                ui.agent_permission_answer.is_none(),
+                "a held `a` let agents stop the deck"
+            );
+            pass(&mut ui, ms(33));
+            press(&mut ui);
+        }
+
+        pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+        press(&mut ui);
+        assert_eq!(
+            ui.agent_permission_answer,
+            Some(("req-1".to_string(), true)),
+            "`a` pressed anew answers"
+        );
+    }
+
     /// R1(a): the tick that sends an answer opens nothing, and the answered
     /// request stays closed while stale snapshots still list it.
     #[test]
@@ -53522,8 +54120,8 @@ mod tests {
         state
     }
 
-    /// Make the open review take keys, as it does once it has been on screen
-    /// for `REQUEST_KEYS_ARM`.
+    /// Make the open review take keys and clicks, as it does once it has been
+    /// on screen for `REQUEST_KEYS_ARM`.
     fn arm(ui: &mut UiState) {
         let prompt = ui.trust_prompt.as_mut().expect("a review is open");
         prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
@@ -53723,6 +54321,1124 @@ mod tests {
         *pc.approved.lock().unwrap() = false;
         poll_trust_requests(&mut ui, &AppState::default(), pc.as_ref());
         assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: At startup the star reminder is open while a saved
+    /// orchestration waits for approval, the daemon lists a request for
+    /// another, and an Antigravity start makes its notice due. They open one
+    /// at a time, each once the one before it is answered: the star reminder,
+    /// the notice, the saved orchestration's review, the request's.
+    #[test]
+    fn startup_prompts_open_one_at_a_time() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut ui = default_ui();
+        ui.antigravity_notice =
+            config::AntigravityNoticeSession::new(tmp.path().join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(tmp.path().join("star.json"));
+        ui.mode = UiMode::StarPrompt;
+        ui.pending_trust_restores.push_back(PendingTrustRestore {
+            saved_pane: config::SavedPane {
+                dir: tmp.path().display().to_string(),
+                name: "saved".to_string(),
+                command: String::new(),
+                mode: None,
+                orchestration: None,
+            },
+            view: pc.view.clone(),
+        });
+        record_antigravity_start(&mut ui);
+        let snapshot = requesting(&pc.view, 7, 1);
+        // What the render loop runs before each frame.
+        let pass = |ui: &mut UiState| {
+            open_next_trust_restore(ui);
+            poll_trust_requests(ui, &snapshot, pc.as_ref());
+            poll_trust_requests(ui, &snapshot, pc.as_ref());
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::StarPrompt);
+        assert!(ui.trust_prompt.is_none(), "a review opened under the star");
+        assert_eq!(ui.trust_requests_held, 1, "and the footer says one waits");
+
+        handle_star_prompt_key(key(KeyCode::Char('l')), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice);
+        assert!(
+            ui.trust_prompt.is_none(),
+            "a review opened under the notice"
+        );
+
+        arm_reminder(&mut ui);
+        handle_antigravity_notice_key(key(KeyCode::Char('l')), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+        let request = |ui: &UiState| ui.trust_prompt.as_ref().and_then(|p| p.request_id());
+        assert_eq!(request(&ui), None, "the saved orchestration's review first");
+
+        arm(&mut ui);
+        handle_trust_prompt_key(key(KeyCode::Esc), &mut ui);
+        pass(&mut ui);
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+        assert_eq!(request(&ui), Some(7), "then the request's");
+
+        arm(&mut ui);
+        handle_trust_prompt_key(key(KeyCode::Esc), &mut ui);
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Two saved orchestrations the startup restore held back, the first one's
+    /// review open and answerable, the second one waiting behind it.
+    fn two_held_reviews(pc: &TrustingPaneController) -> UiState {
+        let mut ui = default_ui();
+        for name in ["first", "second"] {
+            ui.pending_trust_restores.push_back(PendingTrustRestore {
+                saved_pane: config::SavedPane {
+                    dir: pc.view.config_dir.clone(),
+                    name: name.to_string(),
+                    command: String::new(),
+                    mode: None,
+                    orchestration: None,
+                },
+                view: pc.view.clone(),
+            });
+        }
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        arm(&mut ui);
+        ui
+    }
+
+    /// The saved orchestration the open review is about.
+    fn held_review(ui: &UiState) -> Option<&str> {
+        match &ui.trust_prompt.as_ref()?.purpose {
+            TrustPromptPurpose::Restore(pending) => Some(&pending.saved_pane.name),
+            _ => None,
+        }
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. `a` is
+    /// held down on the first review: it is approved, the second review opens
+    /// and is drawn, and the repeats approve nothing however long they go on.
+    /// After a pause, `a` approves the second.
+    #[test]
+    fn held_reviews_001_a_repeated_a_does_not_approve_the_next_one() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = two_held_reviews(&pc);
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let approvals = || pc.approvals.lock().unwrap().len();
+
+        let action = handle_trust_prompt_key(a, &mut ui);
+        dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(approvals(), 1, "precondition: the first is approved");
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        assert!(
+            refuse_undrawn_choice(&a, &ui).is_none(),
+            "precondition: the second review is on screen, its approve label shown"
+        );
+        for _ in 0..5 {
+            let prompt = ui.trust_prompt.as_mut().expect("the second review");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM / 2;
+            let action = handle_trust_prompt_key(a, &mut ui);
+            dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(approvals(), 1, "a repeated `a` approved the second unread");
+            assert_eq!(held_review(&ui), Some("second"));
+        }
+
+        arm(&mut ui);
+        let action = handle_trust_prompt_key(a, &mut ui);
+        dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(approvals(), 2, "after a pause `a` approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. `a`
+    /// (then `Esc`) is held down on the first review, on a keyboard that waits
+    /// longer before its first repeat than a review does before it takes an
+    /// answer. The second review is not answered by that repeat or by the ones
+    /// after it. Once the key has been let go, pressing it answers the second.
+    #[test]
+    fn held_reviews_005_the_first_repeat_of_a_held_key_does_not_answer_the_next_one() {
+        let ms = std::time::Duration::from_millis;
+        for code in [KeyCode::Char('a'), KeyCode::Esc] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = two_held_reviews(&pc);
+            let snapshot = AppState::default();
+            let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+            let mut press = |ui: &mut UiState| {
+                let _ = handle_key_event(
+                    KeyEvent::new(code, KeyModifiers::NONE),
+                    ui,
+                    pc.as_ref(),
+                    &state,
+                    &mut tm,
+                    &snapshot,
+                    &[],
+                    Rect::new(0, 0, 100, 30),
+                );
+            };
+            // Let time pass, as far as the review and the key can tell.
+            let pass = |ui: &mut UiState, by: std::time::Duration| {
+                ui.trust_prompt.as_mut().expect("a review").opened_at -= by;
+                let key = ui.key_press.as_mut().expect("a key arrived");
+                key.began -= by;
+                key.last -= by;
+            };
+
+            press(&mut ui);
+            assert!(ui.trust_prompt.is_none(), "{code:?} answers the first");
+            open_next_trust_restore(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert_eq!(held_review(&ui), Some("second"), "precondition");
+
+            pass(&mut ui, ms(600));
+            assert!(
+                !ui.trust_prompt.as_ref().expect("open").unarmed(),
+                "precondition: the review has been on screen long enough"
+            );
+            press(&mut ui);
+            for _ in 0..30 {
+                assert_eq!(
+                    held_review(&ui),
+                    Some("second"),
+                    "a held {code:?} answered the second review"
+                );
+                pass(&mut ui, ms(33));
+                press(&mut ui);
+            }
+
+            pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+            press(&mut ui);
+            assert!(ui.trust_prompt.is_none(), "{code:?} pressed anew answers");
+        }
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. A
+    /// repeated `Esc` on the first review declines that one only; the second
+    /// stays open, and declines once `Esc` comes after a pause.
+    #[test]
+    fn held_reviews_002_a_repeated_esc_does_not_decline_the_next_one() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut ui = two_held_reviews(&pc);
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        handle_trust_prompt_key(esc, &mut ui);
+        assert_eq!(ui.declined_trust_restores.len(), 1, "the first is declined");
+        open_next_trust_restore(&mut ui);
+        draw_sized(&mut ui, 100, 30);
+        for _ in 0..3 {
+            handle_trust_prompt_key(esc, &mut ui);
+        }
+        assert_eq!(
+            ui.declined_trust_restores.len(),
+            1,
+            "a repeated `Esc` declined the second unread"
+        );
+        assert_eq!(held_review(&ui), Some("second"));
+
+        arm(&mut ui);
+        handle_trust_prompt_key(esc, &mut ui);
+        assert_eq!(ui.declined_trust_restores.len(), 2);
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// Scenario: Two saved orchestrations wait for approval at startup. The
+    /// user double-clicks the first review's `a approve and restore`, then, on
+    /// a fresh pair, its `Esc cancel`. The second click lands on the same
+    /// label of the second review, already drawn there, and answers nothing;
+    /// a click after a pause does.
+    #[test]
+    fn held_reviews_003_a_double_click_does_not_answer_the_next_one() {
+        for label in ["a approve and restore", "Esc cancel"] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = two_held_reviews(&pc);
+            let answered = |ui: &UiState| {
+                pc.approvals.lock().unwrap().len() + ui.declined_trust_restores.len()
+            };
+            let rows = draw_sized(&mut ui, 100, 30);
+            let (col, row) = find_in_rows(&rows, label).expect(label);
+            let at = (col + 4, row);
+
+            let first = modal_click(&ui, at).expect("the first review's label");
+            dispatch_against(first, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 1, "{label}: the first click answers");
+            open_next_trust_restore(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert_eq!(held_review(&ui), Some("second"));
+            let second = modal_click(&ui, at).expect("the second review's label, same place");
+            dispatch_against(second, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(
+                answered(&ui),
+                1,
+                "{label}: the second click of a double click answered the next review unread"
+            );
+            assert_eq!(held_review(&ui), Some("second"));
+
+            arm(&mut ui);
+            let later = modal_click(&ui, at).expect("the second review's label");
+            dispatch_against(later, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 2, "{label}: a click after a pause answers");
+            assert!(ui.trust_prompt.is_none());
+        }
+    }
+
+    /// Scenario: Two saved orchestrations whose text changed wait for approval
+    /// at startup. The first is declined and the second opens on what changed.
+    /// `f` and a click on `f full text` made at once do nothing; after a pause
+    /// each switches the text shown, and approves nothing.
+    #[test]
+    fn held_reviews_004_the_text_switch_waits_as_the_answers_do() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let mut pc = TrustingPaneController::new(tmp.path(), &config);
+        let mut approved: Vec<crate::project_trust::ApprovedRole> =
+            pc.view.roles.iter().map(|r| r.text.clone()).collect();
+        approved[1].command = "the-approved-command".into();
+        pc.view.state = "changed".into();
+        pc.view.approved_roles = Some(approved);
+        let pc = Arc::new(pc);
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = two_held_reviews(&pc);
+        handle_trust_prompt_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        open_next_trust_restore(&mut ui);
+        let rows = draw_sized(&mut ui, 120, 40);
+        assert_eq!(held_review(&ui), Some("second"));
+        let (col, row) = find_in_rows(&rows, "f full text").expect("the drawn label");
+        let shown = |ui: &UiState| ui.trust_prompt.as_ref().expect("the second review").shown;
+        let f = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE);
+
+        handle_trust_prompt_key(f, &mut ui);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes, "`f`");
+        let click = modal_click(&ui, (col + 2, row)).expect("a click target");
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes, "a click");
+
+        arm(&mut ui);
+        let click = modal_click(&ui, (col + 2, row)).expect("a click target");
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::FullText);
+        handle_trust_prompt_key(f, &mut ui);
+        assert_eq!(shown(&ui), crate::trust_prompt::Shown::Changes);
+        assert!(pc.approvals.lock().unwrap().is_empty());
+    }
+
+    /// A review the user opened from the New Agent form, drawn, whose file
+    /// changes while it is on screen: the daemon refuses the next approval as
+    /// made for text that has changed.
+    fn review_with_changed_text(
+        pc: &TrustingPaneController,
+        tm: &mut TabManager,
+        config: &OrchestrationConfig,
+    ) -> UiState {
+        let mut ui = default_ui();
+        let open = open_request(std::path::Path::new(&pc.view.config_dir), config);
+        dispatch_against(open, &mut ui, pc, tm);
+        draw_sized(&mut ui, 100, 30);
+        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
+            "{}: changed",
+            crate::daemon_protocol::PROJECT_ERR_TRUST_TEXT_CHANGED
+        )));
+        ui
+    }
+
+    /// Scenario: The user opens a review from the New Agent form and its file
+    /// changes while it is on screen. Held down, `a` answers the first review
+    /// at once, which shows the new text in a second one; the repeats do not
+    /// approve that one, and `a` after a pause does.
+    #[test]
+    fn changed_text_001_a_repeated_a_does_not_approve_the_new_text() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = review_with_changed_text(&pc, &mut tm, &config);
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        let mut press = |ui: &mut UiState| {
+            assert!(refuse_undrawn_choice(&a, ui).is_none(), "label is drawn");
+            let action = handle_trust_prompt_key(a, ui);
+            dispatch_against(action, ui, pc.as_ref(), &mut tm);
+        };
+        let approved = || *pc.approved.lock().unwrap();
+
+        press(&mut ui);
+        assert_eq!(pc.approvals.lock().unwrap().len(), 1, "answers at once");
+        assert!(!approved() && ui.trust_prompt.is_some(), "asks again");
+        draw_sized(&mut ui, 100, 30);
+        for _ in 0..3 {
+            press(&mut ui);
+        }
+        assert!(!approved(), "a repeated `a` approved the new text unread");
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+        arm(&mut ui);
+        press(&mut ui);
+        assert!(approved(), "after a pause `a` approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// Scenario: As `changed_text_001`, with a double click on `a approve and
+    /// start`: the second click lands on the same label of the review of the
+    /// new text and approves nothing; a click after a pause does.
+    #[test]
+    fn changed_text_002_a_double_click_does_not_approve_the_new_text() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = review_with_changed_text(&pc, &mut tm, &config);
+        let rows = draw_sized(&mut ui, 100, 30);
+        let (col, row) = find_in_rows(&rows, "a approve and start").expect("the label");
+        let mut click = |ui: &mut UiState| {
+            let action = modal_click(ui, (col + 4, row)).expect("the label, same place");
+            dispatch_against(action, ui, pc.as_ref(), &mut tm);
+        };
+        let approved = || *pc.approved.lock().unwrap();
+
+        click(&mut ui);
+        assert!(!approved() && ui.trust_prompt.is_some(), "asks again");
+        draw_sized(&mut ui, 100, 30);
+        click(&mut ui);
+        assert!(
+            !approved(),
+            "the second click of a double click approved the new text unread"
+        );
+        assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+        arm(&mut ui);
+        click(&mut ui);
+        assert!(approved(), "a click after a pause approves");
+        assert!(ui.trust_prompt.is_none());
+    }
+
+    /// The New Agent form for `config`, drawn in a terminal of `width` by
+    /// `height`, and where the middle of its `[Submit]` is, when it has room
+    /// to draw it.
+    fn form_to_submit(
+        dir: &std::path::Path,
+        config: &OrchestrationConfig,
+        (width, height): (u16, u16),
+    ) -> Option<(UiState, (u16, u16))> {
+        let mut ui = default_ui();
+        let mut form = NewPaneFormState::new(
+            dir.to_path_buf(),
+            "team".to_string(),
+            String::new(),
+            vec![config.clone()],
+        );
+        form.selection_index = form.first_orchestration_index();
+        ui.new_pane_form = Some(form);
+        ui.mode = UiMode::NewPaneForm;
+        draw_sized(&mut ui, width, height);
+        let submit = ui
+            .form_button_rects
+            .iter()
+            .find_map(|(action, rect)| matches!(action, Action::FormSubmit).then_some(*rect))?;
+        Some((ui, (submit.x + submit.width / 2, submit.y)))
+    }
+
+    /// Scenario: The user double-clicks `[Submit]` in the New Agent form for an
+    /// orchestration whose review, in a terminal of the size this looks for,
+    /// draws its `a approve and start` under the pointer. The second click
+    /// approves nothing; a click after a pause does. Opened with `Enter`
+    /// instead, a review answers at once
+    /// (`prompt_004_the_form_asks_before_opening_and_a_approves_the_shown_digest`).
+    #[test]
+    fn submit_double_click_does_not_approve_the_review_it_opens() {
+        let sizes = (8..=45).flat_map(|height| (0..3).map(move |rows| (height, rows)));
+        let mut lined_up = None;
+        for (height, rows) in sizes {
+            let tmp = tempdir().expect("tempdir");
+            let mut config = make_orchestration("review");
+            config.roles[0].prompt_template = Some("line\n".repeat(rows + 1));
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let Some((mut ui, at)) = form_to_submit(tmp.path(), &config, (80, height)) else {
+                continue;
+            };
+
+            let submit = hit_test_button(&ui.form_button_rects, at.0, at.1).expect("[Submit]");
+            dispatch_against(submit, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+            draw_sized(&mut ui, 80, height);
+            let Some(second @ Action::ApproveProjectTrust) = modal_click(&ui, at) else {
+                continue;
+            };
+            lined_up = Some((height, rows));
+            dispatch_against(second.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert!(
+                pc.approvals.lock().unwrap().is_empty(),
+                "80x{height}: the second click on [Submit] approved the review unread"
+            );
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+            arm(&mut ui);
+            dispatch_against(second, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(pc.approvals.lock().unwrap().len(), 1, "after a pause");
+            break;
+        }
+        assert!(
+            lined_up.is_some(),
+            "no terminal size put the review's approve label under [Submit]"
+        );
+    }
+
+    /// The star reminder open, its keys and buttons answering, with the
+    /// Antigravity notice waiting behind it.
+    fn star_with_notice_behind(dir: &std::path::Path) -> UiState {
+        let mut ui = default_ui();
+        ui.antigravity_notice = config::AntigravityNoticeSession::new(dir.join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(dir.join("star.json"));
+        open_star_prompt(&mut ui);
+        record_antigravity_start(&mut ui);
+        assert_eq!(
+            ui.mode,
+            UiMode::StarPrompt,
+            "precondition: the notice waits"
+        );
+        draw_sized(&mut ui, 120, 40);
+        arm_reminder(&mut ui);
+        ui
+    }
+
+    /// Let the open reminder take keys and clicks, as it does once it has been
+    /// on screen for `REQUEST_KEYS_ARM`.
+    fn arm_reminder(ui: &mut UiState) {
+        let opened = ui.reminder_opened_at.as_mut().expect("a reminder is open");
+        *opened -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+    }
+
+    /// Where the open reminder draws the button for `choice`.
+    fn reminder_button(ui: &UiState, choice: &Action) -> (u16, u16) {
+        ui.modal_button_rects
+            .iter()
+            .find(|(action, _)| std::mem::discriminant(action) == std::mem::discriminant(choice))
+            .map(|(_, rect)| (rect.x + rect.width / 2, rect.y))
+            .unwrap_or_else(|| panic!("{choice:?} is drawn"))
+    }
+
+    /// Scenario: The star reminder is open and the Antigravity notice waits
+    /// behind it. `l` held down answers the star reminder, which opens the
+    /// notice; the repeats do not answer the notice, and `l` after a pause
+    /// does.
+    #[test]
+    fn reminders_001_a_held_key_on_the_star_reminder_does_not_answer_the_notice() {
+        let tmp = tempdir().expect("tempdir");
+        let mut ui = star_with_notice_behind(tmp.path());
+        let l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
+
+        handle_star_prompt_key(l, &mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice, "the notice opens");
+        draw_sized(&mut ui, 120, 40);
+        for _ in 0..3 {
+            handle_antigravity_notice_key(l, &mut ui);
+        }
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "a held `l` answered the notice unread"
+        );
+
+        arm_reminder(&mut ui);
+        handle_antigravity_notice_key(l, &mut ui);
+        assert_ne!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "after a pause `l` answers"
+        );
+    }
+
+    /// Scenario: `l` is held down as a reminder opens over the pane, on a
+    /// keyboard that waits longer before its first repeat than the reminder
+    /// does before it takes an answer. Neither that repeat nor the ones after
+    /// it answer the star reminder, or the Antigravity notice; once the key
+    /// has been let go, pressing it does.
+    #[test]
+    fn reminders_008_the_first_repeat_of_a_held_key_answers_no_reminder() {
+        let ms = std::time::Duration::from_millis;
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        for mode in [UiMode::StarPrompt, UiMode::AntigravityNotice] {
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            draw_sized(&mut ui, 120, 40);
+            let mut press = |ui: &mut UiState| {
+                let _ = handle_key_event(
+                    KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+                    ui,
+                    pc.as_ref(),
+                    &state,
+                    &mut tm,
+                    &snapshot,
+                    &[],
+                    Rect::new(0, 0, 120, 40),
+                );
+            };
+            // Let time pass, as far as the reminder and the key can tell.
+            let pass = |ui: &mut UiState, by: std::time::Duration| {
+                *ui.reminder_opened_at.as_mut().expect("a reminder") -= by;
+                let key = ui.key_press.as_mut().expect("a key arrived");
+                key.began -= by;
+                key.last -= by;
+            };
+
+            press(&mut ui);
+            pass(&mut ui, ms(600));
+            press(&mut ui);
+            for _ in 0..30 {
+                assert_eq!(ui.mode, mode, "a held `l` answered it");
+                pass(&mut ui, ms(33));
+                press(&mut ui);
+            }
+
+            pass(&mut ui, crate::trust_prompt::HELD_KEY_GAP);
+            press(&mut ui);
+            assert_ne!(ui.mode, mode, "`l` pressed anew answers");
+        }
+    }
+
+    /// Scenario: `l` goes down just before a reminder's first frame, so the
+    /// deck drops that press, and stays down. The first repeat comes 600 ms
+    /// later, after the reminder began to take answers, and answers neither
+    /// the star reminder nor the Antigravity notice.
+    #[test]
+    fn reminders_009_a_held_key_whose_first_press_was_dropped_answers_no_reminder() {
+        let l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE);
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        for mode in [UiMode::StarPrompt, UiMode::AntigravityNotice] {
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            let mut queued = vec![Event::FocusGained, Event::Key(l)].into_iter();
+            drop_input(&mut ui, || Ok(queued.next())).expect("drop the queue");
+            assert_eq!(queued.next(), None, "the whole queue is dropped");
+            draw_sized(&mut ui, 120, 40);
+            let by = std::time::Duration::from_millis(600);
+            *ui.reminder_opened_at.as_mut().expect("a reminder") -= by;
+            if let Some(key) = ui.key_press.as_mut() {
+                key.began -= by;
+                key.last -= by;
+            }
+            let _ = handle_key_event(
+                l,
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tm,
+                &snapshot,
+                &[],
+                Rect::new(0, 0, 120, 40),
+            );
+            assert_eq!(ui.mode, mode, "a held `l` answered it");
+        }
+    }
+
+    /// Click `choice` on the Antigravity notice the moment it is drawn, then
+    /// again after a pause: the first click answers nothing, the second does.
+    fn click_the_notice_as_it_opens(
+        mut ui: UiState,
+        choice: &Action,
+        pc: &TrustingPaneController,
+        tm: &mut TabManager,
+        what: &str,
+    ) {
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: the notice opens"
+        );
+        draw_sized(&mut ui, 120, 40);
+        let at = reminder_button(&ui, choice);
+        let click = modal_click(&ui, at).expect("a drawn button");
+        dispatch_against(click.clone(), &mut ui, pc, tm);
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: {choice:?} answered the notice unread"
+        );
+        arm_reminder(&mut ui);
+        dispatch_against(click, &mut ui, pc, tm);
+        assert_ne!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "{what}: {choice:?} after a pause"
+        );
+    }
+
+    /// Scenario: The user double-clicks the star reminder's `[Snooze]`, and the
+    /// Antigravity notice waiting behind it opens under the pointer. A click on
+    /// any of the notice's buttons the moment it is drawn answers nothing; the
+    /// same click after a pause answers.
+    #[test]
+    fn reminders_002_a_double_click_on_the_star_reminder_does_not_answer_the_notice() {
+        for choice in [
+            Action::AntigravityNoticeOpen,
+            Action::AntigravityNoticeLater,
+            Action::AntigravityNoticeDismiss,
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = star_with_notice_behind(tmp.path());
+            let snooze = reminder_button(&ui, &Action::StarSnooze);
+            let action = modal_click(&ui, snooze).expect("[Snooze]");
+            dispatch_against(action, &mut ui, pc.as_ref(), &mut tm);
+            click_the_notice_as_it_opens(ui, &choice, &pc, &mut tm, "after [Snooze]");
+        }
+    }
+
+    /// Scenario: A click on the New Agent form's `[Submit]` starts Antigravity
+    /// and opens its notice. A second click landing on the notice's "don't
+    /// show again", or any of its buttons, the moment it is drawn answers
+    /// nothing, so the notice is not lost for good unread; after a pause it
+    /// answers.
+    #[test]
+    fn reminders_003_a_click_as_the_notice_opens_after_a_start_answers_nothing() {
+        for choice in [
+            Action::AntigravityNoticeDismiss,
+            Action::AntigravityNoticeLater,
+            Action::AntigravityNoticeOpen,
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            ui.antigravity_notice =
+                config::AntigravityNoticeSession::new(tmp.path().join("notice.json"));
+            ui.mode = UiMode::PaneInput;
+            record_antigravity_start(&mut ui);
+            click_the_notice_as_it_opens(ui, &choice, &pc, &mut tm, "after a start");
+        }
+    }
+
+    /// Press `code` on the open star reminder or Antigravity notice.
+    fn press_reminder(ui: &mut UiState, code: KeyCode) {
+        let key = KeyEvent::from(code);
+        match ui.mode {
+            UiMode::StarPrompt => handle_star_prompt_key(key, ui),
+            UiMode::AntigravityNotice => handle_antigravity_notice_key(key, ui),
+            mode => panic!("{mode:?} is no reminder"),
+        };
+    }
+
+    /// Open the star reminder, or the Antigravity notice, through the path that
+    /// opens it, not drawn yet.
+    fn open_reminder(dir: &std::path::Path, mode: UiMode) -> UiState {
+        let mut ui = default_ui();
+        ui.antigravity_notice = config::AntigravityNoticeSession::new(dir.join("notice.json"));
+        ui.star_prompt_state = config::StarPromptState::load_from(dir.join("star.json"));
+        match mode {
+            UiMode::StarPrompt => open_star_prompt(&mut ui),
+            _ => record_antigravity_start(&mut ui),
+        }
+        assert_eq!(ui.mode, mode, "precondition: it opened");
+        ui
+    }
+
+    /// Scenario: The TUI starts slowly: the star reminder is opened, and the
+    /// agents and the saved session are restored for longer than the wait
+    /// before its first frame. A key or a click the moment it is drawn answers
+    /// nothing; the same one after a pause does. The Antigravity notice, drawn
+    /// late, holds the same.
+    #[test]
+    fn reminders_004_the_wait_starts_when_the_reminder_is_drawn() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            for code in [KeyCode::Char('d'), KeyCode::Char('l'), KeyCode::Esc] {
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                arm_reminder(&mut ui);
+                draw_sized(&mut ui, 120, 40);
+                press_reminder(&mut ui, code);
+                assert_eq!(ui.mode, mode, "{code:?} answered it as it was drawn");
+                arm_reminder(&mut ui);
+                press_reminder(&mut ui, code);
+                assert_ne!(ui.mode, mode, "{code:?} after a pause");
+            }
+            let dir = tempdir().expect("tempdir");
+            let mut ui = open_reminder(dir.path(), mode);
+            arm_reminder(&mut ui);
+            draw_sized(&mut ui, 120, 40);
+            let at = reminder_button(&ui, &dismiss);
+            let click = modal_click(&ui, at).expect("a drawn button");
+            dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, mode, "a click answered it as it was drawn");
+            // A later frame of the same opening does not start the wait again.
+            arm_reminder(&mut ui);
+            draw_sized(&mut ui, 120, 40);
+            dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+            assert_ne!(ui.mode, mode, "a click after a pause");
+        }
+    }
+
+    /// Scenario: The star reminder, and the Antigravity notice, open while the
+    /// user types without a pause. Each key it ignores starts its wait again,
+    /// and so does each click, so the `d` that comes once it has been on screen
+    /// longer than the wait answers nothing; after a pause `d` does.
+    #[test]
+    fn reminders_005_each_ignored_key_or_click_restarts_the_wait() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let pause = |ui: &mut UiState| {
+            *ui.reminder_opened_at.as_mut().expect("a reminder is open") -=
+                crate::trust_prompt::REQUEST_KEYS_ARM / 2;
+        };
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            for clicks in [false, true] {
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                draw_sized(&mut ui, 120, 40);
+                for _ in 0..4 {
+                    pause(&mut ui);
+                    if clicks {
+                        dispatch_against(dismiss.clone(), &mut ui, pc.as_ref(), &mut tm);
+                    } else {
+                        press_reminder(&mut ui, KeyCode::Char('x'));
+                    }
+                    assert_eq!(ui.mode, mode, "clicks={clicks}: answered without a pause");
+                }
+                pause(&mut ui);
+                press_reminder(&mut ui, KeyCode::Char('d'));
+                assert_eq!(
+                    ui.mode, mode,
+                    "clicks={clicks}: `d` answered without a pause"
+                );
+                arm_reminder(&mut ui);
+                press_reminder(&mut ui, KeyCode::Char('d'));
+                assert_ne!(ui.mode, mode, "clicks={clicks}: `d` after a pause");
+            }
+        }
+    }
+
+    /// Scenario: `Ctrl+C` on the Antigravity notice opens the quit dialog, and
+    /// a held `Esc` cancels it: the notice comes back and the repeats do not
+    /// choose Later. After a pause `Esc` does.
+    #[test]
+    fn reminders_006_a_held_esc_that_cancels_quit_does_not_answer_the_notice() {
+        let tmp = tempdir().expect("tempdir");
+        let mut ui = open_reminder(tmp.path(), UiMode::AntigravityNotice);
+        draw_sized(&mut ui, 120, 40);
+        arm_reminder(&mut ui);
+        open_quit_confirm(&mut ui, true);
+        draw_sized(&mut ui, 120, 40);
+
+        cancel_quit_confirm(&mut ui);
+        assert_eq!(ui.mode, UiMode::AntigravityNotice, "the notice comes back");
+        draw_sized(&mut ui, 120, 40);
+        for _ in 0..3 {
+            press_reminder(&mut ui, KeyCode::Esc);
+        }
+        assert_eq!(
+            ui.mode,
+            UiMode::AntigravityNotice,
+            "the held `Esc` chose Later"
+        );
+        arm_reminder(&mut ui);
+        press_reminder(&mut ui, KeyCode::Esc);
+        assert_ne!(ui.mode, UiMode::AntigravityNotice, "after a pause");
+    }
+
+    /// Scenario: The star reminder, and the Antigravity notice, are on screen
+    /// longer than the wait in a terminal too small to show `d`: one so small
+    /// it shows no choice, and one only too narrow for the last. The user
+    /// enlarges the terminal, and a `d` or a click the moment `d` appears
+    /// answers nothing; the same one after a pause does.
+    #[test]
+    fn reminders_007_enlarging_a_too_small_terminal_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        for (mode, dismiss) in [
+            (UiMode::StarPrompt, Action::StarDismiss),
+            (UiMode::AntigravityNotice, Action::AntigravityNoticeDismiss),
+        ] {
+            // The widest terminal that shows the first choice and not the last.
+            let narrow = (20..120)
+                .rev()
+                .find(|width| {
+                    let dir = tempdir().expect("tempdir");
+                    let mut ui = open_reminder(dir.path(), mode);
+                    draw_sized(&mut ui, *width, 40);
+                    let (_, shown) = ui.confirm_choices_drawn.expect("it was drawn");
+                    shown.contains(0) && !shown.contains(2)
+                })
+                .expect("a width that cuts the last choice off");
+            for ((width, height), clicks) in [
+                ((30, 8), false),
+                ((30, 8), true),
+                ((narrow, 40), false),
+                ((narrow, 40), true),
+            ] {
+                let case = format!("{mode:?} from {width}x{height}, clicks={clicks}");
+                let dir = tempdir().expect("tempdir");
+                let mut ui = open_reminder(dir.path(), mode);
+                draw_sized(&mut ui, width, height);
+                let key = KeyEvent::from(KeyCode::Char('d'));
+                assert!(
+                    refuse_undrawn_choice(&key, &ui).is_some(),
+                    "{case}: precondition: `d` is not shown"
+                );
+                arm_reminder(&mut ui);
+
+                draw_sized(&mut ui, 120, 40);
+                let at = reminder_button(&ui, &dismiss);
+                let mut answer = |ui: &mut UiState| {
+                    if clicks {
+                        let click = modal_click(ui, at).expect("a drawn button");
+                        dispatch_against(click, ui, pc.as_ref(), &mut tm);
+                    } else {
+                        press_reminder(ui, KeyCode::Char('d'));
+                    }
+                };
+                answer(&mut ui);
+                assert_eq!(ui.mode, mode, "{case}: answered as it appeared");
+                arm_reminder(&mut ui);
+                draw_sized(&mut ui, 120, 40);
+                answer(&mut ui);
+                assert_ne!(ui.mode, mode, "{case}: after a pause");
+            }
+        }
+    }
+
+    /// Scenario: A review the deck asks for, and one held back at startup, are
+    /// each drawn later than the wait after they opened, as on a slow start.
+    /// `Esc` the moment the review is drawn does not close it, and `a` approves
+    /// nothing; after a pause `a` approves.
+    #[test]
+    fn reviews_001_the_wait_starts_when_the_review_is_drawn() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        for held_back in [false, true] {
+            let mut ui = if held_back {
+                let mut ui = two_held_reviews(&pc);
+                cancel_trust_prompt(&mut ui);
+                open_next_trust_restore(&mut ui);
+                ui
+            } else {
+                let mut ui = default_ui();
+                ui.mode = UiMode::PaneInput;
+                poll_trust_requests(&mut ui, &requesting(&pc.view, 7, 1), pc.as_ref());
+                ui
+            };
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            let prompt = ui.trust_prompt.as_mut().expect("a review is open");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            draw_sized(&mut ui, 100, 30);
+            for code in [KeyCode::Char('a'), KeyCode::Esc] {
+                let action = handle_trust_prompt_key(KeyEvent::from(code), &mut ui);
+                assert!(
+                    matches!(action, Action::Continue) && ui.trust_prompt.is_some(),
+                    "held_back={held_back}: {code:?} answered it as it was drawn"
+                );
+            }
+            arm(&mut ui);
+            let action = handle_trust_prompt_key(KeyEvent::from(KeyCode::Char('a')), &mut ui);
+            assert!(
+                matches!(action, Action::ApproveProjectTrust),
+                "held_back={held_back}: `a` after a pause"
+            );
+        }
+    }
+
+    /// Scenario: A review the deck asked for is on screen longer than the wait
+    /// in a terminal too small to show its `a approve`. The user enlarges the
+    /// terminal, and an `a` the moment the label appears approves nothing;
+    /// after a pause `a` approves.
+    #[test]
+    fn reviews_002_enlarging_a_too_small_terminal_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        // Too narrow for the label, too short for anything, and short enough to
+        // leave the review's text no row, which hides the label too.
+        for (width, height) in [(12, 30), (100, 4), (100, 6)] {
+            let mut ui = default_ui();
+            ui.mode = UiMode::PaneInput;
+            poll_trust_requests(&mut ui, &requesting(&pc.view, 7, 1), pc.as_ref());
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            let age = |ui: &mut UiState| {
+                ui.trust_prompt
+                    .as_mut()
+                    .expect("a review is open")
+                    .opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            };
+            draw_sized(&mut ui, width, height);
+            let (_, shown) = ui.confirm_choices_drawn.expect("it was drawn");
+            assert!(
+                !shown.contains(0),
+                "precondition: {width}x{height} hides it"
+            );
+            age(&mut ui);
+
+            draw_sized(&mut ui, 100, 30);
+            let press =
+                |ui: &mut UiState| handle_trust_prompt_key(KeyEvent::from(KeyCode::Char('a')), ui);
+            assert!(
+                matches!(press(&mut ui), Action::Continue),
+                "{width}x{height}: `a` approved as its label appeared"
+            );
+            age(&mut ui);
+            draw_sized(&mut ui, 100, 30);
+            assert!(
+                matches!(press(&mut ui), Action::ApproveProjectTrust),
+                "{width}x{height}: `a` after a pause"
+            );
+        }
+    }
+
+    /// Scenario: The user opens a review from the New Agent form with `Enter`
+    /// in a terminal too short to show `a approve and start`, then enlarges
+    /// it. An `a` the moment the label appears approves nothing; after a pause
+    /// `a` approves. The same review drawn whole at once takes `a` at once.
+    #[test]
+    fn reviews_004_a_review_opened_with_enter_waits_once_enlarged() {
+        for first in [(100, 4), (100, 30)] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            let open = open_request(std::path::Path::new(&pc.view.config_dir), &config);
+            dispatch_against(open, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(ui.mode, UiMode::TrustPrompt, "precondition: it opened");
+            draw_sized(&mut ui, first.0, first.1);
+            draw_sized(&mut ui, 100, 30);
+            let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+            assert!(
+                refuse_undrawn_choice(&a, &ui).is_none(),
+                "the label is drawn"
+            );
+            let action = handle_trust_prompt_key(a, &mut ui);
+            if first == (100, 30) {
+                assert!(
+                    matches!(action, Action::ApproveProjectTrust),
+                    "drawn whole at once, it answers at once"
+                );
+                continue;
+            }
+            assert!(
+                matches!(action, Action::Continue) && ui.trust_prompt.is_some(),
+                "`a` approved as its label appeared"
+            );
+            ui.trust_prompt
+                .as_mut()
+                .expect("a review is open")
+                .opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+            let action = handle_trust_prompt_key(a, &mut ui);
+            assert!(
+                matches!(action, Action::ApproveProjectTrust),
+                "`a` after a pause"
+            );
+        }
+    }
+
+    /// Scenario: The same review is in a terminal wide enough for its
+    /// `a approve` and too narrow for `Esc deny`. The user widens it, and a
+    /// click on `Esc deny` the moment it appears denies nothing; the same
+    /// click after a pause does.
+    #[test]
+    fn reviews_003_a_deny_label_that_appears_later_starts_the_wait_again() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        poll_trust_requests(&mut ui, &requesting(&pc.view, 5, 1), pc.as_ref());
+        let denies = |ui: &UiState| {
+            ui.modal_button_rects
+                .iter()
+                .any(|(action, _)| matches!(action, Action::CancelTrustPrompt))
+        };
+        let narrowed = (20..120).rev().any(|width| {
+            draw_sized(&mut ui, width, 40);
+            let approves = ui
+                .confirm_choices_drawn
+                .is_some_and(|(_, shown)| shown.contains(0));
+            approves && !denies(&ui)
+        });
+        assert!(narrowed, "a width that cuts only `Esc deny` off");
+        let age = |ui: &mut UiState| {
+            let prompt = ui.trust_prompt.as_mut().expect("a review is open");
+            prompt.opened_at -= crate::trust_prompt::REQUEST_KEYS_ARM * 2;
+        };
+        age(&mut ui);
+
+        let rows = draw_sized(&mut ui, 120, 40);
+        let (col, row) = find_in_rows(&rows, "Esc deny").expect("the deny label");
+        let click = modal_click(&ui, (col + 4, row)).expect("a drawn label");
+        dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+        assert!(
+            ui.trust_prompt.is_some() && ui.trust_request_denials.is_empty(),
+            "denied as the label appeared"
+        );
+        age(&mut ui);
+        dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(ui.trust_request_denials.len(), 1, "a click after a pause");
+    }
+
+    /// Scenario: A request's review opens under the pointer while the user is
+    /// clicking. A click on `a approve` or `Esc deny` the moment it is drawn
+    /// answers nothing; the same click after a pause does.
+    #[test]
+    fn request_tui_009_a_click_the_moment_it_opens_answers_nothing() {
+        for label in ["a approve", "Esc deny"] {
+            let tmp = tempdir().expect("tempdir");
+            let config = make_orchestration("review");
+            let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            poll_trust_requests(&mut ui, &requesting(&pc.view, 5, 1), pc.as_ref());
+            let rows = draw_sized(&mut ui, 120, 40);
+            let (col, row) = find_in_rows(&rows, label).expect(label);
+            let answered =
+                |ui: &UiState| pc.approvals.lock().unwrap().len() + ui.trust_request_denials.len();
+
+            let click = modal_click(&ui, (col + 4, row)).expect("a drawn label");
+            dispatch_against(click.clone(), &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 0, "{label}: answered unread");
+            assert_eq!(ui.mode, UiMode::TrustPrompt);
+
+            arm(&mut ui);
+            dispatch_against(click, &mut ui, pc.as_ref(), &mut tm);
+            assert_eq!(answered(&ui), 1, "{label}: a click after a pause answers");
+            assert!(ui.trust_prompt.is_none());
+        }
     }
 
     /// Scenario: Draw a request's review: it is led by the deck's sentence and
@@ -61046,6 +62762,7 @@ mod tests {
             ui.mode = UiMode::PaneInput;
             record_antigravity_start(&mut ui);
             assert_eq!(ui.mode, UiMode::AntigravityNotice, "{code:?}");
+            arm_reminder(&mut ui);
             assert!(matches!(
                 handle_antigravity_notice_key(KeyEvent::from(code), &mut ui),
                 Action::Continue
@@ -61093,6 +62810,7 @@ mod tests {
         let mut ui = notice_ui(dir.path());
         ui.mode = UiMode::PaneInput;
         record_antigravity_start(&mut ui);
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         for _ in 2..=100 {
             record_antigravity_start(&mut ui);
@@ -61113,6 +62831,7 @@ mod tests {
         assert_eq!(ui.mode, UiMode::StarPrompt, "both dialogs at once");
         handle_star_prompt_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         assert_eq!(ui.mode, UiMode::AntigravityNotice);
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Esc), &mut ui);
         assert_eq!(ui.mode, UiMode::Normal, "back where the star reminder left");
     }
@@ -61133,6 +62852,7 @@ mod tests {
             ui.status_message.take().is_some(),
             "the problem was not said"
         );
+        arm_reminder(&mut ui);
         handle_antigravity_notice_key(KeyEvent::from(KeyCode::Char('l')), &mut ui);
         record_antigravity_start(&mut ui);
         assert!(ui.status_message.is_none(), "the problem was said twice");
@@ -61304,6 +63024,7 @@ mod tests {
                 "{route}: the notice is not drawn:\n{}",
                 rows.join("\n")
             );
+            arm_reminder(&mut ui);
             run(&mut ui, &mut tab_manager, vec![key(KeyCode::Char('l'))]);
             assert_eq!(
                 ui.mode,
@@ -61419,6 +63140,7 @@ mod tests {
             "precondition:\n{}",
             rows.join("\n")
         );
+        arm_reminder(&mut ui);
         let before = opened();
         for modifiers in [
             KeyModifiers::CONTROL,
@@ -61451,6 +63173,7 @@ mod tests {
 
         ui.mode = UiMode::AntigravityNotice;
         draw_sized(&mut ui, 80, 24);
+        arm_reminder(&mut ui);
         press(
             &mut ui,
             &mut tab_manager,
@@ -63084,6 +64807,10 @@ mod panic_teardown_tests;
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
 mod interrupted_work_view;
+
+// PRD #2905: the What's new hint, its list and Ask your agent.
+#[path = "ui_whats_new.rs"]
+mod whats_new_view;
 
 /// Issue #1913: a deck restart that reuses an orchestration tab's pane ids.
 #[cfg(all(test, unix))]

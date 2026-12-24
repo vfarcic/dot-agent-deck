@@ -118,6 +118,10 @@ pub enum Action {
     /// PRD #1790 decision D4: send the selected card's agent the saved task
     /// the deck held when it started the agent over after a restart.
     SendSavedTask,
+    /// PRD #2905: open the What's new list, at any time.
+    WhatsNew,
+    /// PRD #2905: dismiss the What's new hint without opening the list.
+    DismissWhatsNew,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -464,6 +468,25 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "send_saved_task",
         default: "T",
         description: "Send saved task",
+    },
+    // PRD #2905: the What's new list and its hint after an upgrade. `W` opens
+    // the list at any time and `H` hides (dismisses) the hint while the footer
+    // shows it; both are free in command mode. `x` was the first choice, but
+    // users and tests already remap other actions onto it. Last in canonical
+    // order, for the reason `host_metrics` is.
+    ActionSpec {
+        action: Action::WhatsNew,
+        section: Section::Dashboard,
+        name: "whats_new",
+        default: "W",
+        description: "What's new",
+    },
+    ActionSpec {
+        action: Action::DismissWhatsNew,
+        section: Section::Dashboard,
+        name: "dismiss_whats_new",
+        default: "H",
+        description: "Dismiss the What's new hint",
     },
 ];
 

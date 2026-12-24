@@ -717,6 +717,13 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
 /// answers ([`PROC_PIDINFO_FIND_ZOMBIE`]); one that is reaped answers `None`.
 #[cfg(target_os = "macos")]
 pub fn parent_pid_of(pid: u32) -> Option<u32> {
+    short_bsd_info(pid).map(|info| info.pbsi_ppid)
+}
+
+/// `proc_pidinfo(PROC_PIDT_SHORTBSDINFO)` for `pid`, one that has exited and
+/// is not yet reaped included; `None` when it does not answer.
+#[cfg(target_os = "macos")]
+fn short_bsd_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
@@ -732,10 +739,10 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
             size,
         )
     };
-    (written == size).then_some(info.pbsi_ppid)
+    (written == size).then_some(info)
 }
 
-/// PRD #1790 (audit B1, round 4): the `arg` [`parent_pid_of`] and
+/// PRD #1790 (audit B1, round 4): the `arg` [`short_bsd_info`] and
 /// [`process_start_of`] pass `proc_pidinfo`, so an exited, unreaped process
 /// still answers with its parent and start time, as `/proc/<pid>/stat` does
 /// on Linux. A pane leader that exited is such a process until the daemon
@@ -798,6 +805,14 @@ pub fn process_start_of(pid: u32) -> Option<u64> {
             .saturating_mul(1_000_000)
             .saturating_add(info.pbi_start_tvusec)
     })
+}
+
+/// Whether `pid` has exited and only waits to be reaped, for
+/// [`super::probe_command`]. The short BSD info, because the kernel refuses the
+/// full one for another user's process ([`parent_pid_of`]).
+#[cfg(target_os = "macos")]
+pub(super) fn is_unreaped(pid: u32) -> bool {
+    short_bsd_info(pid).is_some_and(|info| info.pbsi_status == libc::SZOMB)
 }
 
 /// See the Linux variant.

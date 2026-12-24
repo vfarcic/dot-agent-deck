@@ -652,6 +652,8 @@ pub fn turn_running(profile: &ScreenProfile, grid: &Grid) -> bool {
 /// title at row 1, column 2, and a highlighted choice — `›` at column 0,
 /// bold and inverse, then `N.` — drawn to the right edge. Text that merely
 /// mentions a dialog's words in the transcript has neither.
+/// Without such a choice, Codex 0.178.0's hooks browser
+/// ([`codex_hooks_browser`]) is an unrecognised dialog.
 fn codex_dialog(grid: &Grid) -> Option<Dialog> {
     let choice = (0..grid.rows).any(|r| {
         codex_glyph(grid, r).is_some_and(|c| c.inverse && c.bold)
@@ -659,7 +661,7 @@ fn codex_dialog(grid: &Grid) -> Option<Dialog> {
             && grid.written_extent(r) == grid.cols
     });
     if !choice {
-        return None;
+        return codex_hooks_browser(grid).then_some(Dialog::Unrecognised);
     }
     let title_bold = grid.cell(1, 2).is_some_and(|c| c.bold);
     let title = grid.text_from(1, 2);
@@ -669,6 +671,26 @@ fn codex_dialog(grid: &Grid) -> Option<Dialog> {
         "Hooks need review" if title_bold => Dialog::Measured("hooks"),
         _ => Dialog::Unrecognised,
     })
+}
+
+/// Codex 0.178.0's hooks browser, which its hooks question's **Review hooks**
+/// opens: the list of hook events (footer `t trust all · enter review · esc
+/// close`) and one event's hooks (`t trust · esc back`), measured in a deck
+/// pane's terminal (`codex-0.178.0-hooks-list-50x200`). A highlighted row, `›`
+/// at column 0 bold and inverse with no `N.` after it, and a last drawn row
+/// that ends in `esc close` or `esc back`. Read as an unrecognised dialog:
+/// keys typed there go to the browser, where `t` trusts hooks, and Codex draws
+/// its ready composer for a moment before the browser opens, so no guard
+/// should rest on the box having been touched.
+fn codex_hooks_browser(grid: &Grid) -> bool {
+    let highlighted = (0..grid.rows).any(|r| {
+        codex_glyph(grid, r).is_some_and(|c| c.inverse && c.bold) && !codex_numbered(grid, r)
+    });
+    let footer = grid.last_drawn_row().is_some_and(|r| {
+        let text = grid.text_from(r, 0);
+        text.ends_with("esc close") || text.ends_with("esc back")
+    });
+    highlighted && footer
 }
 
 /// A submitted user message in Codex's transcript: `›` at column 0 drawn
@@ -831,7 +853,12 @@ fn claude_composer(grid: &Grid) -> Option<Composer> {
             continue;
         }
         blank_line |= gap;
-        if !text.is_empty() {
+        // Claude Code 2.1.356 wraps its input right after a `/` as well as
+        // at a space, so the deck's line naming a long path runs on with no
+        // space there (recorded 2026-12-23, `claude-2.1.356-long-path-24x80`).
+        // As for Codex ([`codex_join_wrapped`]), a draft with a space right
+        // after a `/` at the wrap point reads without it.
+        if !(text.is_empty() || text.ends_with('/')) {
             text.push(' ');
         }
         text.push_str(next.trim());
@@ -968,7 +995,12 @@ const CLAUDE_LIST_INDENT: usize = 4;
 /// at 80 columns, which starts one cell left of the midpoint. Such a notice in
 /// the right half is also clear with the other start-up hint of Claude Code
 /// 2.1.355 on the row above it instead of a blank row or the transcript
-/// (`/snow to turn off` over `/buddy`, [`claude_hint_over_hint`]).
+/// (`/snow to turn off` over `/buddy`, [`claude_hint_over_hint`]), and with a
+/// row above it whose text starts at column 2, where Claude Code indents what
+/// it writes under a transcript line: a hook's notice reached down to
+/// `/buddy` once the conversation filled the screen (2.1.356, recorded
+/// 2026-12-23, `claude-2.1.356-hint-under-hook-notice-50x200`). The one list
+/// row recorded there is the selected entry, whose `❯` is refused.
 ///
 /// Anything else there is refused. Ending at the notice's column is not
 /// enough on its own: a wrapped slash-command entry does too at 80 columns.
@@ -1000,6 +1032,10 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         return !above.is_some_and(|above| claude_list_entry(above));
     }
     let inset = usize::from(grid.cols) == last + 1 + usize::from(CLAUDE_NOTICE_RIGHT_INSET);
+    let indented_above = above.is_some_and(|above| {
+        above.iter().position(|c| !c.blank()) == Some(usize::from(CLAUDE_INDENT))
+            && above[usize::from(CLAUDE_INDENT)].text != "❯"
+    });
     // Where the text of the row above starts: `Some(None)` when it is blank.
     let above = above.map(|above| above.iter().position(|c| !c.blank()));
     let alone = above == Some(None);
@@ -1013,6 +1049,7 @@ fn claude_clear_above_frame(grid: &Grid, row: u16) -> bool {
         && claude_command_notice(notice).is_some_and(|command| {
             let set_off = command >= 2 && notice[command - 2].text == "·";
             (no_list_above && (right_half || (right_of_list && set_off)))
+                || (right_half && indented_above)
                 || (right_half && row > 0 && claude_hint_over_hint(grid, row - 1))
         })
 }
@@ -1184,12 +1221,19 @@ fn claude_dialog(grid: &Grid) -> Option<Dialog> {
 
 /// The backgrounds Claude Code paints a transcript user row with: colour 237,
 /// or under `COLORTERM=truecolor` its RGB value (55, 55, 55), measured on
-/// 2.1.310 and 2.1.312.
-const CLAUDE_USER_BG: [vt100::Color; 2] = [vt100::Color::Idx(237), vt100::Color::Rgb(55, 55, 55)];
+/// 2.1.310 and 2.1.312; colour 236 on 2.1.356 (recorded 2026-12-23,
+/// `claude-2.1.356-long-path-24x80`), whose truecolor value is not measured.
+const CLAUDE_USER_BG: [vt100::Color; 3] = [
+    vt100::Color::Idx(237),
+    vt100::Color::Rgb(55, 55, 55),
+    vt100::Color::Idx(236),
+];
 
 /// A user message in Claude Code's transcript: `❯` at column 0 on a row
 /// painted a [`CLAUDE_USER_BG`] background, its text from column 2 with
-/// continuation rows on the same background.
+/// continuation rows on the same background, each joined with a space: the
+/// transcript wraps at spaces, not after a `/` as the composer does (2.1.356,
+/// `claude-2.1.356-long-path-24x80`).
 fn claude_transcript_user_line(grid: &Grid, line: &str) -> bool {
     (0..grid.rows).any(|r| {
         let Some(user_bg) = grid
@@ -2149,10 +2193,12 @@ mod claude_tests {
 
     const RGB: &str = "48;2;55;55;55";
     const IDX: &str = "48;5;237";
+    /// What 2.1.356 paints (recorded 2026-12-23).
+    const IDX_356: &str = "48;5;236";
 
     #[test]
-    fn the_user_row_is_read_on_either_measured_background() {
-        for bg in [RGB, IDX] {
+    fn the_user_row_is_read_on_every_measured_background() {
+        for bg in [RGB, IDX, IDX_356] {
             let grid = echo("❯", bg, "alpha", bg, "beta");
             assert!(claude_transcript_user_line(&grid, LINE), "{bg}");
         }
@@ -2165,7 +2211,8 @@ mod claude_tests {
             "48;2;56;55;55",
             "48;2;55;56;55",
             "48;2;0;0;0",
-            "48;5;236",
+            "48;5;235",
+            "48;5;238",
             "49",
         ] {
             let grid = echo("❯", bg, "alpha", bg, "beta");
@@ -2175,7 +2222,13 @@ mod claude_tests {
 
     #[test]
     fn the_continuation_keeps_the_user_rows_background() {
-        for (bg, cont_bg) in [(RGB, "48;2;55;55;56"), (RGB, IDX), (IDX, RGB), (RGB, "49")] {
+        for (bg, cont_bg) in [
+            (RGB, "48;2;55;55;56"),
+            (RGB, IDX),
+            (IDX, RGB),
+            (IDX, IDX_356),
+            (RGB, "49"),
+        ] {
             let grid = echo("❯", bg, "alpha", cont_bg, "beta");
             assert!(
                 !claude_transcript_user_line(&grid, LINE),

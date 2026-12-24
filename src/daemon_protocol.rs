@@ -6705,7 +6705,8 @@ async fn e2e_composer_probe_control(
                 "probe-request:lapse" => ProbeAsk::Lapse,
                 _ => return AttachResponse::err("e2e-composer-control: unknown operation"),
             };
-            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask).await {
+            let (outcome, reason) = match registry.composer_probe(pane_id, &agent, ask, false).await
+            {
                 ProbeOutcome::NotDue => ("not_due", None),
                 ProbeOutcome::Refused(why) => ("refused", Some(why)),
                 ProbeOutcome::Written => ("written", None),
@@ -14999,6 +15000,7 @@ mod tests {
             let snap = SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: status.clone(),
                 agent_type: Some(AgentType::ClaudeCode),
@@ -15054,6 +15056,7 @@ mod tests {
             live: Some(SessionSnapshot {
                 reporting_agent_type: None,
                 output_set_status: false,
+                startup_question: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,
                 agent_type: Some(AgentType::ClaudeCode),
@@ -15156,6 +15159,7 @@ mod tests {
             orchestration_orphaned: false,
             subagent_wait: None,
             output_set_status: false,
+            startup_question: None,
             pending_question: None,
             pull_request: None,
             pull_request_revision: 0,

@@ -52,7 +52,7 @@ from installed_program import installed
 # and that it did not change during the run. The captures committed under
 # `tests/fixtures/codex-inbox/release-0.164.0/` keep 0.164.0's hash as the
 # reference (`tests/codex_head_echo_evidence.rs`).
-TOKEN_ALPHABET = 'abcdfgimoprtvwxz'
+TOKEN_ALPHABET = 'abcdfgimoprvwxz'
 ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
 PREFIX, SUFFIX = ' dot-agent-deck: message ', ' waiting, run: dot-agent-deck inbox fetch'
 DEL = '\x7f'

@@ -617,6 +617,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui],
     },
     Scenario {
+        name: "whats-new-hint",
+        description: "The TUI's footer after an upgrade from v0.52.4 to v0.53.0: the What's new hint with its [What's new W] and [Dismiss H] buttons above the button bar (PRD #2905).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "whats-new-list",
+        description: "The TUI's What's new list opened with W after an upgrade from v0.52.4: a sample v0.53.0 removal first, under Removed, naming what to use instead, the new item under New and changed, and [Ask your agent a] for the whole list beside [Dismiss H] (PRD #2905).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "host-metrics",
         description: "The host of a deck: the TUI's Host of this deck overlay and the desktop Dashboard's Host button opened, for one fixed sample.",
         clients: &[Client::Tui, Client::Desktop],
@@ -735,6 +745,26 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "star-prompt",
         description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying DOT Deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new",
+        description: "The desktop app's What's new dialog at startup after an upgrade from v0.52.4: a sample v0.53.0 removal first, under Removed, naming what to use instead, then the new item under New and changed, and one Ask your agent for the whole list beside Dismiss (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-ask",
+        description: "The New agent form What's new's Ask your agent opens, titled Ask your agent about what's new: only Command, filled in with the daemon's default agent, ready to create (PRD #2905).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-settings",
+        description: "Settings → What's new in the desktop app, with Show what's new, which reopens the list after it was dismissed (PRD #2905).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "whats-new-reopened",
+        description: "The desktop What's new dialog reopened from Settings → What's new with Show what's new, Settings closed behind it (PRD #2905).",
+        clients: &[Client::Desktop],
     },
     Scenario {
         name: "agent-permission-prompt",

@@ -3872,10 +3872,30 @@ mod tests {
         let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(16);
         telemetry.subscribe(events);
-        begin(&telemetry, generation("p1", "a1"), &[]);
+        // An empty Claude Code configuration directory of the run's own, so
+        // that its usage is not looked for in the developer's `~/.claude`.
+        let claude_config = tempfile::tempdir().unwrap();
+        let spawn_env = [(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            claude_config.path().display().to_string(),
+        )];
+        begin(&telemetry, generation("p1", "a1"), &spawn_env);
+        telemetry.settled().await;
+        // The ingest task stays paused until the shutdown waits behind the
+        // events: running, it applies them as they are broadcast, and the
+        // run ends `working` whether or not shutdown drains them. Resumed, it
+        // reads at most one event before it takes the shutdown, so the last
+        // is applied by the shutdown's own drain or not at all.
+        let (resume, nudge) = pause_ingest(&telemetry).await;
         tx.send(of("p1", "a1", EventType::SessionStart)).unwrap();
         tx.send(of("p1", "a1", EventType::ToolStart)).unwrap();
-        telemetry.shutdown(Duration::from_secs(2)).await;
+        tokio::join!(telemetry.shutdown(Duration::from_secs(2)), async {
+            // A paused clock moves only once every task waits, which for the
+            // shutdown is on the ingest task it has queued its command for.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            resume.send(()).unwrap();
+        });
+        nudge.await.unwrap();
         let spans = captured(&mut rx);
         let seen = statuses(&spans);
         assert_eq!(

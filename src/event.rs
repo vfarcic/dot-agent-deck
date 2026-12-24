@@ -1742,6 +1742,19 @@ impl AgentEvent {
             .is_some_and(|v| v == STATUS_SIGNAL_METADATA_VALUE)
     }
 
+    /// PRD #2905: whether this is the agent's terminal reporting the question
+    /// it asks before its session starts, or that question's end
+    /// ([`crate::agent_registry::StatusOsc7501::startup_only`]). It moves the
+    /// card and says nothing of a session: not that the agent's hooks
+    /// report, nor that it is ready for input, nor that a turn started or
+    /// ended.
+    pub fn is_startup_question(&self) -> bool {
+        self.is_status_signal()
+            && crate::agent_registry::spec(&self.agent_type)
+                .status_osc7501
+                .is_some_and(|osc| osc.startup_only)
+    }
+
     /// Issue #2937: is this the daemon's `Idle` for a compaction that ended
     /// without a report ([`COMPACTION_ENDED_METADATA_KEY`])?
     pub fn is_compaction_end(&self) -> bool {
@@ -1766,6 +1779,15 @@ impl AgentEvent {
         self.metadata
             .get(WRAPPER_OUTPUT_CLASSIFIED_METADATA_KEY)
             .is_some_and(|v| v == WRAPPER_OUTPUT_CLASSIFIED_METADATA_VALUE)
+    }
+
+    /// PRD #2905: did `dot-agent-deck wrap` author this from what it saw of its
+    /// child's terminal, its boot starts and its classified output, rather than
+    /// the agent's own hooks? It can be sent at any moment, so it is no newer
+    /// word on a question the agent itself reported. The wrapper's report of its
+    /// child's exit is not one of these: that ends everything said before it.
+    pub fn is_wrapper_observation(&self) -> bool {
+        self.is_wrapper_session_start() || self.is_wrapper_output_classified()
     }
 
     /// Issue #559: did this event's producer declare that no submitted-prompt

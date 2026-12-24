@@ -98,10 +98,10 @@ fn recorder() -> InputRecorder {
 /// op has to be given a number here, and then listed by [`every_op`].
 fn constructor(op: &PtyOp) -> usize {
     match op {
-        PtyOp::Write(_, ByteSource::Deck | ByteSource::User) => 0,
+        PtyOp::Write(_, ByteSource::Deck | ByteSource::User | ByteSource::TerminalReply) => 0,
         #[cfg(target_os = "linux")]
         PtyOp::Write(_, ByteSource::Probe(_)) => 0,
-        PtyOp::WriteAll(_, ByteSource::Deck | ByteSource::User, _) => 1,
+        PtyOp::WriteAll(_, ByteSource::Deck | ByteSource::User | ByteSource::TerminalReply, _) => 1,
         #[cfg(target_os = "linux")]
         PtyOp::WriteAll(_, ByteSource::Probe(_), _) => 1,
         PtyOp::Write(_, ByteSource::Ring(_)) => 0,
@@ -115,7 +115,12 @@ fn constructor(op: &PtyOp) -> usize {
 /// whether it carries bytes.
 fn every_op() -> Vec<(String, PtyOp)> {
     let mut ops = Vec::new();
-    let sources = [ByteSource::Deck, ByteSource::User].into_iter();
+    let sources = [
+        ByteSource::Deck,
+        ByteSource::User,
+        ByteSource::TerminalReply,
+    ]
+    .into_iter();
     #[cfg(target_os = "linux")]
     let sources = sources.chain([ByteSource::Probe(crate::composer_probe::epoch::DeckJobId(
         7,
@@ -151,13 +156,14 @@ fn expected_writer(op: &PtyOp) -> Option<Writer> {
             #[cfg(target_os = "linux")]
             ByteSource::Probe(job) => Writer::Deck(*job),
             ByteSource::Ring(job) => Writer::Deck(*job),
+            ByteSource::TerminalReply => Writer::TerminalReply,
             ByteSource::User => Writer::Human,
         }),
         PtyOp::Flush | PtyOp::Surrender(_) => None,
     }
 }
 
-/// Scenario: Queue every PTY op the daemon builds, with every byte source, on a writer thread still busy with an earlier write, then let it run. Each op that carries bytes has moved the epoch by the time its submit returns, while it is still queued, as foreign input unless a probe's or a ring's job names it; a flush moves nothing; and the writer finds the moved epoch when it writes the op's bytes.
+/// Scenario: Queue every PTY op the daemon builds, with every byte source, on a writer thread still busy with an earlier write, then let it run. Each op that carries bytes has moved the epoch by the time its submit returns, while it is still queued, as foreign input unless a probe's or a ring's job names it; a flush and the deck's answer to a terminal query move nothing; and the writer finds the moved epoch when it writes the op's bytes.
 #[spec("inbox/probe/001")]
 #[test]
 fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
@@ -195,6 +201,9 @@ fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
                 assert_eq!(queued.last_foreign(), 1, "{label}: not foreign");
                 assert!(queued.touched(), "{label}");
             }
+            Some(Writer::TerminalReply) => {
+                assert_eq!(queued, before, "{label}: an answer is not typing");
+            }
             Some(_) => {
                 assert_eq!(queued.epoch(), 2, "{label}: moved while still queued");
                 assert_eq!(queued.owner(), None, "{label}: no deck job named");
@@ -208,7 +217,7 @@ fn probe_001_every_op_moves_the_epoch_before_the_writer_sees_it() {
         if writer.is_some() {
             assert_eq!(
                 w.seen_at(&bytes),
-                Some(2),
+                Some(queued.epoch()),
                 "{label}: the writer saw the move"
             );
         }

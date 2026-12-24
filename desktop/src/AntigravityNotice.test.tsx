@@ -17,6 +17,7 @@ import {
   useAntigravityNotice,
   type NoticeChoice,
 } from "./lib/antigravityNotice";
+import { clickArmed } from "./test/clickArmed";
 import { AntigravityNoticeDialog } from "./components/AntigravityNoticeDialog";
 import type { DeckDirectoryListing, DeckRuntimeState, NewAgentOptions } from "./types";
 
@@ -85,11 +86,11 @@ describe("the Antigravity notice dialog", () => {
     expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
   });
 
-  /** Scenario: the user clicks each of the notice's buttons with the mouse as soon as it opens. Each makes its choice. */
-  it.each<[string, NoticeChoice]>([[OPEN_ISSUES, "open"], [NOTICE_LATER, "later"], [DONT_SHOW_AGAIN, "dismiss"]])("makes the choice of its %s button", (label, choice) => {
+  /** Scenario: the user clicks each of the notice's buttons with the mouse, once the notice has been on screen a moment. Each makes its choice. */
+  it.each<[string, NoticeChoice]>([[OPEN_ISSUES, "open"], [NOTICE_LATER, "later"], [DONT_SHOW_AGAIN, "dismiss"]])("makes the choice of its %s button", async (label, choice) => {
     const onChoose = vi.fn();
     render(<AntigravityNoticeDialog onChoose={onChoose} />);
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(`${label}$`) }), { detail: 1 });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(`${label}$`) }));
     expect(onChoose).toHaveBeenCalledExactlyOnceWith(choice);
   });
 
@@ -329,7 +330,7 @@ describe("the Antigravity notice in the app", () => {
   it("reports Open issues in a toast of its own", async () => {
     render(<DeckShell runtime={runtimeOf({ antigravityNoticeStart: vi.fn(async () => ({ show: true })), antigravityNoticeChoose: vi.fn(async () => NOTICE_THANKS) })} initialView={{ kind: "overview" }} />);
     await act(async () => { announceNewAgentStart("agy"); await Promise.resolve(); });
-    fireEvent.click(within(await screen.findByTestId("antigravity-notice-dialog")).getByRole("button", { name: `o ${OPEN_ISSUES}` }), { detail: 1 });
+    await clickArmed(within(await screen.findByTestId("antigravity-notice-dialog")).getByRole("button", { name: `o ${OPEN_ISSUES}` }));
     const toast = await screen.findByTestId("antigravity-toast");
     expect(toast).toHaveTextContent(NOTICE_THANKS);
     expect(screen.queryByTestId("star-toast")).toBeNull();

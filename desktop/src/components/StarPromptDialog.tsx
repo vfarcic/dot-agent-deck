@@ -1,8 +1,9 @@
-import { useState } from "react";
 import { Star } from "lucide-react";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useReminderKeys } from "../hooks/useReminderKeys";
+import { useStartupTurn } from "../hooks/useStartupTurn";
+import type { Click } from "../lib/pressStarts";
 import {
   DONT_ASK_AGAIN,
   LATER,
@@ -19,17 +20,14 @@ import {
  * PRD #2174 — whether the reminder is up: once it is `due` and `ready` (the
  * shell's list of what it waits behind) and no overlay is open at all, read
  * from the overlay stack so whatever the user is in — an agent's pane, the
- * palette, a review — is never covered (Qodo, PR #2321). Once up it stays up
- * until answered, since it is then on the stack itself. A component of its
- * own so that only it, not the whole shell, re-renders as overlays come and go.
+ * palette, a review — is never covered (Qodo, PR #2321), and it is its turn
+ * among the prompts that open by themselves ({@link useStartupTurn}). Once up
+ * it stays up until answered. A component of its own so that only it, not the whole shell, re-renders as overlays come and go.
  */
 export function StarPromptGate({ due, ready, onChoose }: { due: boolean; ready: boolean; onChoose: (choice: StarChoice) => void }) {
   const nothingOpen = useOverlayStackEmpty();
-  const [up, setUp] = useState(false);
-  const mayOpen = due && ready && nothingOpen;
-  if (mayOpen && !up) setUp(true);
-  if (!due && up) setUp(false);
-  return due && (up || mayOpen) ? <StarPromptDialog onChoose={onChoose} /> : null;
+  const open = useStartupTurn("star", { due, mayOpen: ready && nothingOpen });
+  return open ? <StarPromptDialog onChoose={onChoose} /> : null;
 }
 
 /** The key that makes each choice, the TUI prompt's. */
@@ -48,15 +46,15 @@ const KEYS: Record<string, StarChoice> = { s: "star", l: "later", Escape: "later
 export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) => void }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
 
-  /* The keys choose only once it has been on screen for `STAR_KEYS_ARM_MS`:
-     it opens on its own, so a key already being typed elsewhere must not
-     answer it (Qodo, PR #2321). A held key's repeats never choose. Focus is
-     moved inside by the overlay stack, which first notes where it was so that
-     closing gives it back (PRD #211). */
+  /* The keys choose only once it has been on screen for `STAR_KEYS_ARM_MS`
+     with no key and no click: it opens on its own, so typing under way
+     elsewhere must not answer it (Qodo, PR #2321). A held key's repeats never
+     choose. Focus is moved inside by the overlay stack, which first notes where
+     it was so that closing gives it back (PRD #211). */
   const keys = useReminderKeys(ref, KEYS, STAR_KEYS_ARM_MS, onChoose);
 
-  /** A button's choice; a click a key made before the keys arm chooses nothing. */
-  const here = (choice: StarChoice, event: { detail: number }) => () => {
+  /** A button's choice; a click before the dialog is armed, or carried over from the one before it, chooses nothing. */
+  const here = (choice: StarChoice, event: Click) => () => {
     if (keys.pressed(event)) onChoose(choice);
     return undefined;
   };
@@ -79,9 +77,9 @@ export function StarPromptDialog({ onChoose }: { onChoose: (choice: StarChoice) 
       <p id="star-body">{STAR_BODY_FIRST}<br />{STAR_BODY_SECOND}</p>
       <p className="star-repo">{STAR_REPO_DISPLAY}</p>
       <div>
-        <button className="button secondary" onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
-        <button className="button secondary" onClick={(event) => here("later", event)()}><kbd>l</kbd> {LATER}</button>
-        <button className="button primary" onClick={(event) => here("star", event)()}><kbd>s</kbd> {STAR}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("dismiss", event)()}><kbd>d</kbd> {DONT_ASK_AGAIN}</button>
+        <button className="button secondary" {...keys.button} onClick={(event) => here("later", event)()}><kbd>l</kbd> {LATER}</button>
+        <button className="button primary" {...keys.button} onClick={(event) => here("star", event)()}><kbd>s</kbd> {STAR}</button>
       </div>
     </section>
   </div>;

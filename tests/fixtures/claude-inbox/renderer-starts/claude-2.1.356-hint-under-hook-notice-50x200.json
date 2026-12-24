@@ -1,0 +1,502 @@
+{
+  "source_run": "capture",
+  "argv0": "claude",
+  "rows": 50,
+  "cols": 200,
+  "read_lens": [
+    13,
+    40,
+    1858,
+    20,
+    83,
+    5,
+    4,
+    9,
+    3,
+    97,
+    134,
+    77,
+    42,
+    21,
+    23,
+    397,
+    20,
+    77,
+    410,
+    20,
+    123,
+    3,
+    134,
+    487,
+    20,
+    77,
+    417,
+    20,
+    72,
+    134,
+    508,
+    20,
+    77,
+    437,
+    72,
+    134,
+    479,
+    77,
+    34,
+    417,
+    20,
+    72,
+    134,
+    458,
+    20,
+    77,
+    417,
+    20,
+    72,
+    134,
+    487,
+    20,
+    77,
+    417,
+    20,
+    72,
+    134,
+    535,
+    77,
+    24,
+    35,
+    417,
+    20,
+    16,
+    114,
+    2870,
+    20,
+    77,
+    35,
+    425,
+    20,
+    16,
+    114,
+    973,
+    20,
+    77,
+    428,
+    20,
+    16,
+    114,
+    661,
+    77,
+    425,
+    20,
+    16,
+    114,
+    712,
+    20,
+    77,
+    33,
+    425,
+    20,
+    16,
+    114,
+    678,
+    77,
+    425,
+    20,
+    16,
+    114,
+    660,
+    77,
+    425,
+    20,
+    16,
+    114,
+    624,
+    20,
+    77,
+    35,
+    425,
+    20,
+    16,
+    114,
+    765,
+    20,
+    77,
+    428,
+    20,
+    16,
+    114,
+    122
+  ],
+  "points": {
+    "empty": 2132,
+    "mark:trial-1": 2132,
+    "typed-01": 2406,
+    "mark:cr-1": 2429,
+    "restored-01": 3353,
+    "after-01": 3353,
+    "cleared-01": 3479,
+    "mark:trial-2": 3479,
+    "typed-02": 3613,
+    "mark:cr-2": 3613,
+    "restored-02": 4634,
+    "after-02": 4634,
+    "cleared-02": 4706,
+    "mark:trial-3": 4706,
+    "typed-03": 4840,
+    "mark:cr-3": 4840,
+    "restored-03": 5882,
+    "after-03": 5882,
+    "cleared-03": 5954,
+    "mark:trial-4": 5954,
+    "typed-04": 6088,
+    "mark:cr-4": 6088,
+    "restored-04": 7095,
+    "after-04": 7115,
+    "cleared-04": 7187,
+    "mark:trial-5": 7187,
+    "typed-05": 7321,
+    "mark:cr-5": 7321,
+    "restored-05": 8293,
+    "after-05": 8313,
+    "cleared-05": 8385,
+    "mark:trial-6": 8385,
+    "typed-06": 8519,
+    "mark:cr-6": 8519,
+    "restored-06": 9520,
+    "after-06": 9540,
+    "cleared-06": 9612,
+    "mark:trial-7": 9612,
+    "typed-07": 9746,
+    "mark:cr-7": 9746,
+    "restored-07": 10854,
+    "after-07": 10854,
+    "cleared-07": 10870,
+    "mark:trial-8": 10870,
+    "typed-08": 10984,
+    "mark:cr-8": 10984,
+    "restored-08": 14431,
+    "after-08": 14431,
+    "cleared-08": 14447,
+    "mark:trial-9": 14447,
+    "typed-09": 14561,
+    "mark:cr-9": 14561,
+    "restored-09": 16079,
+    "after-09": 16079,
+    "cleared-09": 16095,
+    "mark:trial-10": 16095,
+    "typed-10": 16209,
+    "mark:cr-10": 16209,
+    "restored-10": 17392,
+    "after-10": 17392,
+    "cleared-10": 17408,
+    "mark:trial-11": 17408,
+    "typed-11": 17522,
+    "mark:cr-11": 17522,
+    "restored-11": 18789,
+    "after-11": 18809,
+    "cleared-11": 18825,
+    "mark:trial-12": 18825,
+    "typed-12": 18939,
+    "mark:cr-12": 18939,
+    "restored-12": 20139,
+    "after-12": 20139,
+    "cleared-12": 20155,
+    "mark:trial-13": 20155,
+    "typed-13": 20269,
+    "mark:cr-13": 20269,
+    "restored-13": 21431,
+    "after-13": 21451,
+    "cleared-13": 21467,
+    "mark:trial-14": 21467,
+    "typed-14": 21581,
+    "mark:cr-14": 21581,
+    "restored-14": 22782,
+    "after-14": 22782,
+    "cleared-14": 22798,
+    "mark:trial-15": 22798,
+    "typed-15": 22912,
+    "mark:cr-15": 22912,
+    "restored-15": 24222,
+    "after-15": 24222,
+    "cleared-15": 24238,
+    "dtyped-01": 24352,
+    "deleted-01": 24474
+  },
+  "edges": [],
+  "lines": [
+    "(pmagip) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch",
+    "(dvggmc) dot-agent-deck: message m-q65abcde-0000000000000002 waiting, run: dot-agent-deck inbox fetch",
+    "(vrcdaz) dot-agent-deck: message m-q65abcde-0000000000000003 waiting, run: dot-agent-deck inbox fetch",
+    "(amvbbf) dot-agent-deck: message m-q65abcde-0000000000000004 waiting, run: dot-agent-deck inbox fetch",
+    "(ofpoip) dot-agent-deck: message m-q65abcde-0000000000000005 waiting, run: dot-agent-deck inbox fetch",
+    "(bcombc) dot-agent-deck: message m-q65abcde-0000000000000006 waiting, run: dot-agent-deck inbox fetch",
+    "(odwaxo) dot-agent-deck: message m-q65abcde-0000000000000007 waiting, run: dot-agent-deck inbox fetch",
+    "(rpidza) dot-agent-deck: message m-q65abcde-0000000000000008 waiting, run: dot-agent-deck inbox fetch",
+    "(dropvr) dot-agent-deck: message m-q65abcde-0000000000000009 waiting, run: dot-agent-deck inbox fetch",
+    "(fvxzmc) dot-agent-deck: message m-q65abcde-000000000000000a waiting, run: dot-agent-deck inbox fetch",
+    "(pfrzwf) dot-agent-deck: message m-q65abcde-000000000000000b waiting, run: dot-agent-deck inbox fetch",
+    "(vxavxw) dot-agent-deck: message m-q65abcde-000000000000000c waiting, run: dot-agent-deck inbox fetch",
+    "(vzdacc) dot-agent-deck: message m-q65abcde-000000000000000d waiting, run: dot-agent-deck inbox fetch",
+    "(wocrfo) dot-agent-deck: message m-q65abcde-000000000000000e waiting, run: dot-agent-deck inbox fetch",
+    "(pgwxox) dot-agent-deck: message m-q65abcde-000000000000000f waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "sanitization": {
+    "description": "The disposable working directory replaced by a label of the same byte length. The account plan label after the model name replaced the same way. The bytes after point deleted-01 left out, as ended_at says.",
+    "original_trace_sha256": "6889197a828fa57a5286d091cf19e6e4dd926a8746d95013706ba242878b90be",
+    "replaced": 2,
+    "plan_replaced": 2,
+    "ended_at": {
+      "point": "deleted-01",
+      "bytes": 106951
+    }
+  },
+  "source_capture": "dad-claude-release-measure-0rRv2F",
+  "release": "2.1.356",
+  "executable_sha256": "556830751c7013615cc6a1effdffc6fa8b6f7e851ac618426c58cc319fff68bc",
+  "trace_sha256": "d337cff050816a7155dee0a448ca0519c27a623e357feb26a7620aaa89479e3b",
+  "theme": "dark",
+  "colorterm": null,
+  "term": "xterm-256color",
+  "recorder_sha256": "c26b336f5e3c65631f0702a0e9ce4e4f7826b2c8c37fcf427dce588238230dde",
+  "captured_on": "2026-12-23",
+  "blocked_submissions": 15,
+  "review_status": "candidate",
+  "model": "haiku",
+  "events": [
+    {
+      "t": 3247777458372932,
+      "send": "(pmagip) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch",
+      "off": 2132
+    },
+    {
+      "t": 3247777830415920,
+      "send": "\r",
+      "off": 2429
+    },
+    {
+      "t": 3247778462832331,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 3353
+    },
+    {
+      "t": 3247778867515750,
+      "send": "(dvggmc) dot-agent-deck: message m-q65abcde-0000000000000002 waiting, run: dot-agent-deck inbox fetch",
+      "off": 3479
+    },
+    {
+      "t": 3247779226582485,
+      "send": "\r",
+      "off": 3613
+    },
+    {
+      "t": 3247779858238981,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 4634
+    },
+    {
+      "t": 3247780264182307,
+      "send": "(vrcdaz) dot-agent-deck: message m-q65abcde-0000000000000003 waiting, run: dot-agent-deck inbox fetch",
+      "off": 4706
+    },
+    {
+      "t": 3247780624196104,
+      "send": "\r",
+      "off": 4840
+    },
+    {
+      "t": 3247781355407857,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 5882
+    },
+    {
+      "t": 3247781764804433,
+      "send": "(amvbbf) dot-agent-deck: message m-q65abcde-0000000000000004 waiting, run: dot-agent-deck inbox fetch",
+      "off": 5954
+    },
+    {
+      "t": 3247782124431110,
+      "send": "\r",
+      "off": 6088
+    },
+    {
+      "t": 3247782755824957,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 7115
+    },
+    {
+      "t": 3247783159771134,
+      "send": "(ofpoip) dot-agent-deck: message m-q65abcde-0000000000000005 waiting, run: dot-agent-deck inbox fetch",
+      "off": 7187
+    },
+    {
+      "t": 3247783518519114,
+      "send": "\r",
+      "off": 7321
+    },
+    {
+      "t": 3247784141131068,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 8313
+    },
+    {
+      "t": 3247784549097932,
+      "send": "(bcombc) dot-agent-deck: message m-q65abcde-0000000000000006 waiting, run: dot-agent-deck inbox fetch",
+      "off": 8385
+    },
+    {
+      "t": 3247784908810739,
+      "send": "\r",
+      "off": 8519
+    },
+    {
+      "t": 3247785609421358,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 9540
+    },
+    {
+      "t": 3247786012528482,
+      "send": "(odwaxo) dot-agent-deck: message m-q65abcde-0000000000000007 waiting, run: dot-agent-deck inbox fetch",
+      "off": 9612
+    },
+    {
+      "t": 3247786369834938,
+      "send": "\r",
+      "off": 9746
+    },
+    {
+      "t": 3247786996953163,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 10854
+    },
+    {
+      "t": 3247787401326165,
+      "send": "(rpidza) dot-agent-deck: message m-q65abcde-0000000000000008 waiting, run: dot-agent-deck inbox fetch",
+      "off": 10870
+    },
+    {
+      "t": 3247787758853192,
+      "send": "\r",
+      "off": 10984
+    },
+    {
+      "t": 3247788367527592,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 14431
+    },
+    {
+      "t": 3247788771194508,
+      "send": "(dropvr) dot-agent-deck: message m-q65abcde-0000000000000009 waiting, run: dot-agent-deck inbox fetch",
+      "off": 14447
+    },
+    {
+      "t": 3247789129042624,
+      "send": "\r",
+      "off": 14561
+    },
+    {
+      "t": 3247789731533259,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 16079
+    },
+    {
+      "t": 3247790137906084,
+      "send": "(fvxzmc) dot-agent-deck: message m-q65abcde-000000000000000a waiting, run: dot-agent-deck inbox fetch",
+      "off": 16095
+    },
+    {
+      "t": 3247790499120417,
+      "send": "\r",
+      "off": 16209
+    },
+    {
+      "t": 3247791120565669,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 17392
+    },
+    {
+      "t": 3247791523525068,
+      "send": "(pfrzwf) dot-agent-deck: message m-q65abcde-000000000000000b waiting, run: dot-agent-deck inbox fetch",
+      "off": 17408
+    },
+    {
+      "t": 3247791881942944,
+      "send": "\r",
+      "off": 17522
+    },
+    {
+      "t": 3247792548134289,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 18809
+    },
+    {
+      "t": 3247792951479236,
+      "send": "(vxavxw) dot-agent-deck: message m-q65abcde-000000000000000c waiting, run: dot-agent-deck inbox fetch",
+      "off": 18825
+    },
+    {
+      "t": 3247793308946011,
+      "send": "\r",
+      "off": 18939
+    },
+    {
+      "t": 3247793916098647,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 20139
+    },
+    {
+      "t": 3247794319755394,
+      "send": "(vzdacc) dot-agent-deck: message m-q65abcde-000000000000000d waiting, run: dot-agent-deck inbox fetch",
+      "off": 20155
+    },
+    {
+      "t": 3247794674850814,
+      "send": "\r",
+      "off": 20269
+    },
+    {
+      "t": 3247795278146057,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 21451
+    },
+    {
+      "t": 3247795682559414,
+      "send": "(wocrfo) dot-agent-deck: message m-q65abcde-000000000000000e waiting, run: dot-agent-deck inbox fetch",
+      "off": 21467
+    },
+    {
+      "t": 3247796040150470,
+      "send": "\r",
+      "off": 21581
+    },
+    {
+      "t": 3247796653261912,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 22782
+    },
+    {
+      "t": 3247797056315356,
+      "send": "(pgwxox) dot-agent-deck: message m-q65abcde-000000000000000f waiting, run: dot-agent-deck inbox fetch",
+      "off": 22798
+    },
+    {
+      "t": 3247797412974067,
+      "send": "\r",
+      "off": 22912
+    },
+    {
+      "t": 3247798042649093,
+      "send": "\u0015\u0015\u0015\u0015",
+      "off": 24222
+    },
+    {
+      "t": 3247798445242881,
+      "send": "(pmagip) dot-agent-deck: message m-q65abcde-0000000000000001 waiting, run: dot-agent-deck inbox fetch",
+      "off": 24238
+    },
+    {
+      "t": 3247798747794606,
+      "send": "",
+      "off": 24352
+    }
+  ]
+}

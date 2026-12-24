@@ -33,6 +33,11 @@ title = "Upgrading"
 description = "Upgrade DOT Deck's desktop app and CLI: the update notice, the desktop app's Upgrade button, u in the TUI, dot-agent-deck upgrade (--check, --yes), what each install method does, beta and stable, upgrade error messages, the daemon version mismatch prompt, agent hooks and the resource collector after an upgrade, and parts on different releases."
 
 [[page]]
+slug = "whats-new"
+title = "What's New"
+description = "What DOT Deck shows after an upgrade: the list of new, changed and removed features since the version you last ran, in the desktop app's dialog and the TUI's footer line, dismissing and reopening it (Settings → What's new, W), Ask your agent, and dot-agent-deck whats-new (--since, --all, --json)."
+
+[[page]]
 slug = "session-management"
 title = "Session Management"
 description = "What each AI agent status and card marker means in DOT Deck's desktop app and TUI, the host figures for a deck's machine, and how to detach from, resume or clear your workspace."

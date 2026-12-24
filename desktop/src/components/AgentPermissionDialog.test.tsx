@@ -17,6 +17,7 @@ import {
   PANE_NAME_BUDGET,
   paneLabel,
 } from "../lib/agentPermissions";
+import { clickArmed } from "../test/clickArmed";
 import type { AgentPermissionRequest, DeckFleet } from "../types";
 import { AgentPermissionDialog, AgentPermissionGate, pendingAgentPermission } from "./AgentPermissionDialog";
 
@@ -80,13 +81,13 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     expect(document.activeElement?.textContent).toContain(AGENT_PERMISSION_KEEP);
   });
 
-  /** Scenario: click each button, then press `a`, `k` and `Esc` once the keys arm. Keep answers false, Let agents answers true, and Esc dismisses without answering. */
+  /** Scenario: once the question has been on screen a moment, click each button, then press `a`, `k` and `Esc`. Keep answers false, Let agents answers true, and Esc dismisses without answering. */
   it("answers with its buttons and keys", async () => {
     const onAnswer = vi.fn();
     const onDismiss = vi.fn();
     render(<AgentPermissionDialog request={request()} onAnswer={onAnswer} onDismiss={onDismiss} />);
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }), { detail: 1 });
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }), { detail: 1 });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }));
+    await clickArmed(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }));
     expect(onAnswer.mock.calls).toEqual([[false], [true]]);
     const dialog = screen.getByRole("alertdialog");
     await keysReady(dialog);
@@ -120,9 +121,7 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     rerender(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleetAt(1)} onNotice={onNotice} />);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     rerender(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleetAt(2)} onNotice={onNotice} />);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }), { detail: 1 });
-    });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }));
     expect(answer).toHaveBeenCalledWith("c", request().requestId, true);
     await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Agents may now stop the deck. DOT Deck won't ask again." }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -160,7 +159,7 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     let settle: (value: { allowed: boolean; alreadyAnswered: boolean }) => void = () => undefined;
     const answer = vi.fn(() => new Promise<{ allowed: boolean; alreadyAnswered: boolean }>((resolve) => { settle = resolve; }));
     render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={twoDecks()} onNotice={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }), { detail: 1 });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_ALLOW) }));
     expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), true);
     expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “lab” (dev@lab-b)");
     await act(async () => { settle({ allowed: true, alreadyAnswered: false }); });
@@ -174,9 +173,7 @@ describe("desktop agent-permission question (PRD #1886 part B)", () => {
     render(<AgentPermissionGate runtime={{ answerAgentPermission: answer }} fleet={fleet} onNotice={vi.fn()} />);
     expect(screen.getByTestId("agent-permission-deck").textContent).toBe("Deck: “build box” (dev@build-a)");
     expect(screen.getByTestId("agent-permission-pane").textContent).toBe("An agent in pane “coder” asked to stop the deck.");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }), { detail: 1 });
-    });
+    await clickArmed(screen.getByRole("button", { name: new RegExp(AGENT_PERMISSION_KEEP) }));
     expect(answer).toHaveBeenCalledWith("a", "aa".repeat(16), false);
     expect(answer).not.toHaveBeenCalledWith("b", expect.anything(), expect.anything());
   });

@@ -1,5 +1,8 @@
+import fs from "node:fs";
+
 import { expect, type FrameLocator, type Locator, type Page } from "@playwright/test";
 
+import type { WhatsNewNotes } from "../src/lib/whatsNew";
 import { desktopScenario, SHOT_OPTIONS } from "./support";
 
 /**
@@ -1092,6 +1095,102 @@ desktopScenario("star-prompt", async (page) => {
   const dialog = page.getByRole("alertdialog", { name: "Enjoying DOT Deck?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "s Star" })).toBeInViewport();
+});
+
+/**
+ * PRD #2905 — a preview seam: `DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES` names a
+ * JSON file holding a What's new list (the desktop's `WhatsNewNotes`, which is
+ * `dot-agent-deck whats-new --json` plus `empty`), such as a release's drafted
+ * entries, and the What's new scenes show it instead of the fixture's. Unset,
+ * the scenes are the docs' images.
+ */
+const WHATS_NEW_PREVIEW = process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES
+  ? JSON.parse(fs.readFileSync(process.env.DAD_DOCS_SCREENSHOTS_WHATS_NEW_NOTES, "utf8")) as WhatsNewNotes
+  : undefined;
+
+async function useWhatsNewPreview(page: Page): Promise<void> {
+  if (WHATS_NEW_PREVIEW === undefined) return;
+  await page.addInitScript((notes) => {
+    (window as Window & { __dadFixtureWhatsNew?: unknown }).__dadFixtureWhatsNew = notes;
+  }, WHATS_NEW_PREVIEW);
+}
+
+/** The dialog shows every release and entry of the previewed list, which must have some. */
+async function expectPreviewed(dialog: Locator, notes: WhatsNewNotes): Promise<void> {
+  expect(notes.releases.length, "the previewed list names no release").toBeGreaterThan(0);
+  const releases = dialog.getByTestId("whats-new-release");
+  await expect(releases).toHaveCount(notes.releases.length);
+  for (const [index, { version, entries }] of notes.releases.entries()) {
+    expect(entries.length, `the previewed v${version} has no entry`).toBeGreaterThan(0);
+    const release = releases.nth(index);
+    await expect(release.getByRole("heading", { name: `v${version}`, exact: true })).toBeVisible();
+    await expect(release.getByRole("listitem")).toHaveCount(entries.length);
+    for (const { kind, text, instead } of entries) {
+      const section = release.getByTestId(kind === "removed" ? "whats-new-removals" : "whats-new-changes");
+      await expect(section).toContainText(text);
+      if (instead !== null) await expect(section).toContainText(`Instead: ${instead}`);
+    }
+  }
+}
+
+// PRD #2905 — What's new at startup after an upgrade: the preview's
+// `whats-new=1` plays a launch with a list due, one new item and one removal.
+desktopScenario("whats-new", async (page) => {
+  await useWhatsNewPreview(page);
+  await page.goto("/?fixture=1&state=docs&whats-new=1");
+  const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
+  await expect(dialog).toBeVisible();
+  if (WHATS_NEW_PREVIEW !== undefined) {
+    await expectPreviewed(dialog, WHATS_NEW_PREVIEW);
+  } else {
+    await expect(dialog.getByTestId("whats-new-changes")).toContainText("What's new lists what changed after an upgrade");
+    await expect(dialog.getByTestId("whats-new-removals")).toContainText("Instead: Columns, to choose what the table shows");
+  }
+  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Ask your agent" })).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Dismiss" })).toBeInViewport();
+});
+
+// PRD #2905 — Ask your agent in that dialog: the list closes and the New
+// agent form opens showing only Command, the daemon's default agent filled in.
+desktopScenario("whats-new-ask", async (page) => {
+  await useWhatsNewPreview(page);
+  await page.goto("/?fixture=1&state=docs&whats-new=1");
+  await page.getByRole("dialog", { name: "What's new in DOT Deck" }).getByRole("button", { name: "Ask your agent" }).click();
+  const form = page.getByRole("dialog", { name: "Ask your agent about what's new" });
+  await expect(form).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "What's new in DOT Deck" })).toHaveCount(0);
+  await expect(form.getByRole("textbox")).toHaveCount(1);
+  await expect(form.getByTestId("new-agent-modes")).toHaveCount(0);
+  await expect(form.getByTestId("new-agent-directory-panel")).toHaveCount(0);
+  await expect(form.getByTestId("new-agent-command")).not.toHaveValue("");
+  await expect(form.getByTestId("new-agent-command")).toBeFocused();
+  await expect(form.getByRole("button", { name: "Create agent" })).toBeEnabled();
+});
+
+/** PRD #2905 — Settings open on its What's new section. */
+async function whatsNewSettings(page: Page) {
+  await useWhatsNewPreview(page);
+  await page.goto("/?fixture=1&state=docs");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-settings").click();
+  await page.getByTestId("settings-section-whats-new").click();
+  const panel = page.getByTestId("settings-panel-whats-new");
+  await expect(panel.getByRole("button", { name: "Show what's new" })).toBeVisible();
+  return panel;
+}
+
+desktopScenario("whats-new-settings", async (page) => {
+  await whatsNewSettings(page);
+});
+
+desktopScenario("whats-new-reopened", async (page) => {
+  const panel = await whatsNewSettings(page);
+  await panel.getByRole("button", { name: "Show what's new" }).click();
+  const dialog = page.getByRole("dialog", { name: "What's new in DOT Deck" });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("settings-panel")).toHaveCount(0);
+  await expect(dialog.getByTestId("whats-new-release")).toHaveCount(WHATS_NEW_PREVIEW?.releases.length ?? 1);
 });
 
 // PRD #1886 part B — the one-time stop question the TUI

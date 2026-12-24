@@ -256,6 +256,20 @@ fn doorbell_004_native_announce_gets_arm_grace() {
     );
 
     let turn_end = inbox::pane(&daemon, "turn-end");
+    // The first composer the doorbell reads from a Codex waits until it has
+    // stood for `DIALOG_QUIET`, about as long as Native grace. Let it stand
+    // before the message is queued, so grace is all that could delay the ring.
+    assert!(
+        common::wait_until(inbox::wait_budget(), || {
+            inbox::screen(&daemon, &turn_end).contains("COMPOSER: ")
+        }),
+        "the stand-in must draw its composer: {}",
+        inbox::screen(&daemon, &turn_end)
+    );
+    unchanged(
+        &turn_end,
+        dot_agent_deck::doorbell_generation::DIALOG_QUIET + Duration::from_millis(100),
+    );
     status(&daemon, &turn_end, "idle", "codex");
     announce(&daemon, &turn_end, "turn_end");
     let id = enqueue(&daemon, &turn_end, BODY);

@@ -1017,6 +1017,7 @@ fn status_supersede_017_the_reconnect_overlay_takes_only_fresher_evidence() {
     let snapshot_at = |at: chrono::DateTime<Utc>| SessionSnapshot {
         reporting_agent_type: None,
         output_set_status: false,
+        startup_question: false,
         subagent_wait: None,
         status: SessionStatus::Working,
         agent_type: Some(AgentType::Pi),
@@ -1311,6 +1312,7 @@ fn status_supersede_018_a_future_stamped_snapshot_cannot_pin_the_reconnected_car
     let snapshot = SessionSnapshot {
         reporting_agent_type: None,
         output_set_status: false,
+        startup_question: false,
         subagent_wait: None,
         status: SessionStatus::Working,
         agent_type: Some(AgentType::Pi),
