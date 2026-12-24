@@ -73,6 +73,8 @@ pub fn max_endpoint_path_len() -> usize {
 // The fsperm seam binds Linux sockets itself, to `fchmod` them first (#2734).
 #[cfg(target_os = "linux")]
 pub(crate) use unix::sockaddr_un;
+#[cfg(all(windows, test))]
+pub(crate) use windows::pipe_nobody_may_open;
 #[cfg(windows)]
 pub use windows::{
     Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, explain_refusal,

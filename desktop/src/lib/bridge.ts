@@ -2677,7 +2677,9 @@ class FixtureDeckBridge implements DeckBridge {
     /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
     /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, and `interrupted=auto-idle` over an on-demand team whose idle worker stayed stopped, for the docs screenshots. */
     const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : asked === "auto-idle" ? "idle" : undefined;
-    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
+    /* PRD #2828 — `interrupted=restore-docs`: one agent to restore, whose restore the deck refuses with the code `restore-refusal=` names, when it names one. */
+    const docsRestore = asked === "restore-docs" ? { refusal: new URLSearchParams(window.location.search).get("restore-refusal") ?? undefined } : undefined;
+    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || docsRestore !== undefined || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic, docsRestore);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
     return this.interrupted.list(target);
@@ -2926,6 +2928,9 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   async runAction(action: DeckAction): Promise<DeckActionResult> {
+    // PRD #2828 — `start-refusal=`: the deck refuses every start with this sentence, for the docs screenshots.
+    const refusal = action.type === "start_agent" || action.type === "start_orchestration" ? new URLSearchParams(window.location.search).get("start-refusal") : null;
+    if (refusal) throw new Error(`daemon returned error: ${refusal}`);
     if (action.type === "start_agent") {
       // PRD #1223 M3 — the one fixture action that is NOT the selected deck's:
       // it names its deck, like the live one, so a start from the overview

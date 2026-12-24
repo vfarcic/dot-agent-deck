@@ -39,9 +39,13 @@ impl AgentProcessGroup {
         Self
     }
 
-    /// As [`Self::adopt`].
-    pub fn adopting(self, _pid: Option<u32>) -> Self {
-        self
+    /// Start `cmd` on `slave`, which makes it the leader of its own group.
+    pub fn start(
+        self,
+        slave: &dyn portable_pty::SlavePty,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<(Box<dyn portable_pty::Child + Send + Sync>, Self)> {
+        Ok((slave.spawn_command(cmd)?, self))
     }
 
     /// `None`: a Unix agent is found by its session, not by a name.

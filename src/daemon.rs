@@ -1704,16 +1704,15 @@ fn make_schedule_callback(
                         // checks the orchestration it chose against the
                         // approvals here, before anything is started.
                         if let crate::spawn::SpawnTarget::Orchestration { config, .. } = &target
-                            && crate::spawn::refuse_unless_approved(
+                            && let Err(error) = crate::spawn::refuse_unless_approved(
                                 dir,
                                 config,
                                 &req.task_name,
                                 &notifier,
                             )
                             .await
-                            .is_err()
                         {
-                            return;
+                            return Err(error.to_string());
                         }
                         req.resolved_target = Some(target)
                     }
@@ -1726,9 +1725,9 @@ fn make_schedule_callback(
                         );
                         notifier.notify(crate::scheduler::NotifyEvent::SpawnFailed {
                             task: req.task_name.clone(),
-                            message,
+                            message: message.clone(),
                         });
-                        return;
+                        return Err(message);
                     }
                 }
             }
@@ -1736,7 +1735,7 @@ fn make_schedule_callback(
             // it, and closing that pane ends the fire (`fire_settled`, below).
             req.work_id = open_fire_work(&registry, &req.task_name, &req.working_dir);
             let debounce = crate::spawn::reuse_debounce();
-            loop {
+            let result = loop {
                 match crate::spawn::spawn_or_reuse(
                     req.clone(),
                     new_tab_per_fire,
@@ -1749,7 +1748,7 @@ fn make_schedule_callback(
                 )
                 .await
                 {
-                    Ok(()) => break,
+                    Ok(()) => break Ok(()),
                     // PRD #1487 re-check, reviewer R3: refused because a restart
                     // holds the admission freeze. Not a failure of this task, so
                     // it is not reported as one: retried if the restart is called
@@ -1765,22 +1764,29 @@ fn make_schedule_callback(
                                 task = %req.task_name,
                                 "the daemon is going down; this fire is left to its successor"
                             );
-                            break;
+                            break Err("the deck is restarting".to_string());
                         }
                         info!(task = %req.task_name, "restart called off; firing again");
                     }
                     Err(e) => {
                         log_scheduled_spawn_error(&req.task_name, &e);
-                        break;
+                        // PRD #2828: nobody watches a scheduled fire, so the
+                        // refusal is kept for `schedule list` and the
+                        // Schedules manager, as an unapproved one is.
+                        if matches!(e, crate::spawn::SpawnError::OrchestratorContext(_)) {
+                            record_schedule_refusal(&req.task_name, &e.to_string()).await;
+                        }
+                        break Err(e.to_string());
                     }
                 }
-            }
+            };
             // PRD #1889: a fire whose pane still serves it closes with that
             // pane; one that re-posted into an existing pane, opened an
             // orchestration or spawned nothing closes now.
             if let Some(work) = &req.work_id {
                 registry.work().fire_settled(work);
             }
+            result
         })
     })
 }
@@ -1805,6 +1811,16 @@ async fn clear_schedule_refusal(task: &str) {
     let task = task.to_string();
     let _ = tokio::task::spawn_blocking(move || {
         crate::schedule_outcome::OutcomeStore::default_location().clear(&task)
+    })
+    .await;
+}
+
+/// Record that `task`'s fire started nothing, and why, off the runtime's
+/// threads.
+async fn record_schedule_refusal(task: &str, message: &str) {
+    let (task, message) = (task.to_string(), message.to_string());
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::schedule_outcome::OutcomeStore::default_location().record_refusal(&task, &message)
     })
     .await;
 }

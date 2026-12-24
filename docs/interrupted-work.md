@@ -38,6 +38,8 @@ While agents are still coming back it reads `Bringing agents back after the rest
 
 Starting the same command in the same folder while the deck is bringing it back is refused with `The deck is bringing this agent back after its restart.`
 
+While an agent the deck brought back runs, starting the same command in the same folder is refused until five minutes after the deck brought its agents back.
+
 **When the TUI starts again**, it restores your last session's panes except agents the deck brought back or listed (plain shells still start), and does not reopen a saved orchestration tab whose team the deck brought back or lists. A saved agent already back is refused with `This agent is already back after the deck restarted.`; one that is or may be listed, with `The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. …`. Start any missing pane yourself. The desktop app saves no workspace.
 
 ### Send saved task
@@ -58,8 +60,10 @@ The task is sent once, and offered until the agent exits or the daemon restarts 
 | The computer restarted since the agent ran: `The computer restarted since this agent ran, so the deck did not bring it back.` | Restore the ones you want by hand. |
 | The agent's command gives it a task, such as `claude "fix the login tests"`, `claude -p …`, `codex exec …` or `opencode run "…"`. For an agent whose options the deck does not know, such as Devin, any argument counts. | Restore it yourself if you want it to run again. |
 | The deck cannot tell whether the agent's old process is gone. | Start it over yourself once it has stopped. |
-| On Windows, another account on the computer can change the agent's folder or a folder above it. The listed agent names the folder and the account: `… can be changed by …, so the deck did not bring this agent back on its own.` A folder you make directly in `C:\` or `D:\`, and every folder inside it, is open to other accounts like that by default; folders in your user profile are not. | Restore it yourself, or first close the folder to other accounts: in its **Properties**, under **Security** and **Advanced**, disable inheritance and remove that account. After that, the deck no longer holds agents back because of that folder. |
-| On Windows, the deck runs as administrator and the agent did not: `The deck runs as administrator, and as far as it knows this agent did not, so the deck does not bring it back on its own: it would run as administrator too.` | Restore it from a deck started without administrator rights, or restore it here only if you want it to run as administrator too. |
+| On Windows, another account on the computer can change the agent's folder or a folder above it: `… can be changed by …, so the deck did not bring this agent back on its own.` Folders made directly in `C:\` or `D:\` are open like that by default. | Restore it yourself, or close the folder to other accounts ([Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows)). |
+| On Windows, the folder is on a FAT or exFAT disk: `The disk of … keeps no file permissions …` | Restore it yourself, or move the project to an NTFS disk. |
+| On Windows, the folder is on the network, also under a drive letter | Start the agent yourself, or move the project to a disk of the computer. |
+| On Windows, the deck runs as administrator and the agent did not: `The deck runs as administrator, and as far as it knows this agent did not, …` | Restore it from a deck started without administrator rights, or here only if it may run as administrator too. |
 | `config.toml` exists but cannot be read: `The deck could not read its config file, …` | Fix the file, or set `DOT_AGENT_DECK_AUTO_RESTORE`. |
 | `The deck could not read its record of earlier restarts, …` | Restore by hand. |
 | You turned it off: the notice reads `The deck restarted; these agents were stopped: …` | Restore by hand. |

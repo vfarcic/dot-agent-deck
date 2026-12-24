@@ -369,6 +369,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     const offered = view.kind === "restore" && (mode === undefined ? view.verdict.kind === "start_over" : view.verdict.kind === "resume");
     if (view.kind !== "restore" || !offered || view.attempt === undefined || busy) return "There is no restore to confirm.";
     const { id, attempt } = view;
+    const asked = item(id);
     let clean = false;
     const leave = () => {
       if (clean) runtime.closeDialog();
@@ -385,7 +386,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       void mutation(runtime.restore(target, id, attempt, mode), (reply) => {
         if (reply.outcome === "unsupported") return RESTORE_UNSUPPORTED;
         clean = restoredCleanly(reply.answer.restored, reply.answer.refused.length > 0);
-        return restoreMessage(reply.answer);
+        return restoreMessage(reply.answer, asked);
       }, leave);
     }
     return undefined;

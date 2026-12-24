@@ -627,6 +627,56 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui],
     },
     Scenario {
+        name: "team-start-form",
+        description: "New Agent filled in for a team, its name typed, before it is started: the step before `team-start-refused` (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "team-start-refused",
+        description: "A team the deck cannot start because a file is in the place of the project's .dot-agent-deck folder: nothing started, the reason, and the form back with the team and the typed name (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "schedule-run-now",
+        description: "Run now pressed in the TUI's Schedules manager, the daemon not yet done: the manager stays open and the status line says the schedule is starting (PRD #2828).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "schedule-run-now-ran",
+        description: "The same Run now once the schedule ran, as the status line says.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "schedule-run-now-not-started",
+        description: "Run now on a schedule whose folder cannot be made: the status line says it was not started, and why (PRD #2828).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "restore-question",
+        description: "Interrupted work's Restore on an agent that can come back with its conversation: the question, before it is answered.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-program-missing",
+        description: "That question answered while the agent's program is missing: the deck says it could not start the program and keeps the conversation, and the agent stays listed (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-not-recorded",
+        description: "That question answered on a deck that cannot record the restored agent: it says so and that it stopped the agent again, and the agent stays listed (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "already-back-form",
+        description: "New Agent filled in with the command and folder of an agent the deck just brought back after a restart, before it is started.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "already-back-refused",
+        description: "That start refused: the agent is already back, and how long to wait to start another one with the same command in the same folder (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "help",
         description: "The TUI keyboard shortcut help overlay.",
         clients: &[Client::Tui],

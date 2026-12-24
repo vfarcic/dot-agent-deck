@@ -1496,6 +1496,39 @@ fn a_session_is_written_when_it_appears_and_when_it_changes_only() {
     }));
 }
 
+/// The conversation a restore confirmed an agent in is its session until its
+/// hooks report one: written once, not again when the hooks name the same one,
+/// followed by a later one, and never written over one they reported already.
+#[test]
+fn a_confirmed_session_is_written_unless_the_agent_reported_one() {
+    let state = crate::test_temp::tempdir().unwrap();
+    let tracker = tracker(state.path());
+    let work = tracker
+        .resolve_spawn(None, Some("p"), None, None)
+        .kept()
+        .unwrap();
+    let codex = AgentType::Codex;
+    // Not started: no attempt to write it for.
+    tracker.session_confirmed("6", "s-stray", &codex);
+    tracker.attempt_started(&work, "7", Some("p"), None);
+    tracker.session_confirmed("7", "s-back", &codex);
+    tracker.session_seen("7", Some("p"), "s-back", &codex, false);
+    tracker.session_seen("7", Some("p"), "s-next", &codex, false);
+    tracker.attempt_started(&work, "8", Some("q"), None);
+    tracker.session_seen("8", Some("q"), "s-own", &codex, false);
+    tracker.session_confirmed("8", "s-old", &codex);
+    let read = lines(&tracker, state.path());
+    let s = |attempt: &str, id: &str| (attempt.to_string(), id.to_string());
+    assert_eq!(
+        sessions_of(&read, &work),
+        [
+            s("run1/7", "s-back"),
+            s("run1/7", "s-next"),
+            s("run1/8", "s-own")
+        ]
+    );
+}
+
 /// PRD #1790 (R1): the ids held for a reserved generation go when its spawn
 /// is abandoned, and an end that arrived before its start still follows the
 /// held ids.
@@ -2591,6 +2624,130 @@ fn stalled_journal(state: &Path) -> (WorkJournal, Arc<crate::work_journal::Write
     )
     .unwrap();
     (journal, gate)
+}
+
+/// [`stalled_journal`]'s tracker with attempt 7 started, and its writer
+/// parked behind a queue with no room left.
+fn tracker_with_a_full_journal(
+    state: &Path,
+) -> (WorkTracker, WorkId, Arc<crate::work_journal::WriterGate>) {
+    let (journal, gate) = stalled_journal(state);
+    let tracker = WorkTracker::default();
+    tracker.install(journal);
+    let work = tracker
+        .resolve_spawn(None, Some("p"), None, None)
+        .kept()
+        .unwrap();
+    tracker.attempt_started(&work, "7", Some("p"), None);
+    fill_the_journal(&tracker, &gate);
+    (tracker, work, gate)
+}
+
+fn fill_the_journal(tracker: &WorkTracker, gate: &crate::work_journal::WriterGate) {
+    // Filled only once the writer has parked: one that parks later takes an
+    // event out of the full queue.
+    let parked = std::time::Instant::now();
+    while gate.reached.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(
+            parked.elapsed() < Duration::from_secs(10),
+            "the writer never reached its gate"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let journal = tracker.journal().unwrap();
+    for _ in 0..20 {
+        journal.record(Event::Closed {
+            work: journal.mint_work_id().unwrap(),
+            how: CloseHow::PaneClosed,
+        });
+    }
+    assert!(journal.dropped_events() > 0, "the queue never filled");
+}
+
+/// PR #2945 review: the conversation a restore confirmed is not lost when the
+/// journal's queue has no room for it and the agent ends before there is some:
+/// the next round writes it. One its hooks report meanwhile wins.
+#[test]
+fn a_confirmed_session_survives_a_full_queue_and_the_attempts_end() {
+    let codex = AgentType::Codex;
+    for later in [None, Some("s-next")] {
+        let state = crate::test_temp::tempdir().unwrap();
+        let (tracker, _, gate) = tracker_with_a_full_journal(state.path());
+        let handed = tracker.session_confirmed("7", "s-back", &codex);
+        assert!(matches!(handed, Handoff::Full), "{handed:?}");
+        if let Some(later) = later {
+            tracker.session_seen("7", Some("p"), later, &codex, false);
+        }
+        tracker.attempt_ended("7", worker_end());
+        let handed = tracker.hand_over_session("7");
+        assert!(matches!(handed, Handoff::Full), "still full: {handed:?}");
+
+        gate.open();
+        let journal = tracker.journal().unwrap();
+        journal.flush();
+        assert_eq!(tracker.flush_held_sessions(), 1);
+        assert_eq!(tracker.flush_held_sessions(), 0, "written once");
+        journal.flush();
+        let attempt = AttemptId::new("run1", 7).unwrap();
+        assert_eq!(
+            latest_on_disk(state.path(), &attempt).as_deref(),
+            Some(later.unwrap_or("s-back"))
+        );
+    }
+}
+
+/// PR #2945 review: what a restore is told of the conversation it confirmed.
+/// With no room in the journal's queue in time it is not kept; with room it
+/// is, and is on disk by then, in front of one the hooks report after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_waits_until_its_confirmed_session_is_on_disk() {
+    let codex = AgentType::Codex;
+    let state = crate::test_temp::tempdir().unwrap();
+    let (journal, gate) = stalled_journal(state.path());
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let tracker = registry.work();
+    tracker.install(journal);
+    let work = tracker
+        .resolve_spawn(None, Some("p"), None, None)
+        .kept()
+        .unwrap();
+    tracker.attempt_started(&work, "7", Some("p"), None);
+    fill_the_journal(tracker, &gate);
+
+    let bound = Duration::from_millis(100);
+    let dropped = tracker.journal().unwrap().dropped_events();
+    assert!(
+        !registry
+            .session_confirmed("7", "s-back", &codex, bound)
+            .await,
+        "nothing took it"
+    );
+    assert_eq!(
+        tracker.journal().unwrap().dropped_events(),
+        dropped,
+        "waiting for room drops nothing"
+    );
+    let opened = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.open();
+    };
+    let bound = Duration::from_secs(20);
+    let (kept, ()) = tokio::join!(
+        registry.session_confirmed("7", "s-back", &codex, bound),
+        opened
+    );
+    assert!(kept);
+    let attempt = AttemptId::new("run1", 7).unwrap();
+    assert_eq!(
+        latest_on_disk(state.path(), &attempt).as_deref(),
+        Some("s-back")
+    );
+    tracker.session_seen("7", Some("p"), "s-next", &codex, false);
+    tracker.journal().unwrap().flush();
+    assert_eq!(
+        latest_on_disk(state.path(), &attempt).as_deref(),
+        Some("s-next")
+    );
 }
 
 /// PRD #1790 (review round 4): the shutdown barrier ([`WorkTracker::drain`])

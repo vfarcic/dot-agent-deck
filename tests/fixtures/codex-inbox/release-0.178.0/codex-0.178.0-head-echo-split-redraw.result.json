@@ -1,0 +1,108 @@
+{
+  "events": [
+    {
+      "done": 3352313073038806,
+      "label": "head-1",
+      "off": 2152,
+      "send": "(digooc)",
+      "t": 3352313073031121,
+      "written": 8
+    },
+    {
+      "done": 3352313096204068,
+      "label": "rest-1",
+      "off": 3856,
+      "send": " dot-agent-deck: message m-vmmzd7sp-21184fbb4dab0244 waiting, run: dot-agent-deck inbox fetch",
+      "t": 3352313096201133,
+      "written": 93
+    },
+    {
+      "done": 3352313306232933,
+      "label": "cr-1",
+      "off": 5780,
+      "send": "\r",
+      "t": 3352313306225298,
+      "written": 1
+    }
+  ],
+  "kind": "staged",
+  "model": "gpt-5.6-luna",
+  "reads": [
+    {
+      "len": 2152,
+      "off": 0,
+      "t": 3352310077927803
+    },
+    {
+      "len": 43,
+      "off": 2152,
+      "t": 3352313073869362
+    },
+    {
+      "len": 1038,
+      "off": 2195,
+      "t": 3352313074782953
+    },
+    {
+      "len": 530,
+      "off": 3233,
+      "t": 3352313076674575
+    },
+    {
+      "len": 29,
+      "off": 3763,
+      "t": 3352313093597485
+    },
+    {
+      "len": 64,
+      "off": 3792,
+      "t": 3352313095311276
+    },
+    {
+      "len": 44,
+      "off": 3856,
+      "t": 3352313097678834
+    },
+    {
+      "len": 14,
+      "off": 3900,
+      "t": 3352313149925615
+    },
+    {
+      "len": 1866,
+      "off": 3914,
+      "t": 3352313151401223
+    },
+    {
+      "len": 76,
+      "off": 5780,
+      "t": 3352313307919753
+    },
+    {
+      "len": 2014,
+      "off": 5856,
+      "t": 3352313309534570
+    }
+  ],
+  "recorder_sha256": "9e1ff53996ed46d281e713161a9692b8e2921cab96351d5a9c6962e45a470345",
+  "release": "0.178.0",
+  "rollout_user_messages": [
+    "(digooc) dot-agent-deck: message m-vmmzd7sp-21184fbb4dab0244 waiting, run: dot-agent-deck inbox fetch"
+  ],
+  "sha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
+  "trials": [
+    {
+      "busy_seen": 3352313321550483,
+      "cr_sent": 3352313306225298,
+      "head_seen": 3352313096192697,
+      "head_sent": 3352313073031121,
+      "line": "(digooc) dot-agent-deck: message m-vmmzd7sp-21184fbb4dab0244 waiting, run: dot-agent-deck inbox fetch",
+      "line_seen": 3352313154337590,
+      "rest_sent": 3352313096201133,
+      "retained": false,
+      "trial": 1,
+      "turn_ns": 3754135542,
+      "user_row_seen": 3352313314748157
+    }
+  ]
+}

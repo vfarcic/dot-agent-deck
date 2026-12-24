@@ -32,6 +32,10 @@ enum Hooks {
     Untrusted,
 }
 
+/// One ring of Codex 0.178.0 whose redraw after the head arrived in two reads
+/// (`README.md` beside it).
+const SPLIT: &str = "codex-inbox/release-0.178.0/codex-0.178.0-head-echo-split-redraw";
+
 /// The staged captures: (stem, rows, cols, hooks).
 const STAGED: &[(&str, u16, u16, Hooks)] = &[
     ("staged-large-1", 50, 200, Hooks::Trusted),
@@ -158,6 +162,9 @@ fn doorbell_036_codex_164_head_echo_staged_captures() {
         // to the first ring's Enter was Clean, and a doorbell waiting for
         // one never admitted a fresh Codex at 24 × 80.
         assert!(trials.iter().all(|t| t.clean), "{stem}: {trials:?}");
+        let read_whole =
+            |t: &head_echo::Trial| t.unread == 0 && t.cursor_elsewhere == 0 && t.other == 0;
+        assert!(trials.iter().all(read_whole), "{stem}: {trials:?}");
         if cols == 80 {
             let reads = head_echo::replay(&capture, |_| Vec::new());
             let first_trial = capture.point("mark:trial-1");
@@ -207,13 +214,40 @@ fn doorbell_036_codex_164_head_echo_staged_captures() {
     );
 }
 
+/// Scenario: Replay one ring of real Codex 0.178.0 at 24 × 80 whose redraw after the head arrived in two reads, so that for 1.8 ms the composer showed the `A` its placeholder begins with. The trial passes, as the deck goes on waiting for the head there, and that one frame is counted. The same frame followed by nothing else for the echo wait fails, one millisecond less does not.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_codex_178_head_echo_split_redraw() {
+    let capture = Capture::committed(SPLIT);
+    let trials = head_echo::staged_trials(&capture);
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[0].other, 1, "{trials:?}");
+
+    let head = &capture.lines()[0][..TOKEN_HEAD_CHARS];
+    let reads = head_echo::replay(&capture, |_| Vec::new());
+    let piece = reads
+        .iter()
+        .filter(|r| r.end > capture.point("mark:trial-1"))
+        .filter_map(|r| r.frame.as_ref())
+        .find(|f| !f.may_be_arriving(head))
+        .expect("the frame in the middle of the redraw");
+    assert_eq!(piece.composer.as_ref().unwrap().text, "A");
+    let wait = ECHO_WAIT.as_nanos() as u64;
+    for (lasted, allowed) in [(wait - 1_000_000, true), (wait, false)] {
+        let mut other = head_echo::OtherText::default();
+        assert!(other.allows(piece, head, 5));
+        assert_eq!(other.allows(piece, head, 5 + lasted), allowed, "{lasted}");
+    }
+}
+
 /// Scenario: Replay the committed controls capture of real Codex 0.164.0 at 50 × 200. Six heads typed alone are each held exactly, the strict withdrawal recogniser counts eight deletes for each, and the placeholder returns after them; one to seven characters of a head are held exactly and refused as no whole token; a head and then none, one, ten or forty characters of the rest are held exactly and counted whole; another token's line and an earlier attempt's line are held as typed and never read as empty or as another head's; a head and one byte of the rest (a space) draws as the head alone and is refused; no write opened a dialog or submitted anything; three whole lines with the Enter in the same burst were each kept in the composer, refused for withdrawal and absent from Codex's own record; and six staged lines whose Enter was written once the line had echoed, 81.7 to 120.2 ms after the rest, were each submitted and are in Codex's record once, with nothing else doorbell-shaped there.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_codex_164_head_echo_controls_capture() {
     let capture = capture("controls");
     premise(&capture, Hooks::Trusted);
-    let controls = head_echo::checked_controls(&capture);
+    let controls = head_echo::checked_controls(&capture, 0.0);
+    assert!(controls.iter().all(|c| c.other == 0), "{controls:?}");
     // The margin the committed capture supports: the six Enters after the
     // line's echo went 81.7 to 120.2 ms after the rest's write returned (the
     // ones asked for at 50 ms waited for the echo), each submitted.
@@ -307,7 +341,7 @@ fn doorbell_036_codex_head_echo_export_deny_scan_checks() {
     python_ok("codex_head_echo_export_checks.py", &[]);
 }
 
-/// Scenario: Run the head-echo export's deny scan (`--scan`) over every committed Codex 0.164.0 head-echo capture, the eleven `.bin`, `.json` and `.result.json` triples. None may contain a username other than the allow-listed owner handle in an owner, `id` or `USER=` position, a `/home/` path, or a key, token, JWT, `org-`/`user-` id, secret-named field or email address, so a re-recording that would commit one fails here.
+/// Scenario: Run the head-echo export's deny scan (`--scan`) over every committed Codex 0.164.0 head-echo capture, the eleven `.bin`, `.json` and `.result.json` triples, and the one of 0.178.0. None may contain a username other than the allow-listed owner handle in an owner, `id` or `USER=` position, a `/home/` path, or a key, token, JWT, `org-`/`user-` id, secret-named field or email address, so a re-recording that would commit one fails here.
 #[cfg(unix)]
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -335,5 +369,6 @@ fn doorbell_036_codex_head_echo_committed_captures_pass_the_deny_scan() {
     assert_eq!(on_disk, stems.len(), "{}", dir.display());
     let mut args = vec!["--scan".to_string()];
     args.extend(stems);
+    args.push(format!("tests/fixtures/{SPLIT}"));
     python_ok("codex_head_echo_export.py", &args);
 }

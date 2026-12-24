@@ -167,6 +167,10 @@ pub const REFUSED_AGENT_CANNOT_RESUME: &str = "agent-cannot-resume";
 /// A refusal's reason, of an automatic restore's request only: the agent's
 /// own arguments give it a task or run it without a person (review R1).
 pub const REFUSED_COMMAND_PROMPT: &str = "command-prompt";
+/// A refusal's reason: the program was not started at all, because it is not
+/// on `PATH` or the system would not run it (PRD #2828). The conversation is
+/// as it was, so the restore can be tried again.
+pub const REFUSED_PROGRAM_NOT_STARTED: &str = "program-not-started";
 
 /// The suffix of a token's claim: the one exclusive reservation a resume
 /// and a refusal share (audit S2).
@@ -504,6 +508,9 @@ struct Decided {
     guard: OsString,
     /// The launch mark to leave on it.
     mark: Option<String>,
+    /// The requests this call is the first to act on, for
+    /// [`Self::did_not_start`].
+    unsettled: Vec<String>,
 }
 
 impl Decided {
@@ -517,6 +524,7 @@ impl Decided {
         // whole environment exactly: its own values are plain ASCII.
         let resume = ResumeRequest::from_env(&env);
         let fresh = ResumeRequest::fresh_from_env(&env);
+        let unsettled = unsettled_tokens(name, dir, [&resume, &fresh]);
         // PRD #1790 PR C: this launch's mark, read from the program's own
         // arguments before the plan adds to them.
         let mark = crate::launch_mark::shim_mark(
@@ -546,9 +554,13 @@ impl Decided {
                     plan,
                     guard: guarded(guard.as_deref(), name),
                     mark,
+                    unsettled,
                 });
             }
-            Err(Refused::NotFound) => ("command not found".to_string(), 127),
+            Err(Refused::NotFound) => {
+                settle_not_started(dir, &unsettled);
+                ("command not found".to_string(), 127)
+            }
             Err(Refused::Withheld) => (
                 format!(
                     "not started: the deck restarted and did not bring this agent back on its own, because its command gives it a task or runs it without you, or because the deck could not check that it does not; restore it yourself from Interrupted work, or start {name} in a new pane"
@@ -566,6 +578,12 @@ impl Decided {
         Err(ExitCode::from(code))
     }
 
+    /// The system did not start the program: say so in the acknowledgement of
+    /// the request this call acted on, which may read as applied by now.
+    fn did_not_start(&self, dir: &Path) {
+        settle_not_started(dir, &self.unsettled);
+    }
+
     /// Give `command`, which starts the program, its environment.
     fn prepare(&self, command: &mut std::process::Command) {
         command.env(GUARD_ENV, &self.guard);
@@ -577,6 +595,62 @@ impl Decided {
         }
         if let Some(mark) = &self.mark {
             command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
+        }
+    }
+}
+
+/// The tokens of the `requests` for the program `name` that no call has acted
+/// on yet. A request that was applied to an earlier call in the same pane is
+/// not this one's to answer for.
+fn unsettled_tokens(name: &str, dir: &Path, requests: [&ResumeRequest; 2]) -> Vec<String> {
+    let tokens = requests
+        .into_iter()
+        .filter(|request| request.agent.as_deref() == Some(name))
+        .filter_map(|request| request.token.clone())
+        .filter(|token| is_resume_token(token) && token_usable(token, now_secs()));
+    let tokens: Vec<String> = tokens.collect();
+    if tokens.is_empty() {
+        return tokens;
+    }
+    let Ok(acks) = open_acks(dir, true) else {
+        return Vec::new();
+    };
+    tokens
+        .into_iter()
+        .filter(|token| ack_state(&acks, token) == AckState::Unclaimed)
+        .collect()
+}
+
+/// PRD #2828: refuse each request of `tokens` as [`REFUSED_PROGRAM_NOT_STARTED`],
+/// because the program it was for never ran. A request the shim had applied
+/// before the system refused the program is refused after all:
+/// [`ack_state`] reads a refusal first. One already refused keeps its reason,
+/// and one another call claimed is left to that call.
+fn settle_not_started(dir: &Path, tokens: &[String]) {
+    if tokens.is_empty() {
+        return;
+    }
+    let Ok(acks) = open_acks(dir, true) else {
+        return;
+    };
+    for token in tokens {
+        let settles = match ack_state(&acks, token) {
+            AckState::Unclaimed => {
+                count_entries(&acks, MAX_ACK_ENTRIES) < MAX_ACK_ENTRIES
+                    && acks
+                        .create_new_owner_only(&format!("{token}{CLAIM_SUFFIX}"))
+                        .is_ok()
+            }
+            AckState::Resumed => true,
+            AckState::Pending | AckState::Refused => false,
+        };
+        if settles {
+            let _ = publish(
+                &acks,
+                token,
+                &format!("{token}{REFUSED_SUFFIX}"),
+                REFUSED_PROGRAM_NOT_STARTED,
+            );
         }
     }
 }
@@ -601,7 +675,9 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
     let mut command = std::process::Command::new(&decided.plan.program);
     command.arg0(name).args(&decided.plan.args);
     decided.prepare(&mut command);
-    not_started(name, &command.exec())
+    let error = command.exec();
+    decided.did_not_start(dir);
+    not_started(name, &error)
 }
 
 /// Whether the decision can read every variable it uses exactly as the agent
@@ -1446,6 +1522,7 @@ pub(crate) fn ack_outcome(
                 Ok(REFUSED_SESSION_ID_INVALID) => ShimOutcome::SessionIdInvalid,
                 Ok(REFUSED_AGENT_CANNOT_RESUME) => ShimOutcome::AgentCannotResume,
                 Ok(REFUSED_COMMAND_PROMPT) => ShimOutcome::CommandPrompt,
+                Ok(REFUSED_PROGRAM_NOT_STARTED) => ShimOutcome::ProgramNotStarted,
                 _ => ShimOutcome::Refused,
             }
         }
@@ -2434,6 +2511,64 @@ mod tests {
         assert_eq!(
             ack_outcome(&held, "codex-exec-token"),
             crate::work_journal::ShimOutcome::CommandPrompt
+        );
+    }
+
+    /// PRD #2828: a request whose program never ran is refused
+    /// `program-not-started`, whether nothing had acted on it yet (the program
+    /// is missing) or the shim had just applied it (the system refused the
+    /// program). A request an earlier call acted on, and a refusal with
+    /// another reason, are left as they are.
+    #[test]
+    fn a_program_that_did_not_start_refuses_its_request() {
+        use crate::work_journal::ShimOutcome;
+        let f = fixture();
+        let acks = open_acks(&f.shim, true).unwrap();
+        let request = || ResumeRequest {
+            agent: Some("claude".into()),
+            session: Some(RESUME_ID.to_string()),
+            token: mint_token(now_secs(), 60),
+            automatic: false,
+        };
+        let none = ResumeRequest::default();
+        let token = |request: &ResumeRequest| request.token.clone().unwrap();
+
+        let missing = request();
+        let own = unsettled_tokens("claude", &f.shim, [&missing, &none]);
+        assert_eq!(own, vec![token(&missing)]);
+        assert!(
+            unsettled_tokens("codex", &f.shim, [&missing, &none]).is_empty(),
+            "another program's request is not this one's"
+        );
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&missing)),
+            ShimOutcome::ProgramNotStarted
+        );
+
+        let blocked = request();
+        let own = unsettled_tokens("claude", &f.shim, [&none, &blocked]);
+        let applied = resume_args("claude", &f.shim, &[], &blocked, None);
+        assert_eq!(applied, Ok(os(&["--resume", RESUME_ID])));
+        assert_eq!(ack_state(&acks, &token(&blocked)), AckState::Resumed);
+        assert!(
+            unsettled_tokens("claude", &f.shim, [&blocked, &none]).is_empty(),
+            "a later call in the pane does not answer for it"
+        );
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&blocked)),
+            ShimOutcome::ProgramNotStarted
+        );
+
+        let conflicting = request();
+        let own = unsettled_tokens("claude", &f.shim, [&conflicting, &none]);
+        let args = os(&["--resume", "another"]);
+        let _ = resume_args("claude", &f.shim, &args, &conflicting, None);
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&conflicting)),
+            ShimOutcome::ResumeArgsConflict
         );
     }
 

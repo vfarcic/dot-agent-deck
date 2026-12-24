@@ -146,6 +146,34 @@ fn probe_002_the_observation_itself_must_hold() {
     assert!(!input.apply(&observation(e0)), "retired through the input");
 }
 
+/// Scenario: With the agent's focus reporting and SGR mouse tracking on, ask which reports a waiting ring may write between its own bytes. Focus, the pointer moving (dragging too) and the wheel are; a button pressed or released is not, with or without a modifier, nor is a key.
+#[spec("inbox/probe/002")]
+#[test]
+fn probe_002_a_mouse_button_does_not_pass_a_waiting_ring() {
+    let input = GenerationInput::default();
+    let on = |mode| OutputNote::Mode { mode, on: true };
+    input.on_output(&[on(1004), on(1003), on(1006)], Instant::now());
+    for passes in [
+        &b"\x1b[I"[..],
+        b"\x1b[<35;10;5M",
+        b"\x1b[<32;10;5M",
+        b"\x1b[<64;10;5M",
+        b"\x1b[<65;10;5M",
+    ] {
+        assert!(input.passes_a_ring(passes), "{passes:?}");
+    }
+    for waits in [
+        &b"\x1b[<0;10;5M"[..],
+        b"\x1b[<0;10;5m",
+        b"\x1b[<2;10;5M",
+        b"\x1b[<4;10;5M",
+        b"\x1b[<128;10;5M",
+        b"x",
+    ] {
+        assert!(!input.passes_a_ring(waits), "{waits:?}");
+    }
+}
+
 /// Scenario: With the agent's focus reporting and SGR mouse tracking on, and a DA1 and an OSC 11 query outstanding, write each whole report between a probe's admission and its settlement. Each is exempt, so the observation still applies; the same reports split over two writes, or with a byte before them, or with the modes off, are not exempt.
 #[spec("inbox/probe/002")]
 #[test]

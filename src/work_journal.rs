@@ -594,6 +594,11 @@ pub enum ShimOutcome {
     /// daemon's own automatic restore asked, and the arguments the agent is
     /// really started with give it a task or run it without a person.
     CommandPrompt,
+    /// PRD #2828: the agent's program was not started at all: it is not on
+    /// `PATH`, or the system would not run it. Its conversation is as it was.
+    /// An older build reads this as [`Self::Unknown`], and so offers Start
+    /// over as it did before.
+    ProgramNotStarted,
     /// Refused, with a reason the deck could not read.
     Refused,
     /// An outcome of a newer daemon's.
@@ -844,6 +849,42 @@ impl Line {
     fn order_key(&self) -> (u64, &str, u64) {
         (self.ts_ms, self.run.as_str(), self.seq)
     }
+}
+
+/// What became of a session line handed over
+/// ([`WorkJournal::hand_over_session`]).
+#[derive(Debug)]
+pub(crate) enum Handoff {
+    /// Nothing is left to hand over, or there is no writer to take it.
+    Settled,
+    /// The writer has it, after everything queued before, and answers here
+    /// once it is written or refused.
+    Queued(mpsc::Receiver<Result<u64, RecordError>>),
+    /// The queue has no room now.
+    Full,
+    /// e2e only: the journal admits no session line.
+    Withheld,
+}
+
+/// See [`sessions_withheld_for_test`].
+#[cfg_attr(not(feature = "e2e"), allow(dead_code))]
+enum WithheldForTest {
+    Quota,
+    Full,
+}
+
+/// In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1` admits no
+/// session event, as a full session quota would, so lane 1 can hold a
+/// restored agent's own report back (audit B1). `full` also leaves no room for
+/// the conversation a restore confirmed ([`Handoff::Full`]).
+fn sessions_withheld_for_test() -> Option<WithheldForTest> {
+    #[cfg(feature = "e2e")]
+    match std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() {
+        Ok("1") => return Some(WithheldForTest::Quota),
+        Ok("full") => return Some(WithheldForTest::Full),
+        _ => {}
+    }
+    None
 }
 
 /// PRD #1790: the session `attempt` is in, as its latest `attempt_session`
@@ -2671,6 +2712,46 @@ impl WorkJournal {
         }
     }
 
+    /// An `attempt_session` that must not be lost, outside the session quota:
+    /// the conversation a restore confirmed, and the one an attempt held when
+    /// it ended. Never blocks; [`Handoff::Full`] leaves it with the caller, who
+    /// asks again or drops it ([`Self::note_dropped`]), so it counts none.
+    pub(crate) fn hand_over_session(&self, event: Event) -> Handoff {
+        let Some(store) = &self.shared.store else {
+            return Handoff::Settled;
+        };
+        match sessions_withheld_for_test() {
+            Some(WithheldForTest::Quota) => {
+                store.note_drop();
+                return Handoff::Withheld;
+            }
+            Some(WithheldForTest::Full) => return Handoff::Full,
+            None => {}
+        }
+        let Some(tx) = store.tx() else {
+            return Handoff::Settled;
+        };
+        let (reply, written) = mpsc::channel();
+        match tx.try_send(Cmd::Record {
+            event,
+            ts_ms: now_ms(),
+            reply: Some(reply),
+            quota: false,
+        }) {
+            Ok(()) => Handoff::Queued(written),
+            Err(TrySendError::Disconnected(_)) => Handoff::Settled,
+            Err(TrySendError::Full(_)) => Handoff::Full,
+        }
+    }
+
+    /// Count a session line dropped after [`Self::hand_over_session`] had no
+    /// room for it.
+    pub(crate) fn note_dropped(&self) {
+        if let Some(store) = &self.shared.store {
+            store.note_drop();
+        }
+    }
+
     /// PRD #1790: [`Self::record`] for an `attempt_session` event, under the
     /// session quota: at most a [`SESSION_QUEUE_SHARE`]th of the queue holds
     /// such events at once, so session churn leaves the rest to lifecycle
@@ -2681,11 +2762,7 @@ impl WorkJournal {
         let Some(store) = &self.shared.store else {
             return false;
         };
-        // In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1`
-        // admits no session event, as a full session quota would, so lane 1
-        // can hold a restored agent's own report back (audit B1).
-        #[cfg(feature = "e2e")]
-        if std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() == Ok("1") {
+        if sessions_withheld_for_test().is_some() {
             store.note_drop();
             return false;
         }

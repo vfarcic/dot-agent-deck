@@ -5,8 +5,8 @@
 # A crate that `[patch.crates-io]` replaces with a path copy has no `source` in
 # Cargo.lock, and cargo-audit 0.22.2 (rustsec 0.33.0) skips every lock entry
 # without a crates.io source (`Database::query_vulnerabilities`). So the
-# ordinary `cargo audit` stops reporting advisories for those crates, crossterm
-# today, without saying so. This audits a copy of Cargo.lock in which each
+# ordinary `cargo audit` stops reporting advisories for those crates
+# without saying so. This audits a copy of Cargo.lock in which each
 # vendored crate's entry carries the crates.io source again, which brings it
 # back into the scan.
 #

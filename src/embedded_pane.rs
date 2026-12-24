@@ -2348,9 +2348,9 @@ impl EmbeddedPaneController {
                 Err(CreateFailure::MayHaveStarted(attach_err))
             })
             .map_err(|failure| match failure {
-                CreateFailure::NotStarted(e) => PaneError::CommandFailed(format!("daemon: {e}")),
+                CreateFailure::NotStarted(e) => PaneError::CommandFailed(PaneError::of_daemon(e)),
                 CreateFailure::MayHaveStarted(e) => {
-                    PaneError::MayHaveStarted(format!("daemon: {e}"))
+                    PaneError::MayHaveStarted(PaneError::of_daemon(e))
                 }
             })?;
 

@@ -5995,6 +5995,10 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
                     println!("skipped {name}: previous run still active");
                     ExitCode::SUCCESS
                 }
+                Ok(RunNowOutcome::Refused(why)) => {
+                    eprintln!("not started {name}: {why}");
+                    ExitCode::FAILURE
+                }
                 Err(e) => {
                     eprintln!("run-now failed: {e}");
                     ExitCode::FAILURE

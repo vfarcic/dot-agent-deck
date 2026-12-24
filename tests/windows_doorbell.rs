@@ -618,8 +618,8 @@ fn windows_doorbell_008_the_mode_that_counts_is_codexs_own() {
     assert_eq!(agent.enters(), 1, "{}", agent.state());
 }
 
-/// The pids of the processes `parent` started that run the deck's program.
-fn decks_started_by(parent: u32) -> Vec<u32> {
+/// The processes `parent` started that run the deck's program.
+fn decks_started_by(parent: Process) -> Vec<Process> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -637,8 +637,12 @@ fn decks_started_by(parent: u32) -> Vec<u32> {
     while more != 0 {
         let name = String::from_utf16_lossy(&entry.szExeFile);
         let name = name.split('\0').next().unwrap_or_default();
-        if entry.th32ParentProcessID == parent && name.eq_ignore_ascii_case("dot-agent-deck.exe") {
-            found.push(entry.th32ProcessID);
+        if entry.th32ParentProcessID == parent.pid
+            && name.eq_ignore_ascii_case("dot-agent-deck.exe")
+        {
+            // An older one was started by a process that had this pid before.
+            let deck = Process::of(entry.th32ProcessID);
+            found.extend(deck.filter(|deck| deck.born >= parent.born));
         }
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &mut entry) };
@@ -664,13 +668,13 @@ fn windows_doorbell_009_a_closed_pane_and_a_dead_helper_stop_nothing() {
         .expect("close the pane");
     staying.assert_delivered(&id, body);
 
-    let helpers = decks_started_by(daemon.pid);
+    let helpers = decks_started_by(daemon.process);
     assert!(!helpers.is_empty(), "the daemon runs no helper");
     for helper in &helpers {
-        let _ = dot_agent_deck::platform::proc::force_kill_pid(*helper);
+        helper.end();
     }
     assert!(
-        wait_until(WAIT, || helpers.iter().all(|pid| !alive(*pid))),
+        wait_until(WAIT, || helpers.iter().all(|helper| !helper.runs())),
         "the helper did not end"
     );
     let body = "WINDOWS-STAYING-TASK-TWO-b7c5";
@@ -698,8 +702,8 @@ fn windows_doorbell_010_ctrl_c_in_another_pane_stops_only_the_program_there() {
         .expect("ping was not stopped");
     agent.assert_delivered(&id, body);
     assert_eq!(
-        serving_pid(&daemon.runtime, &daemon.attach),
-        Some(daemon.pid),
+        serving(&daemon.runtime, &daemon.attach),
+        Some(daemon.process),
         "the daemon did not survive the Ctrl-C"
     );
 }

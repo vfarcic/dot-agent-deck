@@ -14,7 +14,7 @@ The deck's staged transaction is reproduced at its own timing: the token head
 composer holds exactly the head with the cursor after it (checked after every
 PTY read, and at least every 10 ms, the transaction's tick); the Enter once
 the composer holds exactly the whole line and no sooner than 150 ms after the
-rest's write returned (`SUBMIT_DELAY`). Withdrawals send 0x7f, one per owned
+later of the rest's write and that echo (`SUBMIT_DELAY`, issue #2467). Withdrawals send 0x7f, one per owned
 character, as the deck does. pyte only schedules the writes; the Rust tests
 replay the raw bytes through the deck's evidence state and screen profile and
 decide every reading from those.
@@ -298,7 +298,8 @@ class Recorder:
             raise RuntimeError('trial %d: no exact line echo within the echo wait: %s' % (n, self.text()))
         trial['line_seen'] = seen
         self.snap('typed-%02d' % n)
-        floor = rest_done + int(SUBMIT_DELAY * 1e9)
+        # As `Txn::pre_cr`: from the later of the write and the echo.
+        floor = max(rest_done, seen) + int(SUBMIT_DELAY * 1e9)
         while time.monotonic_ns() < floor:
             self.read_once(min(TICK, (floor - time.monotonic_ns()) / 1e9))
         if not self.holds(line):
@@ -397,8 +398,8 @@ class Recorder:
 
     def enter_timed(self, name, line, delay_ms):
         """The staged line at the transaction's timing, but its Enter sent
-        `delay_ms` after the rest's write returned (or at the line's exact
-        echo, if that came later) instead of the deck's 150 ms."""
+        `delay_ms` after the later of the rest's write and the line's exact
+        echo instead of the deck's 150 ms."""
         if not self.ready():
             raise RuntimeError('%s: composer not empty and ready: %s' % (name, self.text()))
         head, rest = line[:8], line[8:]
@@ -409,10 +410,11 @@ class Recorder:
         if self.poll(lambda: self.holds(head), ECHO_WAIT) is None:
             raise RuntimeError('%s: no exact head echo: %s' % (name, self.text()))
         entry['rest_sent'] = self.send(rest, 'rest:' + name)
-        floor = self.events[-1]['done'] + int(delay_ms * 1e6)
+        rest_done = self.events[-1]['done']
         entry['line_seen'] = self.poll(lambda: self.holds(line), ECHO_WAIT)
         if entry['line_seen'] is None:
             raise RuntimeError('%s: no exact line echo: %s' % (name, self.text()))
+        floor = max(rest_done, entry['line_seen']) + int(delay_ms * 1e6)
         while time.monotonic_ns() < floor:
             self.read_once(min(TICK, (floor - time.monotonic_ns()) / 1e9))
         self.points['mark:cr:%s' % name] = len(self.raw)
@@ -511,9 +513,9 @@ class Recorder:
             line = self.fresh_line()
             self.lines.append(line)
             self.retained_on_enter('enter-%d' % n, line)
-        # The margin under the deck's floor: the staged line with its echo
-        # awaited, and its Enter 50, 100 or 120 ms after the rest's write.
-        for delay in (50, 100, 120):
+        # Around the deck's floor: the staged line with its Enter 50, 150 or
+        # 200 ms after its echo.
+        for delay in (50, 150, 200):
             for n in range(1, 3):
                 line = self.fresh_line()
                 self.lines.append(line)

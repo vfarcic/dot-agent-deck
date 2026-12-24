@@ -644,7 +644,7 @@ pub fn refusal_text(
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
          started. Review and approve it from a terminal outside the deck with: {}",
-        project.display(),
+        plain(project),
         approve_command(config_dir, orchestration)
     ))
 }
@@ -668,7 +668,7 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} \
          Or approve it from a terminal outside the deck with: {}",
         check.orchestration,
-        check.project.display(),
+        plain(&check.project),
         REQUESTED_IN_DECK,
         if told {
             REQUESTED_WILL_TELL
@@ -759,7 +759,7 @@ pub fn declined_refusal_text(check: &TrustCheck) -> String {
          was started. To start it, approve it from the deck's New Agent form or from a \
          terminal outside the deck with: {}",
         check.orchestration,
-        check.project.display(),
+        plain(&check.project),
         approve_command(&check.config_dir, &check.orchestration)
     ))
 }
@@ -789,12 +789,17 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
     })
 }
 
+/// `path` as a user knows it, without the prefix Windows' canonical paths carry.
+pub(crate) fn plain(path: &Path) -> String {
+    crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
+}
+
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
 /// quoted for a POSIX shell when it needs it.
 pub fn approve_command(config_dir: &Path, orchestration: &str) -> String {
     format!(
         "{APPROVE_VERB} {} --orchestration {}",
-        crate::platform::paths::shell_quote_if_needed(&config_dir.to_string_lossy()),
+        crate::platform::paths::shell_quote_if_needed(&plain(config_dir)),
         crate::platform::paths::shell_quote_if_needed(orchestration)
     )
 }
@@ -848,7 +853,7 @@ pub fn log_refusal(path: &str, check: &TrustCheck) {
         tracing::warn!(
             path,
             project = %crate::untrusted_text::escape_control_and_bidi(
-                &check.project.display().to_string()
+                &plain(&check.project)
             ),
             orchestration = %crate::untrusted_text::escape_control_and_bidi(&check.orchestration),
             verdict = check.verdict.word(),
@@ -982,16 +987,14 @@ impl std::fmt::Display for TrustError {
             TrustError::NoConfig(dir) => write!(
                 f,
                 "{} has no {}",
-                dir.display(),
+                plain(dir),
                 crate::project_config::CONFIG_FILE_NAME
             ),
             TrustError::Config(e) => write!(f, "{e}"),
             TrustError::NoOrchestration { config_dir, name } => write!(
                 f,
                 "{} declares no orchestration named '{name}'",
-                config_dir
-                    .join(crate::project_config::CONFIG_FILE_NAME)
-                    .display()
+                plain(&config_dir.join(crate::project_config::CONFIG_FILE_NAME))
             ),
             TrustError::Store(e) => write!(f, "the project trust store: {e}"),
         }
@@ -1101,8 +1104,8 @@ impl TrustCheck {
     /// This check as a client is shown it.
     pub fn view(&self) -> ProjectTrustView {
         ProjectTrustView {
-            project: self.project.display().to_string(),
-            config_dir: self.config_dir.display().to_string(),
+            project: plain(&self.project),
+            config_dir: plain(&self.config_dir),
             orchestration: self.orchestration.clone(),
             state: self.verdict.word().to_string(),
             roles: self
@@ -1264,10 +1267,7 @@ start = true
             .expect("an unapproved orchestration is refused");
         assert!(refusal.contains("'team'"), "{refusal}");
         assert!(refusal.contains("never approved"), "{refusal}");
-        assert!(
-            refusal.contains(&check.project.display().to_string()),
-            "{refusal}"
-        );
+        assert!(refusal.contains(&plain(&check.project)), "{refusal}");
         // The folder is quoted for the shell when it needs it, as every
         // Windows path does for its `\`.
         let folder = if cfg!(windows) {

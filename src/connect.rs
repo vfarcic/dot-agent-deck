@@ -980,16 +980,12 @@ impl ConnectSpawner for SystemConnectSpawner {
         // be put back after that too.
         let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
         let status = cmd.status()?;
-        // A dropped connection and a killed ssh alike end the session without
-        // the remote TUI's own teardown. After a failure that did run it,
-        // this changes nothing.
-        if !status.success() {
-            let mut stdout = std::io::stdout();
-            let draws = stdout.is_terminal()
-                && crate::platform::tty_state::make_stdout_read_escape_sequences();
-            take_back_terminal(draws.then_some(&mut stdout), || terminal.restore());
-        }
-        Ok(exit_code_from_status(&status))
+        let mut stdout = std::io::stdout();
+        let draws =
+            stdout.is_terminal() && crate::platform::tty_state::make_stdout_read_escape_sequences();
+        Ok(end_session(&status, draws.then_some(&mut stdout), || {
+            terminal.restore()
+        }))
     }
 }
 
@@ -1228,10 +1224,26 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     Ok(Some(outcome))
 }
 
-/// Put the local terminal back after a session that ended without the remote
-/// TUI's own teardown: first the sequences, to `out` when it is a terminal,
-/// then the settings. The old Windows console prints sequences as text once
-/// its settings are back (PRD #2828).
+/// The exit code of an ssh session that ended with `status`, with the local
+/// terminal put back.
+///
+/// Whatever the status: a dropped connection and a killed ssh end the session
+/// without the remote TUI's own teardown, and so does Ctrl-Break on Windows,
+/// where ssh then exits 0 (PRD #2828). After a session that did run the
+/// teardown this changes nothing.
+fn end_session(
+    status: &std::process::ExitStatus,
+    out: Option<&mut impl Write>,
+    restore_settings: impl FnOnce(),
+) -> i32 {
+    take_back_terminal(out, restore_settings);
+    exit_code_from_status(status)
+}
+
+/// Put the local terminal back after a session that may have ended without the
+/// remote TUI's own teardown: first the sequences, to `out` when it is a
+/// terminal, then the settings. The old Windows console prints sequences as
+/// text once its settings are back (PRD #2828).
 fn take_back_terminal(out: Option<&mut impl Write>, restore_settings: impl FnOnce()) {
     if let Some(out) = out {
         restore_local_terminal(out);
@@ -2325,6 +2337,35 @@ mod tests {
             restored,
             "the settings come back without a terminal to draw on"
         );
+    }
+
+    /// PRD #2828: Windows' ssh exits 0 when Ctrl-Break ends it, so a good exit
+    /// code does not show that the remote TUI put the terminal back.
+    #[test]
+    fn the_terminal_is_cleaned_up_whatever_ssh_exits_with() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        for code in [0, 1, 255] {
+            #[cfg(unix)]
+            let status = std::process::ExitStatus::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::process::ExitStatus::from_raw(code as u32);
+            let mut out = Vec::new();
+            let mut restored = false;
+            let answer = end_session(&status, Some(&mut out), || restored = true);
+            assert_eq!(answer, code);
+            assert!(restored, "exit code {code}");
+
+            let mut terminal = crate::vt_grid::parser(24, 80, 0);
+            terminal.process(b"$ connect\r\n\x1b[?1049h\x1b[?25lremote picture");
+            terminal.process(&out);
+            let contents = terminal.screen().contents();
+            assert!(contents.contains("$ connect"), "{code}: {contents:?}");
+            assert!(!contents.contains("remote picture"), "{code}: {contents:?}");
+        }
     }
 
     /// A deck command the host's shell could not run, or that failed there, is

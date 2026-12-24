@@ -85,7 +85,7 @@ The deck reads Pi's status through an extension it puts in Pi's folder, `%USERPR
 
 ### Pasting text
 
-Text you paste arrives as one paste, however many lines it has, and is not sent until you press Enter. A paste into one of the deck's own fields, such as the name in the New Agent form, becomes one line. When you reach a Windows machine over ssh, the deck cannot tell a paste of fewer than 20 characters from typing, so a line break in one counts as Enter. At the Windows machine itself that is so only for one short line, under 10 characters with the line break at its end: pasting it sends it.
+Text you paste arrives as one paste, however many lines it has, and is not sent until you press Enter. A paste into one of the deck's own fields, such as the name in the New Agent form, becomes one line. When you reach a Windows machine over ssh from Windows Terminal, the deck cannot tell a paste of fewer than 20 characters from typing, so a line break in one counts as Enter. The old Windows console window marks the start and the end of a paste, and the deck reads those marks, so there it does not go by the number of characters. If the connection stops for more than 5 seconds in the middle of such a paste, the deck hands on what has come; a line break after that which arrives on its own can count as Enter. At the Windows machine itself only one short line, under 10 characters with a line break at its end, is taken for typing, so pasting it can send it.
 
 ## Teams of agents on native Windows
 
@@ -151,7 +151,7 @@ From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI 
 
 The deck belongs to your Windows account, not to one sign-in: if you are signed in twice, for example at the desk and over Remote Desktop, both sessions use the same daemon and see the same agents.
 
-A deck you start as administrator is the exception: only programs that also run as administrator can connect to it, because its agents run with those rights. A TUI in an ordinary terminal then says `Windows refused access to the deck`. Start the TUI from an administrator terminal too, or stop the deck there with `dot-agent-deck daemon stop` and start it again from an ordinary one, which is the better choice unless an agent needs administrator rights. A deck started over ssh by an administrator runs as administrator.
+A deck you start as administrator is the exception: only programs that also run as administrator can connect to it, because its agents run with those rights. A TUI or a `dot-agent-deck daemon stop` in an ordinary terminal then says `Windows refused access to the deck`. Start the TUI from an administrator terminal too, or stop the deck there with `dot-agent-deck daemon stop` and start it again from an ordinary one, which is the better choice unless an agent needs administrator rights. A deck started over ssh by an administrator runs as administrator.
 
 The other way round is allowed: a TUI or a command you run as administrator can use the deck you started without those rights. It trusts whatever program of yours answers as the deck, and while no deck runs, any program you run could take that place. Such a program would see what you type into the administrator TUI and what its commands send, and decide what they show. `dot-agent-deck daemon stop --force` ends a process only when it is yours and is a `dot-agent-deck` program; otherwise it names what it found and ends nothing. To avoid the question, start the deck and everything that connects to it with the same rights.
 

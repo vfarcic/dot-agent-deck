@@ -256,6 +256,9 @@ fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent>
         _ => {
             let utf16 = key_event.u_char;
             match utf16 {
+                // Patched (VENDORED.md): an escape character that no key was
+                // pressed for. It has no key to look up, and was dropped.
+                0x1b if virtual_key_code == 0 => Some(KeyCode::Char('\u{1b}')),
                 0x00..=0x1f => {
                     // Some key combinations generate either no u_char value or generate control
                     // codes. To deliver back a KeyCode::Char(...) event we want to know which

@@ -66,7 +66,7 @@ An agent started through a script or a command such as `devbox run`, which start
 - a script that sets its own `PATH`, or a wrapper that drops the arguments it is given;
 - a wrapper that starts the agent with a different home or configuration folder.
 
-On native Windows, an agent whose command line its batch file cannot pass on safely is not restored either: see [Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows).
+On native Windows, some agents started through a batch file are not restored either: see [Getting agents back on native Windows](windows.md#getting-agents-back-on-native-windows).
 
 ### Warned while it runs
 
@@ -102,6 +102,7 @@ When a check fails the deck starts nothing, and when the agent it started did no
 | The agent cannot be restored with its conversation yet | Use **Start over in this worktree**. |
 | The deck does not know which conversation the agent was in | Use Start over. |
 | The deck tried to restore the agent's conversation and could not | Use Start over, or dismiss the item. |
+| The deck could not start the agent's program: it may be missing, moved or blocked | Make it start in a terminal again, then restore. |
 | The deck has no record of how the agent was started, or which folder it ran in | Dismiss the item, and start the agent yourself in its folder. |
 | The deck cannot confirm the old agent has stopped | Use Start over, or dismiss the item. |
 | The old agent is still running, or another agent is in this conversation now | Stop that agent, then restore again. |

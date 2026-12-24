@@ -327,6 +327,10 @@ pub enum RestoreReason {
     /// a person can still restore it. Additive: an older client reads it as
     /// [`Self::Unknown`].
     IdleInstance,
+    /// PRD #2828: on Windows, the folder it runs in is on the network, where
+    /// the deck brings no agent back. Additive: an older client reads it as
+    /// [`Self::Unknown`].
+    FolderOnNetwork,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1418,6 +1422,9 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
         RestoreReason::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
+        RestoreReason::FolderOnNetwork => {
+            "The agent's folder is on the network, and on Windows the deck does not bring an agent back there."
+        }
         RestoreReason::AutoElevated => AUTO_RESTORE_ELEVATED,
         RestoreReason::IdleInstance => {
             "This on-demand worker was idle, and a restart brings back only the ones that were not."
@@ -1567,6 +1574,10 @@ pub enum RestoreRefusal {
     /// of the computer can change, which keeps the deck's own restore out. A
     /// person's is not refused for it.
     FolderOpen,
+    /// PRD #2828: on Windows, the folder is on the network, where the deck
+    /// brings no agent back. Additive: an older client reads it as
+    /// [`Self::Unknown`] and shows the message sent with it.
+    FolderOnNetwork,
     /// The deck holds no conversation id for it.
     NoSessionId,
     /// The conversation id is not of the agent's own syntax.
@@ -1607,6 +1618,11 @@ pub enum RestoreRefusal {
     /// automatic restore did not start it (the launch shim refused before
     /// the agent ran).
     CommandPrompt,
+    /// PRD #2828: the agent's program was not started: it is missing, or the
+    /// system would not run it. The conversation is as it was, so the same
+    /// request can be made again. Additive: an older client reads it as
+    /// [`Self::Unknown`] and shows the message sent with it.
+    ProgramNotStarted,
     /// Audit F3: the started-over agent reported its old conversation, or
     /// no conversation in time, so it was stopped before anything was sent.
     NotFresh,
@@ -1676,6 +1692,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
             "Refused: another account could change the agent's folder, or the path to it."
         }
         RestoreRefusal::FolderOpen => AUTO_RESTORE_FOLDER_OPEN,
+        RestoreRefusal::FolderOnNetwork => {
+            "Refused: the agent's folder is on the network, and on Windows the deck does not bring an agent back there. Start the agent again yourself in that folder, or move the project to a disk of this computer."
+        }
         RestoreRefusal::NoSessionId => {
             "Refused: the deck does not know which conversation the agent was in."
         }
@@ -1714,6 +1733,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         }
         RestoreRefusal::CommandReopens => {
             "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option."
+        }
+        RestoreRefusal::ProgramNotStarted => {
+            "The deck could not start the agent's program: it may be missing, moved or blocked. The agent's conversation is kept. Once the program starts in a terminal again, try again here."
         }
         RestoreRefusal::NotFresh => {
             "The deck could not confirm that the agent started a new conversation rather than its old one, so it stopped the agent before sending it anything."
@@ -2055,6 +2077,10 @@ pub const AUTO_RESTORE_PENDING: &str = "The deck is bringing this agent back aft
 /// Review R7: a saved workspace's start of an agent the automatic restore
 /// already brought back and that is still running.
 pub const AUTO_RESTORE_ALREADY_BACK: &str = "This agent is already back after the deck restarted.";
+/// PRD #2828: [`AUTO_RESTORE_ALREADY_BACK`] for a start that does not come
+/// from a saved workspace, which is let through once the deck has run for
+/// [`crate::auto_restore::STABLE_AFTER`] after it brought the agents back.
+pub const AUTO_RESTORE_ALREADY_BACK_WAIT: &str = "This agent is already back after the deck restarted. To start another with the same command and folder, wait five minutes.";
 /// Review N2: a saved workspace's start of an agent that is, or may be,
 /// listed as interrupted and was not brought back.
 pub const AUTO_RESTORE_LISTED: &str = "The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. Open Interrupted work to restore it or start it over.";
@@ -2089,6 +2115,14 @@ pub const AUTO_RESTORE_ELEVATED: &str = "The deck runs as administrator, and as 
 pub fn folder_open_sentence(who: &str) -> String {
     format!(
         "{who}, so the deck did not bring this agent back on its own. Restore it yourself, or first close the folder to others: in its Properties, under Security and Advanced, disable inheritance and remove that account."
+    )
+}
+
+/// [`folder_open_sentence`] for a folder on a disk that keeps no file
+/// permissions, such as FAT, where there is nothing to close.
+pub fn folder_unprotected_sentence(folder: &str) -> String {
+    format!(
+        "The disk of `{folder}` keeps no file permissions (FAT and exFAT keep none), so anyone who can use the disk can change the agent's folder, and the deck did not bring this agent back on its own. Restore it yourself, or move the project to a disk formatted with NTFS."
     )
 }
 
@@ -3099,8 +3133,16 @@ impl<'a> Index<'a> {
                 // Review R1: an automatic restore the launch shim refused
                 // before the agent ran (its command gives it a task) left the
                 // conversation untouched, so a person can still restore it.
+                // PRD #2828: so did one whose program was missing or blocked,
+                // which may be back by the next try.
                 Event::RestoreFailed { attempt, shim, .. }
-                    if *shim != Some(crate::work_journal::ShimOutcome::CommandPrompt) =>
+                    if !matches!(
+                        shim,
+                        Some(
+                            crate::work_journal::ShimOutcome::CommandPrompt
+                                | crate::work_journal::ShimOutcome::ProgramNotStarted
+                        )
+                    ) =>
                 {
                     index.restore_failed.insert(attempt);
                 }

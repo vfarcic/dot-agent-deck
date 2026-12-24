@@ -8556,6 +8556,59 @@ fn journal_restore_012_a_different_session_is_stopped_without_a_first_message() 
     );
 }
 
+/// Scenario: Stop the deck, take the agent's program away and start the deck again. The deck cannot bring the agent back and says that its program did not start; a person's Restore while the program is missing, and again while the system cannot run it, is refused the same way and the agent still offers its conversation. With the program back, Restore resumes that conversation.
+#[spec("journal/restore/298")]
+#[test]
+fn journal_restore_298_a_program_that_is_back_is_restored_into_its_conversation() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-missing-298");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    // Only the fixture's own `claude` is ever found, so that taking it away
+    // leaves none, whatever the machine has installed.
+    let kept: Vec<_> = std::env::split_paths(&decks.path)
+        .filter(|dir| *dir == decks.bin || !dir.join("claude").exists())
+        .collect();
+    decks.path = std::env::join_paths(kept).unwrap().into_string().unwrap();
+    let program = decks.bin.join("claude");
+    let aside = decks.bin.join("claude-aside");
+    std::fs::rename(&program, &aside).unwrap();
+
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcome = &status["outcomes"][0];
+    assert_eq!(outcome["attempt"], attempt.as_str(), "{status}");
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "program-not-started", "{status}");
+
+    let resumable = |decks: &Decks| {
+        let item = decks.item_for(&attempt);
+        assert_eq!(
+            item["agents"][0]["restore"],
+            json!({"kind":"resume"}),
+            "its conversation is still offered: {item}"
+        );
+        string(&item, "id")
+    };
+    let id = resumable(&decks);
+    let missing = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&missing, &attempt, "program-not-started");
+
+    // There, and not something the system can run.
+    std::fs::write(&program, "#!/nonexistent/interpreter-298\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let id = resumable(&decks);
+    let blocked = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&blocked, &attempt, "program-not-started");
+    assert_eq!(decks.starts().len(), 1, "no agent ran in between");
+
+    std::fs::rename(&aside, &program).unwrap();
+    let id = resumable(&decks);
+    let restored = decks.person(&["interrupted", "restore", &id, "--only", "--yes"]);
+    exit(&restored, 0);
+    let back = decks.restored_start(&string(&original, "pane"));
+    assert_eq!(back["session"], original["session"], "{back}");
+}
+
 #[cfg(target_os = "linux")]
 struct Survivor {
     pid: u32,
@@ -10791,6 +10844,82 @@ fn journal_restore_295_a_codex_that_writes_no_rollout_line_is_restored_by_its_wr
         .unwrap();
     decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
     decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Start a scripted Codex, restart the daemon and restore it: the resumed Codex reports no conversation, as the real one does before its first prompt. Restart the daemon again before anything is sent to it. The interrupted list still offers that Codex a restore with its conversation, and restoring it resumes the same conversation again.
+#[spec("journal/restore/297")]
+#[test]
+fn journal_restore_297_a_restored_codex_keeps_its_conversation_through_a_second_restart() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-297", "exec codex-launcher");
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "premise: it comes back: {reply}");
+    let link = journal::wait_for(&decks.state, "the restore's successor link", |lines| {
+        journal::find(lines, "attempt_restored", |line| {
+            line["from"] == first.as_str()
+        })
+        .cloned()
+    });
+    let second = string(&link, "to");
+
+    decks.restart();
+    let item = decks.item_for(&second);
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "the restored Codex is offered its conversation again: {item}"
+    );
+    let reply = final_reply(&decks, restore_request(&string(&item, "id"), &second));
+    assert_eq!(restored_count(&reply), 1, "it comes back again: {reply}");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    let resumed = starts
+        .iter()
+        .filter(|s| {
+            s["argv"]
+                .as_array()
+                .unwrap()
+                .starts_with(&[json!("resume"), json!(SESSION)])
+        })
+        .count();
+    assert_eq!(resumed, 2, "both restores resume it: {starts:?}");
+}
+
+/// Scenario: Start a scripted Codex and restart the daemon into one whose journal has no room for a conversation. Restoring the Codex brings it back in its conversation, but that cannot be written, so the restore is refused not-recorded, the Codex is stopped again and the item stays listed. After another restart into an ordinary daemon the same restore works.
+#[spec("journal/restore/299")]
+#[test]
+fn journal_restore_299_a_restore_whose_conversation_was_not_kept_is_stopped_again() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-299", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS", "full")]);
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_refused(&reply, &first, "not-recorded");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 2, "premise: it came back: {starts:?}");
+    let resumed = string(&starts[1], "agent");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            !common::agent_records_on(&decks.live.attach_socket)
+                .iter()
+                .any(|r| r.id == resumed)
+        }),
+        "an agent whose conversation was not kept is stopped again"
+    );
+    assert!(
+        journal::find(&journal::lines(&decks.state), "attempt_restored", |_| true).is_none(),
+        "nothing says it was restored"
+    );
+    assert_eq!(decks.item_for(&first)["id"], id, "the item stays listed");
+
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "it can be tried again: {reply}");
 }
 
 // #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook

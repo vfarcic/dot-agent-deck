@@ -22,7 +22,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 
 A status a client does not know (one from a newer daemon) shows as **Idle**.
 
-After you interrupt Claude Code with `Esc`, its card in the TUI and its row in the desktop app can stay on **Thinking** or **Working** until its next turn ends.
+After you interrupt Claude Code with `Esc`, its row in the desktop app and its card in the TUI can stay on **Thinking** or **Working** until its next turn ends.
 
 ### Which agents report which status
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { startRefusalWords } from "./startRefusal";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -381,7 +382,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     try {
       answer = await runtime.projectTrustState(target);
     } catch (cause) {
-      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${messageOf(cause)}).` };
+      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${startRefusalWords(messageOf(cause))}).` };
     }
     if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
     const { kind: _kind, ...view } = answer;
@@ -438,7 +439,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
           // Said below, with the deck's own refusal.
         }
       }
-      update({ ...asked, busy: false, error: message });
+      update({ ...asked, busy: false, error: startRefusalWords(message) });
     }
   }, [runtime, show]);
 

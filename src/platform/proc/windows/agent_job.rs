@@ -423,6 +423,108 @@ mod tests {
         parent.wait().unwrap();
     }
 
+    /// A pseudoconsole's side for programs, which counts the starts it is asked
+    /// for.
+    struct Slave {
+        slave: Box<dyn portable_pty::SlavePty + Send>,
+        /// It refuses the first so many.
+        refuses: u32,
+        /// It hands a program over only once that has ended, as a computer busy
+        /// enough would.
+        late: bool,
+        asked: std::cell::Cell<u32>,
+    }
+
+    impl portable_pty::SlavePty for Slave {
+        fn spawn_command(
+            &self,
+            cmd: portable_pty::CommandBuilder,
+        ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+            self.asked.set(self.asked.get() + 1);
+            if self.asked.get() <= self.refuses {
+                anyhow::bail!("not in this job");
+            }
+            let mut child = self.slave.spawn_command(cmd)?;
+            let deadline = Instant::now() + SOON;
+            while self.late && child.try_wait()?.is_none() {
+                assert!(Instant::now() < deadline, "the program does not end");
+                std::thread::sleep(POLL);
+            }
+            Ok(child)
+        }
+    }
+
+    /// The console to keep while its program runs, and [`Slave`] on it.
+    fn pane(refuses: u32, late: bool) -> (Box<dyn portable_pty::MasterPty + Send>, Slave) {
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize::default())
+            .unwrap();
+        let slave = Slave {
+            slave: pair.slave,
+            refuses,
+            late,
+            asked: std::cell::Cell::new(0),
+        };
+        (pair.master, slave)
+    }
+
+    fn command(argv: &[&str]) -> portable_pty::CommandBuilder {
+        let mut command = portable_pty::CommandBuilder::new(argv[0]);
+        command.args(&argv[1..]);
+        command
+    }
+
+    /// An agent that starts a helper and ends before the deck gets to run again
+    /// leaves nothing that connects the helper to it. The helper is in the job
+    /// all the same, since the agent was from its first moment, and ends with it.
+    #[test]
+    fn a_helper_of_an_agent_that_ended_at_once_is_in_its_job() {
+        let (_console, slave) = pane(0, true);
+        let argv = "cmd.exe /d /c start /b ping.exe -n 31 127.0.0.1";
+        let argv: Vec<&str> = argv.split(' ').collect();
+        let (_, group) = AgentProcessGroup::ready()
+            .start(&slave, command(&argv))
+            .unwrap();
+        assert_eq!(slave.asked.get(), 1);
+        let name = group.held_by().expect("it holds them all").to_string();
+        assert_eq!(job_state(&name, None, NOW), JobState::Running);
+        drop(group);
+        assert_eq!(job_state(&name, None, SOON), JobState::Gone);
+    }
+
+    /// Refused inside its job, an agent starts all the same, and its group no
+    /// longer promises that the job holds all of it. The agent still runs when
+    /// it is put in the job, so the group has one, whose name is what the
+    /// promise would be.
+    #[test]
+    fn an_agent_refused_inside_its_job_starts_without_the_promise() {
+        let (_console, slave) = pane(1, false);
+        let (mut child, group) = AgentProcessGroup::ready()
+            .start(&slave, command(&["ping.exe", "-n", "31", "127.0.0.1"]))
+            .unwrap();
+        let (in_a_job, held_by) = (group.job.is_some(), group.held_by().map(str::to_string));
+        let runs = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(slave.asked.get(), 2);
+        assert!(runs, "it ended by itself");
+        assert!(in_a_job);
+        assert_eq!(held_by, None);
+    }
+
+    /// A program that is not there is not the job's fault: it is tried once,
+    /// and the group's caller gets that error.
+    #[test]
+    fn a_missing_program_is_tried_once() {
+        let (_console, slave) = pane(0, false);
+        let missing = r"C:\dot-agent-deck-no-such-folder\agent.exe";
+        let Err(error) = AgentProcessGroup::ready().start(&slave, command(&[missing])) else {
+            panic!("{missing} started");
+        };
+        assert_eq!(slave.asked.get(), 1, "{error}");
+        assert!(error.to_string().contains("CreateProcessW"), "{error}");
+    }
+
     /// A process that was put in the job can end before its children are asked
     /// for. Its number stays its own until then, so they are not another
     /// program's.

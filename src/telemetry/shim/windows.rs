@@ -233,14 +233,21 @@ pub(super) fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
 
     let mut command = match command_for(program, &decided.plan.args, &line) {
         Ok(command) => command,
-        Err(error) => return not_started(name, &error),
+        Err(error) => {
+            decided.did_not_start(dir);
+            return not_started(name, &error);
+        }
     };
     decided.prepare(&mut command);
     // Before the agent exists, so that it is in the job and no key ends the
     // shim first. Without either the agent still runs.
     let job = proc::join_wrap_job().ok();
     let _ = crate::platform::console::survive_ctrl_c_and_break();
-    let ended = command.spawn().and_then(|mut agent| agent.wait());
+    let started = command.spawn();
+    if started.is_err() {
+        decided.did_not_start(dir);
+    }
+    let ended = started.and_then(|mut agent| agent.wait());
     // On an error too: the job would end this process before it says why.
     if let Some(job) = job {
         job.let_go();

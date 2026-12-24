@@ -48,7 +48,7 @@ fn stand_in_agent() {
     let id = std::env::var("DOT_AGENT_DECK_AGENT_ID").expect("the deck names its agent");
     let dir = PathBuf::from(agents).join(&id);
     std::fs::create_dir_all(&dir).expect("create the agent's folder");
-    publish(&dir, "pid", &std::process::id().to_string());
+    publish(&dir, "process", &Process::current().to_string());
     publish(
         &dir,
         "cwd",
@@ -448,11 +448,11 @@ fn windows_team_009_workers_started_on_demand_report_and_are_closed() {
     assert!(!first.file("taken").contains(SECOND), "both got the task");
     assert_eq!(role_names(&daemon), ["builder-1", "builder-2", "planner"]);
 
-    let pid: u32 = written(&first.dir, "pid").parse().expect("a pid");
-    assert!(alive(pid), "the idle instance has ended");
+    let process: Process = written(&first.dir, "process").parse().expect("a process");
+    assert!(process.runs(), "the idle instance has ended");
     planner.run(&["instance", "close", "builder-1"]);
     assert!(
-        wait_until(WAIT, || !alive(pid)),
+        wait_until(WAIT, || !process.runs()),
         "the closed instance's process still runs"
     );
     assert!(

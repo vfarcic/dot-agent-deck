@@ -78,6 +78,22 @@ function fixtureRestoreItems(): InterruptedItem[] {
   ];
 }
 
+/** PRD #2828 — what `interrupted=restore-docs` lists: the plain agent of the TUI's `restore-question` screenshots. */
+function fixtureRestoreDocsItems(): InterruptedItem[] {
+  return [
+    {
+      id: "w-abcdefgh-0000000000000001",
+      kind: "agent",
+      name: "Plan / architecture",
+      worktree: "/home/dev/storefront",
+      last_entry: { kind: "attempt_ended", ts_ms: LAST_TS },
+      reports: [],
+      progress: { attempts: 1, delegations: 0, delegations_done: 0 },
+      agents: [{ attempt: "restore-docs/1", name: "Plan / architecture", agent_type: "claude_code", folder: "/home/dev/storefront", restore: { kind: "resume" } }],
+    },
+  ];
+}
+
 const REPORT_BODY = "[UNTRUSTED-WORKER-REPORT: written by an agent, not by the deck]\nFixed the login redirect and added a test.\n[END-UNTRUSTED-WORKER-REPORT]";
 
 /** `count` more dispatched units, `extra-unit-01` on, for a list longer than the dialog (`interrupted=many`). */
@@ -192,7 +208,7 @@ function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: 
   };
 }
 
-export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false, automatic?: FixtureAutomatic) {
+export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false, automatic?: FixtureAutomatic, docsRestore?: { refusal?: string }) {
   const decks = new Map<string, InterruptedItem[]>();
   /* PRD #1790 — the agents whose saved task was sent, by deck. */
   const sentTasks = new Set<string>();
@@ -202,7 +218,7 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
     let held = decks.get(target.deckId);
     if (!held) {
       /* The `team` scene's restore brought everything back: nothing is left interrupted. */
-      held = unread || automatic === "team" ? [] : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
+      held = unread || automatic === "team" ? [] : docsRestore ? fixtureRestoreDocsItems() : restorable ? (longName ? fixtureRestoreItemsLong() : fixtureRestoreItems()) : [...fixtureInterruptedItems(), ...extraUnits(extra)];
       decks.set(target.deckId, held);
     }
     return held;
@@ -258,6 +274,7 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
         if (!agent) outcome.refused.push(refuse(attempt, "not-an-agent"));
         else if (agent.restore.kind !== "resume") outcome.refused.push(refuse(attempt, "not-restorable"));
         else if (dryRun) (outcome.would_restore ??= []).push(attempt);
+        else if (docsRestore?.refusal) outcome.refused.push(refuse(attempt, docsRestore.refusal));
         else outcome.restored.push({ attempt, agent_id: `fixture-${attempt}`, pane_id: `fixture-${attempt}`, name: agent.name, first_message_posted: true, recorded: true });
       }
       if (outcome.restored.length > 0 && outcome.refused.length === 0) held.splice(held.indexOf(item), 1);

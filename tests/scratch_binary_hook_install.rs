@@ -1361,3 +1361,125 @@ fn install_020_refresh_reports_an_agent_whose_config_folder_it_cannot_inspect() 
     assert!(!ok, "{all}");
     failed(&report, &all, "Claude Code's", "claude-code");
 }
+
+/// An executable stand-in `claude` running `body`, in its own folder, which is
+/// returned as the `PATH` to give the deck.
+fn stand_in_claude(fixture: &Fixture, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = fixture.path().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let claude = dir.join("claude");
+    std::fs::write(&claude, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+/// Scenario: Claude Code's settings hold the full set of the deck's hooks, message waiters included. Run the real installed copy's `hooks refresh --json`, then `hooks install`, with a `claude` whose `--version` answers too late, fails, prints no version, or is not there at all. Each time the settings are left exactly as they were and the output says the version check failed and what was kept; on settings with no hooks yet, the same refresh adds the hooks every Claude Code accepts and none that need a newer one.
+#[spec("hooks/install/036")]
+#[test]
+fn install_036_an_unanswered_version_check_keeps_the_hooks_already_installed() {
+    use dot_agent_deck::hooks_manage::{ClaudeHookGates, install_to_with_gates};
+    const GATED: [&str; 3] = ["StopFailure", "PermissionRequest", "PostToolUseFailure"];
+    let waiters = |settings: &Path| {
+        std::fs::read_to_string(settings)
+            .unwrap()
+            .matches("inbox wait --agent claude-code")
+            .count()
+    };
+    let fixture = Fixture::installed_home();
+    let installed = fixture.home().join(".local/bin/dot-agent-deck");
+    fixture.copy_deck_to(&installed);
+    // Written through the library, not by a first `hooks install`, so a loaded
+    // box that starves that install's own version check cannot spoil the setup.
+    // A test process may write agent config only under its temp root, so it is
+    // written there and copied into the fixture's HOME.
+    let seed_dir = test_temp::tempdir().unwrap();
+    let seed = seed_dir.path().join("settings.json");
+    install_to_with_gates(
+        &seed,
+        installed.to_str().unwrap(),
+        ClaudeHookGates::for_version(Some((2, 1, 353))),
+    )
+    .unwrap();
+    let install_all = || {
+        std::fs::copy(&seed, fixture.settings()).unwrap();
+    };
+    install_all();
+    let full = std::fs::read_to_string(fixture.settings()).unwrap();
+    assert_eq!(waiters(&fixture.settings()), 3, "{full}");
+
+    for (name, path) in [
+        (
+            "slow",
+            stand_in_claude(
+                &fixture,
+                "slow",
+                "/bin/sleep 4\necho '2.1.353 (Claude Code)'",
+            ),
+        ),
+        (
+            "failing",
+            stand_in_claude(&fixture, "failing", "echo '2.1.353 (Claude Code)'\nexit 1"),
+        ),
+        (
+            "wordy",
+            stand_in_claude(&fixture, "wordy", "echo 'Claude Code'"),
+        ),
+        ("missing", fixture.path().join("emptybin")),
+    ] {
+        install_all();
+        let (ok, report, all) = fixture.refresh(&installed, &path);
+        assert_eq!(
+            std::fs::read_to_string(fixture.settings()).unwrap(),
+            full,
+            "{name}: the refresh changed hooks that were installed and working"
+        );
+        assert!(ok, "{name}: the hooks still work: {all}");
+        assert!(
+            report_texts(&report).iter().any(|text| text
+                .starts_with("Claude Code's version could not be checked")
+                && text.contains("left as they were")),
+            "{name}: {all}"
+        );
+
+        let out = Command::new(&installed)
+            .current_dir(fixture.path())
+            .args(["hooks", "install", "--agent", "claude-code"])
+            .env_clear()
+            .env("HOME", fixture.home())
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let said = combined(&out);
+        assert!(out.status.success(), "{name}: {said}");
+        assert_eq!(
+            std::fs::read_to_string(fixture.settings()).unwrap(),
+            full,
+            "{name}: `hooks install` changed hooks that were installed and working"
+        );
+        assert!(
+            said.contains("Claude Code's version could not be checked")
+                && said.contains("left as they were"),
+            "{name}: {said}"
+        );
+        assert!(!said.contains("was not installed"), "{name}: {said}");
+    }
+
+    // Nothing is added for a Claude Code whose version is unknown.
+    std::fs::write(fixture.settings(), "{}").unwrap();
+    let (ok, report, all) = fixture.refresh(&installed, &fixture.path().join("failing"));
+    assert!(ok, "{all}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture.settings()).unwrap()).unwrap();
+    assert!(doc["hooks"]["Stop"].is_array(), "{doc:#}");
+    for key in GATED {
+        assert!(doc["hooks"].get(key).is_none(), "{key} was added: {doc:#}");
+    }
+    assert_eq!(waiters(&fixture.settings()), 0, "{doc:#}");
+    assert!(
+        report_texts(&report).iter().any(|text| text
+            .starts_with("Claude Code's version could not be checked")
+            && text.contains("were not added")),
+        "{all}"
+    );
+}

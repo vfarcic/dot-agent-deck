@@ -9,9 +9,9 @@
 //! is just a process, and terminating it leaves its descendants (the sub-shells
 //! and tool processes an agent like Claude Code spawns) orphaned and running.
 //!
-//! The faithful analogue is a **Job Object**: [`AgentProcessGroup::adopt`]
-//! creates one per agent at spawn and assigns the child to it, so every process
-//! the child later creates is in the job too, and one `TerminateJobObject` call
+//! The faithful analogue is a **Job Object**: [`AgentProcessGroup::ready`]
+//! creates one per agent and [`AgentProcessGroup::start`] starts the child in
+//! it, so every process the child creates is in the job too, and one `TerminateJobObject` call
 //! reaps the whole tree atomically. That is the unconditional backstop —
 //! the `killpg(SIGKILL)` equivalent — and it is what makes
 //! [`force_kill_child_and_wait`] and the last phase of
@@ -22,9 +22,8 @@
 //! live:
 //!
 //! - The job must be created and joined **at spawn**, not at teardown — see
-//!   [`AgentProcessGroup::adopt`], which also documents the residual
-//!   post-`CreateProcess` adoption race that `portable-pty`'s ConPTY spawn makes
-//!   unavoidable in v1.
+//!   [`AgentProcessGroup::start`], and [`AgentProcessGroup::adopt`] for what a
+//!   process that joins later may leave outside.
 //! - The **job handle**, never the direct child's exit status, decides the final
 //!   reap. A ConPTY child that exits while its own descendants keep running is
 //!   ordinary (a shell wrapper whose tool process outlives it), so a teardown that
@@ -70,7 +69,12 @@ pub use detached::{Detached, spawn_detached};
 
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_BAD_EXE_FORMAT, ERROR_DIRECTORY, ERROR_ELEVATION_REQUIRED,
+    ERROR_EXE_MACHINE_TYPE_MISMATCH, ERROR_FILE_NOT_FOUND, ERROR_FILENAME_EXCED_RANGE,
+    ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+    ERROR_VIRUS_INFECTED, HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -111,7 +115,7 @@ impl Drop for OwnedHandle {
 /// The Windows counterpart of an agent's Unix process group: the **Job Object**
 /// the agent and every process it spawns belong to.
 ///
-/// Created and populated at spawn ([`Self::adopt`]) because job membership is
+/// Created and populated at spawn ([`Self::start`]) because job membership is
 /// only inherited *forward* — assigning a process to a job later would leave the
 /// descendants it had already spawned outside, so a retroactive
 /// `TerminateJobObject` would miss exactly the processes it exists to reap.
@@ -146,7 +150,7 @@ impl Drop for OwnedHandle {
 #[derive(Default)]
 pub struct AgentProcessGroup {
     /// The job every process in the agent's tree belongs to. `None` when the
-    /// grouping could not be established (see [`Self::adopt`]) — teardown then
+    /// grouping could not be established (see [`Self::start`]) — teardown then
     /// degrades to a single-process kill and says so.
     job: Option<OwnedHandle>,
     /// The job's name ([`agent_job`]), when the agent's whole tree is in it and
@@ -166,7 +170,7 @@ unsafe impl Send for AgentProcessGroup {}
 unsafe impl Sync for AgentProcessGroup {}
 
 impl AgentProcessGroup {
-    /// Adopt a freshly spawned PTY child into a new Job Object so its whole
+    /// Adopt a freshly spawned child into a new Job Object so its whole
     /// descendant tree can later be reaped in one call.
     ///
     /// Infallible by design: every failure below degrades to "no job", which the
@@ -194,53 +198,68 @@ impl AgentProcessGroup {
     /// to the process object remains — so the pid cannot name a different process
     /// than the one we just spawned.
     ///
-    /// # Known v1 limitation: the post-spawn adoption race
+    /// # What a process that runs already may leave outside
     ///
-    /// Job membership is inherited *forward* only, and this call necessarily runs
-    /// **after** `CreateProcessW` has already returned a running child. Any
-    /// descendant the child manages to spawn in that window — between
-    /// `CreateProcessW` returning inside `portable-pty` and
-    /// `AssignProcessToJobObject` here — does **not** join with it, and neither do
-    /// that descendant's own descendants. `TerminateJobObject` cannot reap what
-    /// never joined, so such a process survives agent teardown. It is the one
-    /// descendant-leak path the Job Object does not close.
-    ///
-    /// The window is closable in principle and **not** closable in v1, for a
-    /// concrete reason rather than an ergonomic one. Both Win32 mechanisms need
-    /// control over the `CreateProcessW` call itself, which
-    /// `portable-pty`'s ConPTY backend does not delegate
-    /// (`portable-pty` 0.8.1, `src/win/psuedocon.rs`):
-    ///
-    /// - **`CREATE_SUSPENDED` + assign + `ResumeThread`** — the creation flags are
-    ///   hard-coded to `EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT`
-    ///   with no way to add a flag, and the primary-thread handle needed to resume
-    ///   is closed inside `spawn_command` before it returns.
-    /// - **`PROC_THREAD_ATTRIBUTE_JOB_LIST`** (the clean fix: the child is *born*
-    ///   in the job) — the `STARTUPINFOEX` attribute list is built internally with
-    ///   room for exactly one attribute, the pseudoconsole handle, and is never
-    ///   exposed.
-    ///
-    /// An *outer* job created before the spawn, which the child would inherit,
-    /// does not help either: to be inherited it would have to contain the daemon
-    /// itself, so terminating it would kill the daemon and every other agent —
-    /// and nesting a per-agent job inside it still leaves the escaped descendant
-    /// in the outer job only, i.e. outside the job we terminate.
-    ///
-    /// Closing this properly therefore means replacing `portable-pty`'s ConPTY
-    /// spawn (vendoring it, or upstreaming a "spawn into these jobs" option),
-    /// which PRD #163 scopes out of v1. What the child did start in that window
-    /// is put in the job too ([`agent_job::take_in_children_of`]), so what is
-    /// left is a process whose own parent had ended by then. The window is short:
-    /// the job is made before the child ([`Self::ready`]).
+    /// Job membership is inherited *forward* only, so what the child started
+    /// before it joined did not join with it. That is put in the job too
+    /// ([`agent_job::take_in_children_of`]), except a process whose own parent
+    /// had ended by then, which nothing connects to the child any more. So an
+    /// agent is started inside its job instead ([`Self::start`]); this is for a
+    /// process somebody else started, such as a probe's.
     pub fn adopt(pid: Option<u32>) -> Self {
         Self::ready().adopting(pid)
     }
 
-    /// A group with nobody in it yet, made before the agent is started, so that
-    /// the agent runs outside its job for no longer than it takes to put it in
-    /// ([`Self::adopting`]).
+    /// A group with nobody in it yet, made before the agent, which starts in it
+    /// ([`Self::start`]).
     pub fn ready() -> Self {
         Self::ready_with(Some(|job| end_with_last_handle(job, 0)))
+    }
+
+    /// Start `cmd` on `slave` inside this group's job, so that nothing it
+    /// starts, however early, is outside (review of PR #2945).
+    ///
+    /// A job that cannot be used does not keep the agent from starting: when
+    /// the start in the job fails, the agent is started without and then put in
+    /// ([`Self::adopting`]). The log says so, and the group gives no name
+    /// ([`Self::held_by`]), since the job may not hold all of it.
+    ///
+    /// There is no second try when the error is about the program or its folder
+    /// ([`is_about_the_program`]). Any other error may be the job's, "access
+    /// denied" included, which Windows gives for both. When the second try fails
+    /// too, its error is returned and the log has both.
+    pub fn start(
+        mut self,
+        slave: &dyn portable_pty::SlavePty,
+        cmd: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<(Box<dyn portable_pty::Child + Send + Sync>, Self)> {
+        let Some(job) = self.job.as_ref() else {
+            // `ready` said why there is none.
+            return Ok((slave.spawn_command(cmd)?, self));
+        };
+        let mut inside = cmd.clone();
+        inside.start_in_job(job.0);
+        let refused = match slave.spawn_command(inside) {
+            Ok(child) => return Ok((child, self)),
+            Err(refused) if is_about_the_program(&refused) => return Err(refused),
+            Err(refused) => refused,
+        };
+        let child = slave.spawn_command(cmd).inspect_err(|error| {
+            tracing::warn!(
+                in_job = %refused,
+                without_job = %error,
+                "the agent started neither inside its job nor without it"
+            );
+        })?;
+        tracing::warn!(
+            error = %refused,
+            "the agent did not start inside its job, but did without it; it is put in now, but \
+             what it started before may survive teardown, and after a restart of the daemon the \
+             agent is not brought back by itself"
+        );
+        self.name = None;
+        let pid = child.process_id();
+        Ok((child, self.adopting(pid)))
     }
 
     /// [`Self::ready`], with what gives the job its limit, `None` for a job whose
@@ -389,6 +408,29 @@ impl AgentProcessGroup {
         }
         true
     }
+}
+
+/// Whether a failed start is certain to be about the program or its folder, not
+/// the job it was to start in. An error that could be either answers `false`.
+fn is_about_the_program(error: &anyhow::Error) -> bool {
+    let code = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error);
+    code.is_some_and(|code| {
+        matches!(
+            code as u32,
+            ERROR_FILE_NOT_FOUND
+                | ERROR_PATH_NOT_FOUND
+                | ERROR_SHARING_VIOLATION
+                | ERROR_INVALID_NAME
+                | ERROR_BAD_EXE_FORMAT
+                | ERROR_FILENAME_EXCED_RANGE
+                | ERROR_EXE_MACHINE_TYPE_MISMATCH
+                | ERROR_VIRUS_INFECTED
+                | ERROR_DIRECTORY
+                | ERROR_ELEVATION_REQUIRED
+        )
+    })
 }
 
 /// A short-lived probe's process tree, in a Job Object that is terminated when

@@ -1384,7 +1384,7 @@ pub fn prepare_orchestration_before(
 
     // Before the user is asked to approve what could not be started here.
     #[cfg(windows)]
-    if let Some(err) = crate::orchestrator_context::unsuitable_project(&dir) {
+    if let Some(err) = crate::orchestrator_context::unsuitable_for_team(&dir) {
         warn!(reason = %err, "prepare-orchestration refused: Windows starts no team there");
         return Err(publish_refusal(&err, &dir));
     }
@@ -1865,6 +1865,12 @@ impl VerifiedProjectDir {
     #[cfg(windows)]
     pub(crate) fn path(&self) -> &Path {
         self.held.path()
+    }
+
+    /// Whether the disk the folder is on keeps file permissions.
+    #[cfg(windows)]
+    pub(crate) fn keeps_permissions(&self) -> std::io::Result<bool> {
+        crate::platform::fsperm::keeps_permissions(self.held.file())
     }
 
     /// Keep the folder where it is until `process`, just started in it, has

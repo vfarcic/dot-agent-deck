@@ -36,6 +36,104 @@ use crate::daemon_protocol::{
 };
 use crate::event::{AgentType, BroadcastMsg};
 
+/// What stands in front of a daemon's own words in a [`ClientError`].
+const SERVER_ERROR: &str = "daemon returned error: ";
+
+/// What stands in front of a refusal's sentence in a daemon's answer to a
+/// start, to the preparation before one, or to a request about a project's
+/// approval: the request it answers, or a code.
+/// `desktop/src/lib/startRefusal.ts` holds the same list for the desktop app.
+const START_REFUSAL_LABELS: &[&str] = {
+    use crate::daemon_protocol::*;
+    &[
+        "start-agent",
+        "start-prepared-agent",
+        "deny-trust-request",
+        PROJECT_ERR_INVALID_PATH,
+        PROJECT_ERR_TASK_REJECTED,
+        PROJECT_ERR_UNIMPLEMENTED,
+        PROJECT_ERR_STALE_REVISION,
+        PROJECT_ERR_NO_ORCHESTRATION,
+        PROJECT_ERR_AMBIGUOUS_ORCHESTRATION,
+        PROJECT_ERR_NOT_APPROVED,
+        PROJECT_ERR_PREPARATION_EXPIRED,
+        PROJECT_ERR_PUBLISH_FAILED,
+        PROJECT_ERR_STALE_TOKEN,
+        PROJECT_ERR_STALE_PREPARATION,
+        PROJECT_ERR_PREPARATION_MISMATCH,
+        PROJECT_ERR_WRONG_START_VERB,
+        START_ERR_ORCHESTRATION_TITLE_IN_USE,
+        START_ERR_ORCHESTRATION_ID_REQUIRED,
+        START_ERR_CWD_NOT_A_DIRECTORY,
+        PROJECT_ERR_UNSUPPORTED_PLATFORM,
+        PROJECT_ERR_UNRESOLVED,
+        PROJECT_ERR_BUSY,
+        PROJECT_ERR_TRUST_TEXT_CHANGED,
+    ]
+};
+
+/// A failed start's `error`, a [`ClientError`]'s words, as a person reads it:
+/// the daemon's sentence without [`SERVER_ERROR`] and the labels in front of
+/// it. `None` when the error is not a daemon's answer.
+pub fn start_refusal_words(error: &str) -> Option<&str> {
+    error.strip_prefix(SERVER_ERROR).map(without_refusal_labels)
+}
+
+/// [`start_refusal_words`] for a daemon's own words, with nothing of the
+/// client library in front of them. Words without a label stay as they are.
+pub fn without_refusal_labels(mut words: &str) -> &str {
+    while let Some(rest) = START_REFUSAL_LABELS
+        .iter()
+        .find_map(|label| words.strip_prefix(label)?.strip_prefix(": "))
+    {
+        words = rest;
+    }
+    words
+}
+
+#[cfg(test)]
+mod start_refusal_tests {
+    use super::*;
+
+    /// PRD #2828: the desktop app strips the same labels as the TUI, so a
+    /// refused start reads alike in both (CLAUDE.md rule 22).
+    #[test]
+    fn the_desktop_strips_the_same_labels() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/desktop/src/lib/startRefusal.ts"
+        );
+        let source = std::fs::read_to_string(path).expect("the desktop's copy");
+        let list = source
+            .split_once("const START_REFUSAL_LABELS = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .expect("the desktop's list")
+            .0;
+        let labels: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        assert_eq!(labels, START_REFUSAL_LABELS);
+        assert!(source.contains(&format!("const SERVER_ERROR = {SERVER_ERROR:?};")));
+    }
+
+    #[test]
+    fn a_refused_start_is_told_in_the_daemons_sentence() {
+        let words =
+            |error: ClientError| start_refusal_words(&error.to_string()).map(str::to_string);
+        for label in START_REFUSAL_LABELS {
+            let refused = format!("{label}: it cannot start: no room");
+            for error in [
+                ClientError::Server(refused.clone()),
+                ClientError::StartMayHaveSpawned(refused.clone()),
+            ] {
+                assert_eq!(words(error).as_deref(), Some("it cannot start: no room"));
+            }
+        }
+        assert_eq!(words(ClientError::Malformed("busy: x".into())), None);
+    }
+}
+
 /// Errors returned by the client. Server-side error responses are surfaced
 /// as [`ClientError::Server`] with the daemon's message (a failed start that
 /// may have started its agent as [`ClientError::StartMayHaveSpawned`]);
@@ -44,7 +142,7 @@ use crate::event::{AgentType, BroadcastMsg};
 pub enum ClientError {
     #[error("I/O error talking to daemon: {0}")]
     Io(#[from] io::Error),
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     Server(String),
     #[error("daemon attach socket {0} does not exist (is the daemon running?)")]
     SocketMissing(PathBuf),
@@ -116,7 +214,7 @@ pub enum ClientError {
     /// returned an error, before the agent's command could run is
     /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
     /// person reads does not change.
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     StartMayHaveSpawned(String),
 }
 
@@ -983,14 +1081,33 @@ pub enum EndpointError {
     },
 }
 
-/// PRD #127 C5: the distinct outcomes of a `run-now`. Both mean the task is
-/// registered (the request succeeded); they differ only in whether a fire
-/// actually started or was skipped because a prior run is still active, so the
-/// caller can report a non-confusing message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// PRD #127 C5: the distinct outcomes of a `run-now`. Each means the task is
+/// registered (the request succeeded); they differ in whether a fire actually
+/// started, was skipped because a prior run is still active, or started
+/// nothing, so the caller can report a non-confusing message.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunNowOutcome {
     Started,
     SkippedStillRunning,
+    /// PRD #2828: the run started nothing, and why.
+    Refused(String),
+}
+
+/// The token of a run that started nothing. Its reply says why in `error`.
+pub(crate) const RUN_NOW_REFUSED: &str = "refused";
+
+/// What a successful `RunNow` reply says of the run.
+pub fn run_now_outcome(reply: &AttachResponse) -> RunNowOutcome {
+    let refused = reply
+        .agents
+        .iter()
+        .flatten()
+        .any(|token| token == RUN_NOW_REFUSED);
+    if refused {
+        let why = reply.error.as_deref().unwrap_or("the deck did not say why");
+        return RunNowOutcome::Refused(crate::untrusted_text::escape_control_and_bidi(why));
+    }
+    run_now_outcome_from_agents(&reply.agents)
 }
 
 /// Map the `agents` token the daemon's `RunNow` handler returns to a
@@ -2440,7 +2557,7 @@ impl DaemonClient {
             ));
         }
         // PRD #127 C5: surface started vs skipped-still-running to the caller.
-        Ok(run_now_outcome_from_agents(&resp.agents))
+        Ok(run_now_outcome(&resp))
     }
 
     pub async fn start_agent(&self, opts: StartAgentOptions) -> Result<String, ClientError> {

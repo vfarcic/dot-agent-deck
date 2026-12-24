@@ -47,6 +47,7 @@ use folder_links::{link_file, unlink_folder};
 use pane_stand_in::{COLS, Plays, ROWS};
 use serde_json::{Value, json};
 use spec::spec;
+use windows_deck::process_identity::Reaper;
 use windows_deck::*;
 use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
 
@@ -158,7 +159,7 @@ fn stand_in_agent() {
     let dir = PathBuf::from(agents).join(&session);
     std::fs::create_dir_all(&dir).expect("create the agent's folder");
     let start = json!({
-        "pid": std::process::id(),
+        "process": Process::current().to_string(),
         "args": words,
         "session": session,
         "cwd": std::env::current_dir().expect("a working folder"),
@@ -180,7 +181,8 @@ fn stand_in_agent() {
             .creation_flags(DETACHED_PROCESS)
             .spawn()
             .expect("start the process that stays");
-        publish(&dir, "left", &left.id().to_string());
+        let left = Process::of(left.id()).expect("the process that stays");
+        publish(&dir, "left", &left.to_string());
     }
     match program {
         Program::Claude => {}
@@ -427,7 +429,8 @@ impl Agent {
         }
     }
 
-    /// The stand-in that runs as the daemon's agent `id`.
+    /// The stand-in that runs as the daemon's agent `id`. A daemon counts its
+    /// agents from 1 again, so an ended agent can have had the same id.
     fn running_as(daemon: &Daemon, id: &str) -> Self {
         let agents = daemon.dir.path().join("agents");
         let mut found = None;
@@ -439,8 +442,7 @@ impl Agent {
                 .map(|session| Self::in_conversation(daemon, &session, "", Path::new("")))
                 .find_map(|mut agent| {
                     let start = agent.starts().pop()?;
-                    let pid = start["pid"].as_u64()? as u32;
-                    if start["agent"] != id || !alive(pid) {
+                    if start["agent"] != id || !process_of(&start).runs() {
                         return None;
                     }
                     agent.cwd = start["cwd"].as_str()?.into();
@@ -497,8 +499,9 @@ impl Agent {
             .collect()
     }
 
-    fn pid(&self, start: usize) -> u32 {
-        self.starts()[start - 1]["pid"].as_u64().expect("a pid") as u32
+    /// The process its `start`th start was.
+    fn process(&self, start: usize) -> Process {
+        process_of(&self.starts()[start - 1])
     }
 
     /// Have it run the deck with `args`, as an agent does, and answer how that
@@ -508,8 +511,11 @@ impl Agent {
         publish(&self.dir, "run", &serde_json::to_string(args).unwrap());
         assert!(
             wait_until(WAIT, || self.file("ran").len() > before),
-            "{} never ran {args:?}",
-            self.name
+            "{} never ran {args:?}; the order was taken: {}; asked in {}, its starts: {:?}",
+            self.name,
+            !self.dir.join("run").exists(),
+            self.dir.display(),
+            self.starts()
         );
         let ran = self.file("ran")[before..].to_string();
         assert!(ran.contains("ExitStatus(ExitStatus(0))"), "{ran}");
@@ -611,6 +617,12 @@ impl Agent {
         );
         assert_eq!(times(), n - 1, "{}: {}", self.name, self.file("taken"));
     }
+}
+
+/// The process a line of `starts` is about.
+fn process_of(start: &Value) -> Process {
+    let written = start["process"].as_str().expect("its process");
+    written.parse().expect("a process")
 }
 
 fn size_pane(daemon: &Daemon, id: &str) {
@@ -754,7 +766,7 @@ fn agents_come_back_after(end: fn(&mut Daemon)) {
     end(&mut daemon);
     for agent in [&first, &second, &closed] {
         assert!(
-            wait_until(WAIT, || !alive(agent.pid(1))),
+            wait_until(WAIT, || !agent.process(1).runs()),
             "{} outlived the daemon",
             agent.name
         );
@@ -884,17 +896,17 @@ fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
     let mut daemon = deck(&[]);
     let project = daemon.dir.path().join("project");
     let agent = Agent::start_with(&daemon, 1, "busy", &project, &[(LEAVES, "1")]);
-    let left: u32 = written(&agent.dir, "left").parse().expect("a pid");
+    let left: Process = written(&agent.dir, "left").parse().expect("a process");
     let _reaper = Reaper(vec![left]);
     // The launch shim between the daemon and the agent holds a job of its own
     // that `left` is in too, and ends it when the shim goes before it could
     // let go; so that one is held as well.
-    let mut jobs = vec![Job::of(daemon.pid, left)];
-    let mut below = agent.pid(1);
+    let mut jobs = vec![Job::of(daemon.process.pid, left.pid)];
+    let mut below = agent.process(1).pid;
     for _ in 0..8 {
         match parent_pid_of(below) {
-            Some(parent) if parent != 0 && parent != daemon.pid => {
-                jobs.extend(Job::held_by(parent, left));
+            Some(parent) if parent != 0 && parent != daemon.process.pid => {
+                jobs.extend(Job::held_by(parent, left.pid));
                 below = parent;
             }
             _ => break,
@@ -907,10 +919,10 @@ fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
 
     daemon.crash();
     assert!(
-        wait_until(WAIT, || !alive(agent.pid(1))),
+        wait_until(WAIT, || !agent.process(1).runs()),
         "the premise: the agent ended with its console"
     );
-    assert!(alive(left), "the premise: the process it left runs on");
+    assert!(left.runs(), "the premise: the process it left runs on");
 
     daemon.start_again();
     let status = after_the_restart(&daemon);
@@ -922,7 +934,7 @@ fn windows_restore_003_no_second_agent_while_a_process_of_the_first_runs() {
 
     drop(jobs);
     assert!(
-        wait_until(WAIT, || !alive(left)),
+        wait_until(WAIT, || !left.runs()),
         "the premise: nothing holds the job any more"
     );
     let outcome = agent.bring_back(&daemon);
@@ -1546,7 +1558,7 @@ fn codex_comes_back_after(end: fn(&mut Daemon)) {
     let codex = Agent::start_program(&daemon, Program::Codex, 1, "codex", &project, &[]);
     end(&mut daemon);
     assert!(
-        wait_until(WAIT, || !alive(codex.pid(1))),
+        wait_until(WAIT, || !codex.process(1).runs()),
         "Codex outlived the daemon"
     );
 
@@ -1592,7 +1604,7 @@ fn windows_restore_016_opencode_and_pi_come_back_after_a_stop() {
     daemon.stop();
     for agent in &agents {
         assert!(
-            wait_until(WAIT, || !alive(agent.pid(1))),
+            wait_until(WAIT, || !agent.process(1).runs()),
             "{} outlived the daemon",
             agent.name
         );

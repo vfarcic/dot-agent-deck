@@ -1279,6 +1279,10 @@ fn a_restore_exits_zero_only_when_something_came_back_and_nothing_was_refused() 
     let out = render_restore(&refused);
     assert_eq!(out.code, EXIT_REFUSED);
     assert!(out.stderr.contains(ATTEMPT), "{}", out.stderr);
+    // Where a client knows the agent's name, it stands in for the id.
+    let named = render_restore_naming(&refused, |_| Some("fix-login".into()));
+    assert!(named.stderr.starts_with("fix-login: "), "{}", named.stderr);
+    assert!(!named.stderr.contains(ATTEMPT), "{}", named.stderr);
     assert!(
         out.stderr.contains(words::restore_refusal_sentence(
             words::RestoreRefusal::NotResumed

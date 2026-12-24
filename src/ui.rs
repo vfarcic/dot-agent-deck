@@ -2237,6 +2237,10 @@ struct UiState {
     /// rows, if it drew them ([`render_bottom_bar`]), so a modal overlay is
     /// laid out above them rather than over them ([`overlay_area`]).
     restart_notice_area: Option<Rect>,
+    /// PRD #2828: where this frame drew a status message of more than one row
+    /// that the open dialog is laid out above, as it would cover part of it
+    /// over the whole frame ([`message_bar_area`]).
+    status_message_area: Option<Rect>,
     /// PRD #1666 part 2 (G-fix7f): which of the open confirmation's choices
     /// the last frame showed, with the mode it drew them for; G-fix7i: read
     /// back from that frame as it was flushed to the terminal
@@ -2443,6 +2447,12 @@ struct UiState {
     /// Issue #1635: a dialog that ran an upgrade was closed, so the next frame
     /// starts a fresh release check.
     upgrade_recheck: bool,
+    /// PRD #2828: what became of each Run now, sent by the thread that waits
+    /// for the daemon and shown by the render loop ([`drain_run_now`]).
+    run_now: (
+        std::sync::mpsc::Sender<String>,
+        std::sync::mpsc::Receiver<String>,
+    ),
     /// Warnings collected during session save/restore, flushed after terminal restore.
     session_warnings: Vec<String>,
     /// Issue #1199: project directories whose leftover `[[modes]]` block the
@@ -3162,6 +3172,7 @@ impl UiState {
             trust_request_denials: Vec::new(),
             trust_requests_held: 0,
             restart_notice_area: None,
+            status_message_area: None,
             confirm_choices_drawn: None,
             confirm_drawing: None,
             last_pane_input_target: None,
@@ -3207,6 +3218,7 @@ impl UiState {
             upgrade_all: None,
             upgrade_installed: None,
             upgrade_results: None,
+            run_now: std::sync::mpsc::channel(),
             upgrade_recheck: false,
             session_warnings: Vec::new(),
             legacy_modes_warned_dirs: HashSet::new(),
@@ -3632,7 +3644,7 @@ fn filter_sessions<'a>(state: &'a AppState, ui: &UiState) -> Vec<(&'a String, &'
 // daemon-started orchestration without its delegation protocol. Imported below
 // so this module's call site and tests are unchanged.
 use crate::orchestrator_context::{
-    Attendance, prepare_orchestrator_prompt, reassert_orchestrator_prompt,
+    Attendance, prepare_orchestrator_context, reassert_orchestrator_prompt,
 };
 // ---------------------------------------------------------------------------
 // PRD #76 M2.12: hydration partition
@@ -9637,6 +9649,63 @@ fn upgrade_job(ui: &UiState, index: usize) -> Option<(crate::self_upgrade::Upgra
     Some((plan, this_tui))
 }
 
+/// PRD #2828: send Run now's `request` off this thread, since the daemon
+/// answers only once the run has started, which can take seconds. The answer
+/// comes back through [`drain_run_now`].
+fn start_run_now(
+    ui: &mut UiState,
+    name: String,
+    request: impl FnOnce() -> std::io::Result<crate::daemon_protocol::AttachResponse> + Send + 'static,
+) {
+    let starting = format!("Starting schedule '{name}'…");
+    let answers = ui.run_now.0.clone();
+    let sent = std::thread::Builder::new()
+        .name("run-now".to_string())
+        .spawn(move || {
+            let _ = answers.send(run_now_message(&name, request()));
+        });
+    let message = match sent {
+        Ok(_) => starting,
+        Err(e) => format!("Run-now failed: {e}"),
+    };
+    ui.status_message = Some((message, std::time::Instant::now()));
+}
+
+/// What the status line says of a Run now the daemon answered with `reply`.
+fn run_now_message(
+    name: &str,
+    reply: std::io::Result<crate::daemon_protocol::AttachResponse>,
+) -> String {
+    use crate::daemon_client::{RunNowOutcome, run_now_outcome};
+    match reply {
+        Ok(resp) if resp.ok => match run_now_outcome(&resp) {
+            RunNowOutcome::Refused(why) => format!("Schedule '{name}' not started: {why}"),
+            RunNowOutcome::Started => format!("Ran schedule '{name}'"),
+            RunNowOutcome::SkippedStillRunning => format!("'{name}' already running — skipped"),
+        },
+        Ok(resp) => format!(
+            "Run-now failed: {}",
+            resp.error.unwrap_or_else(|| "unknown error".to_string())
+        ),
+        Err(e) => format!("Run-now failed: {e}"),
+    }
+}
+
+/// Show what became of a Run now, once per frame, and read the open Schedules
+/// manager's list again.
+fn drain_run_now(ui: &mut UiState) {
+    // All of them: a refusal must not hide behind another schedule's answer.
+    let answers: Vec<String> = ui.run_now.1.try_iter().collect();
+    if answers.is_empty() {
+        return;
+    }
+    ui.status_message = Some((answers.join("; "), std::time::Instant::now()));
+    if ui.mode == UiMode::ScheduledTasks {
+        ui.scheduled_live_names = live_schedule_names();
+        reload_schedule_refusals(ui);
+    }
+}
+
 /// Issue #1635: hand a finished upgrade's result to its dialog, and start the
 /// re-check a closed dialog asked for. Runs once per frame on the render
 /// thread; neither step blocks.
@@ -12682,6 +12751,31 @@ fn new_pane_spawn_agent_type(req: &NewPaneRequest) -> Option<AgentType> {
     }
 }
 
+/// The status line for an agent that was not started, and why.
+fn new_agent_failed(error: &crate::pane::PaneError) -> String {
+    format!("New agent failed: {}", error.start_failure_words())
+}
+
+/// The status line for a team that was not started, and why. It names a path
+/// the user chose: shown, never obeyed.
+fn team_not_started(why: &str) -> String {
+    format!(
+        "Team not started: {}",
+        crate::untrusted_text::escape_control_and_bidi(why)
+    )
+}
+
+/// PRD #2828: say why nothing was started, and bring the submitted form back
+/// with what was typed, so the user can change it or submit it again.
+fn restore_form_after_refusal(ui: &mut UiState, form: Option<NewPaneFormState>, why: String) {
+    ui.pending_last_command = None;
+    if let Some(form) = form {
+        ui.new_pane_form = Some(form);
+        ui.mode = UiMode::NewPaneForm;
+    }
+    ui.status_message = Some((why, std::time::Instant::now()));
+}
+
 /// Issue #555: the daemon refused an orchestration start because its run
 /// title is already held by another live orchestration in the same directory
 /// — the case the form's own check could not see, since its snapshot of live
@@ -14408,6 +14502,16 @@ fn dispatch_action(
                 // opens is exactly that text. Otherwise the trust prompt asks
                 // first, and nothing is spawned while it is open.
                 if let Some(chosen) = req.orchestration_config.as_ref() {
+                    // PRD #2828: before the user is asked to approve what
+                    // could not be started there.
+                    if let Some(why) = crate::orchestrator_context::team_folder_refusal(&req.dir) {
+                        restore_form_after_refusal(
+                            ui,
+                            submitted_orchestration_form,
+                            team_not_started(&why),
+                        );
+                        return Flow::Continue;
+                    }
                     let answer = pane.project_trust_state(&dir_str, &chosen.name);
                     let reread = || {
                         load_project_config(&req.dir).ok().flatten().and_then(|c| {
@@ -14433,13 +14537,13 @@ fn dispatch_action(
                             return Flow::Continue;
                         }
                         crate::trust_prompt::Gate::Refuse(message) => {
-                            ui.pending_last_command = None;
                             // Names a project path and orchestration from the
                             // config: shown, never obeyed.
-                            ui.status_message = Some((
+                            restore_form_after_refusal(
+                                ui,
+                                submitted_orchestration_form,
                                 crate::untrusted_text::escape_control_and_bidi(&message),
-                                std::time::Instant::now(),
-                            ));
+                            );
                             return Flow::Continue;
                         }
                     }
@@ -14474,20 +14578,33 @@ fn dispatch_action(
                     // opened by the person now looking at it, so the template's
                     // user gates mean what they say. `Attended` + no task is
                     // byte-for-byte the pre-#222 text.
-                    let published = prepare_orchestrator_prompt(
+                    // PRD #2828: without its instructions the orchestrator would
+                    // never get its role, so nothing is started, as the daemon
+                    // and the desktop start nothing.
+                    let published = match prepare_orchestrator_context(
                         &orch_config,
-                        &dir_str,
+                        &req.dir,
                         None,
                         Attendance::Attended,
-                    );
+                    ) {
+                        Ok(published) => published,
+                        Err(error) => {
+                            tracing::warn!(reason = %error, "the orchestration was not started: its context could not be published");
+                            let dir = crate::orchestrator_context::context_dir_of(&req.dir);
+                            restore_form_after_refusal(
+                                ui,
+                                submitted_orchestration_form,
+                                team_not_started(&error.client_sentence(&dir)),
+                            );
+                            return Flow::Continue;
+                        }
+                    };
                     // Issue #1233: the tab keeps the file its prompt names, so
                     // a compaction or `/clear` re-arm reads the task back from
                     // this orchestration's own context rather than from the
                     // project's shared mirror.
-                    let (prompt, context_path) = match published {
-                        Some(p) => (Some(p.prompt), Some(p.context_path)),
-                        None => (None, None),
-                    };
+                    let (prompt, context_path) =
+                        (Some(published.prompt), Some(published.context_path));
                     // PRD #89 M2b.2: keep a copy of the prepared prompt for the
                     // capture snapshot below — `prompt` itself is moved into
                     // `open_orchestration_tab`. Empty when the orchestration
@@ -14692,6 +14809,7 @@ fn dispatch_action(
                         }
                         Err(e) => {
                             let message = e.to_string();
+                            let why = e.start_failure_words();
                             if let Some(form) = submitted_orchestration_form.filter(|_| {
                                 message.contains(
                                     crate::daemon_protocol::START_ERR_ORCHESTRATION_TITLE_IN_USE,
@@ -14700,7 +14818,7 @@ fn dispatch_action(
                                 restore_form_after_title_refusal(ui, form);
                             } else {
                                 ui.status_message = Some((
-                                    format!("Orchestration failed: {message}"),
+                                    format!("Orchestration failed: {why}"),
                                     std::time::Instant::now(),
                                 ));
                             }
@@ -14878,7 +14996,7 @@ fn dispatch_action(
                         }
                         Err(e) => {
                             ui.status_message =
-                                Some((format!("New agent failed: {e}"), std::time::Instant::now()));
+                                Some((new_agent_failed(&e), std::time::Instant::now()));
                         }
                     }
                 } // close else (non-orchestration path)
@@ -15339,7 +15457,9 @@ fn dispatch_action(
                 Err(e) => {
                     // The daemon's error can quote the config: shown, never
                     // obeyed.
-                    let e = crate::untrusted_text::escape_control_and_bidi(&e);
+                    let e = crate::untrusted_text::escape_control_and_bidi(
+                        crate::daemon_client::without_refusal_labels(&e),
+                    );
                     ui.status_message = Some((
                         format!("Orchestration '{name}' not approved: {e}"),
                         std::time::Instant::now(),
@@ -15350,9 +15470,20 @@ fn dispatch_action(
             if !proceed {
                 // PRD #1790 Stage 4: the approval could not be recorded, so a
                 // held saved team the prompt was shown for is kept for a
-                // later start, rather than lost with the prompt.
-                if let TrustPromptPurpose::Restore(pending) = prompt.purpose {
-                    ui.held_saved_team_restores.push(pending.saved_pane);
+                // later start, rather than lost with the prompt. A form comes
+                // back, to be submitted again.
+                match prompt.purpose {
+                    TrustPromptPurpose::Restore(pending) => {
+                        ui.held_saved_team_restores.push(pending.saved_pane);
+                    }
+                    TrustPromptPurpose::Open {
+                        form: Some(form), ..
+                    } => {
+                        ui.new_pane_form = Some(form);
+                        ui.mode = UiMode::NewPaneForm;
+                    }
+                    TrustPromptPurpose::Open { form: None, .. }
+                    | TrustPromptPurpose::Request { .. } => {}
                 }
                 return Flow::Continue;
             }
@@ -15394,42 +15525,11 @@ fn dispatch_action(
                 }
             }
         }
+        // PRD #127 M3.3: fire the schedule now via the daemon's RunNow control
+        // message. PRD #127 N2: the manager stays open.
         Action::ScheduleRunNow(name) => {
-            // PRD #127 M3.3: fire the schedule now via the daemon's RunNow control message.
-            match send_daemon_request_blocking(&crate::daemon_protocol::AttachRequest::RunNow {
-                name: name.clone(),
-            }) {
-                Ok(resp) if resp.ok => {
-                    let msg = match crate::daemon_client::run_now_outcome_from_agents(&resp.agents)
-                    {
-                        crate::daemon_client::RunNowOutcome::Started => {
-                            format!("Ran schedule '{name}'")
-                        }
-                        crate::daemon_client::RunNowOutcome::SkippedStillRunning => {
-                            format!("'{name}' already running — skipped")
-                        }
-                    };
-                    ui.status_message = Some((msg, std::time::Instant::now()));
-                }
-                Ok(resp) => {
-                    ui.status_message = Some((
-                        format!(
-                            "Run-now failed: {}",
-                            resp.error.unwrap_or_else(|| "unknown error".to_string())
-                        ),
-                        std::time::Instant::now(),
-                    ));
-                }
-                Err(e) => {
-                    ui.status_message =
-                        Some((format!("Run-now failed: {e}"), std::time::Instant::now()));
-                }
-            }
-            // PRD #127 N2: dialog stays open after run-now; refresh live-status snapshot.
-            if ui.mode == UiMode::ScheduledTasks {
-                ui.scheduled_live_names = live_schedule_names();
-                reload_schedule_refusals(ui);
-            }
+            let request = crate::daemon_protocol::AttachRequest::RunNow { name: name.clone() };
+            start_run_now(ui, name, move || send_daemon_request_blocking(&request));
         }
         Action::ScheduleDelete(name) => {
             // PRD #127 M3.3: remove the DEFINITION only — rewrite the global
@@ -19247,7 +19347,8 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
                 ui.trust_request_retry_at =
                     Some(std::time::Instant::now() + TRUST_REQUEST_RETRY_AFTER);
                 crate::untrusted_text::escape_control_and_bidi(&format!(
-                    "Orchestration '{orchestration}': the deck did not record the decline: {e}"
+                    "Orchestration '{orchestration}': the deck did not record the decline: {}",
+                    crate::daemon_client::without_refusal_labels(&e)
                 ))
             }
         };
@@ -19340,8 +19441,9 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
             // The daemon's error can quote the config: shown, never obeyed.
             ui.status_message = Some((
                 crate::untrusted_text::escape_control_and_bidi(&format!(
-                    "Orchestration '{}' needs approval, but its review could not be read: {e}",
-                    request.orchestration
+                    "Orchestration '{}' needs approval, but its review could not be read: {}",
+                    request.orchestration,
+                    crate::daemon_client::without_refusal_labels(&e)
                 )),
                 std::time::Instant::now(),
             ));
@@ -21841,6 +21943,7 @@ pub fn run_tui(
             // PRD #1401: how the latest `o` launch settled, from the thread that
             // watches the browser.
             drain_pull_request_launch(&state, &mut ui);
+            drain_run_now(&mut ui);
 
             let mut snapshot = state.blocking_read().clone();
             // A restart the subscriber applied since the drop above is dropped
@@ -25116,17 +25219,21 @@ fn render_frame(
 /// button to the notice's rows is laid out over the whole frame as before the
 /// notice existed, covering the notice while it is open; the notice is still
 /// held, and is back once the modal closes.
+///
+/// PRD #2828: a dialog that would cover part of a status message of more than
+/// one row goes above the message ([`message_bar_area`]), so without room
+/// above the notice it is laid out there.
 fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
-    let full = frame.area();
+    let full = match ui.status_message_area {
+        Some(message) => rows_above(frame.area(), message.y),
+        None => frame.area(),
+    };
     let above = match ui.restart_notice_area {
-        Some(notice) if notice.y > full.y => Rect {
-            height: notice.y - full.y,
-            ..full
-        },
+        Some(notice) if notice.y > full.y => rows_above(full, notice.y),
         _ => return full,
     };
     // Nothing to lay out: no modal is open, or it is the notice's own list,
-    // which is drawn over the whole frame.
+    // which has no need of the notice's rows in view.
     if !overlay_blocks_mouse(&ui.mode) || ui.mode == UiMode::RestartNotice {
         return full;
     }
@@ -25137,25 +25244,136 @@ fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
     }
 }
 
+/// The rows of `area` above row `y`.
+fn rows_above(area: Rect, y: u16) -> Rect {
+    Rect {
+        height: y.saturating_sub(area.y).min(area.height),
+        ..area
+    }
+}
+
+/// PRD #2828: the part of the bottom bar's `area` its status message is drawn
+/// in. A dialog that, drawn over the whole frame, ends above the message's rows
+/// changes nothing: both stay where they are. One that covered the first of
+/// several rows would leave an end that can say the opposite ("approved." of
+/// "nothing was approved."), so it is laid out above the message
+/// ([`overlay_area`]), where the whole of it can be read. The trust prompt and
+/// the directory picker go there even when that shows fewer of the rows they
+/// scroll, given the heights below. Otherwise a dialog that would lose a row, a
+/// choice or a button there keeps the whole frame, and the message is cut to
+/// its beginning, on the bar's last row; that includes the other dialogs that
+/// scroll (the restart notice's list, Upgrade, Upgrade all, Interrupted work).
+/// With another row below the bar (the experimental label, a hook notice), a
+/// tall dialog can cover that row too, as it can any one-row message.
+fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
+    ui.status_message_area = None;
+    let Some((message, _)) = &ui.status_message else {
+        return area;
+    };
+    let (_, width) = mode_chip_bar_split(ui.mode, area.width);
+    if !overlay_blocks_mouse(&ui.mode)
+        || ui.mode == UiMode::CopyMode
+        || status_message_lines(message, width, area.height).len() < 2
+    {
+        return area;
+    }
+    let full = frame.area();
+    if modal_bottom(frame, full, ui) <= area.y {
+        return area;
+    }
+    let above = rows_above(full, area.y);
+    let fits = match ui.mode {
+        // These two scroll, and keep their buttons and a few rows of what
+        // they scroll at these heights.
+        UiMode::TrustPrompt if above.height >= 12 => true,
+        UiMode::DirPicker if above.height >= 16 => true,
+        _ => modal_drawing(frame, above, ui) == modal_drawing(frame, full, ui),
+    };
+    if fits {
+        ui.status_message_area = Some(area);
+        return area;
+    }
+    Rect {
+        y: area.bottom() - 1,
+        height: 1,
+        ..area
+    }
+}
+
+/// Draw the open modal in `area` into a scratch buffer whose cells all start as
+/// `blank`, so nothing reaches the screen. What drawing changes in a dialog's
+/// own state, and a later frame or key reads, is put back: scroll positions,
+/// which rows of a question or an upgrade count as seen, and when the stop
+/// question was last drawn whole. The click targets, the confirmation drawing
+/// ([`UiState::confirm_drawing`]) and the review's scroll limit and place it
+/// writes are temporary, overwritten by the final draw that always follows in
+/// [`render_overlays`].
+///
+/// Two more writes are kept, and neither gives a wrong result. Interrupted
+/// work's `question_seen` is reset when its question's rows change: drawing
+/// only marks rows as not seen, and a row counts as seen from what the flushed
+/// screen shows. The quit dialog's forecast is taken from its slot once read
+/// ([`follow_quit_forecast`]): it is stored on `ui`, where the final draw finds
+/// it.
+fn draw_modal_to_scratch(
+    frame: &mut Frame,
+    area: Rect,
+    ui: &mut UiState,
+    blank: ratatui::buffer::Cell,
+) -> Buffer {
+    let mut scratch = Buffer::filled(frame.area(), blank);
+    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    let picker = ui.dir_picker.clone();
+    let upgrade = ui.upgrade_dialog.clone();
+    let upgrade_all = ui.upgrade_all.as_ref().map(|(dialog, _)| dialog.clone());
+    let review_scroll = ui.trust_prompt.as_ref().map(|prompt| prompt.scroll);
+    let stop_question = ui
+        .agent_permission_prompt
+        .as_ref()
+        .map(|prompt| (prompt.opened_at, prompt.drawn_whole));
+    let notice_scroll = ui.restart_notice.as_ref().map(|notice| notice.scroll);
+    let interrupted_scroll = interrupted_work_view::scroll(ui);
+    draw_modal(frame, area, ui);
+    ui.dir_picker = picker;
+    ui.upgrade_dialog = upgrade;
+    if let Some(((dialog, _), before)) = ui.upgrade_all.as_mut().zip(upgrade_all) {
+        *dialog = before;
+    }
+    if let Some((prompt, scroll)) = ui.trust_prompt.as_mut().zip(review_scroll) {
+        prompt.scroll = scroll;
+    }
+    if let Some((prompt, before)) = ui.agent_permission_prompt.as_mut().zip(stop_question) {
+        (prompt.opened_at, prompt.drawn_whole) = before;
+    }
+    if let Some((notice, scroll)) = ui.restart_notice.as_mut().zip(notice_scroll) {
+        notice.scroll = scroll;
+    }
+    interrupted_work_view::set_scroll(ui, interrupted_scroll);
+    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    scratch
+}
+
+/// PRD #2828: the row below the last one the open modal touches when laid out
+/// in `area`, the cells it only clears included; 0 when it draws nothing.
+fn modal_bottom(frame: &mut Frame, area: Rect, ui: &mut UiState) -> u16 {
+    // A symbol no dialog draws, so that a cleared cell differs from it.
+    let untouched = ratatui::buffer::Cell::new("\u{10ffff}");
+    let drawn = draw_modal_to_scratch(frame, area, ui, untouched.clone());
+    let rows = drawn.area;
+    (rows.top()..rows.bottom())
+        .rev()
+        .find(|y| (rows.left()..rows.right()).any(|x| drawn[(x, *y)] != untouched))
+        .map_or(0, |y| y + 1)
+}
+
 /// What the open modal shows when laid out in `area`: each visible symbol with
-/// its column, row by row from the first row showing one. Drawn into a blank
-/// scratch buffer, so nothing reaches the screen. The directory picker's scroll
-/// and what the upgrade dialog counts as seen are restored afterwards; the
-/// click targets and the confirmation drawing ([`UiState::confirm_drawing`])
-/// it writes are temporary, overwritten by the final draw that always follows
-/// in [`render_overlays`]. Two areas whose drawings are equal show
+/// its column, row by row from the first row showing one
+/// ([`draw_modal_to_scratch`]). Two areas whose drawings are equal show
 /// the same text, choices, buttons and borders, wherever each centres them;
 /// cleared cells are not compared, as a dialog that clears all of its area
 /// shows nothing more in a taller one.
 fn modal_drawing(frame: &mut Frame, area: Rect, ui: &mut UiState) -> Vec<Vec<(u16, String)>> {
-    let mut scratch = ratatui::buffer::Buffer::empty(frame.area());
-    std::mem::swap(frame.buffer_mut(), &mut scratch);
-    let picker = ui.dir_picker.clone();
-    let upgrade = ui.upgrade_dialog.clone();
-    draw_modal(frame, area, ui);
-    ui.dir_picker = picker;
-    ui.upgrade_dialog = upgrade;
-    std::mem::swap(frame.buffer_mut(), &mut scratch);
+    let scratch = draw_modal_to_scratch(frame, area, ui, ratatui::buffer::Cell::EMPTY);
     let drawn = scratch.area;
     let mut rows: Vec<Vec<(u16, String)>> = (drawn.top()..drawn.bottom())
         .map(|y| {
@@ -25186,16 +25404,6 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
     ui.form_field_rects.clear();
     ui.form_chip_rects.clear();
     ui.form_button_rects.clear();
-    if ui.mode == UiMode::RestartNotice && ui.restart_notice.is_some() {
-        // The notice's own list: nothing it would cover needs to stay in view.
-        let full = frame.area();
-        // PRD #1790 stage 2: with a line leading to the interrupted work.
-        let hint = interrupted_work_view::restart_notice_hint(ui);
-        if let Some(notice) = ui.restart_notice.as_mut() {
-            ui.modal_button_rects =
-                render_restart_notice_overlay(frame, full, notice, &ui.keybindings, hint);
-        }
-    }
     // PRD #241 review F5, G-fix7g: an open confirmation's drawing becomes the
     // record of which choices this frame shows. The record is the render gate:
     // until a frame has recorded the open confirmation, the run loop drains its
@@ -25206,8 +25414,6 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
     draw_modal(frame, area, ui);
 }
 
-/// Draw the open modal overlay in `area`, recording its click targets on `ui`.
-/// The restart notice's own list is drawn by [`render_overlays`].
 /// The quit dialog's forecast, read off the event loop.
 type QuitForecastSlot =
     std::sync::Arc<std::sync::Mutex<Option<Vec<(String, crate::interrupted_work::ComesBack)>>>>;
@@ -25253,8 +25459,17 @@ fn follow_quit_forecast(ui: &mut UiState) {
     }
 }
 
+/// Draw the open modal overlay in `area`, recording its click targets on `ui`.
 fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
     follow_quit_forecast(ui);
+    if ui.mode == UiMode::RestartNotice && ui.restart_notice.is_some() {
+        // PRD #1790 stage 2: with a line leading to the interrupted work.
+        let hint = interrupted_work_view::restart_notice_hint(ui);
+        if let Some(notice) = ui.restart_notice.as_mut() {
+            ui.modal_button_rects =
+                render_restart_notice_overlay(frame, area, notice, &ui.keybindings, hint);
+        }
+    }
     if ui.mode == UiMode::Help {
         ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
     }
@@ -27023,12 +27238,51 @@ fn render_mode_chip(frame: &mut Frame, mode: UiMode, area: Rect) -> Rect {
     }
 }
 
+/// PRD #2828: a status message as it is drawn beside the mode chip, `width`
+/// columns wide. One that does not fit is wrapped, since the end of a refusal
+/// is where it says what to do; a word wider than the row, such as a path, is
+/// broken. In `rows` rows that are too few, the last one runs on and is cut at
+/// its edge.
+fn status_message_lines(message: &str, width: u16, rows: u16) -> Vec<String> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let width = usize::from(width).max(1);
+    let rows = usize::from(rows).max(1);
+    if message.width() <= width || rows == 1 {
+        return vec![message.to_string()];
+    }
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for word in message.split_whitespace() {
+        if used > 0 {
+            if used + 1 + word.width() <= width || lines.len() == rows {
+                lines.last_mut().expect("never empty").push(' ');
+                used += 1;
+            } else {
+                lines.push(String::new());
+                used = 0;
+            }
+        }
+        for c in word.chars() {
+            let cells = c.width().unwrap_or(0);
+            if used > 0 && used + cells > width && lines.len() < rows {
+                lines.push(String::new());
+                used = 0;
+            }
+            lines.last_mut().expect("never empty").push(c);
+            used += cells;
+        }
+    }
+    lines
+}
+
 /// PRD #144 — how many rows the bottom bar will occupy this frame, so the layout
 /// pass can reserve exactly that height (a wrapped 2-row bar must cede one row
 /// from the dashboard/pane region or the cards clip/overlap). Input / status
 /// modes render a single-row bar (an input field or a status message); the
 /// default button bar wraps via [`layout_button_bar`] across the full frame
-/// width. Mirrors the button set `render_bottom_bar` builds: the dashboard /
+/// width. In the modes that show that bar, a status message takes the rows it
+/// needs instead, up to half the frame ([`status_message_lines`]).
+/// Mirrors the button set `render_bottom_bar` builds: the dashboard /
 /// orchestration views append the context buttons, the Mode view shows only the
 /// global commands. The enabled/disabled state never changes a button's width
 /// (disabled buttons render full-label-but-dimmed), so it is irrelevant here.
@@ -27041,7 +27295,11 @@ fn render_mode_chip(frame: &mut Frame, mode: UiMode, area: Rect) -> Rect {
 fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
     let rows = match ui.mode {
         UiMode::Filter | UiMode::Rename | UiMode::PaneInput | UiMode::CopyMode => 1,
-        _ if ui.status_message.is_some() => 1,
+        _ if let Some((msg, _)) = &ui.status_message => {
+            let (_, width) = mode_chip_bar_split(ui.mode, width);
+            // At most half the screen, however long the message is.
+            status_message_lines(msg, width, frame_height / 2).len() as u16
+        }
         _ => {
             let mut buttons = global_bar_buttons(&ui.keybindings, ui.mode, true);
             // PRD #2119: reserved for `Generate`, the longer of the two
@@ -27169,6 +27427,7 @@ fn render_bottom_bar_below_notice(
     // The single-row branches take the chip-shortened rect; the wrapping button
     // bar keeps the FULL rect and indents only its row 0, so a wrapped bar does
     // not pay the chip's ~10 cells on every row (see `layout_button_bar`).
+    let area = message_bar_area(frame, ui, area);
     let full_area = area;
     let (chip_band, _) = mode_chip_bar_split(ui.mode, area.width);
     let area = render_mode_chip(frame, ui.mode, area);
@@ -27250,9 +27509,12 @@ fn render_bottom_bar_below_notice(
         }
         _ => {
             if let Some((ref msg, _)) = ui.status_message {
-                let line = Line::styled(msg.as_str(), Style::default().fg(Color::Yellow));
-                frame.render_widget(Paragraph::new(line), area);
-                // A transient status message occupies the bar row this frame;
+                let lines: Vec<Line> = status_message_lines(msg, area.width, area.height)
+                    .into_iter()
+                    .map(|line| Line::styled(line, Style::default().fg(Color::Yellow)))
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), area);
+                // A transient status message occupies the bar's rows this frame;
                 // no buttons are drawn, so nothing is hit-testable.
                 ui.button_rects.clear();
             } else {
@@ -43134,7 +43396,12 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
-        let prompt = prepare_orchestrator_prompt(&config, cwd, None, Attendance::Attended);
+        let prompt = crate::orchestrator_context::prepare_orchestrator_prompt(
+            &config,
+            cwd,
+            None,
+            Attendance::Attended,
+        );
         assert!(prompt.is_some());
         let published = prompt.unwrap();
         let prompt = published.prompt;
@@ -43177,8 +43444,13 @@ mod tests {
                 clear: true,
             }],
         };
-        let first = prepare_orchestrator_prompt(&config, cwd, Some("TASK"), Attendance::Attended)
-            .expect("first publish");
+        let first = crate::orchestrator_context::prepare_orchestrator_prompt(
+            &config,
+            cwd,
+            Some("TASK"),
+            Attendance::Attended,
+        )
+        .expect("first publish");
         let mut slot = Some(first.context_path.clone());
         let rearmed = crate::orchestrator_context::reassert_orchestrator_prompt(
             &config,
@@ -53234,14 +53506,25 @@ mod tests {
     /// handler, and dispatch the `SpawnPane` it yields against `pane` — which
     /// also backs the `TabManager`, since that is what creates role panes.
     fn submit_orchestration_form_against(pane: Arc<RefusingPaneController>) -> UiState {
+        // PRD #1885: approved, so the start reaches the daemon whose refusal
+        // these tests are about.
+        submit_orchestration_form_in(pane, |dir| {
+            crate::project_trust::approve_orchestration_for_test(dir, &make_orchestration("review"))
+        })
+    }
+
+    /// [`submit_orchestration_form_against`], with the project folder set up
+    /// by `prepare`.
+    fn submit_orchestration_form_in(
+        pane: Arc<RefusingPaneController>,
+        prepare: impl FnOnce(&Path),
+    ) -> UiState {
         let tmp = tempdir().expect("tempdir");
         let dir = tmp.path().join("myproj");
         std::fs::create_dir_all(&dir).expect("project dir");
+        prepare(&dir);
         let mut ui = default_ui();
         ui.mode = UiMode::NewPaneForm;
-        // PRD #1885: approved, so the start reaches the daemon whose refusal
-        // these tests are about.
-        crate::project_trust::approve_orchestration_for_test(&dir, &make_orchestration("review"));
         ui.new_pane_form = Some(NewPaneFormState::new(
             dir,
             "myproj".to_string(),
@@ -53272,6 +53555,133 @@ mod tests {
             Rect::new(0, 0, 200, 50),
         );
         ui
+    }
+
+    /// PRD #2828: how long to wait before starting a second agent like one the
+    /// deck just brought back is said without the names of the layers the
+    /// refusal passed. `status_message_010_…` draws it.
+    #[test]
+    fn a_refused_second_start_says_on_the_status_line_how_long_to_wait() {
+        let refused = |label: &str| {
+            let refusal = crate::daemon_client::ClientError::Server(format!(
+                "{label}: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            ));
+            new_agent_failed(&PaneError::CommandFailed(PaneError::of_daemon(refusal)))
+        };
+        let shown = refused("start-agent");
+        assert_eq!(
+            shown,
+            format!(
+                "New agent failed: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            )
+        );
+        // Another request's refusal, and one with a code, read the same.
+        for label in [
+            "start-prepared-agent",
+            crate::daemon_protocol::START_ERR_CWD_NOT_A_DIRECTORY,
+        ] {
+            assert_eq!(refused(label), shown, "{label}");
+        }
+        // A team's start tells it the same way, and how far the start got.
+        let refusal = |code: &str| {
+            let refused = crate::daemon_client::ClientError::Server(format!("{code}: no room"));
+            PaneError::CommandFailed(PaneError::of_daemon(refused))
+        };
+        let team = crate::tab::TabError::from(refusal("publish-failed"));
+        assert_eq!(team.start_failure_words(), "no room");
+        let partly = crate::tab::TabError::PartlyStarted {
+            started: 2,
+            source: refusal("start-agent"),
+        };
+        assert_eq!(
+            partly.start_failure_words(),
+            "after 2 of its roles started or may have started: no room"
+        );
+        // An error that is no refusal of the daemon's stays whole.
+        let other = PaneError::CommandFailed("start-agent: no answer".to_string());
+        assert_eq!(
+            new_agent_failed(&other),
+            "New agent failed: Command failed: start-agent: no answer"
+        );
+    }
+
+    /// PRD #2828: a team whose instructions cannot be written, and one the
+    /// trust check refuses outright, start nothing and bring the form back as
+    /// it was submitted, with the reason on the status line.
+    #[test]
+    fn a_team_that_is_refused_brings_its_form_back() {
+        let controller = || {
+            Arc::new(RefusingPaneController {
+                error: "nothing may reach the daemon".to_string(),
+                inner: CapturingPaneController::new(),
+            })
+        };
+        let unwritable = submit_orchestration_form_in(controller(), |dir| {
+            crate::project_trust::approve_orchestration_for_test(
+                dir,
+                &make_orchestration("review"),
+            );
+            std::fs::write(dir.join(".dot-agent-deck"), b"in the way").unwrap();
+        });
+        // No approval, and a daemon that cannot ask for one.
+        let unapproved = submit_orchestration_form_in(controller(), |_| {});
+        for (ui, says) in [
+            (unwritable, "Team not started: "),
+            (unapproved, crate::trust_prompt::OLDER_DAEMON_NOTE),
+        ] {
+            let status = ui.status_message.as_ref().map_or("", |(m, _)| m.as_str());
+            assert!(status.starts_with(says), "{status}");
+            assert_eq!(ui.mode, UiMode::NewPaneForm, "{says}");
+            let form = ui.new_pane_form.as_ref().expect("the form is back");
+            assert_eq!(form.name, "myproj-orchestrator-1");
+            assert!(form.selected_orchestration().is_some());
+            assert_eq!(form.focused, FormField::Name, "Enter submits it again");
+            assert!(ui.submitted_orchestration_form.is_none());
+        }
+    }
+
+    /// PRD #2828: Run now does not hold the TUI up while the daemon starts the
+    /// run: it says that the schedule is starting, and what became of it once
+    /// the daemon has answered.
+    #[test]
+    fn run_now_waits_for_the_daemon_off_the_input_thread() {
+        use crate::daemon_protocol::AttachResponse;
+        let mut ui = default_ui();
+        let status = |ui: &UiState| ui.status_message.as_ref().unwrap().0.clone();
+        let (answer, answered) = std::sync::mpsc::channel::<AttachResponse>();
+        start_run_now(&mut ui, "nightly".into(), move || {
+            answered.recv().map_err(std::io::Error::other)
+        });
+        assert_eq!(status(&ui), "Starting schedule 'nightly'…");
+        drain_run_now(&mut ui);
+        assert_eq!(status(&ui), "Starting schedule 'nightly'…");
+
+        let mut reply = AttachResponse::ok();
+        reply.agents = Some(vec![crate::daemon_client::RUN_NOW_REFUSED.to_string()]);
+        reply.error = Some("a disk without file permissions".to_string());
+        answer.send(reply).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while status(&ui).starts_with("Starting") {
+            assert!(std::time::Instant::now() < until, "no answer was shown");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drain_run_now(&mut ui);
+        }
+        assert_eq!(
+            status(&ui),
+            "Schedule 'nightly' not started: a disk without file permissions"
+        );
+
+        // Two answers in one frame are both shown.
+        for answer in ["Schedule 'a' not started: no folder", "Ran schedule 'b'"] {
+            ui.run_now.0.send(answer.to_string()).unwrap();
+        }
+        drain_run_now(&mut ui);
+        assert_eq!(
+            status(&ui),
+            "Schedule 'a' not started: no folder; Ran schedule 'b'"
+        );
     }
 
     /// Scenario: Open the new-pane form with no orchestration known live, so the
@@ -53384,6 +53794,8 @@ mod tests {
         >,
         /// Issue #2330: every request id declined through it.
         denials: std::sync::Mutex<Vec<u64>>,
+        /// When set, what declining a request is refused with.
+        deny_error: std::sync::Mutex<Option<String>>,
         /// Issue #2330: when set, what reading the trust state answers.
         read_error: std::sync::Mutex<Option<String>>,
         inner: CapturingPaneController,
@@ -53403,6 +53815,7 @@ mod tests {
                 approvals: std::sync::Mutex::new(Vec::new()),
                 approve_answer: std::sync::Mutex::new(None),
                 denials: std::sync::Mutex::new(Vec::new()),
+                deny_error: std::sync::Mutex::new(None),
                 read_error: std::sync::Mutex::new(None),
                 inner: CapturingPaneController::new(),
             }
@@ -53491,6 +53904,9 @@ mod tests {
             String,
         > {
             self.denials.lock().unwrap().push(id);
+            if let Some(e) = self.deny_error.lock().unwrap().clone() {
+                return Err(e);
+            }
             Ok(crate::daemon_client::GatedQuery::Answered(
                 Default::default(),
             ))
@@ -53939,6 +54355,32 @@ mod tests {
             "got {status:?}"
         );
         assert!(ui.trust_prompt.is_none(), "no second review for it");
+    }
+
+    /// Scenario: `Esc` declines a request, and the daemon refuses to record
+    /// it. The status line says so in the daemon's sentence, without the
+    /// request's name the daemon puts in front.
+    #[test]
+    fn request_tui_002_a_refused_decline_is_told_in_the_daemons_sentence() {
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        *pc.deny_error.lock().unwrap() =
+            Some("deny-trust-request: this daemon raises no approval requests".to_string());
+        let mut ui = default_ui();
+        let snapshot = requesting(&pc.view, 3, 1);
+
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        arm(&mut ui);
+        handle_trust_prompt_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &mut ui);
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        assert_eq!(
+            glossary_status_text(&ui),
+            Some(
+                "Orchestration 'review': the deck did not record the decline: this daemon raises \
+                 no approval requests"
+            )
+        );
     }
 
     /// Scenario: The review of a request is open when the daemon's list stops
@@ -54444,6 +54886,270 @@ mod tests {
         assert_eq!(scroll(&ui), Some(max - 1));
         assert_eq!(ui.mode, UiMode::TrustPrompt);
         assert!(pc.inner.recorded_orchestration_names().is_empty());
+    }
+
+    /// Scenario: Start an orchestration while the daemon refuses to check its
+    /// approval, then approve one while the daemon cannot write its approval
+    /// store, each time with a code in front of the daemon's sentence. The
+    /// status line shows each sentence alone, as the desktop app does.
+    #[spec("dashboard/status-message/011")]
+    #[test]
+    fn status_message_011_a_refused_approval_is_told_in_the_daemons_sentence() {
+        let refused =
+            |why: &str| format!("{}: {why}", crate::daemon_protocol::PROJECT_ERR_UNRESOLVED);
+        let status_row = |ui: &mut UiState| frame_rows_at(&AppState::default(), ui, 140, 1).pop();
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+
+        let mut ui = default_ui();
+        *pc.read_error.lock().unwrap() = Some(refused("that path is not a project directory"));
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        assert_eq!(
+            status_row(&mut ui).as_deref(),
+            Some(
+                " COMMAND  Orchestration not started: its approval could not be checked (that \
+                 path is not a project directory)."
+            )
+        );
+
+        let mut ui = default_ui();
+        *pc.read_error.lock().unwrap() = None;
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        *pc.approve_answer.lock().unwrap() = Some(Err(refused(
+            "the approval store could not be read or written",
+        )));
+        dispatch_against(Action::ApproveProjectTrust, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(
+            status_row(&mut ui).as_deref(),
+            Some(
+                " COMMAND  Orchestration 'review' not approved: the approval store could not be \
+                 read or written"
+            )
+        );
+    }
+
+    /// Scenario: In an 80x24 terminal, approve an orchestration with a long
+    /// review whose text changed while it was shown. The review opens again
+    /// above the message, which can be read whole, "nothing was approved"
+    /// included, and the review still scrolls to its end.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_a_dialog_does_not_cover_a_wrapped_message() {
+        let tmp = tempdir().expect("tempdir");
+        let mut config = make_orchestration("review");
+        let long: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        config.roles[0].prompt_template = Some(long.join("\n"));
+        let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
+        let mut tm = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
+            "{}: changed",
+            crate::daemon_protocol::PROJECT_ERR_TRUST_TEXT_CHANGED
+        )));
+        dispatch_against(Action::ApproveProjectTrust, &mut ui, pc.as_ref(), &mut tm);
+        assert_eq!(ui.mode, UiMode::TrustPrompt, "the new text is shown");
+
+        let message = |rows: &[String]| {
+            rows[22..]
+                .iter()
+                .map(|row| row.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for end in [false, true] {
+            if end {
+                handle_trust_prompt_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut ui);
+            }
+            let rows = draw_sized(&mut ui, 80, 24);
+            let shown = rows.join("\n");
+            assert!(
+                message(&rows).ends_with(
+                    "Orchestration 'review' changed while it was shown, so nothing was approved. \
+                     Review the new text."
+                ),
+                "{shown}"
+            );
+            assert!(
+                shown.contains(crate::trust_prompt::PromptAction::Start.approve_label()),
+                "{shown}"
+            );
+            let prompt = ui.trust_prompt.as_ref().unwrap();
+            assert!(prompt.max_scroll > 0, "precondition: a long review");
+            assert_eq!(prompt.scroll, if end { prompt.max_scroll } else { 0 });
+        }
+    }
+
+    /// Scenario: In an 80x24 terminal, a status message of several rows is up
+    /// while the directory picker or the New Agent form is open. Two rows are
+    /// clear of the picker, which stays where it is; it is laid out above more.
+    /// The form is too where all of it fits, and otherwise keeps every row
+    /// while the message is cut to its beginning: neither ever leaves only a
+    /// message's end.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_the_picker_and_the_form_leave_a_message_readable() {
+        let tmp = tempdir().expect("tempdir");
+        for n in 0..30 {
+            std::fs::create_dir(tmp.path().join(format!("dir{n:02}"))).unwrap();
+        }
+        // Up to the six rows the picker gives way to, and beyond.
+        for repeats in [15, 45, 70] {
+            for mode in [UiMode::DirPicker, UiMode::NewPaneForm] {
+                let mut ui = default_ui();
+                ui.dir_picker = Some(DirPickerState::new(tmp.path().to_path_buf()));
+                ui.new_pane_form = Some(NewPaneFormState::new(
+                    tmp.path().to_path_buf(),
+                    "agent".to_string(),
+                    "claude".to_string(),
+                    vec![make_orchestration("review")],
+                ));
+                ui.mode = mode;
+                let alone = draw_sized(&mut ui, 80, 24).join("\n");
+                let text = format!("Not started: {}until then.", "waiting ".repeat(repeats));
+                ui.status_message = Some((text.clone(), std::time::Instant::now()));
+                let rows = draw_sized(&mut ui, 80, 24);
+                let shown = rows.join("\n");
+                let label = format!("{mode:?}, {repeats}:\n{shown}");
+                assert!(shown.contains("Not started: waiting"), "{label}");
+                let words: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+                let whole = words.join(" ").ends_with(&text);
+                if !whole {
+                    assert!(rows[23].contains("Not started: waiting"), "{label}");
+                    assert!(!shown.contains("until then."), "{label}");
+                }
+                match mode {
+                    UiMode::DirPicker => assert_eq!(whole, repeats < 70, "{label}"),
+                    _ => assert!(whole || repeats > 15, "{label}"),
+                }
+                for button in ["[Confirm", "[Submit", "[Cancel"] {
+                    assert_eq!(shown.contains(button), alone.contains(button), "{label}");
+                }
+            }
+        }
+    }
+
+    /// Scenario: A two-row status message is up while a dialog that ends above
+    /// it is open: the restart notice's list at 80x24, the directory picker at
+    /// 60x16, and the short star prompt at 80x24. The whole message can be read
+    /// and the dialog's own cells are as they were before the message appeared,
+    /// so the dialog neither moves nor shrinks.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_a_dialog_clear_of_the_message_changes_nothing() {
+        let tmp = tempdir().expect("tempdir");
+        for n in 0..30 {
+            std::fs::create_dir(tmp.path().join(format!("dir{n:02}"))).unwrap();
+        }
+        for (mode, width, height) in [
+            (UiMode::RestartNotice, 80u16, 24u16),
+            (UiMode::DirPicker, 60, 16),
+            (UiMode::StarPrompt, 80, 24),
+        ] {
+            let mut ui = default_ui();
+            ui.dir_picker = Some(DirPickerState::new(tmp.path().to_path_buf()));
+            if mode == UiMode::RestartNotice {
+                let mut notice = RestartNotice::default();
+                notice.join(
+                    StoppedIdentity {
+                        pane: Some("p1".to_string()),
+                        key: None,
+                        agent: Some("1".to_string()),
+                        process: crate::daemon_client::Incarnation::from(Some("old".to_string())),
+                    },
+                    crate::daemon_client::StoppedAgent {
+                        label: "coder".to_string(),
+                        role: None,
+                        orchestration: None,
+                    },
+                );
+                ui.restart_notice = Some(notice);
+            }
+            ui.mode = mode;
+            // The dialog's own cells: what is beside it is laid out anew for a
+            // taller message.
+            let dialog = |rows: &[String]| {
+                rows.iter()
+                    .enumerate()
+                    .skip_while(|(_, row)| !row.contains('┌'))
+                    .take_while(|(_, row)| row.contains(['┌', '│', '└']))
+                    .map(|(y, row)| {
+                        let left = row.find(['┌', '│', '└']).unwrap();
+                        let right = row.rfind(['┐', '│', '┘']).unwrap();
+                        let x = row[..left].chars().count();
+                        (y, x, row[left..right].to_string())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let alone = dialog(&draw_sized(&mut ui, width, height));
+            assert!(alone.len() > 4, "precondition: {mode:?} is drawn");
+            let words = usize::from(width) / 8;
+            let text = format!("Not started: {}until then.", "waiting ".repeat(words));
+            ui.status_message = Some((text.clone(), std::time::Instant::now()));
+            let rows = draw_sized(&mut ui, width, height);
+            let label = format!("{mode:?}:\n{}", rows.join("\n"));
+            assert!(
+                !rows[usize::from(height) - 1].contains("Not started"),
+                "precondition: two rows: {label}"
+            );
+            let shown: Vec<&str> = rows[usize::from(height) - 2..]
+                .iter()
+                .flat_map(|row| row.split_whitespace())
+                .collect();
+            assert!(shown.join(" ").ends_with(&text), "{label}");
+            assert_eq!(dialog(&rows), alone, "{label}");
+        }
+    }
+
+    /// Scenario: The "Let agents stop the deck?" question is open in a 60x8
+    /// terminal with a status message so long that the question does not fit
+    /// above it. Frames keep being drawn; once the short key delay has passed,
+    /// `Esc` closes the question.
+    #[spec("dashboard/status-message/012")]
+    #[test]
+    fn status_message_012_measuring_the_stop_question_does_not_restart_its_key_delay() {
+        let pc = AnsweringPaneController::new();
+        let mut ui = default_ui();
+        poll_agent_permissions(&mut ui, &asking_to_stop("req-1", 3), &pc);
+        ui.status_message = Some(("waiting ".repeat(80), std::time::Instant::now()));
+        let area = Rect::new(0, 0, 60, 8);
+        let bar = bottom_bar_rows(&ui, area.width, area.height);
+        let above = rows_above(area, area.height - bar);
+        let request = &ui.agent_permission_prompt.as_ref().unwrap().request;
+        let whole = |rows: u16| {
+            crate::agent_permission_prompt::render_to_buffer_answerable(
+                request,
+                Default::default(),
+                area.width,
+                rows,
+            )
+            .1
+        };
+        assert!(whole(area.height), "precondition: the frame shows it whole");
+        assert!(!whole(above.height), "precondition: the rows above do not");
+
+        draw_sized(&mut ui, area.width, area.height);
+        let_agent_permission_arm(&mut ui);
+        draw_sized(&mut ui, area.width, area.height);
+        press(&mut ui, KeyCode::Esc);
+        assert!(ui.agent_permission_prompt.is_none(), "Esc was ignored");
     }
 
     /// Scenario: approve, with `a`, an orchestration whose config name
@@ -56819,6 +57525,11 @@ mod tests {
     }
 
     fn glossary_frame_rows_at_width(state: &AppState, ui: &mut UiState, width: u16) -> Vec<String> {
+        frame_rows_at(state, ui, width, 1)
+    }
+
+    /// The same at `width`, with `bar_rows` rows for the bottom bar.
+    fn frame_rows_at(state: &AppState, ui: &mut UiState, width: u16, bar_rows: u16) -> Vec<String> {
         let backend = TestBackend::new(width, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         let filtered = filter_sessions(state, ui);
@@ -56835,7 +57546,8 @@ mod tests {
                     active_index: 0,
                     orchestration_statuses: vec![],
                 };
-                let layout = compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, 1);
+                let layout =
+                    compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, bar_rows);
                 render_frame(
                     frame,
                     state,
@@ -57367,7 +58079,8 @@ mod tests {
     /// Claude Code's hooks: the status line reads "Installed or repaired the
     /// deck's hooks for Claude Code." and nothing is kept for the exit report.
     /// Start it after one that could not update them: the status line gives
-    /// the reason, and the exit report keeps it with the fix.
+    /// the reason, and the exit report keeps it with the fix. Start it after
+    /// one that could not check Claude Code's version: both say so.
     #[spec("dashboard/status-message/008")]
     #[test]
     fn status_message_008_the_startup_hook_install_is_on_the_status_line() {
@@ -57380,7 +58093,8 @@ mod tests {
         assert_eq!(surface_startup_hook_note(&mut ui, None), None);
         assert_eq!(glossary_status_text(&ui), None);
 
-        let shown = surface_startup_hook_note(&mut ui, startup_note(&[AgentType::ClaudeCode], &[]));
+        let shown =
+            surface_startup_hook_note(&mut ui, startup_note(&[AgentType::ClaudeCode], &[], &[]));
         assert!(ui.session_warnings.is_empty());
 
         // A slow hydration does not use up the note's lifetime before the
@@ -57400,7 +58114,7 @@ mod tests {
         let why = "~/.claude/settings.json is not valid JSON (left unchanged)".to_string();
         let _ = surface_startup_hook_note(
             &mut ui,
-            startup_note(&[], &[(AgentType::ClaudeCode, vec![why])]),
+            startup_note(&[], &[(AgentType::ClaudeCode, vec![why])], &[]),
         );
         let line = "Claude Code's hooks could not be updated: ~/.claude/settings.json is not valid JSON (left unchanged).";
         assert_eq!(glossary_status_text(&ui), Some(line));
@@ -57409,6 +58123,15 @@ mod tests {
             vec![line.to_string(), STARTUP_FIX.to_string()]
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  Claude Code's hooks could not be updated: ~/.claude/settings.json is not valid JSON (left");
+
+        // Issue #2946: Claude Code's version could not be checked, so its
+        // hooks were left alone. Said in both places too.
+        let mut ui = default_ui();
+        let note = "Claude Code's version could not be checked: `claude --version` gave no version within 2 seconds.".to_string();
+        let _ =
+            surface_startup_hook_note(&mut ui, startup_note(&[], &[], std::slice::from_ref(&note)));
+        assert_eq!(ui.session_warnings, vec![note]);
+        insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  Claude Code's version could not be checked: `claude --version` gave no version within 2 se");
     }
 
     /// Scenario: Type into a focused pane and have the daemon refuse the input
@@ -61084,6 +61807,102 @@ mod tests {
             Some("New agent failed: Command failed: daemon refused the start")
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  New agent failed: Command failed: daemon refused the start");
+    }
+
+    /// Scenario: In an 80-column terminal, start a second agent with the
+    /// command and folder of one the deck just brought back. The daemon refuses,
+    /// and the whole refusal is on screen, wrapped, the wait at its end
+    /// included; at 180 columns it is on one row.
+    #[spec("dashboard/status-message/010")]
+    #[test]
+    fn status_message_010_a_long_refusal_is_readable_at_80_columns() {
+        use tokio::sync::RwLock;
+        let snapshot = AppState::default();
+        let state: SharedState = Arc::new(RwLock::new(snapshot.clone()));
+        let refusal = crate::daemon_client::ClientError::Server(format!(
+            "start-agent: {}",
+            crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+        ));
+        let pc = Arc::new(RefusingPaneController {
+            error: PaneError::of_daemon(refusal),
+            inner: CapturingPaneController::new(),
+        });
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        dispatch_action(
+            Action::SpawnPane(Box::new(plain_card_request("/work/card"))),
+            &mut ui,
+            &*pc,
+            &state,
+            &mut tab_manager,
+            &snapshot,
+            &[],
+            None,
+            Rect::new(0, 0, 80, 24),
+        );
+        let bar = |ui: &mut UiState, width: u16| {
+            let rows = bottom_bar_rows(ui, width, 24);
+            let shown = frame_rows_at(&snapshot, ui, width, rows);
+            shown[24 - usize::from(rows)..].to_vec()
+        };
+        assert_eq!(
+            bar(&mut ui, 80),
+            [
+                " COMMAND  New agent failed: This agent is already back after the deck restarted.",
+                "          To start another with the same command and folder, wait five minutes.",
+            ]
+        );
+        assert_eq!(
+            bar(&mut ui, 180),
+            [format!(
+                " COMMAND  New agent failed: {}",
+                crate::auto_restore::AUTO_RESTORE_ALREADY_BACK_WAIT
+            )]
+        );
+    }
+
+    /// PRD #2828: a word wider than the row is broken rather than cut, wide
+    /// characters take two columns, a message that fits stays as it is, and one
+    /// that has too few rows fills the last to its edge.
+    #[test]
+    fn a_status_message_is_wrapped_by_columns() {
+        assert_eq!(status_message_lines("a  b", 4, 9), ["a  b"]);
+        assert_eq!(
+            status_message_lines("ab /12345678 c", 5, 9),
+            ["ab", "/1234", "5678", "c"]
+        );
+        assert_eq!(status_message_lines("日本語 x", 4, 9), ["日本", "語 x"]);
+        assert_eq!(status_message_lines("ab cd ef", 3, 2), ["ab", "cd ef"]);
+        assert_eq!(status_message_lines("ab cd ef", 3, 1), ["ab cd ef"]);
+        // A word broken across rows gets no space where the rows run out.
+        assert_eq!(
+            status_message_lines("ab /12345678 c", 5, 2),
+            ["ab", "/12345678 c"]
+        );
+        assert_eq!(
+            status_message_lines("/12345678901 c", 5, 2),
+            ["/1234", "5678901 c"]
+        );
+        // 289 characters in a 40-column, 24-row terminal are shown to the end.
+        let mut ui = default_ui();
+        let long = format!("{}and wait.", "refused ".repeat(35));
+        ui.status_message = Some((long, std::time::Instant::now()));
+        let rows = bottom_bar_rows(&ui, 40, 24);
+        let shown = frame_rows_at(&AppState::default(), &mut ui, 40, rows);
+        assert!(shown.last().unwrap().ends_with("and wait."), "{shown:#?}");
+        // A bar of one row shows as much of the message as fits, not whole words.
+        let checked = "Claude Code's version could not be checked: `claude --version` gave no version within 2 seconds.";
+        ui.status_message = Some((checked.to_string(), std::time::Instant::now()));
+        assert_eq!(
+            frame_rows_at(&AppState::default(), &mut ui, 100, 1)
+                .pop()
+                .as_deref(),
+            Some(
+                " COMMAND  Claude Code's version could not be checked: `claude --version` gave no \
+                 version within 2 se"
+            )
+        );
+        assert_eq!(status_message_lines("", 0, 0), [""]);
     }
 
     // --- Issue #1799: the dialogs that predate PRD #1666 part 2's guard ---

@@ -1792,6 +1792,9 @@ fn verified_folder(
         _ => RestoreRefusal::FolderUnsafe,
     };
     let resolved = std::fs::canonicalize(path).map_err(failed)?;
+    if crate::platform::fsperm::is_on_network(&resolved) {
+        return Err(RestoreRefusal::FolderOnNetwork);
+    }
     if let Some(why) = crate::orchestrator_context::unsuitable_project(&resolved) {
         tracing::warn!(?why, "restore: no agent can be started in the folder");
         return Err(RestoreRefusal::FolderUnsafe);
@@ -1805,8 +1808,10 @@ fn verified_folder(
     Ok(dir)
 }
 
-/// Who besides this user could change what an agent in the folder `dir` reads
-/// and runs, as a sentence that names the folder; `None` when nobody could.
+/// Why the deck does not bring an agent back in the folder `dir` on its own
+/// when somebody besides this user could change what the agent reads and runs
+/// there, as the sentence a client shows, which names the folder; `None` when
+/// nobody could.
 /// What is started there without anybody asking would do what they wrote, such
 /// as the hooks of the project. On Unix [`verified_folder`] refuses such a
 /// folder for everybody. Blocking.
@@ -1815,7 +1820,11 @@ fn folder_open_to_others(dir: &crate::project_resolve::VerifiedProjectDir) -> Op
     {
         let path = dir.path().to_string_lossy();
         let path = crate::platform::paths::without_verbatim_prefix(&path);
+        if matches!(dir.keeps_permissions(), Ok(false)) {
+            return Some(crate::interrupted_work::folder_unprotected_sentence(&path));
+        }
         crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path))
+            .map(|who| crate::interrupted_work::folder_open_sentence(&who))
     }
     #[cfg(not(windows))]
     {
@@ -1926,6 +1935,7 @@ fn folder_refusal(
         Err(RestoreRefusal::FolderMoved) => Some(RestoreReason::FolderMoved),
         Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
         Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
+        Err(RestoreRefusal::FolderOnNetwork) => Some(RestoreReason::FolderOnNetwork),
         Err(_) => Some(RestoreReason::FolderUnsafe),
     }
 }
@@ -2643,8 +2653,8 @@ async fn start(
     let work = target.record.work.clone();
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd, expected)?;
-        if let Some(who) = auto.then(|| folder_open_to_others(&dir)).flatten() {
-            return Ok(Err(who));
+        if let Some(why) = auto.then(|| folder_open_to_others(&dir)).flatten() {
+            return Ok(Err(why));
         }
         let task = if wants_task {
             match saved_task(&dir, &work) {
@@ -2664,9 +2674,9 @@ async fn start(
     .await;
     let (dir, task) = match folder {
         Ok(Ok(Ok(found))) => found,
-        Ok(Ok(Err(who))) => {
+        Ok(Ok(Err(why))) => {
             return Started::Refused(RestoreRefused {
-                message: crate::interrupted_work::folder_open_sentence(&who),
+                message: why,
                 ..RestoreRefused::new(Some(attempt), RestoreRefusal::FolderOpen)
             });
         }
@@ -3128,10 +3138,11 @@ async fn start(
                 // Review R1: the shim refused an automatic restore's request,
                 // and ran nothing, because the agent's command gives it a
                 // task.
-                let refusal = if shim_outcome == Some(ShimOutcome::CommandPrompt) {
-                    RestoreRefusal::CommandPrompt
-                } else {
-                    RestoreRefusal::NotResumed
+                let refusal = match shim_outcome {
+                    Some(ShimOutcome::CommandPrompt) => RestoreRefusal::CommandPrompt,
+                    // PRD #2828: its program never ran.
+                    Some(ShimOutcome::ProgramNotStarted) => RestoreRefusal::ProgramNotStarted,
+                    _ => RestoreRefusal::NotResumed,
                 };
                 return fail(Some((failure, shim_outcome)), fence, refusal).await;
             }
@@ -3225,13 +3236,27 @@ async fn start(
         let fence = Fence::new(confirmed_session).unknown_unless(known);
         return fail(None, fence, refusal).await;
     }
+    // The new agent's own record of that conversation, for the restart after
+    // this one: Codex and Antigravity report none before their first prompt.
+    // On disk before the link: one that cannot be written would be lost at
+    // the next restart, so it is a failure of the restore as a link that
+    // cannot be written is.
+    let session_kept = match (&confirmed_session, &target.agent_type) {
+        (Some(session), Some(agent)) => {
+            daemon
+                .registry
+                .session_confirmed(&agent_id, session, agent, SESSION_HANDOFF)
+                .await
+        }
+        _ => true,
+    };
     // Audit B1: the successor link, with the conversation it was confirmed
     // in, is written and waited for before the closing events and before
     // the claims are released: every later check, in any daemon, finds the
     // new agent in that conversation from it. One that cannot be written is
     // a safety failure, not a handoff: the agent is stopped again.
     let edge_written = match &new_attempt {
-        Some(to) if !edge_refused_for_test() => {
+        Some(to) if session_kept && !edge_refused_for_test() => {
             record_blocking(
                 journal,
                 vec![Event::AttemptRestored {
@@ -3250,7 +3275,9 @@ async fn start(
     if !edge_written {
         tracing::warn!(
             attempt = %target.attempt,
-            "restore: the restored agent's successor link could not be recorded; stopping it"
+            session_kept,
+            "restore: the restored agent's conversation or successor link could not be \
+             recorded; stopping it"
         );
         let known = confirmed_session.is_some();
         let fence = Fence::new(confirmed_session).unknown_unless(known);
@@ -4156,6 +4183,18 @@ async fn confirm(
     }
 }
 
+/// How long a restore waits for room in the journal's queue for the
+/// conversation it confirmed.
+const SESSION_HANDOFF: Duration = Duration::from_secs(10);
+
+/// How long after an applied request the shim may still say that the system
+/// refused to start the program. It says so right after the failed start.
+///
+/// The limit: Windows can take longer than this to refuse, for example while an
+/// antivirus program scans the file. The start over is then reported as done
+/// although nothing runs.
+const START_REFUSED_WITHIN: Duration = Duration::from_secs(1);
+
 /// Why [`confirm_fresh`] gave up: the refusal to answer, and the
 /// conversation the agent reported, when it reported one.
 #[derive(Debug)]
@@ -4183,6 +4222,10 @@ struct Unfresh {
 /// naming another conversation is the one confirmed. When none comes in
 /// time, the shim's acknowledgement settles it, as it does without
 /// `old_session`.
+///
+/// PRD #2828: with nothing else to wait for, the acknowledgement is believed
+/// only once it has stood for [`START_REFUSED_WITHIN`]: the shim writes it
+/// before it starts the program, and takes it back when the system refuses.
 async fn confirm_fresh(
     registry: &AgentPtyRegistry,
     pane: &str,
@@ -4199,6 +4242,7 @@ async fn confirm_fresh(
         reason: RestoreRefusal::NotFresh,
         seen,
     };
+    let mut applied_at: Option<Instant> = None;
     loop {
         let state = ack_state(acks, token);
         // Round-4 B2: read before any answer, so a refusal keeps where the
@@ -4211,6 +4255,7 @@ async fn confirm_fresh(
             let reason = match ack_outcome(acks, token) {
                 ShimOutcome::SessionIdInvalid => RestoreRefusal::NotFresh,
                 ShimOutcome::CommandPrompt => RestoreRefusal::CommandPrompt,
+                ShimOutcome::ProgramNotStarted => RestoreRefusal::ProgramNotStarted,
                 _ => RestoreRefusal::CommandReopens,
             };
             return Err(Unfresh { reason, seen });
@@ -4225,7 +4270,12 @@ async fn confirm_fresh(
             }
             // Nothing to tell it from the old conversation by: the
             // acknowledgement is the check.
-            (AckState::Resumed, None, None) if old_session.is_none() => return Ok(None),
+            (AckState::Resumed, None, None) if old_session.is_none() => {
+                let applied = *applied_at.get_or_insert_with(Instant::now);
+                if applied.elapsed() >= START_REFUSED_WITHIN {
+                    return Ok(None);
+                }
+            }
             (AckState::Resumed, Some(new), Some(seen)) => {
                 return if seen == new {
                     Ok(Some(seen))
@@ -4242,6 +4292,18 @@ async fn confirm_fresh(
         }
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
+            // Read again: the shim says that the program did not start right
+            // before it ends, which can be after `state` was read.
+            if ack_outcome(acks, token) == ShimOutcome::ProgramNotStarted {
+                return Err(Unfresh {
+                    reason: RestoreRefusal::ProgramNotStarted,
+                    seen: None,
+                });
+            }
+            // It did start, and has ended since: a fresh start all the same.
+            if applied_at.is_some() {
+                return Ok(None);
+            }
             return Err(not_fresh(None));
         }
         if Instant::now() >= deadline {
@@ -6185,6 +6247,62 @@ mod tests {
             assert_eq!(random.len(), 6, "{id}");
             assert!(random.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
         }
+    }
+
+    /// PRD #2828: a start over with no conversation to compare believes the
+    /// shim's acknowledgement only once it has stood for a moment: the system
+    /// can still refuse the program, and the shim then takes it back. One that
+    /// stands is a fresh start.
+    #[tokio::test]
+    async fn a_start_over_is_not_confirmed_when_its_program_is_then_refused() {
+        use crate::telemetry::shim::{REFUSED_PROGRAM_NOT_STARTED, REFUSED_SUFFIX, open_acks};
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let waits = if cfg!(windows) {
+            "ping -n 31 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let agent = registry
+            .spawn_agent(SpawnOptions {
+                command: Some(waits),
+                ..SpawnOptions::default()
+            })
+            .unwrap();
+        let dir = crate::test_temp::tempdir().unwrap();
+        let acks = open_acks(&dir.path().join("bin"), true).unwrap();
+        let write = |name: String, body: &str| {
+            use std::io::Write as _;
+            let mut file = acks.create_new_owner_only(&name).unwrap();
+            file.write_all(body.as_bytes()).unwrap();
+        };
+        let confirm = |token: &'static str| {
+            confirm_fresh(
+                &registry,
+                "no-pane",
+                &agent,
+                (&acks, token),
+                None,
+                None,
+                Duration::from_secs(10),
+            )
+        };
+
+        write("refused-token".into(), "codex");
+        let (refused, ()) = tokio::join!(confirm("refused-token"), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            write(
+                format!("refused-token{REFUSED_SUFFIX}"),
+                REFUSED_PROGRAM_NOT_STARTED,
+            );
+        });
+        assert_eq!(
+            refused.expect_err("nothing was started").reason,
+            RestoreRefusal::ProgramNotStarted
+        );
+
+        write("applied-token".into(), "codex");
+        assert_eq!(confirm("applied-token").await.unwrap(), None);
+        registry.shutdown_all();
     }
 
     /// PRD #1790 stage 3 (round 7, B2): a spawn refused after its fork (the

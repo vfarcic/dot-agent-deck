@@ -2907,6 +2907,44 @@ fn journal_restore_008_confirmations_target_one_attempt_once_and_honour_capabili
     }
 }
 
+/// Scenario: Open the interrupted list, answer the second agent's restore question with c, and have the daemon refuse because it could not record the agent. The list says why after the agent's name, not after its id.
+#[spec("journal/restore/300")]
+#[test]
+fn journal_restore_300_a_refused_restore_names_the_agent() {
+    use dot_agent_deck::interrupted_work::{
+        RestoreOutcome, RestoreRefusal, RestoreRefused, restore_refusal_sentence,
+    };
+    let attempt = dot_agent_deck::work_journal::AttemptId::parse(RESTORE_ATTEMPT_A).unwrap();
+    let refused = RestoreOutcome {
+        refused: vec![RestoreRefused::new(
+            Some(attempt),
+            RestoreRefusal::NotRecorded,
+        )],
+        ..Default::default()
+    };
+    let (shown, sent) = run(
+        &only(restore_fixture(
+            AGENT_ID,
+            RESTORE_ATTEMPT_A,
+            "restore-me",
+            true,
+        )),
+        &[
+            InterruptedSeamStep::RestoreCapability(true),
+            ch('I'),
+            ch('s'),
+            ch('c'),
+            InterruptedSeamStep::Restored(refused),
+        ],
+    );
+    assert_eq!(restore_actions(&sent).len(), 1, "{sent:?}");
+    let screen = shown.last().unwrap();
+    let why = restore_refusal_sentence(RestoreRefusal::NotRecorded);
+    let start: String = why.chars().take(30).collect();
+    at(screen, &format!("restore-me: {start}"));
+    assert!(!screen.contains(RESTORE_ATTEMPT_A), "{screen}");
+}
+
 /// Scenario: Open the interrupted list on an item whose first agent the deck already brought back and whose second is still interrupted, then open its details and press s, then c. The details show the first agent as brought back and the second as restorable; the question names the second agent only, and c sends a restore of that one attempt.
 #[spec("journal/restore/043")]
 #[test]

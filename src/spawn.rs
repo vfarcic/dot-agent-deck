@@ -127,7 +127,10 @@ pub struct SpawnRequest {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
-    #[error("failed to create working_dir {path:?}: {message}")]
+    #[error(
+        "failed to create working_dir \"{}\": {message}",
+        crate::platform::paths::shown(path)
+    )]
     WorkingDir { path: String, message: String },
     #[error("failed to spawn agent: {0}")]
     Agent(String),

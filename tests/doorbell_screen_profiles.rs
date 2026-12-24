@@ -1318,6 +1318,24 @@ fn doorbell_036_claude_353_light_placeholder_leaves_the_box_empty() {
     );
 }
 
+/// Scenario: Replay Claude Code 2.1.357's menu capture at 50×200 in the dark-ansi theme, whose `/buddy` hint above the box is drawn in the terminal's own sixteen colours with `/` and `b` in the same one. The empty box and the one under a transcript that quotes the warnings must read as empty and ready; every other surface keeps its verdict (live run of 2026-12-24, PR #2945).
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_claude_357_dark_ansi_hint_leaves_the_box_empty() {
+    let p = &CLAUDE_PROFILE;
+    let trace = fixture("claude-inbox/r5wake/claude-2.1.357-menus-dark-ansi-50x200");
+    for (point, expected) in CLAUDE_MENU_VERDICTS {
+        let grid = trace.grid(point);
+        let read = ((p.ready)(&grid), p.empty_and_ready(&grid));
+        assert_eq!(
+            read,
+            (expected, expected),
+            "{point}:\n{}",
+            trace.parser_upto(trace.points[point]).screen().contents()
+        );
+    }
+}
+
 /// Scenario: On Claude Code 2.1.353's recorded light-theme empty box, draw over the placeholder what the user could have typed: text in colour 240 and in a truecolor grey, and the placeholder's own words in colour 240, in the default colour and dim, each with the cursor at its end; those words in the default colour with the cursor moved back to their start; and move the cursor away from the real placeholder. None may read as the empty ready box, while the same words in colour 240 with the cursor at their start, the placeholder as the light theme draws it, do. Every placeholder committed for 2.1.310 to 2.1.318, and 2.1.353's dark one, must still read as empty, so a fix for the light theme cannot loosen what counts as typed text.
 #[spec("inbox/doorbell/036")]
 #[test]
@@ -1532,13 +1550,13 @@ fn doorbell_036_committed_claude_menu_captures_draw_the_recorded_palettes() {
     }
 }
 
-/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the six recorded releases must be named somewhere.
+/// Scenario: Read every committed capture index and measurement summary under `tests/fixtures/claude-inbox/` that names the release it was recorded on and its executable's SHA-256. Each must name the hash recorded here for that release's executable, and each of the seven recorded releases must be named somewhere.
 #[spec("inbox/doorbell/036")]
 #[test]
 fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
     // The recorded releases' executables, the first four as the recorders
     // under `tests/support/` pinned them until issue #2146.
-    const RECORDED: [(&str, &str); 6] = [
+    const RECORDED: [(&str, &str); 7] = [
         (
             "2.1.310",
             "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
@@ -1564,6 +1582,10 @@ fn doorbell_036_committed_claude_captures_name_their_recorded_executable() {
         (
             "2.1.355",
             "74c5538dddbdbacc701f55ada9b49f5b28790929678fcefe7e2e0c0331e48eb2",
+        ),
+        (
+            "2.1.357",
+            "13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62",
         ),
     ];
     fn walk(dir: &std::path::Path, found: &mut Vec<PathBuf>) {
@@ -2820,5 +2842,170 @@ fn doorbell_047_claude_truecolor_transcript_controls() {
             assert_eq!(outcome, expected, "{release}: {name}");
             eprintln!("{release}: {name} = {outcome:?}");
         }
+    }
+}
+
+/// Scenario: Replay what two Codex 0.179.0 panes drew on a fully loaded Windows machine after the deck typed its notice, each read at the time it arrived. In the first the line shows over 26 seconds, stalling for up to 4.4 seconds part-way; in the second the token head shows after two seconds, the box unreadable just before. The deck types the head, then the rest once the head shows, and presses Enter once and only after the whole line shows; it deletes nothing and does not give up.
+#[spec("inbox/doorbell/036")]
+#[test]
+fn doorbell_036_a_recorded_late_codex_echo_is_waited_for() {
+    use dot_agent_deck::doorbell_screen::frame;
+    use dot_agent_deck::doorbell_txn::{
+        Action, Admission, AttemptCounter, AttemptRing, Caps, Event, Frame, Job, LatchCell, Seam,
+        SeamRead, TOKEN_ALPHABET, admit,
+    };
+    use std::time::{Duration, Instant};
+
+    struct At(Frame);
+    impl Seam for At {
+        fn read(&mut self) -> Option<SeamRead> {
+            Some(SeamRead {
+                watermark: 0,
+                job_mark: 0,
+                frame: self.0.clone(),
+                mode: Ok(()),
+                open: true,
+            })
+        }
+    }
+    for (stem, whole) in [("line", true), ("head", false)] {
+        let name = format!("codex-inbox/conpty/late-echo/{stem}");
+        let trace = fixture(&name);
+        let index: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("tests/fixtures/{name}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let (bytes, line) = (&trace.bytes, trace.lines[0].as_str());
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+        );
+        // Each read: when it arrived, in ms from the ring's admission (what
+        // came before it is negative), and its length.
+        let mut reads = index["read_ms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|at| at.as_i64().unwrap())
+            .zip(trace.read_lens.iter().copied());
+        let mut next = reads.next();
+        let mut at = 0;
+        let mut show = |ms: i64| {
+            while let Some((when, len)) = next
+                && when <= ms
+            {
+                parser.process(&bytes[at..at + len]);
+                at += len;
+                next = reads.next();
+            }
+            let grid = Grid::of(parser.screen(), at as u64);
+            (
+                frame(&CODEX_PROFILE, &grid, 1, true, Some(line)),
+                next.is_none(),
+            )
+        };
+        let mut seam = At(show(0).0);
+        let admission = Admission {
+            activation: Ok(()),
+            mode: Ok(()),
+            ledger_idle: true,
+            watermark: 0,
+            job_mark: 0,
+            frame: seam.0.clone(),
+            nudge_in_flight: false,
+            redraw_waiting: false,
+            settling: false,
+            submit_route: true,
+            still_admitted: true,
+            command: line
+                .split_once(dot_agent_deck::doorbell::LINE_WAITING)
+                .and_then(|(_, rest)| rest.strip_suffix(dot_agent_deck::doorbell::LINE_FETCH))
+                .unwrap()
+                .to_string(),
+        };
+        let id = line.split(' ').nth(3).unwrap();
+        let (cell, counter, ring) = (
+            LatchCell::default(),
+            AttemptCounter::default(),
+            AttemptRing::default(),
+        );
+        let mut draws = line.as_bytes()[1..7]
+            .iter()
+            .map(|letter| TOKEN_ALPHABET.iter().position(|b| b == letter).unwrap() as u8);
+        let start = Instant::now();
+        let mut txn = admit(
+            &admission,
+            &counter,
+            &ring,
+            &cell,
+            || draws.next().unwrap(),
+            &dot_agent_deck::inbox::MessageId::parse(id).unwrap(),
+            Caps {
+                delete_key: true,
+                placeholder: true,
+                hook_route: false,
+                transcript_route: true,
+                staged_head: Some(8),
+            },
+            start,
+        )
+        .expect("the recorded box was empty and ready");
+        assert_eq!(txn.line(), line);
+        let mut jobs = Vec::new();
+        let mut actions = txn.start(&mut seam, start);
+        let mut ms = 0;
+        loop {
+            let mut queued = None;
+            for action in actions {
+                match action {
+                    Action::Enqueue(job, claim) => {
+                        assert!(claim.start());
+                        queued = Some(job);
+                    }
+                    Action::Release(outcome) => {
+                        panic!("{stem}: gave up after {ms} ms: {outcome:?}, {jobs:?}")
+                    }
+                    _ => {}
+                }
+            }
+            let now = start + Duration::from_millis(ms);
+            if let Some(job) = queued {
+                let accepted = match &job {
+                    Job::Line(text) => text.len(),
+                    _ => 1,
+                };
+                jobs.push(job);
+                if jobs.len() == if whole { 3 } else { 2 } {
+                    break;
+                }
+                txn.on(Event::JobStarted, &mut seam, now);
+                actions = txn.on(Event::JobEnded { accepted, ok: true }, &mut seam, now);
+                continue;
+            }
+            ms += 10;
+            let (shown, over) = show(ms as i64);
+            assert!(
+                !over || ms < 60_000,
+                "{stem}: nothing more was typed: {jobs:?}"
+            );
+            seam.0 = shown.clone();
+            let now = start + Duration::from_millis(ms);
+            actions = txn.on(Event::Frame(shown), &mut seam, now);
+        }
+        let mut expected = vec![
+            Job::Line(line[..8].to_string()),
+            Job::Line(line[8..].to_string()),
+        ];
+        if whole {
+            expected.push(Job::Cr);
+            assert!(show(ms as i64).0.holds_exactly(line));
+            assert!(ms > 26_000, "{ms}");
+        }
+        assert_eq!(jobs, expected, "{stem}");
     }
 }

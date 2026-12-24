@@ -2078,6 +2078,52 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
     }
 }
 
+/// PRD #2828: a restore whose program was not started (missing, or blocked by
+/// the system) leaves the conversation as it was, so the agent is still
+/// offered it. A restore whose shim was never reached is not such a case.
+#[test]
+fn a_restore_whose_program_did_not_start_can_be_tried_again() {
+    use crate::event::AgentType;
+    use crate::work_journal::{RestoreFailure, ShimOutcome};
+    let verdict = |failure, shim| {
+        let mut j = Journal::default();
+        let (w, a) = (work(1), attempt(OLD, 1));
+        j.opened(
+            &w,
+            Launch::Pane,
+            None,
+            Refs::default(),
+            Some(abs("/home/someone/code/p").as_str()),
+        )
+        .started(&w, &a);
+        restore_session(&mut j, &w, &a, AgentType::ClaudeCode, RESTORE_SESSION);
+        j.ended(&w, &a, EndHow::Interrupted).push(
+            LIVE,
+            Event::RestoreFailed {
+                work: w.clone(),
+                attempt: a.clone(),
+                failure,
+                shim: Some(shim),
+                to: None,
+                sessions: Vec::new(),
+                unknown_session: false,
+            },
+        );
+        let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
+        restore_verdict(&list.items[0].agents[0])
+    };
+    for failure in [RestoreFailure::Refused, RestoreFailure::Exited] {
+        assert_eq!(
+            verdict(failure, ShimOutcome::ProgramNotStarted),
+            serde_json::json!({"kind": "resume"})
+        );
+    }
+    assert_eq!(
+        verdict(RestoreFailure::Exited, ShimOutcome::NotReached),
+        serde_json::json!({"kind": "start_over", "reason": "not-resumed"})
+    );
+}
+
 /// Review (Qodo #5): of a plain pane's two interrupted attempts, the one an
 /// `attempt_restored` names reads `none` / `restored` while the other keeps
 /// its verdict, and the item may be closed only once both are named.
@@ -2418,5 +2464,20 @@ fn an_agent_left_in_an_open_folder_is_told_with_the_folder() {
     assert_eq!(
         auto_outcome_reason(&outcome).as_deref(),
         Some(AUTO_RESTORE_FOLDER_OPEN)
+    );
+}
+
+/// PRD #2828: a disk that keeps no permissions has no Security tab to close the
+/// folder with, so its sentence does not send the user there.
+#[test]
+fn a_folder_on_a_disk_without_permissions_gets_its_own_advice() {
+    let said = crate::interrupted_work::folder_unprotected_sentence(r"E:\proj");
+    assert!(
+        said.starts_with(r"The disk of `E:\proj` keeps no file permissions"),
+        "{said}"
+    );
+    assert!(
+        said.contains("NTFS") && !said.contains("Security"),
+        "{said}"
     );
 }

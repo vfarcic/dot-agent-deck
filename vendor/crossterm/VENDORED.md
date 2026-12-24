@@ -16,13 +16,14 @@ Unchanged on purpose: the read loop still has no break on `Ok(0)` while the pars
 
 ## What the Windows patch fixes
 
-Characters that never reached a Windows program as typed text (PRD #2828), all in `src/event/sys/windows/parse.rs`:
+Characters that never reached a Windows program (PRD #2828), all in `src/event/sys/windows/parse.rs`:
 
 - **A character the keyboard layout does not have**, pasted into a console or typed as an Alt code, arrives as one record: the release of Alt, carrying the character. Upstream reports it as a key release, which programs ignore. Patched: a press.
 - **A character outside the Basic Multilingual Plane**, such as most emoji, can arrive as its two UTF-16 halves, each pressed and released. Upstream takes the first half's release for the second half and drops both. Patched: releases of a half are ignored.
 - **A character typed with AltGr**, such as `@` on a German keyboard, carries Ctrl and Alt. Upstream passes them on, which turns it into a shortcut. Patched: the two are removed when the record carries a printable character, which a Ctrl+Alt shortcut's record does not.
+- **An escape character without a key.** The old console, pasting into an ssh session, puts `ESC[200~` and `ESC[201~` around the text as records that carry a character and no key code. Upstream looks up which character the key stands for, finds none and drops the escape character, so the rest of the mark reads as typed text. Patched: `KeyCode::Char('\u{1b}')`, which the Escape key never produces (that is `KeyCode::Esc`), so `src/terminal_input.rs` can tell the two apart.
 
-`terminal_input`'s Windows test (`src/terminal_input_tests.rs`) covers the three through a real pseudoconsole. This part stays when the Unix patch is dropped, unless the release that fixes one fixes the other.
+`terminal_input`'s Windows test (`src/terminal_input_tests.rs`) covers the four through a real pseudoconsole. This part stays when the Unix patch is dropped, unless the release that fixes one fixes the other.
 
 ## Why a patched copy
 
@@ -32,7 +33,7 @@ Characters that never reached a Windows program as typed text (PRD #2828), all i
 
 ## Checking it
 
-`git diff --no-index --ignore-cr-at-eol` against the registry copy (`~/.cargo/registry/src/*/crossterm-0.29.0`) shows the whole change: in `src/event/source/unix/mio.rs`, the `try_read` loop, a `terminal_size` function the SIGWINCH arm measures through (the tests give it a size or a failure) and a test module at the end; in `src/event/sys/windows/parse.rs`, the three places marked "Patched"; in `src/terminal/sys/unix.rs`, the parentheses around a closure body in `window_size` removed, which current rustc's `unused_parens` lint reports — the registry crate's warnings are capped by cargo, and this path copy's are not, so it printed in every build of the deck; in `Cargo.toml`, the `[[example]]` entries removed (the examples, README, CHANGELOG and docs are not copied) and an empty `[workspace]` table added so cargo can run the crate on its own; a `Cargo.lock` for the crate's own tests, and a `.gitignore` for the target directory they write; and this file. The copy is stored with LF line endings, which the repository's `.gitattributes` requires; upstream's sources are CRLF.
+`git diff --no-index --ignore-cr-at-eol` against the registry copy (`~/.cargo/registry/src/*/crossterm-0.29.0`) shows the whole change: in `src/event/source/unix/mio.rs`, the `try_read` loop, a `terminal_size` function the SIGWINCH arm measures through (the tests give it a size or a failure) and a test module at the end; in `src/event/sys/windows/parse.rs`, the four places marked "Patched"; in `src/terminal/sys/unix.rs`, the parentheses around a closure body in `window_size` removed, which current rustc's `unused_parens` lint reports — the registry crate's warnings are capped by cargo, and this path copy's are not, so it printed in every build of the deck; in `Cargo.toml`, the `[[example]]` entries removed (the examples, README, CHANGELOG and docs are not copied) and an empty `[workspace]` table added so cargo can run the crate on its own; a `Cargo.lock` for the crate's own tests, and a `.gitignore` for the target directory they write; and this file. The copy is stored with LF line endings, which the repository's `.gitattributes` requires; upstream's sources are CRLF.
 
 The test module reproduces the batch cases on Linux, over a blocking socket as the stand-in terminal, and checks the exact events delivered, in order and once each: a key behind a SIGWINCH (upstream stranded it), a SIGWINCH behind a key (upstream lost it), a paste longer than two reads behind a SIGWINCH (an earlier version of this patch stranded its tail), and a failed measurement with a key in the same batch (the key still arrives, after the error). CI runs it in the `test` job, `--locked` to this directory's `Cargo.lock`, which pins the dev-dependencies the deck's lock does not carry. Run it by hand after changing this copy:
 
@@ -48,14 +49,14 @@ The deck-level check is `resize/sigwinch/004` (`tests/e2e_resize_input.rs`), whi
 
 While this copy exists, two checks stand in for what the registry crate got for free:
 
-- **That the patch applies.** `[patch.crates-io]` applies only while this copy's version satisfies what the dependents ask for. When it does not, after a crossterm bump for example, cargo uses the registry crate and only prints a warning. `tests/vendored_crossterm.rs` (in `cargo test-fast`) fails when `Cargo.lock`'s crossterm entry is not this copy, so a Renovate bump PR goes red until the patch is re-applied to the new version or dropped.
+- **That the patch applies.** `[patch.crates-io]` applies only while this copy's version satisfies what the dependents ask for. When it does not, after a crossterm bump for example, cargo uses the registry crate and only prints a warning. `tests/vendored_crates.rs` (in `cargo test-fast`) fails when `Cargo.lock`'s crossterm entry is not this copy, so a Renovate bump PR goes red until the patch is re-applied to the new version or dropped.
 - **Advisories for the upstream version.** `cargo audit` skips lock entries without a crates.io source (checked in cargo-audit 0.22.2, which CI installed when this was written), so the ordinary scan no longer covers crossterm. `scripts/audit-vendored-upstream.sh`, which CI runs next to `cargo audit` (a step in the `security` job), audits a copy of `Cargo.lock` that gives this crate its crates.io source back. That checks RustSec's advisories against upstream crossterm 0.29.0. It does not authenticate this copy, and an advisory it reports has to be read against the patch: fix it here, take the upstream release and re-apply or drop the patch, or record why it does not apply.
 
 The obligation that goes with the copy: when crossterm publishes a release or an advisory, read it against this directory, as nothing updates the copy on its own.
 
 ## Dropping it
 
-When a crossterm release handles the whole readiness batch, delete this directory, the `[patch.crates-io]` entry, `tests/vendored_crossterm.rs`, `scripts/audit-vendored-upstream.sh` and the CI steps that run the script and this crate's test, and keep `resize/sigwinch/004`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
+When a crossterm release handles the whole readiness batch, delete this directory, the `[patch.crates-io]` entry, its entry in `tests/vendored_crates.rs` and the CI step that runs this crate's test, and keep `resize/sigwinch/004`. Before any crossterm bump, read the root `Cargo.toml` comment on the `crossterm` pin.
 
 ## License
 

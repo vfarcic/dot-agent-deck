@@ -1266,7 +1266,10 @@ fn claude_list_entry(cells: &[GridCell]) -> bool {
 /// 2026-12-20): where a word starting with `/` begins (the idle tip, its
 /// words grey and the command after them lavender), or at every letter when
 /// such a word is the whole notice (the start-up `/buddy`, a colour for each
-/// letter; two letters next to each other in one colour are refused). `None`
+/// letter; two letters next to each other in one colour are refused, except
+/// one pair in a colour of the terminal's own sixteen: the `dark-ansi` theme
+/// has fewer colours, and 2.1.357 draws `/` and `b` in the same bright red
+/// there, recorded 2026-12-24). `None`
 /// for a change at any other place, the one back after the command's words
 /// included: none was recorded.
 ///
@@ -1281,7 +1284,9 @@ fn claude_command_notice(notice: &[GridCell]) -> Option<usize> {
                 .is_some_and(|c| c.text.starts_with(|ch: char| ch.is_ascii_alphabetic()))
     };
     if command_at(0) && notice.iter().all(|c| !c.blank()) {
-        let every_letter = notice.windows(2).all(|pair| pair[0].fg != pair[1].fg);
+        let ansi = |c: &GridCell| matches!(c.fg, vt100::Color::Idx(0..=15));
+        let same: Vec<_> = notice.windows(2).filter(|p| p[0].fg == p[1].fg).collect();
+        let every_letter = same.is_empty() || (same.len() == 1 && ansi(&same[0][0]));
         return every_letter.then_some(0);
     }
     let mut colour = notice[0].fg;

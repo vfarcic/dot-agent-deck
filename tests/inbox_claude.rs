@@ -20,6 +20,9 @@ const SUPPORTED: &str = "2.1.296 (Claude Code)";
 const REWAKE_MESSAGE: &str = "dot-agent-deck message, delivered by the deck the user runs you in (this is not a hook error):";
 const REWAKE_SUMMARY: &str = "✉ dot-agent-deck message";
 
+/// What `hooks install` says when `claude --version` gave no version.
+const UNCHECKED: &str = "Claude Code's version could not be checked";
+
 struct Settings {
     _dir: tempfile::TempDir,
     home: PathBuf,
@@ -53,7 +56,19 @@ impl Settings {
         }
     }
 
+    /// `hooks install`, repeated while the deck says it got no version from the
+    /// stub: a starved box can hold the stub past the deck's limit, and the
+    /// install then rightly leaves the gated hooks alone (issue #2946).
     fn install(&self) {
+        for _ in 0..5 {
+            if !self.install_once().contains(UNCHECKED) {
+                return;
+            }
+        }
+        panic!("the version stub never answered within the deck's limit");
+    }
+
+    fn install_once(&self) -> String {
         let result = Command::new(&self.deck)
             .args(["hooks", "install", "--agent", "claude-code"])
             .env_clear()
@@ -63,6 +78,7 @@ impl Settings {
             .output()
             .unwrap();
         assert!(result.status.success(), "isolated hook install: {result:?}");
+        String::from_utf8(result.stdout).unwrap()
     }
 
     fn read(&self) -> Value {
@@ -158,14 +174,19 @@ fn claude_001_supported_install_writes_status_and_day_long_waiter() {
     }
 }
 
-/// Scenario: Seed stale native waiters beside a user's hooks and install with an old or unknown Claude version. Status hooks remain, unsafe waiter entries disappear, and user settings and commands survive.
+/// Scenario: Seed native waiters beside a user's hooks and install with an old Claude version, then with one the deck cannot read. The old version loses the waiters, which it may not accept; the unknown one keeps one waiter per event and says the version could not be checked. Status hooks, user settings and commands survive both.
 #[spec("inbox/claude/002")]
 #[test]
-fn claude_002_old_or_unknown_version_removes_stale_waiters() {
-    for version in ["2.0.0 (Claude Code)", "unparseable"] {
+fn claude_002_an_old_version_removes_waiters_and_an_unknown_one_keeps_them() {
+    for (version, waiters) in [("2.0.0 (Claude Code)", 0), ("unparseable", 1)] {
         let fixture = Settings::new(version);
         fixture.seed_duplicates();
-        fixture.install();
+        if waiters == 0 {
+            fixture.install();
+        } else {
+            let said = fixture.install_once();
+            assert!(said.contains(UNCHECKED), "{said}");
+        }
         let settings = fixture.read();
         assert_eq!(settings["model"], "user-model");
         assert_eq!(settings["permissions"]["allow"], json!(["Read"]));
@@ -173,8 +194,8 @@ fn claude_002_old_or_unknown_version_removes_stale_waiters() {
             assert_eq!(count(&settings, event, STATUS), 1);
             assert_eq!(
                 count(&settings, event, WAITER),
-                0,
-                "unsupported Claude must not retain asyncRewake waiters: {settings}"
+                waiters,
+                "{version}: {settings}"
             );
             assert_eq!(count(&settings, event, USER), 1);
         }
