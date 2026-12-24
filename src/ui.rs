@@ -27120,17 +27120,16 @@ fn render_mode_chip(frame: &mut Frame, mode: UiMode, area: Rect) -> Rect {
     }
 }
 
-/// The most rows a status message takes; the rest of a longer one is not shown.
-const STATUS_MESSAGE_ROWS: usize = 6;
-
 /// PRD #2828: a status message as it is drawn beside the mode chip, `width`
 /// columns wide. One that does not fit is wrapped, since the end of a refusal
 /// is where it says what to do; a word wider than the row, such as a path, is
-/// broken.
-fn status_message_lines(message: &str, width: u16) -> Vec<String> {
+/// broken. In `rows` rows that are too few, the last one runs on and is cut at
+/// its edge.
+fn status_message_lines(message: &str, width: u16, rows: u16) -> Vec<String> {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     let width = usize::from(width).max(1);
-    if message.width() <= width {
+    let rows = usize::from(rows).max(1);
+    if message.width() <= width || rows == 1 {
         return vec![message.to_string()];
     }
     let mut lines = vec![String::new()];
@@ -27155,7 +27154,10 @@ fn status_message_lines(message: &str, width: u16) -> Vec<String> {
             used += cells;
         }
     }
-    lines.truncate(STATUS_MESSAGE_ROWS);
+    if lines.len() > rows {
+        let rest = lines.split_off(rows - 1).join(" ");
+        lines.push(rest);
+    }
     lines
 }
 
@@ -27164,8 +27166,9 @@ fn status_message_lines(message: &str, width: u16) -> Vec<String> {
 /// from the dashboard/pane region or the cards clip/overlap). Input / status
 /// modes render a single-row bar (an input field or a status message); the
 /// default button bar wraps via [`layout_button_bar`] across the full frame
-/// width. In the modes that show that bar, a status message takes as many rows
-/// as it needs instead ([`status_message_lines`]). Mirrors the button set `render_bottom_bar` builds: the dashboard /
+/// width. In the modes that show that bar, a status message takes the rows it
+/// needs instead, up to half the frame ([`status_message_lines`]).
+/// Mirrors the button set `render_bottom_bar` builds: the dashboard /
 /// orchestration views append the context buttons, the Mode view shows only the
 /// global commands. The enabled/disabled state never changes a button's width
 /// (disabled buttons render full-label-but-dimmed), so it is irrelevant here.
@@ -27180,7 +27183,8 @@ fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
         UiMode::Filter | UiMode::Rename | UiMode::PaneInput | UiMode::CopyMode => 1,
         _ if let Some((msg, _)) = &ui.status_message => {
             let (_, width) = mode_chip_bar_split(ui.mode, width);
-            status_message_lines(msg, width).len() as u16
+            // At most half the screen, however long the message is.
+            status_message_lines(msg, width, frame_height / 2).len() as u16
         }
         _ => {
             let mut buttons = global_bar_buttons(&ui.keybindings, ui.mode, true);
@@ -27390,7 +27394,7 @@ fn render_bottom_bar_below_notice(
         }
         _ => {
             if let Some((ref msg, _)) = ui.status_message {
-                let lines: Vec<Line> = status_message_lines(msg, area.width)
+                let lines: Vec<Line> = status_message_lines(msg, area.width, area.height)
                     .into_iter()
                     .map(|line| Line::styled(line, Style::default().fg(Color::Yellow)))
                     .collect();
@@ -54737,33 +54741,54 @@ mod tests {
         assert!(pc.inner.recorded_orchestration_names().is_empty());
     }
 
-    /// Scenario: approve, with `a`, an orchestration, against a daemon that
-    /// refuses because it cannot write its approval store, with a code in front
-    /// of its sentence. The status line shows the sentence alone, as the
-    /// desktop app's dialog does (PRD #2828).
+    /// Scenario: Start an orchestration while the daemon refuses to check its
+    /// approval, then approve one while the daemon cannot write its approval
+    /// store, each time with a code in front of the daemon's sentence. The
+    /// status line shows each sentence alone, as the desktop app does.
+    #[spec("dashboard/status-message/011")]
     #[test]
-    fn a_refused_approval_is_told_in_the_daemons_sentence() {
+    fn status_message_011_a_refused_approval_is_told_in_the_daemons_sentence() {
+        let refused =
+            |why: &str| format!("{}: {why}", crate::daemon_protocol::PROJECT_ERR_UNRESOLVED);
+        let status_row = |ui: &mut UiState| frame_rows_at(&AppState::default(), ui, 140, 1).pop();
         let tmp = tempdir().expect("tempdir");
         let config = make_orchestration("review");
         let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
         let mut tm = TabManager::new(pc.clone());
+
         let mut ui = default_ui();
+        *pc.read_error.lock().unwrap() = Some(refused("that path is not a project directory"));
         dispatch_against(
             open_request(tmp.path(), &config),
             &mut ui,
             pc.as_ref(),
             &mut tm,
         );
-        *pc.approve_answer.lock().unwrap() = Some(Err(format!(
-            "{}: the approval store could not be read or written",
-            crate::daemon_protocol::PROJECT_ERR_UNRESOLVED
+        assert_eq!(
+            status_row(&mut ui).as_deref(),
+            Some(
+                " COMMAND  Orchestration not started: its approval could not be checked (that \
+                 path is not a project directory)."
+            )
+        );
+
+        let mut ui = default_ui();
+        *pc.read_error.lock().unwrap() = None;
+        dispatch_against(
+            open_request(tmp.path(), &config),
+            &mut ui,
+            pc.as_ref(),
+            &mut tm,
+        );
+        *pc.approve_answer.lock().unwrap() = Some(Err(refused(
+            "the approval store could not be read or written",
         )));
         dispatch_against(Action::ApproveProjectTrust, &mut ui, pc.as_ref(), &mut tm);
         assert_eq!(
-            ui.status_message.as_ref().map(|(m, _)| m.as_str()),
+            status_row(&mut ui).as_deref(),
             Some(
-                "Orchestration 'review' not approved: the approval store could not be read or \
-                 written"
+                " COMMAND  Orchestration 'review' not approved: the approval store could not be \
+                 read or written"
             )
         );
     }
@@ -61467,20 +61492,38 @@ mod tests {
     }
 
     /// PRD #2828: a word wider than the row is broken rather than cut, wide
-    /// characters take two columns, and a message that fits stays as it is.
+    /// characters take two columns, a message that fits stays as it is, and one
+    /// that has too few rows fills the last to its edge.
     #[test]
     fn a_status_message_is_wrapped_by_columns() {
-        assert_eq!(status_message_lines("a  b", 4), ["a  b"]);
+        assert_eq!(status_message_lines("a  b", 4, 9), ["a  b"]);
         assert_eq!(
-            status_message_lines("ab /12345678 c", 5),
+            status_message_lines("ab /12345678 c", 5, 9),
             ["ab", "/1234", "5678", "c"]
         );
-        assert_eq!(status_message_lines("日本語 x", 4), ["日本", "語 x"]);
+        assert_eq!(status_message_lines("日本語 x", 4, 9), ["日本", "語 x"]);
+        assert_eq!(status_message_lines("ab cd ef", 3, 2), ["ab", "cd ef"]);
+        assert_eq!(status_message_lines("ab cd ef", 3, 1), ["ab cd ef"]);
+        // 289 characters in a 40-column, 24-row terminal are shown to the end.
+        let mut ui = default_ui();
+        let long = format!("{}and wait.", "refused ".repeat(35));
+        ui.status_message = Some((long, std::time::Instant::now()));
+        let rows = bottom_bar_rows(&ui, 40, 24);
+        let shown = frame_rows_at(&AppState::default(), &mut ui, 40, rows);
+        assert!(shown.last().unwrap().ends_with("and wait."), "{shown:#?}");
+        // A bar of one row shows as much of the message as fits, not whole words.
+        let checked = "Claude Code's version could not be checked: `claude --version` gave no version within 2 seconds.";
+        ui.status_message = Some((checked.to_string(), std::time::Instant::now()));
         assert_eq!(
-            status_message_lines(&"x".repeat(100), 10).len(),
-            STATUS_MESSAGE_ROWS
+            frame_rows_at(&AppState::default(), &mut ui, 100, 1)
+                .pop()
+                .as_deref(),
+            Some(
+                " COMMAND  Claude Code's version could not be checked: `claude --version` gave no \
+                 version within 2 se"
+            )
         );
-        assert_eq!(status_message_lines("", 0), [""]);
+        assert_eq!(status_message_lines("", 0, 0), [""]);
     }
 
     // --- Issue #1799: the dialogs that predate PRD #1666 part 2's guard ---

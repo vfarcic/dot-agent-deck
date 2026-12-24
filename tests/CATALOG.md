@@ -3919,7 +3919,14 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L1 (in-module `src/ui.rs` test: drives the refused start against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` at 80 and at 180 columns and compares the bottom bar's rows).
 - **Agent:** none.
 - **Asserts:** in command mode at 80 columns the refusal of a second agent like one the deck just brought back takes the rows it needs and ends with the five minutes to wait; at 180 columns it is one row.
-- **Does not assert:** the status row while typing into a pane, which stays one row beside its button, or a message longer than six rows, whose rest is not shown.
+- **Does not assert:** the status row while typing into a pane, which stays one row beside its button, or a message that needs more than half the screen's rows, whose rest is not shown.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/status-message/011 — A refused approval, or a refused check of one, is told in the daemon's sentence (PRD #2828).
+- **Layer:** L1 (in-module `src/ui.rs` test: drives the start and the approval against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and compares the status row).
+- **Agent:** none.
+- **Asserts:** the status row shows why the approval could not be checked, and why it was not recorded, without the `unresolved` code the daemon puts in front.
+- **Does not assert:** the desktop app's dialog and message (`desktop/src/lib/projectTrust.test.tsx`), or the re-arm's refusal (`trust_prompt` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/rename
