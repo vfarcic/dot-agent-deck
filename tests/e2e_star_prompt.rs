@@ -129,3 +129,43 @@ fn star_002_later_in_the_tui_delays_the_desktop_app_ten_launches() {
         "desktop launch 20 did not ask"
     );
 }
+
+/// Scenario: the user is holding `l` down as the TUI starts on a launch that
+/// asks. The star prompt opens under the held key, whose repeats come every
+/// 100 ms and once after the longer pause a keyboard makes before its first
+/// repeat, and it stays open. The user lets go, waits a moment and presses
+/// `l`: the prompt closes.
+#[spec("prompt/star/003")]
+#[test]
+fn star_003_a_key_held_as_the_prompt_opens_does_not_answer_it() {
+    let dir = common::harness_tempdir().expect("tempdir");
+    let path = dir.path().join("star-prompt-state.json");
+    desktop_launches(&path, 9);
+    let deck = tui(&path);
+
+    // Held from before the first frame, so the press began before the prompt.
+    let opened = common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+        deck.send_keys(b"l");
+        deck.snapshot_grid().contains(TITLE)
+    });
+    assert!(opened, "no star prompt:\n{}", deck.snapshot_grid());
+    // The 500 ms pause is longer than the prompt waits and shorter than what
+    // reads as letting the key go.
+    for pause_ms in [100, 100, 100, 500, 100, 100, 100] {
+        deck.send_keys(b"l");
+        deck.wait_until_grid_then_hold(
+            "the star prompt, under a held `l`",
+            Duration::from_millis(pause_ms),
+            |grid| grid.contains(TITLE),
+        );
+    }
+
+    deck.wait_until_grid_then_hold(
+        "the star prompt, once the key is let go",
+        dot_agent_deck::trust_prompt::HELD_KEY_GAP
+            + common::load_scaled(Duration::from_millis(300)),
+        |grid| grid.contains(TITLE),
+    );
+    deck.send_keys(b"l");
+    deck.wait_for_absence(TITLE);
+}

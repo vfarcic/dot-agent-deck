@@ -5654,6 +5654,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the desktop app's dialog itself (its words and keys are covered by `desktop/src/StarPrompt.test.tsx` and the desktop crate's `star_prompt::tests`), or `s`, which opens a browser.
 - **Platform coverage:** mac+linux.
 
+##### prompt/star/003 — A key held down as the star prompt opens does not answer it (PRD #2905).
+- **Layer:** L2 PTY (`tests/e2e_star_prompt.rs`): the real binary, with `l` written to its terminal from before its first frame.
+- **Agent:** none.
+- **Asserts:** the prompt opens and stays open through repeated `l`s 100 ms apart, one of them after a 500 ms pause as a keyboard makes before its first repeat; after the key has been let go, `l` closes it.
+- **Does not assert:** the Antigravity notice and the project reviews, whose held keys the `ui.rs` unit tests `reminders_005` and `held_reviews_005` cover; clicks during the wait.
+- **Platform coverage:** mac+linux.
+
 #### prompt/new-pane
 
 ##### prompt/new-pane/001 — The new-pane form opens after the directory picker with three fields visible (Name, Command, Mode) and the initial focus on Name.
